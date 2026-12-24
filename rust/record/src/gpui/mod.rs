@@ -176,6 +176,17 @@ struct Chat {
     records: Records,
 }
 
+struct GitFocus {
+    rev: Option<String>,
+    sha: Option<String>,
+    folder: Option<String>,
+}
+
+enum SignalView {
+    Cluster(frontend_gpui::resources::kube::KubeScene),
+    Diagram(client_core::db_view::Target),
+}
+
 enum Tab {
     Note(Note),
     Chat(Chat),
@@ -201,6 +212,7 @@ pub struct Record {
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
     project: Reading,
+    catalogue_loading: Option<u64>,
     /// Recheck the transcript length every couple of seconds while the viewer is open.
     panel_probe: Option<u64>,
     selected: usize,
@@ -257,7 +269,8 @@ pub struct Record {
     /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state, and a
     /// view a name's link asked for, opened as the window's next drawn (it needs the window).
     signal: frontend_gpui::signal_ui::State,
-    signal_view: Option<client_core::main_menu::Action>,
+    signal_view: Option<SignalView>,
+    git_focus: Option<GitFocus>,
     /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
     /// they're being asked for (asked once a # asks).
     issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
@@ -438,6 +451,7 @@ impl Record {
             chat_scroll: gpui::ScrollHandle::new(),
             cited: None,
             project: Reading::default(),
+            catalogue_loading: None,
             panel_probe: None,
             selected: 0,
             side: true,
@@ -472,6 +486,7 @@ impl Record {
             at_last: None,
             signal: Default::default(),
             signal_view: None,
+            git_focus: None,
             issues: None,
             issues_asked: None,
             name_card: None,
@@ -2109,6 +2124,7 @@ impl Record {
     /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
     /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
     fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         if self.store.reading.is_some() {
             self.project.pending = Some(name.to_owned());
             if !self.project.loading { self.reload_project(cx); }
@@ -2132,6 +2148,10 @@ impl Record {
                 }
             }
         }
+        self.missing_reference(name, folder.as_deref(), window, cx);
+    }
+
+    fn missing_reference(&self, name: &str, folder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let said = match folder {
             Some(f) => say("references.not_found_in", &[("name", name.into()), ("folders", short_dir(&f).as_str().into())]),
             None => say("references.not_found_no_folder", &[("name", name.into())]),
@@ -3392,6 +3412,7 @@ impl Record {
         self.issues_asked = None;
         self.issues = None;
         self.panel_probe = None;
+        self.git_focus = None;
         self.reload_project(cx);
     }
 
@@ -3411,7 +3432,6 @@ impl Record {
     }
 
     fn names_loaded(&mut self, generation: u64, result: Loaded, cx: &mut Context<Self>) {
-        use frontend_gpui::palette::PaletteHost;
         let old = self.project.folder.clone();
         if !self.project.loaded(generation, result) { return; }
         self.name_card = None;
@@ -3419,6 +3439,40 @@ impl Record {
             self.issues_asked = None;
             self.issues = None;
         }
+        self.refresh_pickers(cx);
+        if self.palette.is_none() && !self.at_list.as_ref().is_some_and(|l| l.mark == '@') { return; }
+        if self.catalogue_loading.is_some() { return; }
+        self.load_catalogue(cx);
+    }
+
+    fn load_catalogue(&mut self, cx: &mut Context<Self>) {
+        use frontend_gpui::resources::ResourcesHost;
+        let (Some(folder), Some(place), Some(host)) = (self.project.folder.clone(), self.project.place.clone(), self.res_local()) else { return };
+        let Some(client) = self.network.client(&host) else { return };
+        let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
+        let generation = self.project.generation;
+        self.catalogue_loading = Some(generation);
+        let task = self.res_runtime().spawn_blocking(move || client_core::record::reading::live_names(&folder, place, &host, connection));
+        cx.spawn(async move |weak, cx| {
+            let names = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.catalogue_loading = None;
+                if this.project.generation != generation {
+                    if !this.project.loading && (this.palette.is_some() || this.at_list.as_ref().is_some_and(|l| l.mark == '@')) {
+                        this.load_catalogue(cx);
+                    }
+                    return;
+                }
+                if let Ok(names) = names && names != this.project.names {
+                    this.project.names = names;
+                    this.refresh_pickers(cx);
+                }
+            });
+        }).detach();
+    }
+
+    fn refresh_pickers(&mut self, cx: &mut Context<Self>) {
+        use frontend_gpui::palette::PaletteHost;
         if self.palette.is_some() {
             let (items, host) = self.palette_space();
             if let Some(p) = self.palette.as_mut() { p.replace_items(items, host); }
@@ -3503,8 +3557,13 @@ impl Record {
             self.scene.remove(at);
             frontend_gpui::signal_ui::set_signal(self, Some(true), Some(true), false, cx);
         }
-        if let Some(action) = self.signal_view.take() {
-            self.open_resources(action, window, cx);
+        if let Some(view) = self.signal_view.take() {
+            use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, kube::KubeOps};
+            let host = self.res_local();
+            match view {
+                SignalView::Cluster(scene) => self.open_kube(host, Some(scene), window, cx),
+                SignalView::Diagram(target) => self.open_diagram(host, false, Some(target), window, cx),
+            }
         }
         let theme = cx.theme().clone();
         let full = self.store.full_width;
@@ -4376,7 +4435,7 @@ impl Record {
             metrics,
             window,
             cx,
-            |this, index, _| this.right_page = index,
+            |this, index, cx| { frontend_gpui::signal_ui::cancel_pick(this, cx); this.right_page = index; },
         );
         if shown == 0 {
             let body = self.meta_view(window, cx);
@@ -4402,8 +4461,14 @@ impl Record {
                     desktop: false,
                     home: std::env::var("HOME").ok(),
                 };
-                self.git
-                    .update(cx, |git, cx| git.show(shown, width, &skin, metrics, &scene, cx));
+                // Showing a new target resets its revision. Apply the requested branch afterwards.
+                let focus = self.git_focus.take();
+                self.git.update(cx, |git, cx| {
+                    git.show(shown, width, &skin, metrics, &scene, cx);
+                    if let Some(focus) = focus {
+                        git.focus(focus.rev, focus.sha, focus.folder, cx);
+                    }
+                });
                 self.git.clone().into_any_element()
             }
             _ => {
@@ -5151,6 +5216,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
     }
 
     fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         if open { self.reload_project(cx); }
     }
 
@@ -5163,6 +5229,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
     }
 
     fn palette_open(&mut self, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         use client_core::{record::pages::NoteRef, ref_search::RefTarget};
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         match client_core::record::pages::note_of(item, &books, self.current.as_deref()) {
@@ -5180,7 +5247,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
                 Some(path) => self.open_chat(&path.to_string_lossy(), true, cx),
                 None => self.toast("That chat isn't on this computer", window, cx),
             },
-            RefTarget::Name { .. } => frontend_gpui::signal_ui::open_name(self, &item.surface, cx),
+            RefTarget::Name { .. } => frontend_gpui::signal_ui::open_project_name(self, item, window, cx),
         }
     }
 }
@@ -5265,13 +5332,38 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         cx.notify();
     }
 
-    fn signal_open_kubernetes(&mut self, _context: &str, _ns: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
-        self.signal_view = Some(client_core::main_menu::Action::Kubernetes);
+    fn signal_focus_git(&mut self, rev: Option<String>, sha: Option<String>, folder: Option<String>, cx: &mut Context<Self>) {
+        self.git_focus = Some(GitFocus { rev, sha, folder });
+        cx.notify();
+    }
+
+    fn signal_selection(&self) -> u64 { self.project.selection }
+
+    fn signal_unresolved(&mut self, surface: &str, detail: Option<client_core::side_panel::signal::Ref>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = detail {
+            if r.kind == "file" && r.status == "resolved" && r.locations.len() == 1 {
+                self.toast(say("references.source_gone", &[("name", surface.into())]), window, cx);
+            } else {
+                frontend_gpui::signal_ui::show_definition(self, r, window, cx);
+            }
+        } else {
+            self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
+        }
+    }
+
+    fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {
+        let workload = kind.zip(name).map(|(kind, name)| (client_core::kube_view::resource_of(kind), name.to_owned()));
+        self.signal_view = Some(SignalView::Cluster(frontend_gpui::resources::kube::KubeScene::target(
+            Some(context.to_owned()), ns.map(str::to_owned), workload,
+        )));
         true
     }
 
-    fn signal_open_database(&mut self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
-        self.signal_view = Some(client_core::main_menu::Action::Databases);
+    fn signal_open_database(&mut self, container: &str, database: &str, schema: &str, table: Option<&str>, column: Option<&str>) -> bool {
+        self.signal_view = Some(SignalView::Diagram(client_core::db_view::Target {
+            container: container.to_owned(), database: database.to_owned(), schema: schema.to_owned(),
+            table: table.map(str::to_owned), column: column.map(str::to_owned),
+        }));
         true
     }
 

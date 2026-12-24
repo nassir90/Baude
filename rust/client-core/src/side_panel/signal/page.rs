@@ -283,6 +283,10 @@ pub fn db_target(
         }
     }
     let r = signal.with(|s| s.refs.get(surface).cloned())?;
+    db_reference(&r, name)
+}
+
+fn db_reference(r: &Ref, name: String) -> Option<(Option<String>, Option<String>)> {
     if r.status == "pending" || r.data.has_context() {
         return None;
     }
@@ -293,7 +297,7 @@ pub fn db_target(
     if !(r.kind == "symbol"
         && matches!(r.status.as_str(), "resolved" | "ambiguous")
         && !defs.is_empty()
-        && names::span(surface).is_none()
+        && names::span(&r.surface).is_none()
         && defs.iter().all(|l| l.role == "table" || l.role == "column"))
     {
         return None;
@@ -831,19 +835,61 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
 /// A glossary pick uses the link rules even when the reader is switched off.
 /// Load the saved reference and check its location on a worker.
 pub enum Destination {
-    Kubernetes { resource: String, name: String },
+    Kubernetes { context: Option<String>, namespace: Option<String>, resource: String, name: String },
+    Context(String),
+    Database(crate::db_view::Target),
+    ChooseTable(Vec<crate::db_view::Target>),
+    Folder(String),
     Link(Click),
 }
 
-pub fn destination(folder: &str, surface: &str) -> Destination {
+#[cfg(test)]
+fn destination(folder: &str, surface: &str) -> Destination {
+    destination_on(folder, surface, None).1
+}
+
+/// Resolve on a worker. A saved table definition may be picked before
+/// the first catalogue load, even with both reader switches off.
+pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Host>) -> (super::glossary::Place, Destination) {
     let place = super::glossary::place(folder);
+    let result = resolve_at(folder, surface, host, place.clone());
+    (place, result)
+}
+
+fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, place: super::glossary::Place) -> Destination {
     let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
-    let live = Signal::cached(&place).and_then(|signal| {
+    let signal = Signal::cached(&place);
+    let mut context = None;
+    let mut namespace = None;
+    let mut cluster_only = false;
+    let live = signal.as_ref().and_then(|signal| {
         let state = signal.live.lock().unwrap();
         let entry = state.catalogue.as_ref()?.1.get(surface)?;
-        Some(super::live::catalogue_ref(surface, entry, &[]))
+        if entry.kind == "k8s" {
+            let mut running = entry.sources.iter().filter(|(what, _)| what.ends_with(" running"));
+            if let Some((_, at)) = running.next() {
+                // A catalogue row can stand for several deployments. Never infer
+                // a namespace or cluster from the order the host returned them in.
+                if running.all(|(_, other)| other == at) {
+                    let (cluster, ns) = at.split_once(" · ").unwrap_or((at, ""));
+                    context = (!cluster.is_empty()).then(|| cluster.to_owned());
+                    namespace = (!ns.is_empty()).then(|| ns.to_owned());
+                }
+            } else if entry.hint.as_deref() == Some("context") {
+                let key = entry.sources.iter().find(|(_, at)| !at.is_empty())
+                    .map_or(surface, |(_, at)| at.as_str());
+                let cluster = crate::copy::say("lookup.kubeconfig_cluster", &[]);
+                let is_cluster = |e: &super::live::Entry| e.sources.iter().any(|(what, _)| what == &cluster);
+                cluster_only = is_cluster(entry) || state.catalogue.as_ref()?.1.get(key).is_some_and(is_cluster);
+                if !cluster_only {
+                    context = Some(key.to_owned());
+                }
+            }
+        }
+        let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
+        Some(super::live::catalogue_ref(surface, entry, tables))
     });
-    let saved = super::glossary::Glossary::new(place).load(surface).filter(|r| r.found());
+    let saved = super::glossary::Glossary::new(place.clone()).load(surface).filter(|r| r.found());
     let selected = match live {
         Some(active) => Some(crate::ref_search::preferred_name(saved, active)),
         None => saved,
@@ -851,16 +897,121 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
     let Some(r) = selected else {
         return Destination::Link(Click::Nothing);
     };
-    if r.kind == "k8s" && r.data.catalogue == Some(true) && r.status == "resolved"
-        && let Some(kind) = r.data.kind.as_deref().filter(|s| !s.is_empty())
-        && let Some(name) = r.data.name.clone().filter(|s| !s.is_empty())
-    {
-        return Destination::Kubernetes { resource: crate::kube_view::resource_of(kind), name };
+    if r.kind == "k8s" && r.status == "resolved" {
+        // Only a catalogue result inherits its context and cluster aliases.
+        if r.data.catalogue != Some(true) {
+            context = None;
+            cluster_only = false;
+        }
+        if cluster_only || r.data.cluster_only == Some(true) {
+            let mut r = r;
+            r.data.cluster_only = Some(true);
+            r.data.context = None;
+            return Destination::Link(Click::Explain(r));
+        }
+        if r.data.catalogue == Some(true)
+            && let Some(kind) = r.data.kind.as_deref().filter(|s| !s.is_empty())
+            && let Some(name) = r.data.name.clone().filter(|s| !s.is_empty())
+        {
+            return Destination::Kubernetes { context: context.or(r.data.context), namespace: namespace.or(r.data.namespace),
+                resource: crate::kube_view::resource_of(kind), name };
+        }
+        if let Some(cluster) = context.or(r.data.context.clone()).filter(|s| !s.is_empty()) {
+            return Destination::Context(cluster);
+        }
     }
-    Destination::Link(click_ref(surface, &r, || {
+    let click = click_ref(surface, &r, || {
         let (path, line, how) = super::locate(&root, r.locations.first()?);
         (how != "lost").then_some((path, line))
-    }))
+    });
+    if let Click::Open { path, .. } = &click && std::path::Path::new(path).is_dir() {
+        return Destination::Folder(path.clone());
+    }
+    if matches!(&click, Click::Schema) {
+        let mut target = crate::db_view::Target::default();
+        if let Some(db) = &r.data.db {
+            target.container = db.container.clone();
+            target.database = db.database.clone();
+            target.table = db.table.clone();
+        } else if let Some((table, column)) = db_reference(&r, surface.rsplit('.').next().unwrap_or(surface).to_owned()) {
+            target.table = table;
+            target.column = column;
+        }
+        if target.table.is_some() || target.column.is_some() || !target.database.is_empty() {
+            let mut signal = signal;
+            if r.data.db.is_some() {
+                let reader = signal.get_or_insert_with(|| Signal::for_place(folder, place, true));
+                if let Some(host) = host { reader.set_host(Some(host)); }
+                let present = |server: &str, db: &str| (target.container.is_empty() || server == target.container)
+                    && (target.database.is_empty() || db == target.database);
+                let matches = |t: &super::live::Table| present(&t.container, &t.database)
+                    && target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str));
+                let (tables, dbs) = reader.databases();
+                if !tables.iter().any(matches) && !dbs.is_empty()
+                    && (target.table.is_some() || !dbs.iter().any(|(s, _, db)| present(s, db))) {
+                    return Destination::Link(Click::Explain(r));
+                }
+                return table_choice(target, &tables);
+            } else if target.container.is_empty() && target.database.is_empty() && target.schema.is_empty() {
+                // Definitions do not name a server. Search every database on the
+                // worker (including Arango edge collections), then try the source.
+                let reader = signal.get_or_insert_with(|| Signal::for_place(folder, place, true));
+                if let Some(host) = host {
+                    reader.set_host(Some(host));
+                }
+                let found = reader.locate_db(target.table.as_deref(), target.column.as_deref());
+                if let Some((table, _)) = found {
+                    target.container = table.container;
+                    target.database = table.database;
+                    // Keep the schema open until all equally ranked matches are known.
+                    target.table = Some(table.name);
+                } else {
+                    if let Some(loc) = r.locations.iter().find(|l| matches!(l.role.as_str(), "table" | "column")) {
+                        let (path, line, how) = super::locate(&root, loc);
+                        if how != "lost" {
+                            return Destination::Link(Click::Open { path, line });
+                        }
+                    }
+
+                    return Destination::Link(Click::Explain(r));
+                }
+            }
+            if let Some(reader) = signal {
+                let state = reader.live.lock().unwrap();
+                if let Some((_, tables, _)) = &state.databases {
+                    return table_choice(target, tables);
+                }
+            }
+            return Destination::Database(target);
+        }
+    }
+    match click {
+        Click::Card | Click::Popover | Click::Schema => Destination::Link(Click::Explain(r)),
+        _ => Destination::Link(click),
+    }
+}
+
+fn table_choice(target: crate::db_view::Target, tables: &[super::live::Table]) -> Destination {
+    let mut choices: Vec<crate::db_view::Target> = Vec::new();
+    for t in tables {
+        if (!target.container.is_empty() && target.container != t.container)
+            || (!target.database.is_empty() && target.database != t.database)
+            || !target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str)) {
+            continue;
+        }
+        let choice = crate::db_view::Target {
+            container: t.container.clone(), database: t.database.clone(),
+            schema: t.schema.clone(), table: Some(t.name.clone()), column: target.column.clone(),
+        };
+        // Preserve the completed catalogue’s database order. Only ties
+        // inside that database need a decision.
+        if let Some(first) = choices.first() {
+            if first.container != choice.container || first.database != choice.database { break; }
+        }
+        if !choices.contains(&choice) { choices.push(choice); }
+    }
+    if choices.len() > 1 { Destination::ChooseTable(choices) }
+    else { Destination::Database(choices.pop().unwrap_or(target)) }
 }
 
 fn click_ref(surface: &str, r: &Ref, location: impl FnOnce() -> Option<(String, Option<i64>)>) -> Click {
@@ -1126,7 +1277,7 @@ mod tests {
         drop(glossary);
         let signal = Signal::for_folder(folder, true);
         let entry = crate::side_panel::signal::live::Entry {
-            kind: "k8s".into(), sources: vec![("Deployment running".into(), "cluster".into())],
+            kind: "k8s".into(), sources: vec![("Deployment running".into(), "cluster · shop".into())],
             ..Default::default()
         };
         signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("queue-worker".into(), entry.clone()), ("batch".into(), entry)].into()));
@@ -1137,10 +1288,225 @@ mod tests {
         assert!(matches!(destination(folder, "config"), Destination::Link(Click::Open { .. })));
         assert!(matches!(destination(folder, "run"), Destination::Link(Click::Open { path: p, line: Some(1) })
             if std::fs::canonicalize(&p).unwrap() == path.canonicalize().unwrap()));
-        assert!(matches!(destination(folder, "queue-worker"), Destination::Kubernetes { resource, name }
-            if resource == "deployments" && name == "queue-worker"));
+        assert!(matches!(destination(folder, "queue-worker"), Destination::Kubernetes { resource, name, context, namespace }
+            if context.as_deref() == Some("cluster") && namespace.as_deref() == Some("shop") && resource == "deployments" && name == "queue-worker"));
         std::fs::remove_file(path).unwrap();
-        assert!(matches!(destination(folder, "run"), Destination::Link(Click::Popover)));
+        assert!(matches!(destination(folder, "run"), Destination::Link(Click::Explain(_))));
+    }
+
+    #[test]
+    fn palette_preserves_choices_and_cards_without_links() {
+        use super::super::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        let mut choices = Ref::new("parse", "symbol", "ambiguous");
+        for file in ["left.rs", "right.rs"] {
+            std::fs::write(dir.path().join(file), "fn parse() {}").unwrap();
+            choices.locations.push(refs::Loc::new("definition", file, Some(1)));
+        }
+        glossary.save(&choices, true, None);
+        for kind in ["tool", "skill", "pr"] {
+            let mut r = Ref::new(kind, kind, "resolved");
+            r.data.description = Some("Check the station sources".into());
+            glossary.save(&r, true, None);
+        }
+        drop(glossary);
+        for name in ["parse", "tool", "skill", "pr"] {
+            let Destination::Link(Click::Explain(r)) = destination(folder, name) else { panic!("{name} lost its card") };
+            if name == "parse" {
+                let card = card_of(&r, folder);
+                assert_eq!(card.places.len(), 2);
+                assert_eq!(card.status_line.as_deref(), Some("2 matches."));
+            } else if matches!(name, "skill" | "tool") {
+                assert!(card_of(&r, folder).facts.iter().any(|f| f.contains("Check the station sources")));
+            }
+            assert_eq!(card_of(&r, folder).surface, name);
+        }
+        assert!(matches!(destination(folder, "absent"), Destination::Link(Click::Nothing)));
+    }
+
+    #[test]
+    fn cached_table_does_not_replace_a_different_kind() {
+        use super::super::live::{Entry, Table, catalogue_ref};
+        let tables = [Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
+            schema: "sales".into(), name: "payments".into(), columns: vec![] }];
+        for kind in ["k8s", "file", "branch"] {
+            let item = catalogue_ref("payments", &Entry { kind: kind.into(), ..Default::default() }, &tables);
+            assert_eq!(item.kind, kind);
+            assert!(item.data.db.is_none());
+        }
+    }
+
+    #[test]
+    fn multiple_workloads_do_not_select_an_arbitrary_namespace() {
+        use super::super::live::Entry;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, true);
+        let entry = Entry { kind: "k8s".into(), sources: ["studio · shop", "studio · archive"]
+            .map(|at| ("Deployment running".into(), at.into())).into(), ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("payments".into(), entry)].into()));
+        assert!(matches!(destination(folder, "payments"), Destination::Kubernetes { context: None, namespace: None, .. }));
+    }
+
+    #[test]
+    fn palette_definition_in_a_subfolder_uses_checkout_paths() {
+        use super::super::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).status().unwrap().success());
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let folder = sub.to_str().unwrap();
+        let file = dir.path().join("schema.sql");
+        std::fs::write(&file, "create table alerts (id int);").unwrap();
+        let mut r = Ref::new("alerts", "symbol", "resolved");
+        r.locations.push(refs::Loc::new("table", "schema.sql", Some(1)));
+        r.data.db = Some(refs::RefDb { table: Some("alerts".into()), database: "shop".into(),
+            container: "store".into(), ..Default::default() });
+        Glossary::new(place(folder)).save(&r, true, None);
+        let reader = Signal::for_folder(folder, true);
+        reader.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![],
+            vec![("store".into(), "postgres".into(), "shop".into())]));
+        let (place, Destination::Link(Click::Explain(card))) = destination_on(folder, "alerts", None)
+            else { panic!("expected a definition") };
+        let (path, _, how) = super::super::locate(place.top.as_deref().unwrap(), &card.locations[0]);
+        assert_ne!(how, "lost");
+        assert_eq!(std::path::Path::new(&path), file.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn context_alias_does_not_replace_a_saved_manifest() {
+        use super::super::{glossary::{Glossary, place}, live::Entry};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("lab.yaml"), "kind: Deployment").unwrap();
+        let mut r = Ref::new("lab", "k8s", "resolved");
+        r.locations.push(refs::Loc::new("manifest", "lab.yaml", Some(1)));
+        Glossary::new(place(folder)).save(&r, true, None);
+        let signal = Signal::for_folder(folder, true);
+        let entry = Entry { kind: "k8s".into(), hint: Some("context".into()), ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("lab".into(),entry)].into()));
+        assert!(matches!(destination(folder, "lab"), Destination::Link(Click::Open { path, .. }) if path.ends_with("lab.yaml")));
+    }
+
+    #[test]
+    fn table_definition_uses_live_edge_collection_else_its_source() {
+        use super::super::{glossary::{Glossary, place}, live::Table};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("schema.sql"), "create table user (id int);").unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        let mut r = Ref::new("user", "symbol", "resolved");
+        r.locations.push(refs::Loc::new("table", "schema.sql", Some(1)));
+        glossary.save(&r, true, None);
+        drop(glossary);
+        assert!(Signal::cached(&place(folder)).is_none());
+        assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
+        let signal = Signal::cached(&place(folder)).expect("cold palette lookup starts a halted reader");
+        assert!(signal.halted());
+        {
+            let mut state = signal.live.lock().unwrap();
+            state.databases = Some((std::time::Instant::now(), vec![], vec![]));
+        }
+        assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
+        std::fs::remove_file(dir.path().join("schema.sql")).unwrap();
+        assert!(matches!(destination(folder, "user"), Destination::Link(Click::Explain(r))
+            if r.locations[0].role == "table"));
+        let table = Table { container: "graph".into(), engine: "arango".into(), database: "shop".into(),
+            schema: "".into(), name: "e_user".into(), columns: vec![] };
+        signal.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
+        assert!(matches!(destination(folder, "user"), Destination::Database(t)
+            if t.container == "graph" && t.table.as_deref() == Some("e_user")));
+    }
+
+    #[test]
+    fn equal_table_names_use_database_order_then_offer_schema_choices() {
+        let row = |db: &str, schema: &str| super::super::live::Table {
+            container: "host".into(), engine: "postgres".into(), database: db.into(),
+            schema: schema.into(), name: "user".into(), columns: vec![],
+        };
+        let mut target = crate::db_view::Target { table: Some("user".into()), ..Default::default() };
+        let tables = [row("a","sales"), row("b","one"), row("b","two")];
+        assert!(matches!(table_choice(target.clone(), &tables), Destination::Database(t) if t.database == "a"));
+        target.database = "b".into();
+        assert!(matches!(table_choice(target, &tables), Destination::ChooseTable(ts) if ts.len() == 2));
+    }
+
+    #[test]
+    fn cluster_without_a_context_stays_a_reference() {
+        use super::super::live::Entry;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, true);
+        let cluster = Entry { kind: "k8s".into(), hint: Some("context".into()),
+            sources: vec![(crate::copy::say("lookup.kubeconfig_cluster", &[]), String::new())], ..Default::default() };
+        let alias = Entry { kind: "k8s".into(), hint: Some("context".into()),
+            sources: vec![("EKS".into(), "lab".into())], ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(),
+            [("lab".into(), cluster), ("short".into(), alias)].into()));
+        for name in ["lab", "short"] {
+            assert!(matches!(destination(folder, name), Destination::Link(Click::Explain(r))
+                if r.data.cluster_only == Some(true) && r.data.context.is_none()));
+        }
+    }
+
+    #[test]
+    fn palette_opens_catalogued_context_and_table_in_their_viewers() {
+        use super::super::live::{Entry, Table};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, true);
+        let now = std::time::Instant::now();
+        let context = Entry {
+            kind: "k8s".into(), hint: Some("context".into()),
+            sources: vec![("Cluster".into(), "kind-studio".into())], ..Default::default()
+        };
+        let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
+            schema: "sales".into(), name: "orders".into(), columns: vec!["id".into()] };
+        {
+            let mut state = signal.live.lock().unwrap();
+            state.catalogue = Some((now, [("studio".into(), context), ("orders".into(), Entry {
+                kind: "symbol".into(), ..Default::default()
+            })].into()));
+            state.databases = Some((now, vec![table], Vec::new()));
+        }
+        let rows = crate::ref_search::palette_names(folder, "local");
+        assert!(rows.iter().any(|r| r.surface == "orders"));
+        assert!(rows.iter().any(|r| r.surface == "studio"));
+        assert!(matches!(destination(folder, "studio"), Destination::Context(name) if name == "kind-studio"));
+        assert!(matches!(destination(folder, "orders"), Destination::Database(t)
+            if t.container == "pg" && t.database == "shop" && t.schema == "sales" && t.table.as_deref() == Some("orders")));
+    }
+
+    #[test]
+    fn record_viewers_resolve_saved_names_without_a_reader() {
+        use super::super::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        let mut docs = Ref::new("docs", "file", "resolved");
+        docs.locations.push(refs::Loc::new("file", "docs", None));
+        let mut branch = Ref::new("rainfall", "branch", "resolved");
+        branch.data.git_ref = Some("refs/heads/rainfall".into());
+        let mut table = Ref::new("orders", "symbol", "resolved");
+        table.data.db = Some(refs::RefDb { table: Some("orders".into()), database: "shop".into(), container: "store".into(), ..Default::default() });
+        let mut issue = Ref::new("#42", "pr", "resolved");
+        issue.data.url = Some("https://example.org/issues/42".into());
+        table.locations.push(refs::Loc::new("table","schema.sql",Some(2)));
+        for r in [docs, branch, table, issue] { glossary.save(&r, true, None); }
+        drop(glossary);
+        assert!(matches!(destination(folder, "docs"), Destination::Folder(path) if path.ends_with("/docs")));
+        assert!(matches!(destination(folder, "rainfall"), Destination::Link(Click::Git { rev: Some(r), .. }) if r == "rainfall"));
+        assert!(matches!(destination(folder, "#42"), Destination::Link(Click::Url(url)) if url.ends_with("/42")));
+        assert!(matches!(destination(folder, "orders"), Destination::Database(t)
+            if t.container == "store" && t.database == "shop" && t.table.as_deref() == Some("orders")));
+        let reader = Signal::for_folder(folder, true);
+        reader.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![], vec![("other".into(),"postgres".into(),"other".into())]));
+        let Destination::Link(Click::Explain(r)) = destination(folder, "orders") else { panic!("missing definition") };
+        let card = card_of(&r, folder);
+        assert_eq!(card.places.len(), 1);
     }
 
     #[test]
@@ -1171,4 +1537,31 @@ mod tests {
         assert_eq!(c.places[0].name, "b.py:3");
         assert_eq!(c.places[0].where_, "a");
     }
+}
+
+impl Signal {
+    pub(crate) fn palette_refs(&self) -> Vec<Ref> {
+        use super::live::catalogue_ref;
+        let state = self.live.lock().unwrap();
+        let Some((_, entries)) = &state.catalogue else { return Vec::new() };
+        let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
+        let by_name: std::collections::BTreeMap<_, _> = tables.iter().rev().map(|t| (t.name.as_str(), t)).collect();
+        entries.iter().filter_map(|(name, entry)| {
+            let table = by_name.get(name.as_str()).map_or(&[][..], |t| std::slice::from_ref(*t));
+            (!table.is_empty() || matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr"))
+                .then(|| catalogue_ref(name, entry, table))
+        }).collect()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn catalogue_without_databases_keeps_non_table_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = Signal::for_folder(dir.path().to_str().unwrap(), true);
+    let entries = ["k8s", "branch", "issue"].into_iter().map(|kind| {
+        (kind.to_owned(), super::live::Entry { kind: kind.into(), ..Default::default() })
+    }).collect();
+    reader.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), entries));
+    assert_eq!(reader.palette_refs().len(), 3);
 }

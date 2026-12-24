@@ -8,6 +8,40 @@ use crate::{
     wire::types::{Databases, DatabasesOp, DatabasesWhat, DbLink, DbServer, DbTable},
 };
 
+/// A named diagram destination. An absent qualifier allows discovery, an explicit one
+/// must match so a same-named table in a different database is never substituted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub container: String,
+    pub database: String,
+    pub schema: String,
+    pub table: Option<String>,
+    pub column: Option<String>,
+}
+
+impl Target {
+    pub fn server(&self, servers: &[DbServer], dbs: &std::collections::BTreeMap<String, Vec<String>>) -> Option<usize> {
+        servers.iter().position(|s| {
+            (self.container.is_empty() || self.container == s.container)
+                && (self.database.is_empty() || dbs.get(&s.container).is_some_and(|names| names.contains(&self.database)))
+        })
+    }
+
+    pub fn matches(&self, t: &DbTable) -> bool {
+        self.matches_parts(&t.schema, &t.name, t.columns.iter().flatten().map(|c| c.name.as_str()))
+    }
+
+    pub fn matches_parts<'a>(&self, schema: &str, name: &str, mut columns: impl Iterator<Item = &'a str>) -> bool {
+        (self.schema.is_empty() || self.schema == schema)
+            && match self.table.as_deref() {
+                // A column is a highlight within a named table. Losing it
+                // should not prevent opening the table itself.
+                Some(table) => table == name,
+                None => self.column.as_deref().is_none_or(|n| columns.any(|column| column == n)),
+            }
+    }
+}
+
 fn databases(what: DatabasesWhat) -> Databases {
     Databases { op: DatabasesOp::Value, req: None, trace: None, what: Some(what), container: None, database: None, schema: None, table: None, sql: None }
 }
@@ -336,6 +370,23 @@ pub fn cell(v: &serde_json::Value) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagram_target_matches_only_the_requested_server_database_and_schema() {
+        let servers = ["alpha", "beta"].map(|s| DbServer { container: s.into(), engine: None, version: None });
+        let dbs = servers.iter().map(|s| (s.container.clone(), vec!["shop".into()])).collect();
+        let mut target = Target { container: "beta".into(), database: "shop".into(), schema: "sales".into(), table: Some("orders".into()), column: None };
+        assert_eq!(target.server(&servers, &dbs), Some(1));
+        target.database = "gone".into();
+        assert_eq!(target.server(&servers, &dbs), None);
+        let table = |ns: &str| DbTable { schema: ns.into(), name: "orders".into(), ..Default::default() };
+        assert!(!target.matches(&table("public")));
+        assert!(target.matches(&table("sales")));
+        target.column = Some("missing".into());
+        assert!(target.matches(&table("sales")));
+        target.table = None;
+        assert!(!target.matches(&table("sales")));
+    }
 
     #[test]
     fn linked_tables_go_in_columns_by_what_they_reference() {

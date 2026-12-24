@@ -402,7 +402,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
         r.data.issue = gh.issue;
         return r;
     }
-    if let Some(t) = tables.iter().find(|t| t.name == surface) {
+    if entry.kind == "symbol" && let Some(t) = tables.iter().find(|t| t.name == surface) {
         let mut r = Ref::new(surface, "symbol", "resolved");
         r.canonical = t.name.clone();
         r.data.catalogue = Some(true);
@@ -456,6 +456,9 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     {
         r.data.kind = Some(w.trim_end_matches(" running").to_owned());
         r.data.name = Some(surface.to_owned());
+    }
+    if kind == "file" && locs.is_empty() && let Some(path) = entry.path.as_deref().filter(|s| !s.is_empty()) {
+        locs.push(super::refs::Loc::new("file", path, None));
     }
     if kind == "branch" {
         r.data.git_ref = Some(surface.to_owned());

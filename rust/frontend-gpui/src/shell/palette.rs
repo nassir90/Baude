@@ -69,10 +69,12 @@ impl PaletteHost for Shell {
     }
 
     fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         self.open_ref_item(item, window, cx);
     }
 
     fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         if open {
             self.area.overlays.push(Overlay::Palette);
         } else if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {
@@ -112,35 +114,7 @@ impl Shell {
     fn open_ref_item(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
         match &item.target {
             RefTarget::Chat { item: chat, .. } => self.open_chat(chat.clone(), window, cx),
-            RefTarget::Name { .. } => {
-                use client_core::side_panel::signal::page::{Click, Destination, destination};
-                use frontend_gpui::{resources::kube::KubeOps as _, signal_ui::{self, SignalHost as _}};
-                let Some(folder) = self.signal_cwd() else { return };
-                let chat = self.signal_chat();
-                let (surface, host) = (item.surface.clone(), item.host.clone());
-                let lookup = cx.background_executor().spawn(async move {
-                    let pick = destination(&folder, &surface);
-                    (folder, surface, pick)
-                });
-                cx.spawn_in(window, async move |weak, cx| {
-                    let (folder, surface, pick) = lookup.await;
-                    let _ = weak.update_in(cx, |this, window, cx| {
-                        if this.signal_chat() != chat || this.signal_cwd().as_ref() != Some(&folder) {
-                            return;
-                        }
-                        signal_ui::enter(cx.entity_id());
-                        match pick {
-                            Destination::Kubernetes { resource, name } => this.kube_name(host, resource, name, window, cx),
-                            Destination::Link(Click::Open { path, line }) => this.signal_open_code(&path, line, cx),
-                            Destination::Link(Click::Git { rev, sha, folder }) => signal_ui::show_git(this, rev, sha, folder, cx),
-                            Destination::Link(Click::Url(url)) if url.starts_with("https://") || url.starts_with("http://") => cx.open_url(&url),
-                            Destination::Link(Click::Schema) => signal_ui::open_name(this, &surface, cx),
-                            _ => signal_ui::show_ref(this, &surface, cx),
-                        }
-                        cx.notify();
-                    });
-                }).detach();
-            }
+            RefTarget::Name { .. } => frontend_gpui::signal_ui::open_project_name(self, item, window, cx),
         }
         cx.notify();
     }

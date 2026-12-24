@@ -35,6 +35,49 @@ pub enum RefTarget {
     Name { kind: String },
 }
 
+/// Only the most recent palette choice may open a delayed viewer.
+#[derive(Default)]
+pub struct Picks {
+    generation: u64,
+    pending: bool,
+}
+
+impl Picks {
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = false;
+    }
+
+    pub fn begin(&mut self) -> u64 {
+        self.invalidate();
+        self.pending = true;
+        self.generation
+    }
+
+    pub fn waiting(&self, id: u64) -> bool {
+        self.pending && self.generation == id
+    }
+
+    pub fn finish(&mut self, id: u64) -> bool {
+        if !self.waiting(id) { return false; }
+        self.pending = false;
+        true
+    }
+}
+
+#[test]
+fn late_schema_cannot_replace_the_newer_palette_choice() {
+    let mut picks = Picks::default();
+    let user = picks.begin();
+    let forecast = picks.begin();
+    assert!(!picks.finish(user));
+    assert!(picks.finish(forecast));
+    assert!(!picks.finish(user));
+    let user = picks.begin();
+    picks.invalidate(); // note or chat
+    assert!(!picks.finish(user));
+}
+
 /// A keyboard pick follows its item across an asynchronous refresh. If it
 /// vanished, stay at the same position, bounded by the new list.
 pub fn refreshed_pick(previous: Option<&RefItem>, index: usize, found: &[RefItem]) -> usize {
@@ -295,18 +338,15 @@ pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
 
 /// Record also retains the resolved checkout for the Signal reader.
 pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
-    use crate::side_panel::signal::{Signal, glossary, live};
+    use crate::side_panel::signal::{Signal, glossary};
     let signal = Signal::cached(&place);
     let saved = glossary::Glossary::new(place).load_all();
     let mut names: std::collections::BTreeMap<_, _> = saved.into_iter()
         .filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
     if let Some(signal) = signal {
-        for (surface, entry) in signal.catalogue_now() {
-            if matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr") {
-                let active = live::catalogue_ref(&surface, &entry, &[]);
-                let saved = names.remove(&surface);
-                names.insert(surface, preferred_name(saved, active));
-            }
+        for active in signal.palette_refs() {
+            let saved = names.remove(&active.surface);
+            names.insert(active.surface.clone(), preferred_name(saved, active));
         }
     }
     names_from(names.into_values(), host)

@@ -1,5 +1,6 @@
 //! A page of notes written in one box, its Markdown formatted as it's typed, as every message box of Baude's is
-//! (markdown_style's styler): Record's notes and the side panel's Memory and docs pages. Nothing is swapped as it's
+//! (its looks page_looks', which the page drawn line by line under an agent's changes has too: markup shown on the
+//! caret's line, hidden elsewhere): Record's notes and the side panel's Memory and docs pages. Nothing is swapped as it's
 //! clicked, so nothing jumps; its keys are a text box's own (Backspace joining lines, selection across them); Enter on
 //! a list item starts the next (client_core::composer::continue_list, as the chat's box); ⌘-click (Ctrl elsewhere)
 //! on a link follows it.
@@ -12,33 +13,20 @@ use gpui::{
 };
 use gpui_kit::input::{Enter, Input, InputState};
 
-fn page_layout(text: &str, cx: &App) -> Vec<gpui_kit::input::PageLine> {
-    use client_core::markdown_box::{block_looks, LineLook};
-    use gpui_kit::input::PageLine;
-    use gpui_kit::ActiveTheme;
-    let theme = cx.theme();
-    block_looks(text).into_iter().map(|look| match look {
-        Some(LineLook::Heading(level)) => PageLine::Heading(match level { 1 => 1.3, 2 => 1.2, _ => 1.1 }),
-        Some(LineLook::Quote) => PageLine::Quote(px(theme.quote_width + theme.quote_padding)),
-        _ => PageLine::Body,
-    }).collect()
-}
+use crate::page_looks::{self, EmptyLinks};
 
-/// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
-/// lists' bullets real ones (as a message box's; text_of gives Markdown back).
-/// scroll: what scrolls the page it's in (its caret and find's matches brought into sight there).
-pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
-    let shown = client_core::markdown_box::with_bullets(text);
-    cx.new(|cx| {
-        InputState::new(window, cx)
-            .auto_grow(1, 1_000_000)
-            // (⌘F / Ctrl+F in it: its find, matches lit, ↑ ↓ through them (diaryfind's bar on Record's pages))
-            .searchable(true)
-            .outer_scroll(scroll)
-            .page_layout(page_layout)
-            .styled(crate::markdown_style::page_styler())
-            .default_value(shown)
-    })
+/// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted as
+/// page_looks says, its lists' bullets real ones (as a message box's; text_of gives Markdown back).
+/// scroll: what scrolls the page it's in (its caret and find's matches brought into sight there). empty: the links to
+/// pages with nothing on them, grey.
+pub fn new_input<T>(
+    text: &str,
+    scroll: &gpui::ScrollHandle,
+    empty: EmptyLinks,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<InputState> {
+    new_input_marked(text, scroll, Marks::default(), empty, window, cx)
 }
 
 /// The passages a page's box marks as a change waits on them (an edit proposed to the page: what it'd replace, struck
@@ -59,12 +47,12 @@ pub fn new_input_marked<T>(
     text: &str,
     scroll: &gpui::ScrollHandle,
     marks: Marks,
-    empty: crate::markdown_style::EmptyLinks,
+    empty: EmptyLinks,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
-    let base = crate::markdown_style::page_styler_with(Some(empty));
+    let base = page_looks::styler(empty);
     let changes = marks.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
@@ -84,7 +72,7 @@ pub fn new_input_marked<T>(
             .auto_grow(1, 1_000_000)
             .searchable(true)
             .outer_scroll(scroll)
-            .page_layout(page_layout)
+            .page_layout(page_looks::layout)
             .page_changes(move |input| {
                 if changes.borrow().is_empty() { Vec::new() }
                 else { changed_passages(&input.value(), &changes) }
@@ -318,7 +306,7 @@ pub fn view(
                 follow(to, window, cx);
             }
         })
-        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)).line_height(px(size * 1.55)))
+        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)).line_height(gpui::phi()))
         .into_any_element()
 }
 

@@ -389,7 +389,7 @@ fn patterns() -> &'static Patterns {
             md_link: r(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)"),
             url: r(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)]"#),
             reference: r(r"(?<![\w@])@(?:\{([^}\n]+)\}|([\w][\w.\-/]*[\w]|[\w]))"),
-            item: r(r"^(\s*)([-*+]|\d+[.)])(\s+)(?:\[([ xX])\]\s+)?"),
+            item: r(r"^(\s*)([-*+•◦]|\d+[.)])(\s+)(?:\[([ xX])\]\s+)?"),
             heading: r(r"^(#{1,6})(\s+)"),
             rule: r(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$"),
         }
@@ -457,7 +457,7 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             let indent = m.get(1).unwrap();
             let level = indent.as_str().replace('\t', "    ").len() / 2;
             let marker = m.get(2).unwrap();
-            let bullet = matches!(marker.as_str(), "-" | "*" | "+");
+            let bullet = matches!(marker.as_str(), "-" | "*" | "+" | "•" | "◦");
             kind = LineKind::Item {
                 level: level.min(8) as u8,
                 bullet,
@@ -470,6 +470,10 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             body = m.get(0).unwrap().end();
             // (a bullet's - and the space after it drawn; a number, and a box, written as they read)
             own = if bullet { m.get(3).unwrap().end() } else { indent.end() };
+            // (the space after a bullet with it: the bullet's drawn in a column of its own)
+            if bullet {
+                spans.push((marker.end()..own, Look::Hidden));
+            }
             in_item = true;
         } else if in_item && line.starts_with(' ') {
             kind = LineKind::ItemMore;
@@ -755,6 +759,9 @@ mod tests {
         let text = "## Head\n- item\n  - [ ] box\n3. third\n   more\n> quoted\nplain\n---";
         let marks: Vec<usize> = line_looks(text, &|_| true).iter().map(|l| l.marker).collect();
         assert_eq!(marks, vec![3, 2, 4, 0, 3, 2, 0, 0]);
+        // (a page's box holds real bullets in their place: the same line)
+        assert_eq!(line_looks("  ◦ in", &|_| true)[0].kind, line_looks("  - in", &|_| true)[0].kind);
+        assert_eq!(line_looks("• at", &|_| true)[0].marker, "• ".len());
     }
 
     #[test]

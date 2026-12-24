@@ -149,6 +149,61 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Called in the bubble phase, after the focused view has had first refusal.
+    /// Short-circuit at the first dismissal, even if it restores composer focus.
+    fn escape_shell(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.pick_frame) || self.voice.draft_menu.take().is_some() {
+            return true;
+        }
+        if !self.area.overlays.is_empty() {
+            self.close_overlay(cx);
+            return true;
+        }
+        if self.sel_menu.take().is_some() || self.link_menu.take().is_some()
+            || self.row_menu_open.take().is_some() || self.group_menu.take().is_some()
+        {
+            return true;
+        }
+        if self.lightbox.is_some() {
+            self.lightbox_close(window, cx);
+            return true;
+        }
+        if self.menu.take().is_some() || std::mem::take(&mut self.voice.menu)
+            || self.at_list.take().is_some() || self.slash_list.take().is_some()
+        {
+            return true;
+        }
+        if self.voice.drawer {
+            self.voice.drawer = false;
+            self.voice.drawer_frame = None;
+            self.composer.update(cx, |i, cx| i.focus(window, cx));
+            return true;
+        }
+        if self.picks.clear() || (self.reverting.is_some() && self.cancel_revert(window, cx))
+            || self.inbox_clear_selection()
+        {
+            return true;
+        }
+        if self.chat_sel.is_some() {
+            self.chat_sel_clear(cx);
+        } else if self.find.is_some() {
+            self.find_close(cx);
+        } else if modifiers != gpui::Modifiers::default() {
+            return false;
+        } else if self.escape_dictation(window, cx) {
+            return true;
+        } else if self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "linux")]
@@ -647,32 +702,13 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
                 super::side_panel::signal::enter(cx.entity_id());
                 let key=&ev.keystroke;
-                if this.voice_key_down(ev, window, cx) { return; }
+                // Leave Escape to the focused view first. In particular a lightbox
+                // restores focus to the composer while it is still closing.
+                if key.key == "escape" && (ev.is_held || this.dialog_up(window, cx)) { return; }
                 if this.pane_picker.is_some() && this.pane_picker_key(&key.key, key.modifiers, window, cx) { cx.stop_propagation(); return; }
-                // (Esc on a revert not sent: put back as it was)
-                if key.key == "escape" && this.area.overlays.is_empty() && this.row_menu_open.is_none()
-                    && this.menu.is_none() && this.picks.clear()
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.row_menu_open.is_none()
-                    && this.lightbox.is_none() && this.at_list.is_none() && this.slash_list.is_none() && this.cancel_revert(window, cx) {
-                    cx.stop_propagation(); return;
-                }
+                if this.voice_key_down(ev, window, cx) { return; }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
-                if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
-                // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it;
-                // not while something over the window takes Esc first (an overlay, a menu))
-                let free = this.area.overlays.is_empty() && this.row_menu_open.is_none() && this.lightbox.is_none();
-                if key.key=="escape" && free && this.voice.drawer && this.voice.drawer_frame.is_some() {
-                    this.voice.drawer = false;
-                    this.voice.drawer_frame = None;
-                    this.composer.update(cx,|i,cx|i.focus(window,cx));
-                    cx.stop_propagation();cx.notify();return
-                }
-                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && free && this.voice.drawer && this.voice.drawer_frame.is_none()) {
+                if key.key=="/" && (key.modifiers.control || key.modifiers.platform) {
                     this.voice.drawer = !this.voice.drawer || this.voice.drawer_frame.take().is_some();
                     if this.voice.drawer{
                         this.meta_refresh(cx);
@@ -705,23 +741,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
-                    this.close_overlay(cx);
-                } else if ev.keystroke.key == "escape" && this.inbox_clear_selection() {
-                    cx.notify();
-                } else if ev.keystroke.key == "escape" && this.chat_sel.is_some() {
-                    this.chat_sel_clear(cx);
-                } else if ev.keystroke.key == "escape" && this.find.is_some() {
-                    this.find_close(cx);
-                } else if ev.keystroke.key == "escape" && !ev.is_held
-                    && ev.keystroke.modifiers == gpui::Modifiers::default()
-                    && this.menu.is_none() && this.row_menu_open.is_none() && this.lightbox.is_none()
-                    && this.at_list.is_none() && this.slash_list.is_none() && this.reverting.is_none()
-                    && this.chat_busy() && !this.read_only().0
-                    && gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window)
-                {
-                    this.stop_turn(cx);
-                    cx.stop_propagation();
+                if ev.keystroke.key == "escape" {
+                    if !ev.is_held && !this.dialog_up(window, cx)
+                        && this.escape_shell(ev.keystroke.modifiers, window, cx)
+                    {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                 } else if ev.keystroke.key == "enter"
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()

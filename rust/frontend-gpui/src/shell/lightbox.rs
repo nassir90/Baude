@@ -561,7 +561,7 @@ impl Shell {
         self.lightbox.as_ref().and_then(|l| l.items.get(l.at)).is_some_and(|s| s.kind() == Kind::Image)
     }
 
-    fn lightbox_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn lightbox_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(l) = self.lightbox.as_mut() else { return };
         if l.closing.is_some() {
             return;

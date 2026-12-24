@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use baude_wire::{Integer, types as wire};
@@ -163,15 +163,18 @@ pub(crate) fn list_dir(asked: &wire::ListDir) -> Result<wire::Dir, Failure> {
     let mut out = Vec::new();
     for (name, p) in &entries {
         let dir = p.is_dir();
-        let size = if dir {
-            None
+        let (size, modified) = if dir {
+            (None, None)
         } else {
             match fs::metadata(p) {
-                Ok(m) => Some(Integer::from(m.len() as i64)),
+                Ok(m) => (
+                    Some(Integer::from(m.len() as i64)),
+                    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()),
+                ),
                 Err(_) => continue,
             }
         };
-        out.push(wire::DirEntry { name: Some(name.clone()), dir: Some(dir), size, ignored: Some(ignored.contains(name)) });
+        out.push(wire::DirEntry { name: Some(name.clone()), dir: Some(dir), size, modified, ignored: Some(ignored.contains(name)) });
     }
     Ok(wire::Dir { path, entries: Some(out), more: Some(entries.len() == DIR_LIMIT), ..Default::default() })
 }
@@ -766,4 +769,22 @@ pub(crate) fn signal_names(host: &Host, asked: &wire::SignalNames) -> Result<wir
         Ok(refs) => answer(refs, None),
         Err(e) => answer(Vec::new(), Some(e)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file says when it was changed, as its size: a head that keeps it fetches one written again.
+    #[test]
+    fn a_file_says_when_it_was_changed() {
+        let at = tempfile::tempdir().unwrap();
+        fs::create_dir(at.path().join("plans")).unwrap();
+        let file = fs::File::create(at.path().join("bed.png")).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_millis(1_766_000_000_500)).unwrap();
+        let asked = wire::ListDir { path: Some(at.path().to_string_lossy().into_owned()), ..Default::default() };
+        let got = list_dir(&asked).unwrap_or_default().entries.unwrap();
+        let said: Vec<_> = got.iter().map(|e| (e.name.as_deref().unwrap(), e.dir.unwrap(), e.modified)).collect();
+        assert_eq!(said, [("plans", true, None), ("bed.png", false, Some(1_766_000_000.5))]);
+    }
 }

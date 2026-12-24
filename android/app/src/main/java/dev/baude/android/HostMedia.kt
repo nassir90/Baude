@@ -43,6 +43,7 @@ class HostFile internal constructor(val hostId: String, val path: String, privat
 
     /** Part n asked for, if it isn't here nor coming. */
     private fun ask(n: Int): CompletableFuture<Unit> = synchronized(this) {
+        if (done.isFile) return HERE
         if (!parts.isFile) have.clear() // (let go of meanwhile: HostFiles.tidy)
         if (have[n]) return HERE
         coming.getOrPut(n) {

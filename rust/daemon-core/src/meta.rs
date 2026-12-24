@@ -404,7 +404,7 @@ mod tests {
     }
 
     /// Every chat file this machine's host has kept loads, and saved again says all it said (but fields no host
-    /// reads: Python's "adopted", "follow_ups").
+    /// reads: "adopted", "follow_ups").
     #[test]
     fn kept_chats_load_and_save_all_they_say() {
         let Some(home) = std::env::var_os("HOME") else {

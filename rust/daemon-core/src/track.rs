@@ -1,4 +1,4 @@
-//! What a session's claude runs, from what it says (Python's ServerSessions.track): a Bash or PowerShell call (its
+//! What a session's claude runs, from what it says: a Bash or PowerShell call (its
 //! subagents' too) from its tool_use to its tool_result; a background task (not a subagent's) from task_started to
 //! task_notification; subagents, and which run in the background. A turn's result ends any call still unanswered
 //! but one in a subagent running in the background, which goes on past it.

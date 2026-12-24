@@ -65,7 +65,7 @@ fn resolve_head_made(checkout: &Path, commits: Vec<String>) -> bool {
     changed
 }
 
-/// The host's look each WATCH (Python's _look): Bots' docs, records.json, paused queues' subscriptions, transcripts,
+/// The host's look each WATCH: Bots' docs, records.json, paused queues' subscriptions, transcripts,
 /// head git timestamps, and per-session listings are all computed off the host lock, so the lock is only held briefly
 /// to apply state updates and broadcast changes.
 fn look(host: &Host) {
@@ -267,7 +267,7 @@ pub(crate) struct Connection {
     pub changes: bool,
     pub origin: Option<Origin>,
     pub head: Option<(String, Option<String>)>,
-    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as`.
     pub acting: Option<String>,
     /// A task's script's connection: its run, and the Bot it acts as.
     pub task: Option<crate::tasks::ScriptConn>,
@@ -289,8 +289,8 @@ pub(crate) struct Server {
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
-    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
-    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints,
+    /// written the first time the mesh changes and again only if what it says does.
     pub endpoints: PathBuf,
     pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
     pub stopped: bool,
@@ -546,7 +546,7 @@ impl Server {
         self.identity.claude_models.as_deref().unwrap_or_default()
     }
 
-    /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
+    /// Every model it can run, as a chat's initialize lists them: Claude's, as claude last said
     /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
     pub fn all_models(&self) -> Vec<ModelOffer> {
         self.claude_models()
@@ -975,7 +975,7 @@ enum Dispatch {
     Restore(Value, Restoring),
 }
 
-/// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
+/// The removed worktree a message to a chat makes again first: one that runs its
 /// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
 /// A chat's folder to make again before its message is taken: the chat, the folder, its transcript.
 pub(crate) struct Restoring {
@@ -1194,7 +1194,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
             if first {
                 server.setup.claude_lookup.notify_one();
-                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                // (this machine's providers looked at again for a head that's come, and the mesh told)
                 Mesh::changed(&mut server);
             }
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock. Their snapshots
@@ -1407,7 +1407,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         server.send(conn, result);
     }
     if server.inbox.woken {
-        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        // (an Inbox answer to tell its chat: at once)
         crate::inbox::deliver(&mut server);
     }
     Dispatch::Continue
@@ -1420,10 +1420,10 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
         return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
     let host = crate::tasks::host_of(server)?;
-    let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+    let checkout = server.checkout.clone();
     tokio::spawn(async move {
         let got =
-            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout, &python))
+            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
         let answer: baude_wire::Outgoing = match got {
@@ -1439,8 +1439,8 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
 const FETCH_S: Duration = Duration::from_secs(300);
 
 /// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
-/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
-/// Mesh.counted, retry, counting).
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last
+/// told.
 #[derive(Default)]
 struct Counts {
     counted: HashMap<(String, String), Option<u64>>,
@@ -1506,7 +1506,7 @@ async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<Strin
 
 /// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
 /// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
-/// checkout itself isn't moved (Python's Mesh._count).
+/// checkout itself isn't moved.
 async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
     let mut fetched: Option<Instant> = None;
     while let Some((checkout, commit, newest)) = asked.recv().await {
@@ -1617,7 +1617,7 @@ where
                         Dispatch::Continue
                     };
                 }
-                // (counted with how long its handling took here, as Python's serverrun counts them)
+                // (counted with how long its handling took here)
                 crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                 match next {
                     Dispatch::Continue => {}
@@ -1644,7 +1644,7 @@ where
 
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
-    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    // (fields given as null that the schema doesn't let be null left out)
     let mut line = baude_wire::unnull::unnulled(message.clone()).to_string().into_bytes();
     line.push(b'\n');
     crate::meshlink::write_moving(output, &line).await
@@ -1835,8 +1835,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
-        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
-        // Server does as it's made)
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up)
         crate::bot::settle(&mut local.lock().unwrap());
     }
     {
@@ -1852,7 +1851,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
     crate::shared::start(&local);
     crate::autofix::start(&local);
-    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    // (queues a restart cut short: sent as at a turn's end)
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
@@ -1924,7 +1923,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     listener.cleanup(&options.socket);
     crate::health::stop(&options.state);
     crate::hostsetup::stop(&local);
-    // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
+    // (.stopping stays: the next host to start takes it away as it takes the lock.)
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
     }
@@ -2044,7 +2043,7 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     }
 }
 
-/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+/// `quit`: this machine's host process stopped (its sessions kept).
 pub async fn quit_local(socket: &Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Ok(stream) = crate::platform::connect_local(socket).await else {

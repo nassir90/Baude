@@ -1,4 +1,4 @@
-//! Signal's glossary (a repository's .baude/signal.db), read as lookup.py's Names.glossary reads it: opened
+//! Signal's glossary (a repository's .baude/signal.db): opened
 //! read-only, never written. Its own crate, as it needs SQLite.
 
 use std::path::Path;

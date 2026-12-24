@@ -1,4 +1,4 @@
-//! A host's restart and what it waits for (meshui.ask_restart, restart_dialog, restart_said): ☰ → Restart Daemon,
+//! A host's restart and what it waits for (restart_dialog, restart_said): ☰ → Restart Daemon,
 //! ☰ → Mesh's Update, and Baude's Update with things running open "Waiting For": a row for each thing the restart
 //! waits for (a chat running a command, a task's run, an agent, an attached terminal), See Thread on each, the
 //! restart paused while it's open; Restart (once nothing's running), Force Restart (now). Restarting the app itself
@@ -329,7 +329,7 @@ pub struct WindowState {
     pub inbox: Option<InboxState>,
 }
 
-/// The Inbox as a restart found it (baudewindow.inbox_state, BaudeInternal#372, P626-1): whether its page was shown,
+/// The Inbox as a restart found it (BaudeInternal#372, P626-1): whether its page was shown,
 /// the asks open in its tabs in their order, and the one in front (None: its list).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InboxState {

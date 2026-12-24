@@ -25,7 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** The hosts a Settings page shows, as picked in its Hosts filter (hostfilter.HostsFilter, the desktop's), kept under
+/** The hosts a Settings page shows, as picked in its Hosts filter (the desktop's), kept under
  * its key: null, the host picked beside New session; "all", every one; else those picked. */
 object HostPicks {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("host_picks", Context.MODE_PRIVATE)
@@ -44,7 +44,7 @@ object HostPicks {
     }
 }
 
-/** A Settings page's Hosts filter at its top (the desktop's hostfilter.HostsFilter, BaudeInternal#318): the hosts shown
+/** A Settings page's Hosts filter at its top (BaudeInternal#318): the hosts shown
  * (All hosts, or their names), the one host list to pick them (a tap: that host alone; a long-press adds one, the list
  * kept open; none picked, all of them); kept under key.
  * The hosts shown, for the page to draw a section for each. */

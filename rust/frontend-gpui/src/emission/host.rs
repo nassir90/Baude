@@ -1,4 +1,4 @@
-//! A Bot's browser in Baude's own process (macOS; GTK's emission_host.rs, browserpane.py's Here): its host process asks
+//! A Bot's browser in Baude's own process (macOS; GTK's emission_host.rs): its host process asks
 //! Baude first ("home", the profile socket the daemon calls before it starts an Emission of its own: emission.rs
 //! call_bot), and Baude takes the Bot's browser over: an Emission that has its profile, idle, is asked to go (its tabs
 //! written down), its profile locked here, and its pages made in Baude's window (WKWebView, through wry), its socket

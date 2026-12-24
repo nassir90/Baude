@@ -50,7 +50,7 @@ fn main() -> ExitCode {
 
 async fn run() -> io::Result<()> {
     let mut args = env::args().skip(1).peekable();
-    // (as Python's baude-headless takes them: `[--auto-update] connect`, for ssh)
+    // (`[--auto-update] connect`, for ssh)
     let mut auto_update = false;
     if args.peek().is_some_and(|s| s == "--auto-update") {
         let mut rest = env::args().skip(2);

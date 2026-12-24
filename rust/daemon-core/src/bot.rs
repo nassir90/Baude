@@ -76,7 +76,7 @@ fn folder_base(name: &str) -> String {
 }
 
 /// A Bot's folder (bot_dir) named after it (bots/<Name>, a number after it if another Bot's has it), as it's named:
-/// the one it has moved there, or made (serverrun.name_bot_folder); if_renamed: only if its name's changed. Left where
+/// the one it has moved there, or made; if_renamed: only if its name's changed. Left where
 /// it is while its agent's at a turn.
 fn name_folder(
     server: &Server,
@@ -133,8 +133,8 @@ fn name_folder(
 }
 
 /// (as the host starts) Each Bot's folder settled: one a crash left between saving its folder's name and moving it,
-/// moved (recover); one kept by its session's id till now, named after the Bot; its memory its docs' Home
-/// (serverrun.settle_bot_folders). Never stops the host.
+/// moved (recover); one kept by its session's id till now, named after the Bot; its memory its docs' Home.
+/// Never stops the host.
 pub(crate) fn settle(server: &mut Server) {
     let ids: Vec<String> = server
         .sessions
@@ -283,7 +283,7 @@ pub(crate) fn look_memories(dirs: &[std::path::PathBuf]) {
 }
 
 /// Bytes of a Bot's memory put in what its agent's told (an argument, 128 KiB at most on Linux; the rest it reads in
-/// the file): serverstate.BOT_MEMORY_TOLD.
+/// the file).
 const MEMORY_TOLD: usize = 32 << 10;
 
 /// A Bot as a chat of it names it: its id, its name in single spaces (60 at most, "Bot" if it has none), and its
@@ -406,7 +406,7 @@ fn memory_cut(memory: &str, most: usize) -> (String, bool) {
 }
 
 /// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
-/// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file): serverstate.bot_system.
+/// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file).
 pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String {
     let (told, cut) = memory_cut(memory, MEMORY_TOLD);
     let mut rest = String::new();
@@ -460,7 +460,7 @@ fn memory_of(server: &Server, meta: &crate::meta::SessionMeta) -> Result<(std::p
             .get_or_insert_default()
             .insert(folder.clone());
     }
-    // (its docs kept in its folder's git history as it's read, as Python's bot_memory keeps them; git off the lock)
+    // (its docs kept in its folder's git history as it's read; git off the lock)
     std::thread::spawn(move || {
         let _ = crate::docs::version(&folder);
     });
@@ -489,7 +489,7 @@ fn memory_of(server: &Server, meta: &crate::meta::SessionMeta) -> Result<(std::p
 }
 
 /// What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs, tasks
-/// and the Inbox; and the Bot's memory, where the Bot's here (serversessions.child_told).
+/// and the Inbox; and the Bot's memory, where the Bot's here.
 pub(crate) fn child_told(server: &Server, bot: &BotOf, memory: Option<&str>) -> String {
     let mut told = format!(
         "You are working as a child of the Bot {}. Its memory is its docs' Home.md (below, if it's given you here). \
@@ -586,7 +586,7 @@ fn forebears_told(server: &Server, bot: &BotOf) -> String {
     told
 }
 
-/// What a chat's agent is told as it starts, after its own system prompt (serversessions.ensure_proc's told): a
+/// What a chat's agent is told as it starts, after its own system prompt: a
 /// Bot's, who it is and its memory (a sub-Bot's, its parent Bot's too); a Bot's chat's, child_told; then, every
 /// chat's but a side question's and a head's own tools', the Shared docs. And, for a Bot, the folder its memory's in
 /// (its agent's to edit).
@@ -642,11 +642,11 @@ pub(crate) fn told(
     (told, folder)
 }
 
-/// A finished Bot child's time to be talked to again before it's archived (Python's BOT_CHILD_ARCHIVE_S).
+/// A finished Bot child's time to be talked to again before it's archived.
 const CHILD_ARCHIVE_S: f64 = 600.0;
 
 /// Is a chat doing anything: at a turn, asking, running a command, a background task or a subagent, running a task of
-/// its Bot's, or a chat it started that is (Python's at_work, BaudeInternal#466, #522)?
+/// its Bot's, or a chat it started that is (BaudeInternal#466, #522)?
 pub(crate) fn at_work(server: &Server, session: &Session, depth: usize) -> bool {
     if session.busy
         || !session.asks.is_empty()
@@ -687,8 +687,8 @@ pub(crate) fn child_finished(server: &mut Server, session: &mut Session, followe
 }
 
 /// Finished Bot children, ten minutes after they were last at work (at_work): their clock is off while they are, so
-/// they aren't shown fading meanwhile. One written in by its user, or spoken to, is kept (Python's
-/// archive_bot_children).
+/// they aren't shown fading meanwhile. One written in by its user, or spoken to, is
+/// kept.
 pub(crate) fn archive_children(server: &mut Server) {
     let now = now();
     let looked: Vec<(String, bool)> = server
@@ -735,7 +735,6 @@ pub(crate) fn archive_children(server: &mut Server) {
 }
 
 /// (not under the lock) A Bot's Home.md fetched over the mesh from the host the Bot lives on (bot: {id, host}), or ""
-/// (Python's remote_bot_memory).
 async fn remote_memory(socket: &Path, bot: &BotOf) -> String {
     let (Some(member), bot_id) = (bot.host.clone().flatten(), bot.id.clone()) else {
         return String::new();
@@ -776,7 +775,7 @@ fn given_id(s: &Option<String>) -> Option<&str> {
 }
 
 /// (not under the lock) A remote Bot's Home.md fetched before a chat's agent is started for msg, for its child (or
-/// its sub-Bot) to be told it: an input or a held message sent (Python's prefetch_bot_memory), or a chat started with
+/// its sub-Bot) to be told it: an input or a held message sent, or a chat started with
 /// a prompt under a Bot elsewhere (start's prefetched_memory: kept for conn's start, Server.prefetched).
 pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, request: &Request) {
     if let Request::Start(start) = request {

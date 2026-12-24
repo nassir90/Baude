@@ -1,4 +1,4 @@
-//! A conversation kept at its end as what's in it grows (livefeed.FollowEnd): once it's been read all the way down
+//! A conversation kept at its end as what's in it grows: once it's been read all the way down
 //! (near isn't enough), left alone once it's scrolled up, and back at its end when you send.
 
 /// How close to its end a view is that's at it, in pixels.

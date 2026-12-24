@@ -4,27 +4,10 @@
     "baude"
   ],
   "code": [
-    "windowremote.py:WindowRemote.update_banner",
-    "windowremote.py:WindowRemote.banner_text",
-    "windowremote.py:WindowRemote.host_apart_said",
-    "windowremote.py:WindowRemote.show_retry",
-    "windowremote.py:WindowRemote.drop",
-    "baudewindow.py:BaudeWindow.live_elsewhere",
-    "sessionlist.py:stopping_said",
-    "baude.py:BaudeApp.show_update_bars",
-    "baude.py:BaudeApp.update_now",
-    "sidebarmenu.py:SidebarMenu.show_host_state",
-    "chatparts.py:UpdateBar",
-    "chatparts.py:HostState",
-    "meshui.py:HostApart",
-    "chatparts.py:ShutBar",
     "ChatBanner.kt:Away",
     "Mesh.kt:Mesh.reach",
-    "windowproc.py:WindowProc.subscription_off",
     "ChatBanner.kt:subscriptionOff",
-    "baudewindow.py:BaudeWindow.show_resume",
-    "CutShort.kt:ResumeLine",
-    "baudelib/hostresume.py"
+    "CutShort.kt:ResumeLine"
   ],
   "copy": [
     "host_status",
@@ -366,15 +349,6 @@
       "name": "no banner",
       "shows": "The strip is hidden, no room is taken"
     }
-  ],
-  "scenes": [
-    "56-host-older",
-    "53d-live-tail",
-    "55r-network-host-gone",
-    "55r2-network-host-unknown",
-    "55t-network-host-deactivated",
-    "55c-network-session-asking",
-    "55x2-network-desktop-elsewhere"
   ],
   "decisions": [
     {

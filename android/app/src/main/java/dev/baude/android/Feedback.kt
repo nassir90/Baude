@@ -149,7 +149,7 @@ object Outbox {
 }
 
 /** Send Feedback: what should change, and the screen it's about (the context, shown if you ask), filed as an issue
- * by a host's gh (this phone has none), where Baude's Send Feedback files it (fixes.submit_issue_target: the private
+ * by a host's gh (this phone has none), where Baude's Send Feedback files it (the private
  * repository the host's checkout has, if its gh sees it). Its id stays the same while it's tried again, so the host
  * files it once. */
 @Composable

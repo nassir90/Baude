@@ -10,7 +10,7 @@ publish.workspace = true
 product-name = "Baude GPUI"
 identifier = "ie.mpts.baude.gpui"
 formats = ["app"]
-# (Baude's logo, pre-Sayonara's, on the app: made from schema/icons/apps/baude.svg)
+# (Baude's logo on the app: made from schema/icons/apps/baude.svg)
 icons = ["../packaging/icons/baude-512@2x.png"]
 
 [features]

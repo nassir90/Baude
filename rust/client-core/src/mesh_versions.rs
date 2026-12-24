@@ -1,4 +1,4 @@
-//! ☰ → Mesh (meshui.mesh_dialog, mesh_machines, version_standing): each machine in the mesh and each host known
+//! ☰ → Mesh (mesh_machines, version_standing): each machine in the mesh and each host known
 //! here, what code its daemon and the apps connected to it run against the newest in the mesh, Update on one
 //! that's behind and Update All; ⋮ Rename… (an alias here) and Remove…. Looked at again every 2 seconds.
 

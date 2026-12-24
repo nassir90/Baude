@@ -1,4 +1,4 @@
-//! Notebooks in a zip of Markdown (recordui.export_zip): Export Notebook…, Export All Notebooks…, and the rolling
+//! Notebooks in a zip of Markdown: Export Notebook…, Export All Notebooks…, and the rolling
 //! backup every 10 minutes. notes/<notebook>/<page>.md for every page with something on it, conversations/<notebook>.md;
 //! with the chats, chats/<notebook>/<chat> (<id>).md for each chat its notes cite or name. Written whole or not at all.
 

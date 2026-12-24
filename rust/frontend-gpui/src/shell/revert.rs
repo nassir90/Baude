@@ -1,4 +1,4 @@
-//! A message of yours taken back (pre-Sayonara's UserTurn revert, windowdrafts.revert_to / commit_revert): ⟳ beside
+//! A message of yours taken back: ⟳ beside
 //! it, shown as the pointer's over it, hides it and all after it and puts what it said in the box; Esc puts them back
 //! and the box as it was; sending makes the revert (claude's rewind_conversation, its turn stopped if it's running),
 //! what's sent waiting in the outbox (outgoing.rs) till the chat's cut back.

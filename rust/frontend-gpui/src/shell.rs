@@ -1617,7 +1617,7 @@ impl Shell {
                         cx.notify();
                         this.restoring.is_some()
                     });
-                    if waiting != Ok(true) {
+                    if !waiting.is_ok_and(|w| w) {
                         break;
                     }
                 }

@@ -8,14 +8,12 @@
 
 use baude_wire::types::{Start, StartOp, Started};
 use serde::{Deserialize, Serialize};
-// Raw Claude stream-json frames held in Transcript.live.
-use serde_json::Value;
 
 use super::rows::Mark;
 use crate::{
     connection::{Client, Error},
     copy::say,
-    state::{HostItem, Transcript},
+    state::{HostItem, LiveMessage, Transcript},
 };
 
 /// What a side question's first message is put after (sidequestion.PREFACE): so it answers from what it knows.
@@ -115,10 +113,10 @@ struct SyntheticText {
 
 impl SideQuestion {
     /// What its session's said so far (live: raw agent stream-json frames as the host relayed them).
-    pub fn said(&self, live: &[Value]) -> Said {
+    pub fn said(&self, live: &[LiveMessage]) -> Said {
         let parsed: Vec<LiveFrame> = live
             .iter()
-            .map(|f| serde_json::from_value(f.clone()).unwrap_or_default())
+            .map(|f| f.read().unwrap_or_default())
             .collect();
         let results: Vec<(usize, &LiveFrame)> = parsed
             .iter()
@@ -141,8 +139,7 @@ impl SideQuestion {
             None
         };
         // (the thread: each follow-up as the chat's user turns are, then what came of it; never its echoed messages)
-        // Raw agent stream-json frames for Transcript.live.
-        let mut thread: Vec<Value> = Vec::new();
+        let mut thread: Vec<LiveMessage> = Vec::new();
         for (n, (text, at)) in self.asks.iter().enumerate() {
             let end = self.asks.get(n + 1).map_or(live.len(), |(_, next)| *next);
             if n > 0
@@ -154,7 +151,7 @@ impl SideQuestion {
                     },
                 })
             {
-                thread.push(v);
+                thread.push((&v).into());
             }
             let start = (*at).min(live.len());
             let stop = end.min(live.len());
@@ -184,7 +181,7 @@ impl SideQuestion {
                             }],
                         },
                     }) {
-                        thread.push(v);
+                        thread.push((&v).into());
                     }
                 }
                 thread.push(raw.clone());
@@ -212,7 +209,7 @@ impl SideQuestion {
             context,
             answers: results.len(),
             thread: Transcript {
-                live: thread.into_iter().map(std::sync::Arc::new).collect(),
+                live: thread,
                 ..Transcript::default()
             },
         }
@@ -387,7 +384,7 @@ mod tests {
             id: "s".into(),
         });
         q.asks.push(("why?".into(), 0));
-        let frame = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let frame = |s: &str| LiveMessage::from(&serde_json::from_str::<serde_json::Value>(s).unwrap());
         let mut live = vec![frame(r#"{"type": "user", "message": {"content": "echo"}}"#)];
         assert_eq!(q.said(&live).mark, Some(Mark::Running));
         live.push(frame(

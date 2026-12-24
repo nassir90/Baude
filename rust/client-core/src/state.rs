@@ -26,7 +26,7 @@ use notify::{RecommendedWatcher, RecursiveMode};
 #[cfg(not(target_arch = "wasm32"))]
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
-// Free-form settings.json preferences and Transcript.live raw Claude stream-json frames.
+// Free-form settings.json preferences, and raw Claude stream-json frames as they come to Transcript.live.
 use serde_json::{Map, Value};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
@@ -412,6 +412,50 @@ impl HostState {
     }
 }
 
+/// What kind of live message one is: as much as those looking for one kind need to pass the others by unread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiveKind {
+    /// A spent delta, let go of (Transcript::settle): nothing's left to read.
+    #[default]
+    Spent,
+    /// A message this window sent (`_said`).
+    Said,
+    /// A piece of a message as it streams (`stream_event`).
+    Delta,
+    /// The agent's answer to a control request (`control_response`).
+    Answer,
+    System,
+    Other,
+}
+
+/// A live message as it's held: its JSON text, shared, read when it's wanted. Held read (as a Value), a chat's took
+/// up to 4 times as much.
+#[derive(Clone, Debug, Default)]
+pub struct LiveMessage {
+    pub kind: LiveKind,
+    json: std::sync::Arc<str>,
+}
+
+impl From<&Value> for LiveMessage {
+    fn from(frame: &Value) -> Self {
+        let kind = match frame.get("type").and_then(Value::as_str) {
+            Some("_said") => LiveKind::Said,
+            Some("stream_event") => LiveKind::Delta,
+            Some("control_response") => LiveKind::Answer,
+            Some("system") => LiveKind::System,
+            _ => LiveKind::Other,
+        };
+        Self { kind, json: frame.to_string().into() }
+    }
+}
+
+impl LiveMessage {
+    /// What it says, as a T; None: nothing's left of it, or it isn't one.
+    pub fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        (self.kind != LiveKind::Spent).then(|| serde_json::from_str(&self.json).ok())?
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Transcript {
     /// Raw JSONL byte ranges, including earlier pages loaded out of order. Ranges never overlap.
@@ -421,7 +465,7 @@ pub struct Transcript {
     /// History offsets refer only to persisted bytes.
     /// Each shared, so a copy of the transcript taken to read it off the main thread is cheap however long the
     /// turn's been (its frames copied whole, under the network's lock, held the network up: BaudeInternal#646).
-    pub live: Vec<std::sync::Arc<Value>>,
+    pub live: Vec<LiveMessage>,
     /// How many of live's first frames have had their spent deltas let go (settle).
     pub settled: usize,
     /// Shared by snapshots until existing frames or persisted bytes are discarded.
@@ -475,7 +519,7 @@ mod settle_tests {
             came[copy] = serde_json::json!({"originalFile": "all of it"});
             transcript.push_live(came);
         }
-        assert!(transcript.live.iter().all(|f| **f == frame));
+        assert!(transcript.live.iter().all(|f| f.read::<Value>().as_ref() == Some(&frame)));
     }
 
     #[test]
@@ -488,11 +532,10 @@ mod settle_tests {
                 transcript.settle();
             }
         }
-        let kinds: Vec<_> = transcript.live.iter().map(|f| f.get("type").and_then(Value::as_str)).collect();
-        assert_eq!(
-            kinds,
-            [None, None, Some("assistant"), None, Some("user"), Some("assistant"), Some("stream_event")]
-        );
+        let kinds: Vec<_> = transcript.live.iter().map(|f| f.kind).collect();
+        use LiveKind::{Delta, Other, Spent};
+        assert_eq!(kinds, [Spent, Spent, Other, Spent, Other, Other, Delta]);
+        assert!(transcript.live[0].read::<Value>().is_none());
         transcript.clear_live();
         assert!(transcript.live.is_empty() && transcript.settled == 0);
     }
@@ -504,7 +547,7 @@ mod settle_tests {
         transcript.push_live(serde_json::json!({"type": "_said", "uuid": "a"}));
         transcript.clear_live();
         assert_eq!(transcript.live.len(), 1);
-        assert_eq!(transcript.live[0]["uuid"], "a");
+        assert_eq!(transcript.live[0].read::<Value>().unwrap()["uuid"], "a");
     }
 
     #[test]
@@ -515,8 +558,8 @@ mod settle_tests {
         transcript.push_live(serde_json::json!({"type": "_said", "uuid": "b"}));
         transcript.settle();
         transcript.unsay(&["a".into()]);
-        let uuids: Vec<_> = transcript.live.iter().map(|f| f.get("uuid").and_then(Value::as_str)).collect();
-        assert_eq!(uuids, [None, Some("b")]);
+        let uuids: Vec<_> = transcript.live.iter().map(|f| f.read::<Value>().unwrap()["uuid"].clone()).collect();
+        assert_eq!(uuids, [Value::Null, "b".into()]);
         assert_eq!(transcript.settled, 1);
     }
 }
@@ -530,15 +573,18 @@ impl Transcript {
                 frame.remove(copy);
             }
         }
-        self.live.push(std::sync::Arc::new(frame));
+        self.live.push(LiveMessage::from(&frame));
     }
 
     /// The messages this window showed as said (`_said`) that its host kept in the chat's queue instead (its
     /// subscription out): dropped, as they're shown queued; the history reads its live frames again.
     pub fn unsay(&mut self, queued: &[String]) {
-        let held = |f: &std::sync::Arc<Value>| {
-            f.get("type").and_then(Value::as_str) == Some("_said")
-                && f.get("uuid").and_then(Value::as_str).is_some_and(|u| queued.iter().any(|q| q == u))
+        #[derive(Deserialize)]
+        struct Sent {
+            uuid: String,
+        }
+        let held = |f: &LiveMessage| {
+            f.kind == LiveKind::Said && f.read::<Sent>().is_some_and(|sent| queued.contains(&sent.uuid))
         };
         if !self.live.iter().any(held) {
             return;
@@ -566,21 +612,21 @@ impl Transcript {
     /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
     pub fn clear_live(&mut self) {
         let before = self.live.len();
-        self.live.retain(|f| f.get("type").and_then(Value::as_str) == Some("_said"));
+        self.live.retain(|f| f.kind == LiveKind::Said);
         if self.live.len() != before {
             self.revision = Default::default();
         }
         self.settled = 0;
     }
 
-    /// A message come whole: the deltas streamed before it, its text as it came, let go (left as nulls, so where
+    /// A message come whole: the deltas streamed before it, its text as it came, let go (left empty, so where
     /// each frame is stays put for those reading them). They're read no more, and they're most of a long turn's
     /// frames: kept, a chat left open through a long live turn grew without end (BaudeInternal#646).
     pub fn settle(&mut self) {
         let end = self.live.len().saturating_sub(1);
         for frame in &mut self.live[self.settled.min(end)..end] {
-            if frame.get("type").and_then(Value::as_str) == Some("stream_event") {
-                *frame = std::sync::Arc::new(Value::Null);
+            if frame.kind == LiveKind::Delta {
+                *frame = LiveMessage::default();
             }
         }
         self.settled = end;
@@ -598,9 +644,9 @@ impl Transcript {
         end
     }
 
-    /// About how much memory it takes: its bytes, and its live frames at a KB each.
+    /// About how much memory it takes: its pages' bytes, and its live messages'.
     pub fn weight(&self) -> usize {
-        self.chunks.values().map(|c| c.bytes.len()).sum::<usize>() + self.live.len() * 1024
+        self.chunks.values().map(|c| c.bytes.len()).sum::<usize>() + self.live.iter().map(|m| size_of::<LiveMessage>() + m.json.len()).sum::<usize>()
     }
 
     /// All of it let go of but the messages said here that the transcript hasn't yet (clear_live).

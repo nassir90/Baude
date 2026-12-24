@@ -418,7 +418,9 @@ impl Work {
             self.pages.insert(chunk.offset, chunk.next);
         }
         for frame in &transcript.live[self.live..] {
-            self.take(frame, false);
+            if let Some(frame) = frame.read() {
+                self.take_frame(frame, false);
+            }
         }
         self.live = transcript.live.len();
         true
@@ -1422,7 +1424,7 @@ mod tests {
 
     fn live(frames: Vec<Value>) -> Transcript {
         Transcript {
-            live: frames.into_iter().map(std::sync::Arc::new).collect(),
+            live: frames.into_iter().map(|frame| crate::state::LiveMessage::from(&frame)).collect(),
             ..Transcript::default()
         }
     }

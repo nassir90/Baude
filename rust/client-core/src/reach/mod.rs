@@ -5,14 +5,18 @@
 use std::{
     any::Any,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use futures_util::{Sink, Stream};
 
 use crate::{
     connection::{Endpoint, Error},
-    rt::MaybeSend,
+    rt::{Instant, MaybeSend},
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -39,12 +43,36 @@ pub type Channel = Pin<Box<dyn Lines>>;
 /// The tail of what the way there said on its own (ssh's stderr), to explain a failure.
 pub type Diagnostics = Arc<Mutex<Vec<u8>>>;
 
+/// When the other end was last heard from.
+pub struct Heard {
+    born: Instant,
+    /// Milliseconds from born.
+    at: AtomicU64,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self { born: Instant::now(), at: AtomicU64::new(0) }
+    }
+}
+
+impl Heard {
+    pub fn hear(&self) {
+        self.at.store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// How long since.
+    pub fn quiet(&self) -> Duration {
+        self.born.elapsed().saturating_sub(Duration::from_millis(self.at.load(Ordering::Relaxed)))
+    }
+}
+
 pub struct Opened {
     pub channel: Channel,
     pub diagnostics: Diagnostics,
-    /// How many bytes have come, whole lines or not: a long line still coming over a slow way isn't silence. (None
-    /// counted in the browser, whose messages come whole.)
-    pub heard: Arc<std::sync::atomic::AtomicU64>,
+    /// Told of bytes as they come, whole lines or not: a long line still coming over a slow way isn't silence. (Not in
+    /// the browser, whose messages come whole.)
+    pub heard: Arc<Heard>,
     /// Kept as long as the channel is: the ssh process and its stderr reader.
     pub keep: Box<dyn Any + Send>,
 }
@@ -54,6 +82,15 @@ pub async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
     return native::open(endpoint).await;
     #[cfg(target_arch = "wasm32")]
     return browser::open(endpoint).await;
+}
+
+/// A way to a host that's gone silent isn't gone by again: ssh's shared connection to it takes no more, so the next is
+/// one of its own, not one that waits on it. What still goes over it is left.
+pub async fn retire(endpoint: &Endpoint) {
+    #[cfg(not(target_arch = "wasm32"))]
+    native::retire(endpoint).await;
+    #[cfg(target_arch = "wasm32")]
+    let _ = endpoint;
 }
 
 /// This machine's socket is there. Never in the browser, which has no host process of its own.

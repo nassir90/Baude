@@ -55,7 +55,8 @@ pub fn default_home() -> std::io::Result<PathBuf> {
 
 /// A host's subscription, and what has it tried again at once.
 struct Running {
-    retry: Arc<Notify>,
+    news: Arc<Notify>,
+    by_mesh: tokio::sync::watch::Sender<Option<Endpoint>>,
     _task: Task,
 }
 
@@ -240,6 +241,14 @@ impl Network {
 
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
+    }
+
+    /// A host's client, and which connection it's of (Remote's connection).
+    pub fn connected(&self, key: &str) -> Option<(u64, Client)> {
+        self.read(|state| {
+            let remote = state.hosts.remotes.get(key)?;
+            Some((remote.connection, remote.client.clone()?))
+        })
     }
 
     /// Follow the agent's answer even when its chat is no longer visible.
@@ -465,9 +474,9 @@ impl Shared {
                 remote.tried = Some(Instant::now());
             }
             let subscription = DesktopSubscription::spawn(endpoint, self.identity.clone());
-            let retry = subscription.retry.clone();
+            let (news, by_mesh) = (subscription.news.clone(), subscription.by_mesh.clone());
             let task = rt::spawn(pump(Arc::downgrade(self), slot, subscription));
-            inner.running.insert(slot, Running { retry, _task: task });
+            inner.running.insert(slot, Running { news, by_mesh, _task: task });
         }
     }
 
@@ -477,23 +486,34 @@ impl Shared {
             return;
         };
         match event {
-            DesktopEvent::Connected { server, client } => {
+            DesktopEvent::Connected { server, client, by_mesh } => {
                 let id = server.id.clone();
+                inner.state.hosts.connections += 1;
+                let connection = inner.state.hosts.connections;
                 if !inner.state.hosts.rekey(slot, &id) {
                     self.reconcile(&mut inner);
                     return self.changed(&mut inner);
                 }
                 let remote = inner.state.hosts.get_slot(slot).unwrap();
+                if remote.alive() {
+                    // (moved from one way to another: what was attached was the old connection's)
+                    // (but the agent's answer to a mode asked for: it's heard by any)
+                    let modes = std::mem::take(&mut remote.state.mode_requests);
+                    remote.lost(String::new());
+                    remote.state.mode_requests = modes;
+                }
                 remote.info = Some(*server);
                 remote.seen = now();
                 remote.stopping = None;
                 remote.state.link = crate::state::LinkState::Connected;
                 remote.client = Some(client);
+                remote.by_mesh = by_mesh;
+                remote.connection = connection;
                 // (reached from here, and its link from this machine's host process is down: it tries now. Only one it
                 // still has: a host unlinked there isn't linked again by this)
                 let (key, address) = (remote.key.clone(), remote.address.clone());
                 let down = inner.state.hosts.here_alive().is_some_and(|here| here.link_down(&address));
-                if down {
+                if down && !by_mesh {
                     self.link(&inner, &key);
                 }
             }
@@ -514,7 +534,18 @@ impl Shared {
             }
             DesktopEvent::Disconnected { reason, .. } => remote.lost(reason),
         }
+        self.offer(&inner);
         self.changed(&mut inner);
+    }
+
+    /// Each host's way through the mesh said to what keeps it connected, as it is now.
+    fn offer(&self, inner: &Inner) {
+        for remote in inner.state.hosts.remotes.values() {
+            if let Some(running) = inner.running.get(&remote.slot) {
+                let way = inner.state.hosts.by_mesh(remote).map(|member| Endpoint::Mesh { member, socket: None });
+                running.by_mesh.send_if_modified(|now| std::mem::replace(now, way.clone()) != way);
+            }
+        }
     }
 
     /// This machine's host process said what its info is: its mesh taken up, and what it needs told.
@@ -530,7 +561,7 @@ impl Shared {
             if let Some(remote) = inner.state.hosts.remotes.get_mut(key) {
                 remote.tried = Some(Instant::now());
                 if let Some(running) = inner.running.get(&remote.slot) {
-                    running.retry.notify_one();
+                    running.news.notify_one();
                 }
             }
         }

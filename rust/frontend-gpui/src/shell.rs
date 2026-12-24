@@ -2261,8 +2261,15 @@ impl Shell {
             }
             return;
         }
+        let connection = self.network.read(|app| app.hosts.remotes.get(&chat.host).map_or(0, |r| r.connection));
         if self.attached.as_ref() == Some(&chat) {
-            return;
+            if self.showing.as_ref().is_some_and(|s| s.connection == connection) {
+                return;
+            }
+            // (its host was lost and is back, or is reached another way, between two looks at it: that connection's
+            // attachment went with it)
+            self.attached = None;
+            held_attach(&chat, -1);
         }
         // (only a chat its host lists, or has attached)
         if !self.listed(&chat) {
@@ -2277,6 +2284,7 @@ impl Shell {
         let Some(showing) = self.showing.as_mut() else { return };
         let (_, lifetime) = held_attach(&chat, 1);
         let copied = showing.copied();
+        showing.connection = connection;
         self.attached = Some(chat.clone());
         let network = self.network.clone();
         let asked = chat.clone();

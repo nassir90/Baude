@@ -4,6 +4,8 @@
 //! for the next browser on its profile, and the theme's scene behind it.
 
 mod web;
+#[cfg(target_os = "linux")]
+mod pdf;
 mod credentials;
 #[cfg(target_os = "macos")]
 pub mod host;
@@ -867,15 +869,8 @@ impl Model {
                         a.push(url);
                     }
                     wry::NewWindowResponse::Deny
-                })
-                .with_download_started_handler(move |url, path| {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| {
-                        url.rsplit('/').next().unwrap_or("download").to_string()
-                    });
-                    *path = download_path(&name);
-                    true
-                })
-                .with_download_completed_handler(move |url, path, ok| {
+                });
+            let completed = move |url: String, path: Option<std::path::PathBuf>, ok: bool| {
                     // (failed with nowhere to show for it: said, by the name its address gives)
                     if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
@@ -901,7 +896,16 @@ impl Model {
                         });
                         m.refresh();
                     }
-                });
+            };
+            #[cfg(not(target_os = "linux"))]
+            let builder = builder.with_download_started_handler(move |url, path| {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| {
+                        url.rsplit('/').next().unwrap_or("download").to_string()
+                    });
+                    *path = download_path(&name);
+                    true
+                })
+                .with_download_completed_handler(completed);
             // (on Linux into GPUI's X11 window as the X server has it: GPUI won't hand its handle over)
             #[cfg(target_os = "linux")]
             let view = {
@@ -920,6 +924,7 @@ impl Model {
             if let Ok(v) = &view {
                 use webkit2gtk::{UserContentManagerExt, WebViewExt};
                 use wry::WebViewExtUnix;
+                pdf::install(&v.webview(), completed);
                 if let Some(manager) = v.webview().user_content_manager() {
                     manager.connect_script_message_received(Some("ipc"), move |_, message| {
                         if let Some(value) = message.js_value() {

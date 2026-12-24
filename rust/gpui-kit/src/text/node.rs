@@ -731,7 +731,7 @@ impl Paragraph {
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
                         .child(
-                            crate::thumbnail::visible(std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(), &src), move |visit, window, cx| {
+                            crate::thumbnail::visible(picture_key(&src), move |visit, window, cx| {
                                 if let Some(ask) = pending {
                                     if ask(cx) { return crate::thumbnail::unavailable(&label, cx); }
                                     return crate::thumbnail::loading(cx)();
@@ -1543,6 +1543,13 @@ static LOCAL_IMAGE_OK: std::sync::OnceLock<fn(&std::path::Path) -> bool> = std::
 
 /// Whether a Markdown picture may read path, the answer kept per path (asked as every frame's drawn).
 thread_local!(static IMAGE_SIZES: std::cell::RefCell<HashMap<String,gpui::Size<gpui::Pixels>>> = Default::default());
+fn picture_key(src: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    ("markdown-picture", src).hash(&mut hash);
+    hash.finish()
+}
+
 fn remembered_size(src: &str) -> Option<gpui::Size<gpui::Pixels>> {
     IMAGE_SIZES.with_borrow(|sizes| sizes.get(src).copied())
 }

@@ -1913,6 +1913,55 @@ mod tests {
     }
 
     #[test]
+    fn menu_and_settings_show_week_before_five_hours_then_other_limits() {
+        let read = Read::Limits {
+            limits: ["other", "five_hour", "seven_day"].into_iter().map(|key| Limit {
+                key: key.into(), name: key.into(), percent: 40.0, resets: None,
+            }).collect(),
+            tracked: None,
+        };
+        let mut host = section();
+        host.usage.insert("w".into(), (read.clone(), None));
+        let settings = host.cards()[1].lines.clone().unwrap();
+        for (expected, lines) in [(1, crate::main_menu::usage_lines(&read, None)), (2, settings)] {
+            let Lines::Bars { columns, groups, .. } = lines else { panic!() };
+            assert_eq!(columns, expected);
+            let labels: Vec<_> = groups.into_iter().flat_map(|(_, cells)| cells)
+                .map(|cell| cell.name).collect();
+            assert_eq!(labels, [say("subscriptions.week", &[]), say("subscriptions.five_hour", &[]), "other".into()]);
+        }
+    }
+
+    #[test]
+    fn pooled_accounts_keep_their_host_and_sort_by_week_or_next_reset() {
+        let make = |name: &str, week: f64, short: f64, seconds: f64| {
+            let mut s = section();
+            let host = s.host.as_mut().unwrap();
+            host.key = name.into();
+            host.remote = name.into();
+            host.name = name.into();
+            let limits = [("five_hour", short), ("seven_day", week)].into_iter().map(|(key, percent)| Limit {
+                key: key.into(), name: key.into(), percent, resets: Some(when::now() + seconds),
+            }).collect();
+            s.usage.insert("w".into(), (Read::Limits { limits, tracked: None }, None));
+            s
+        };
+        let hosts = [make("alpha", 20.0, 90.0, 3600.0), make("beta", 60.0, 5.0, 600.0)];
+        let by_host = arrange(&hosts, View::Host, None);
+        assert_eq!(by_host.len(), 2);
+        assert!(by_host.iter().flat_map(|g| &g.cards).all(|(_, tag)| !tag));
+        for (key, first) in [("usage", "alpha"), ("reset", "beta")] {
+            let groups = arrange(&hosts, View::Provider, Some((key.into(), false)));
+            assert_eq!(groups[0].cards.len(), 6);
+            assert_eq!(groups[0].cards[0].0.host_key, first);
+            assert!(groups[0].cards.iter().all(|(_, tag)| *tag));
+        }
+        let mut settings = Settings::default();
+        settings.subscription_view = Some(View::Provider);
+        assert_eq!(set_view(&settings, View::Provider), View::None);
+    }
+
+    #[test]
     fn spent_cards_go_last() {
         let mut s = section();
         let mut reply = empty_reply();

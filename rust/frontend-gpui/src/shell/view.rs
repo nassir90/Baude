@@ -135,7 +135,9 @@ impl Shell {
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
         // its keys (Esc, ⌘/, ⌘K) reached again)
-        let (to, which) = if meta_here {
+        let (to, which) = if let Some(focus) = self.lightbox_focus().filter(|_| self.area.overlays.is_empty()) {
+            (focus.clone(), "the media viewer")
+        } else if meta_here {
             (gpui::Focusable::focus_handle(self.meta.input.read(cx), cx), "Meta's box")
         } else if chat_here {
             (gpui::Focusable::focus_handle(self.composer.read(cx), cx), "the chat's box")
@@ -158,6 +160,9 @@ impl Shell {
         }
         if !self.area.overlays.is_empty() {
             self.close_overlay(cx);
+            return true;
+        }
+        if frontend_gpui::signal_ui::dismiss_popover(self) {
             return true;
         }
         if self.sel_menu.take().is_some() || self.link_menu.take().is_some()
@@ -258,9 +263,12 @@ impl Render for Shell {
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
-        if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
-            let composer = self.composer.clone();
-            composer.update(cx, |s, cx| s.focus(window, cx));
+        if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
+            if let Some(focus) = self.lightbox_focus() {
+                window.focus(focus, cx);
+            } else if !self.view.inbox_open && self.aside.is_none() {
+                self.composer.update(cx, |s, cx| s.focus(window, cx));
+            }
         }
         // (a hung-up call's unsent words put in its chat's box)
         if self.put_in_box.is_some() {

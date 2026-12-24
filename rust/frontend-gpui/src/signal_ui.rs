@@ -1388,6 +1388,11 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 
 // ------------------------------------------------------------------------------------------------ popovers --
 
+/// Dismiss only the topmost of the two popovers drawn by overlay.
+pub fn dismiss_popover<H: SignalHost>(shell: &mut H) -> bool {
+    shell.signal_state().tables.take().is_some() || with(|w| w.pop.take().is_some())
+}
+
 /// The popover open now over the window, and the toast (the shell's top layer draws them).
 pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) -> Vec<AnyElement> {
     let mut out = Vec::new();

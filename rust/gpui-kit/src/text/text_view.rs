@@ -555,8 +555,8 @@ impl TextView {
     }
 
     /// Links found in its plain text by find, in place of the app's own finder (hooks::set_link_finder).
-    pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + 'static) -> Self {
-        self.links_from = Some(std::rc::Rc::new(find));
+    pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static) -> Self {
+        self.links_from = Some(std::sync::Arc::new(find));
         self
     }
 

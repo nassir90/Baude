@@ -871,31 +871,31 @@ impl Model {
                     wry::NewWindowResponse::Deny
                 });
             let completed = move |url: String, path: Option<std::path::PathBuf>, ok: bool| {
-                    // (failed with nowhere to show for it: said, by the name its address gives)
-                    if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
-                        let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
-                        let why = "the download failed".to_string();
-                        *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
-                        m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
-                        m.refresh();
-                        return;
-                    }
-                    if let (Some(m), Some(path)) = (me2.upgrade(), path) {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        // (said in the banner, its Show opening its folder, as pre-Sayonara's Emission said it; kept for
-                        // the tools)
-                        let why = (!ok).then(|| "the download failed".to_string());
-                        *m.said.borrow_mut() = Some(match &why {
-                            None => (format!("Saved {name} to Downloads"), Some(path.clone())),
-                            Some(why) => (format!("Couldn't download {name}: {why}"), None),
-                        });
-                        m.downloads.borrow_mut().push(DownloadInfo {
-                            name,
-                            path: ok.then(|| path.to_string_lossy().into_owned()),
-                            error: why,
-                        });
-                        m.refresh();
-                    }
+                // (failed with nowhere to show for it: said, by the name its address gives)
+                if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
+                    let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
+                    let why = "the download failed".to_string();
+                    *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
+                    m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
+                    m.refresh();
+                    return;
+                }
+                if let (Some(m), Some(path)) = (me2.upgrade(), path) {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    // (said in the banner, its Show opening its folder, as pre-Sayonara's Emission said it; kept for
+                    // the tools)
+                    let why = (!ok).then(|| "the download failed".to_string());
+                    *m.said.borrow_mut() = Some(match &why {
+                        None => (format!("Saved {name} to Downloads"), Some(path.clone())),
+                        Some(why) => (format!("Couldn't download {name}: {why}"), None),
+                    });
+                    m.downloads.borrow_mut().push(DownloadInfo {
+                        name,
+                        path: ok.then(|| path.to_string_lossy().into_owned()),
+                        error: why,
+                    });
+                    m.refresh();
+                }
             };
             #[cfg(not(target_os = "linux"))]
             let builder = builder.with_download_started_handler(move |url, path| {

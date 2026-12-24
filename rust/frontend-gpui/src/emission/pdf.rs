@@ -22,28 +22,9 @@ const SCHEME: &str = "emission-pdf";
 const ROOT: &str = "emission-pdf://viewer/";
 const VIEWER: &str = "emission-pdf://viewer/web/viewer.html";
 
-fn is_pdf(mime: &str, name: &str) -> bool {
-    match mime
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "application/pdf" | "application/x-pdf" => true,
-        "application/octet-stream"
-        | "binary/octet-stream"
-        | "application/download"
-        | "application/force-download"
-        | "application/x-download"
-        | "application/unknown" => name.to_ascii_lowercase().ends_with(".pdf"),
-        _ => false,
-    }
-}
-
 struct Document {
     url: String,
+    name: String,
     route: String,
     folder: tempfile::TempDir,
     claimed: Cell<bool>,
@@ -53,12 +34,11 @@ struct Document {
 impl Document {
     fn new(url: String, name: &str) -> std::io::Result<Self> {
         let folder = tempfile::Builder::new().prefix("emission-pdf-").tempdir()?;
-        let name = glib::Uri::escape_string(name, None, false);
+        let original = name.to_owned();
+        let name = client_core::emission::address::pdf_component(name);
         Ok(Self {
-            route: format!(
-                "doc/{}/{name}",
-                folder.path().file_name().unwrap().to_string_lossy()
-            ),
+            name: original,
+            route: format!("doc/{}/{name}", glib::uuid_string_random()),
             url,
             folder,
             claimed: Cell::new(false),
@@ -70,13 +50,18 @@ impl Document {
         self.folder.path().join("document.pdf")
     }
     fn html(&self) -> String {
-        let options = serde_json::json!({"defaultUrl":format!("{ROOT}{}",self.route),"disableHistory":true,"disablePreferences":true,"enableScripting":false,"disableRange":true,"disableStream":true,"localeProperties":{"lang":"en-US"}});
+        let options = serde_json::json!({
+            "defaultUrl":format!("{ROOT}{}",self.route),
+            "disableHistory":true, "disablePreferences":true, "enableScripting":false,
+            "disableRange":true, "disableStream":true, "localeProperties":{"lang":"en-US"}
+        });
         let head = format!(
             r#"<head><script>document.addEventListener("webviewerloaded",()=>{{
             for(const [key,value] of Object.entries({options})) PDFViewerApplicationOptions.set(key,value);
         }});</script>"#
         );
-        include_str!("../../../../vendor/pdfjs/web/viewer.html").replacen("<head>", &head, 1)
+        let viewer = include_str!("../../../../vendor/pdfjs/web/viewer.html");
+        viewer.replacen("<head>", &head, 1)
     }
     fn finish(&self, ok: bool) {
         if self.result.get().is_some() {
@@ -113,6 +98,12 @@ struct Tab {
     completed: Box<Completed>,
 }
 
+impl Tab {
+    fn current(&self) -> Option<Rc<Document>> {
+        self.document.borrow().clone()
+    }
+}
+
 // WebKit routes download and scheme events through the shared profile.
 // Only a live tab with the same WebView may answer either event.
 thread_local! {
@@ -142,7 +133,7 @@ fn serve(r: &URISchemeRequest) {
         let doc = r
             .web_view()
             .and_then(|v| tab_for(&v))
-            .and_then(|t| t.document.borrow().clone());
+            .and_then(|t| t.current());
         return match doc.filter(|d| d.route == path) {
             Some(d) => d.answer(r),
             None => missing(r),
@@ -227,10 +218,47 @@ pub(super) fn install(view: &WebView, completed: impl Fn(String, Option<PathBuf>
     });
     let state = tab.clone();
     view.connect_destroy(move |_| {
-        state.document.take();
+        if let Some(doc) = state.document.take() {
+            doc.finish(false);
+        }
     });
     let state = tab.clone();
-    view.connect_decide_policy(move |_, decision, kind| {
+    view.connect_load_changed(move |view, event| {
+        if event == webkit2gtk::LoadEvent::Committed && !showing(view) {
+            state.document.take();
+            state.interrupted.set(false);
+        }
+    });
+    let state = tab.clone();
+    view.connect_decide_policy(move |view, decision, kind| {
+        // WebKit reloading alternate HTML otherwise adds a history entry.
+        if kind == PolicyDecisionType::NavigationAction && showing(view) {
+            use webkit2gtk::{
+                NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
+            };
+            if let Some(action) = decision
+                .downcast_ref::<NavigationPolicyDecision>()
+                .and_then(|p| p.navigation_action())
+                && action.navigation_type() == NavigationType::Reload
+                && let Some(url) = action.request().and_then(|r| r.uri())
+                && view.uri().as_deref() == Some(url.as_str())
+                && let Some(previous) = state.current()
+            {
+                let Ok(next) = Document::new(url.to_string(), &previous.name) else {
+                    return false;
+                };
+                let js = format!("PDFViewerApplication.open({{url:'{ROOT}{}'}})", next.route);
+                decision.ignore();
+                state.document.replace(Some(Rc::new(next)));
+                if view.download_uri(&url).is_none() {
+                    if let Some(doc) = state.document.borrow().clone() {
+                        doc.finish(false);
+                    }
+                }
+                view.evaluate_javascript(&js, None, None, None::<&gio::Cancellable>, |_| {});
+                return true;
+            }
+        }
         if kind != PolicyDecisionType::Response {
             return false;
         }
@@ -259,7 +287,10 @@ pub(super) fn install(view: &WebView, completed: impl Fn(String, Option<PathBuf>
                     .unwrap_or("")
                     .to_string()
             });
-        if !is_pdf(response.mime_type().as_deref().unwrap_or(""), &name) {
+        if !client_core::emission::address::pdf_response(
+            response.mime_type().as_deref().unwrap_or(""),
+            &name,
+        ) {
             return false;
         }
         let Ok(doc) = Document::new(url.to_string(), &name) else {

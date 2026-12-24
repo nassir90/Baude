@@ -72,7 +72,7 @@ def run(root, server, binary, out, baseline):
     env.update(BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false", GDK_BACKEND="x11")
     url = f"http://127.0.0.1:{server.server_port}"
     with (out / "app.log").open("w") as log:
-        proc = subprocess.Popen([binary, url + "/"], env=env, stdout=log, stderr=log)
+        proc = subprocess.Popen([binary, "--bot", "pdf-fixture", "--name", "Field notes", url + "/"], env=env, stdout=log, stderr=log)
         try:
             sock = until(lambda: next((root / "BAUDE_RUNTIME_DIR").glob("emission/*.sock"), None))
 

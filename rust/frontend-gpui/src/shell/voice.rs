@@ -11,6 +11,10 @@ use gpui::{
     div,
 };
 
+#[cfg(feature = "snapshot")]
+#[path = "voice_media_scene.rs"]
+mod media_scene;
+
 struct VoiceLease(
     HostItem,
     client_core::network::Network,

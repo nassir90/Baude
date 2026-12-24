@@ -723,6 +723,9 @@ struct Shell {
     /// drawn (in whichever well shows it), after anything typed.
     put_in_box: Option<(Option<HostItem>, String)>,
     chat_focus: gpui::FocusHandle,
+    /// What had the focus as the mouse went down, kept only till the click it makes is done: a press on a picture gives
+    /// the focus to the transcript, or to the window, before the click opens anything (focus_before).
+    pressed_from: Option<gpui::WeakFocusHandle>,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
     /// The menu-cycle[:N] scene (C-13): every menu opened and closed N times over, a frame each; its step, how many
@@ -1244,6 +1247,7 @@ impl Shell {
             sidebar_drag: None,
             put_in_box: None,
             chat_focus: cx.focus_handle(),
+            pressed_from: None,
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
                 // (drag:X,Y, one point: a double-click there, its word selected)
@@ -1421,6 +1425,8 @@ impl Shell {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
+            } else if scene == "voice:click-media" {
+                shell.scene_click_media(window, cx);
             }
         }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {

@@ -1,0 +1,42 @@
+# SCENE_SETUP for scenes.sh: silent pictures, a video, a sound and a PDF in the seeded chat's folder, as the linked
+# scenes name them. For dictation kept while they're opened by a click and left with Escape (voice:click-media, #729):
+#
+#   SHOT=chat SCENE_SETUP=rust/scenes/media.sh SIZE=1250x1900 \
+#       EXTRA="--scene linked --scene voice:click-media --scene wait:80000" rust/scenes/scenes.sh OUT
+#
+# and again with linked-run or sent:PATH in linked's place; each log ends "voice:click-media passed".
+# Needs ffmpeg.
+# (scenes.sh's own home, never yours: it writes over what's there)
+if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
+    echo "media.sh is scenes.sh's SCENE_SETUP, not run by itself" >&2
+    exit 1
+fi
+garden=$HOME/projects/sessions-proj
+mkdir -p "$garden/photos" "$garden/plans"
+still() { ffmpeg -v error -y -f lavfi -i "color=${1}:s=${2}" -frames:v 1 "${3}" </dev/null; }
+still 0xd98a5b 640x420 "$garden/photos/dawn.jpg"
+still 0x5b8a5b 640x420 "$garden/photos/west-path.jpg"
+still 0x5b5b8a 640x420 "$garden/photos/dusk.jpg"
+still 0xe8e2d0 800x500 "$garden/plans/bed-plan.png"
+ffmpeg -v error -y -f lavfi -i testsrc=s=320x180:r=15 -f lavfi -i anullsrc=r=44100:cl=mono -t 60 \
+    -c:v libx264 -pix_fmt yuv420p -c:a aac "$garden/photos/seedlings.mp4" </dev/null
+ffmpeg -v error -y -f lavfi -i anullsrc=r=44100:cl=mono -t 60 -c:a aac "$garden/photos/birdsong.m4a" </dev/null
+# (one A5 page, a black band across its top; its cross-reference table counted as it's written)
+pdf=$garden/plans/planting-guide.pdf
+at=()
+printf '%%PDF-1.4\n' >"$pdf"
+band='0 0 0 rg 0 495 420 100 re f'
+for body in '<< /Type /Catalog /Pages 2 0 R >>' '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' \
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Contents 4 0 R >>' \
+    "<< /Length ${#band} >>"$'\n'"stream"$'\n'"$band"$'\n'"endstream"; do
+    at+=($(wc -c <"$pdf"))
+    printf '%d 0 obj\n%s\nendobj\n' "${#at[@]}" "$body" >>"$pdf"
+done
+xref=$(($(wc -c <"$pdf")))
+{
+    printf 'xref\n0 5\n0000000000 65535 f \n'
+    printf '%010d 00000 n \n' "${at[@]}"
+    printf 'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' "$xref"
+} >>"$pdf"
+# (the linked-run scene reads its pictures by where the app's started)
+cd "$garden"

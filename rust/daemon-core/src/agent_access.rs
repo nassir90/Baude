@@ -84,17 +84,32 @@ pub(crate) fn refusal(req: Req, cap: &str) -> baude_wire::types::Error {
 /// The member identities remain private to the host.
 pub(crate) fn delivery_hold(server: &Server, session: &Session) -> Option<String> {
     let mut held = Vec::new();
-    if let Some(cap) = session.meta.queue.iter().flat_map(|q| &q.turns).find_map(|turn| {
-        session.meta.queue_writers.get(&turn.id).unwrap_or(&Writer::Unknown)
-            .check(server, session, false).err()
-    }) {
+    if let Some(cap) = session
+        .meta
+        .queue
+        .iter()
+        .flat_map(|q| &q.turns)
+        .find_map(|turn| {
+            session
+                .meta
+                .queue_writers
+                .get(&turn.id)
+                .unwrap_or(&Writer::Unknown)
+                .check(server, session, false)
+                .err()
+        })
+    {
         held.push(format!("Queued message on hold. {}", reason(cap)));
     }
     if let Some(cap) = server.inbox.held_for(server, session) {
         held.push(format!("Inbox reply on hold. {}", reason(cap)));
     }
     if let Some(af) = &session.meta.autofix
-        && let Err(cap) = af.writer.as_ref().unwrap_or(&Writer::Unknown).check(server, session, true)
+        && let Err(cap) = af
+            .writer
+            .as_ref()
+            .unwrap_or(&Writer::Unknown)
+            .check(server, session, true)
     {
         held.push(format!("Auto-fix on hold. {}", reason(cap)));
     }

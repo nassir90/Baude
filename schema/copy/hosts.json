@@ -29,6 +29,7 @@
     "waits_for": "Sent once {$host} is back",
     "pending_notes": "Changes for {$host} are saved on this device. Record will retry. Review unsent notes in the menu.",
     "pending_bad": "Record moved unreadable unsent notes to {$file}.",
+    "pending_failed": "Unsent notes are not being saved on this device. {$why}",
     "pending_in_use": "Another copy of unsent notes exists. Record left it intact.",
     "review_pending": "Review unsent notes · {$name} ({$host})",
     "discard_pending": "Discard unsent changes · {$name} ({$host})…",

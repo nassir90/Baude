@@ -357,6 +357,10 @@ impl Books {
     /// Keep only outstanding notebooks and their merge bases. A new process has no in-flight requests.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn keep<'a>(path: &std::path::Path, hosts: impl Iterator<Item = &'a Self>) -> std::io::Result<bool> {
+        Self::persist(path, &Self::pending(hosts))
+    }
+
+    pub fn pending<'a>(hosts: impl Iterator<Item = &'a Self>) -> Vec<Self> {
         let mut pending = Vec::new();
         for host in hosts.filter(|h| h.unsent()) {
             let mut save = Self::new(&host.key);
@@ -370,6 +374,11 @@ impl Books {
             }
             pending.push(save);
         }
+        pending
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn persist(path: &std::path::Path, pending: &[Self]) -> std::io::Result<bool> {
         if pending.is_empty() {
             match std::fs::remove_file(path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),

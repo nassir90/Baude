@@ -58,6 +58,7 @@ use crate::Launch;
 
 mod edits;
 mod meta_panel;
+mod pending;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
 
@@ -296,7 +297,8 @@ pub struct Record {
     hosted: hosted::Books,
     /// Hosts left with what was written in them not yet sent: sent on with each save till it's all taken.
     parked: Vec<hosted::Books>,
-    recovering: bool,
+    pending_writer: pending::Writer,
+    pending_warning: bool,
     flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
     wrote_tx: std::sync::mpsc::Sender<hosted::Receipt>,
@@ -403,7 +405,8 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let (mut parked, unreadable) = match hosted::Books::restore(&Self::pending_path()) {
+        let (pending_writer, restored) = pending::Writer::open(Self::pending_path());
+        let (mut parked, unreadable) = match restored {
             Ok((books, aside)) => (books, aside.map(|p| say("hosts.pending_bad", &[("file", p.display().to_string().into())]))),
             Err(error) => (vec![], Some(error.to_string())),
         };
@@ -489,7 +492,8 @@ impl Record {
             export_rows: Vec::new(),
             hosted,
             parked,
-            recovering,
+            pending_writer,
+            pending_warning: false,
             flushed: false,
             wrote_tx,
             wrote_rx,
@@ -1141,39 +1145,45 @@ impl Record {
         for b in &mut self.parked {
             all.push((b.key.clone(), b.outgoing()));
         }
-        // The debounce is the durability boundary, including when there is no connection.
-        for (key, outgoing) in &all {
-            if self.client_of(key).is_some() && let Some(b) = self.books_of(key) {
-                for o in outgoing { b.attempting(o); }
-            }
-        }
-        if let Err(e) = self.keep_pending() {
-            eprintln!("Record: {e}");
-        }
+        let mut requests = Vec::new();
         for (key, outgoing) in all {
-            if outgoing.is_empty() {
-                continue;
-            }
-            let Some(client) = self.client_of(&key) else {
-                // (out of reach: each given back, sent again with the next save)
+            if outgoing.is_empty() { continue; }
+            let client = self.client_of(&key);
+            if let Some(b) = self.books_of(&key) {
                 for o in outgoing {
-                    self.books_of(&key).map(|b| b.wrote(&o.id, None, false));
+                    if let Some(client) = &client {
+                        b.attempting(&o);
+                        requests.push((client.clone(), key.clone(), o));
+                    } else {
+                        b.wrote(&o.id, None, false);
+                    }
                 }
-                continue;
-            };
-            for o in outgoing {
-                let (client, key, back) = (client.clone(), key.clone(), self.wrote_tx.clone());
+            }
+        }
+        let back = self.wrote_tx.clone();
+        let pending = self.pending_snapshot();
+        self.pending_writer.submit(pending, move |saved| {
+            for (client, key, o) in requests {
+                if !saved {
+                    let _ = back.send((key, o.id, o.now, Err(String::new()), vec![]));
+                    continue;
+                }
+                let back = back.clone();
                 bots_runtime().spawn(async move {
                     let _ = back.send(hosted::send(&client, key, o).await);
                 });
             }
-        }
+        });
     }
 
     /// The writes come back taken in (each host's copy moved on, or the change to send again); the hosts left with
     /// nothing more to send let go of.
     fn writes_back(&mut self, cx: &mut App) {
         let mut said = Vec::new();
+        if let Some(error) = self.pending_writer.failure() && !self.pending_warning {
+            self.pending_warning = true;
+            said.push(say("hosts.pending_failed", &[("why", error.into())]));
+        }
         let mut changed = false;
         while let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.try_recv() {
             changed |= wrote.is_ok() || !accepted.is_empty();
@@ -1208,8 +1218,8 @@ impl Record {
             }
         }
         self.parked.retain(|b| b.unsent());
-        if changed && self.recovering {
-            let _ = self.keep_pending();
+        if changed {
+            self.keep_pending();
         }
     }
 
@@ -1345,7 +1355,7 @@ impl Record {
                 }
                 this.read_once = false;
                 this.save_failed.entry(key.clone()).or_default().remove(&id);
-                if let Err(e) = this.keep_pending() { this.toast(e.to_string(), window, cx); }
+                this.keep_pending();
                 cx.notify();
             },
         );
@@ -1355,13 +1365,12 @@ impl Record {
         client_core::record::data_dir().join("pending-notebooks.json")
     }
 
-    fn keep_pending(&mut self) -> std::io::Result<()> {
-        let hosts = std::iter::once(&self.hosted).chain(&self.parked);
-        if !self.recovering && Self::pending_path().exists() {
-            return Err(std::io::Error::other(say("hosts.pending_in_use", &[])));
-        }
-        self.recovering = hosted::Books::keep(&Self::pending_path(), hosts)?;
-        Ok(())
+    fn pending_snapshot(&self) -> Vec<hosted::Books> {
+        hosted::Books::pending(std::iter::once(&self.hosted).chain(&self.parked))
+    }
+
+    fn keep_pending(&self) {
+        self.pending_writer.submit(self.pending_snapshot(), |_| {});
     }
 
     fn finish_saves(&mut self) {
@@ -1376,10 +1385,11 @@ impl Record {
     // all hosts and any edits made while an earlier revision was being sent.
     fn flush_saves(&mut self) -> std::io::Result<()> {
         let until = std::time::Instant::now() + Duration::from_secs(2);
+        let network_until = until - Duration::from_millis(150);
         let local = self.store.save();
         self.save_hosted();
         while std::iter::once(&self.hosted).chain(&self.parked).any(hosted::Books::sending) {
-            let Some(left) = until.checked_duration_since(std::time::Instant::now()) else { break };
+            let Some(left) = network_until.checked_duration_since(std::time::Instant::now()) else { break };
             let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.recv_timeout(left) else { break };
             if let Some(b) = self.books_of(&key) {
                 b.received(&id, now, wrote.is_ok(), &accepted);
@@ -1388,7 +1398,7 @@ impl Record {
                 }
             }
         }
-        self.keep_pending()?;
+        self.pending_writer.finish(self.pending_snapshot(), until)?;
 
         local?;
         self.flushed = true;

@@ -27,13 +27,12 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
         }
         cmd.env("BAUDE_TEST_TAKEOVER", "1")
             .args(["takeover_and_interrupted_commands", "--nocapture"]);
-        assert!(
-            cmd.env_remove("BAUDE_TEST_QUIT")
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(cmd.env("BAUDE_TEST_QUIT", "1").status().unwrap().success());
+        for mode in ["close", "quit", "hidden", "idle", "moved", "cancel"] {
+            assert!(
+                cmd.env("BAUDE_TEST_END", mode).status().unwrap().success(),
+                "{mode}"
+            );
+        }
         return;
     }
     // Real socket replies wake the GPUI executor from Tokio.
@@ -87,24 +86,58 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
         }
     }
     assert!(cx.update(|app| hosted.view.read(app).model.command.borrow().is_some()));
-    if std::env::var_os("BAUDE_TEST_QUIT").is_some() {
-        cx.quit();
-    } else {
-        cx.update(|app| {
-            last.update(app, |_, window, _| window.remove_window())
-                .unwrap()
-        });
-        cx.run_until_parked();
-    }
+    let mode = std::env::var("BAUDE_TEST_END").unwrap();
+    let expected = match mode.as_str() {
+        "quit" => {
+            cx.quit();
+            "Baude quit"
+        }
+        "close" => {
+            cx.update(|app| {
+                last.update(app, |_, window, _| window.remove_window())
+                    .unwrap()
+            });
+            cx.run_until_parked();
+            "hosting window closed"
+        }
+        other => {
+            let expected = cx.update(|app| {
+                let view = hosted.view.read(app);
+                let model = &view.model;
+                match other {
+                    "hidden" => {
+                        view.out_of_sight();
+                        let now = Instant::now();
+                        let mut unseen = None;
+                        assert!(!model.release_hidden(&mut unseen, now));
+                        assert!(
+                            model.release_hidden(&mut unseen, now + Duration::from_millis(2100))
+                        );
+                        assert!(here(bot, None).is_none());
+                        "hidden browser"
+                    }
+                    "idle" => {
+                        view.let_go(false);
+                        "idle browser"
+                    }
+                    "moved" => {
+                        model.leave(Some("moved"));
+                        "Emission instance"
+                    }
+                    "cancel" => {
+                        model.listener.take();
+                        "command was interrupted"
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            cx.run_until_parked();
+            expected
+        }
+    };
     let mut answer = String::new();
     BufReader::new(client).read_line(&mut answer).unwrap();
     eprintln!("Interrupted command: {answer}");
-    assert!(answer.contains("Check the page before repeating it"));
-    assert!(
-        answer.contains(if std::env::var_os("BAUDE_TEST_QUIT").is_some() {
-            "Baude quit"
-        } else {
-            "hosting window closed"
-        })
-    );
+    assert!(answer.contains(expected));
+    assert!(!answer.contains("Check the page before repeating it"));
 }

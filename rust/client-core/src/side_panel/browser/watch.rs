@@ -75,6 +75,7 @@ pub struct Frame {
 /// How a watch ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ended {
+    Capture(String),
     /// Not watched, as lazy asked: it'd be a blank page (#484).
     Idle,
     /// It stopped; why, where it said.
@@ -216,7 +217,7 @@ async fn run<T: Clone + Send + Sync>(
                     "emission_frame" => {
                         let Ok(ef) = msg.decode::<EmissionFrame>() else { continue };
                         if let Some(why) = ef.error {
-                            return Ended::Stopped(Some(why));
+                            return Ended::Capture(why);
                         }
                         if let Some(state) = ef.state {
                             let _ = out.send((tag.clone(), Said::State(Box::new(state))));

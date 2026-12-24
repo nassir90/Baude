@@ -130,7 +130,8 @@ impl Newest {
 type Update = Result<Arc<WatchState>, String>;
 
 struct WatcherHandle {
-    failures: u8,
+    failures: u32,
+    failed_since: Option<Instant>,
     tx: mpsc::UnboundedSender<Update>,
     newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
@@ -191,6 +192,7 @@ impl WatchHub {
         let newest = Arc::new(Newest::default());
         let handle = WatcherHandle {
             failures: 0,
+            failed_since: None,
             tx,
             newest: Arc::clone(&newest),
             bounds: Arc::clone(&bounds),
@@ -266,18 +268,33 @@ impl WatchHub {
         let frame = Arc::new(RawFrame { pic, view, crc });
         for w in &mut self.watchers {
             w.failures = 0;
+            w.failed_since = None;
             w.newest.put(Arc::clone(&frame));
         }
     }
 
     /// Clients treat an error frame as terminal. Allow transient failures
     /// during resize or tab changes before ending each affected watch.
-    pub fn capture_failed(&mut self, reason: String) {
+    pub fn capture_failed(&mut self, reason: String, handing_off: bool) {
+        self.failed_at(reason, handing_off, Instant::now());
+    }
+
+    fn failed_at(&mut self, reason: String, handing_off: bool, now: Instant) {
         self.capturing = None;
         for watcher in &mut self.watchers {
+            // A hidden native view needs its watchers to stay connected until
+            // the two-second handoff releases the profile to standalone Emission.
+            if handing_off {
+                watcher.failures = 0;
+                watcher.failed_since = None;
+                continue;
+            }
+            let since = *watcher.failed_since.get_or_insert(now);
             watcher.failures = watcher.failures.saturating_add(1);
-            if watcher.failures == 3 {
+            if watcher.failures >= 3 && now.duration_since(since) >= Duration::from_secs(3) {
                 let _ = watcher.tx.send(Err(reason.clone()));
+                watcher.failed_since = None;
+                watcher.failures = 0;
             }
         }
     }
@@ -517,16 +534,21 @@ mod tests {
                 });
                 readers.push(BufReader::new(client));
             }
-            hub.capture_failed("resizing".into());
-            hub.capture_failed("resizing".into());
+            let start = Instant::now();
+            for ms in [0, 40, 80] {
+                hub.failed_at("resizing".into(), false, start + Duration::from_millis(ms));
+            }
             hub.push_frame(Picture { width: 2, height: 2, rgba: vec![255; 16] }, None);
             for reader in &mut readers {
                 let mut line = String::new();
                 tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
                 assert!(matches!(serde_json::from_str::<WatchMessage>(&line).unwrap(), WatchMessage::Frame { .. }));
             }
-            for reason in ["first", "second", "surface unavailable"] {
-                hub.capture_failed(reason.into());
+            for ms in [100, 1100, 4100] {
+                hub.failed_at("handoff".into(), true, start + Duration::from_millis(ms));
+            }
+            for (ms, reason) in [(5000, "first"), (6000, "second"), (7999, "third"), (8001, "surface unavailable")] {
+                hub.failed_at(reason.into(), false, start + Duration::from_millis(ms));
             }
             for reader in &mut readers {
                 let mut line = String::new();

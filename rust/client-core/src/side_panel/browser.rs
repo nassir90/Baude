@@ -758,7 +758,9 @@ impl Pane {
 
     fn ended(&mut self, why: Ended) {
         self.watch = None;
+        let capture = matches!(why, Ended::Capture(_));
         let why = match why {
+            Ended::Capture(reason) => Some(reason),
             Ended::Idle => return self.show_idle(),
             Ended::Stopped(why) => why,
         };
@@ -768,7 +770,7 @@ impl Pane {
         if why.is_none() {
             self.quiet_ends = self.quiet_ends.saturating_add(1);
         }
-        let soon = self.window || why.is_none() && self.quiet_ends <= 1;
+        let soon = capture || self.window || why.is_none() && self.quiet_ends <= 1;
         let again = if soon {
             say("bot_browser.restarts_soon", &[])
         } else {

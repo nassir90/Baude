@@ -206,10 +206,6 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
             pid
         }
     };
-    // Profile lookup can yield while the host closes or changes.
-    let target = WINDOWS.with_borrow(|w| {
-        w.eligible(|shell| (shell.ours)(bot)).map(|shell| Arc::downgrade(&shell.lifetime))
-    }).ok_or("Baude has no window for this Bot")?;
     if HERE.with_borrow(|h| h.contains_key(&pid)) {
         return Ok(());
     }
@@ -219,7 +215,7 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     if !TAKING.with_borrow_mut(|t| t.insert(pid.clone())) {
         return Err("the Bot's browser is being taken over already".into());
     }
-    let took = take_over(&pid, bot, target, cx).await;
+    let took = take_over(&pid, bot, cx).await;
     TAKING.with_borrow_mut(|t| t.remove(&pid));
     if took.is_err() {
         cool(&pid);
@@ -227,32 +223,44 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     took
 }
 
-async fn take_over(pid: &str, bot: &str, target: std::sync::Weak<()>, cx: &mut AsyncApp) -> Result<(), String> {
-    // (off the main thread: asking its Emission and waiting for its lock)
+async fn take_over(pid: &str, bot: &str, cx: &mut AsyncApp) -> Result<(), String> {
+    // Re-evaluate the eligible windows on the main thread after a slow info
+    // probe. Retry only the window lookup, never a command already issued.
     let p = pid.to_owned();
-    let probe = target.clone();
-    cx.background_executor()
-        .spawn(async move {
-            if let Ok(info) = call::<_, InfoReply>(&p, &serde_json::json!({"op": "info"}), Duration::from_secs(3)) {
-                if info.pid == std::process::id() {
-                    return Ok(()); // (it's this process's: taken already)
-                }
-                can_host(&info).map_err(str::to_owned)?;
+    let info = cx.background_executor().spawn(async move {
+        call::<_, InfoReply>(&p, &serde_json::json!({"op": "info"}), Duration::from_secs(3))
+    }).await;
+    if let Ok(info) = info {
+        if info.pid == std::process::id() {
+            return Ok(());
+        }
+        can_host(&info).map_err(str::to_owned)?;
+        loop {
+            let probe = WINDOWS.with_borrow(|w| {
+                w.eligible(|shell| (shell.ours)(bot)).map(|shell| Arc::downgrade(&shell.lifetime))
+            }).ok_or("Baude has no window for this Bot")?;
+            let p = pid.to_owned();
+            let sent = cx.background_executor().spawn(async move {
                 if probe.upgrade().is_none() {
-                    return Err("The hosting window closed".to_owned());
+                    return false;
                 }
                 let _ = call::<_, OkReply>(&p, &serde_json::json!({"op": "quit", "from_pane": true}), Duration::from_secs(3));
+                true
+            }).await;
+            if sent { break; }
+        }
+    }
+    let p = pid.to_owned();
+    cx.background_executor().spawn(async move {
+        let since = Instant::now();
+        while !lock_profile(&p) {
+            if since.elapsed() > LOCK_WAIT {
+                return Err("the Bot's browser didn't let its profile go".to_owned());
             }
-            let since = Instant::now();
-            while !lock_profile(&p) {
-                if since.elapsed() > LOCK_WAIT {
-                    return Err("the Bot's browser didn't let its profile go".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(())
-        })
-        .await?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }).await?;
     if HERE.with_borrow(|h| h.contains_key(pid)) {
         return Ok(());
     }
@@ -261,33 +269,31 @@ async fn take_over(pid: &str, bot: &str, target: std::sync::Weak<()>, cx: &mut A
         close.update(cx, |_, window, _| window.remove_window()).unwrap();
     }
     let profile = profiles().into_iter().find(|p| p.id == pid).map_or_else(|| "Bot".to_owned(), |p| p.name);
-    let Some(handle) = WINDOWS.with_borrow(|w| w.eligible(|shell| (shell.ours)(bot)).map(|shell| shell.handle)) else {
-        unlock_profile(pid);
-        return Err("Baude has no window to show it in".into());
-    };
-    let p = pid.to_owned();
-    let made = handle.update(cx, |_, window: &mut Window, cx| {
-        let release = {
-            let p = p.clone();
-            move || released(&p)
-        };
-        let view = EmissionView::bot(profile, p.clone(), release, window, cx);
-        // (out of sight till a Browser page draws it)
-        view.read(cx).out_of_sight();
-        Here { view, window: window.window_handle().window_id() }
-    });
-    match made {
-        Ok(here) => {
+    let mut stale = HashSet::new();
+    while let Some(handle) = WINDOWS.with_borrow(|windows| {
+        windows.eligible(|shell| !stale.contains(&shell.handle.window_id()) && (shell.ours)(bot))
+            .map(|shell| shell.handle)
+    }) {
+        let p = pid.to_owned();
+        let made = handle.update(cx, |_, window: &mut Window, cx| {
+            let release = {
+                let p = p.clone();
+                move || released(&p)
+            };
+            let view = EmissionView::bot(profile.clone(), p.clone(), release, window, cx);
+            // (out of sight till a Browser page draws it)
+            view.read(cx).out_of_sight();
+            Here { view, window: window.window_handle().window_id() }
+        });
+        if let Ok(here) = made {
             HERE.with_borrow_mut(|h| h.insert(p, here));
-            // (the Browser pages drawn again: one showing the Bot's draws its pages now)
             cx.update(|cx| cx.refresh_windows());
-            Ok(())
+            return Ok(());
         }
-        Err(why) => {
-            unlock_profile(pid);
-            Err(format!("its window is gone: {why}"))
-        }
+        stale.insert(handle.window_id());
     }
+    unlock_profile(pid);
+    Err("Baude has no window to show it in".into())
 }
 
 /// Let go of: out of what's hosted; its lock a moment on (its pages' store let go of first); the Bot's again, in an Emission of its own as its tools next ask.

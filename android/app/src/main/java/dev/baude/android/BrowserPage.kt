@@ -165,7 +165,9 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
                 frame.value = null
                 shape.value = null
                 later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
-            } else Mesh.post { status.value = "stopped" }
+            } else Mesh.post {
+                if (conn === c && status.value != "failed") status.value = "stopped"
+            }
             Op.EMISSION_FRAME -> {
                 val jpeg = carried(msg, "jpeg")
                 val f = Msg.EmissionFrame.from(msg)
@@ -177,7 +179,17 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
                         if (first) round.intValue++
                     }
                 }
-                f.error?.let { e -> Mesh.post { status.value = "failed"; why.value = e } }
+                f.error?.let { e ->
+                    Mesh.post {
+                        if (conn === c) {
+                            status.value = "failed"
+                            why.value = e
+                            shape.value = null
+                            frame.value = null
+                        }
+                    }
+                    return
+                }
                 if (jpeg.isEmpty()) return
                 val bmp = frames.decode(jpeg) ?: return
                 // (one not shown before this came is let go of: this is what the page is now)
@@ -190,6 +202,10 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     /** The newest frame put on the screen, and said to be. */
     private fun show() {
         val f = come.getAndSet(null) ?: return
+        if (f.by !== conn || status.value == "failed") {
+            frames.free(f.picture)
+            return
+        }
         val bmp = f.picture
         frames.shown(bmp)
         frame.value = bmp.asImageBitmap()

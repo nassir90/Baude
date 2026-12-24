@@ -118,6 +118,29 @@ impl Model {
     }
 }
 
+fn may_change(op: &str) -> bool {
+    !matches!(op, "tabs" | "screenshot" | "zoom" | "read_page" | "find" | "get_text"
+        | "wait" | "console" | "network" | "prompts" | "sites" | "downloads")
+}
+
+#[test]
+fn retry_warning_is_for_potential_actions() {
+    for op in ["screenshot", "read_page", "wait", "get_text", "tabs"] {
+        assert!(!may_change(op));
+    }
+    for op in ["click", "type", "javascript", "navigate", "form_input", "key"] {
+        assert!(may_change(op));
+    }
+}
+
+struct PendingCommand<'a>(&'a Model);
+
+impl Drop for PendingCommand<'_> {
+    fn drop(&mut self) {
+        self.0.interrupt("bot_browser.cancelled_during_action");
+    }
+}
+
 pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
@@ -158,7 +181,7 @@ pub struct Model {
     leaving: RefCell<Option<String>>,
     // The listener runs commands serially. Shutdown must answer the current
     // request before GPUI stops polling the cancelled listener task.
-    command: RefCell<Option<Asked>>,
+    command: RefCell<Option<(Asked, bool)>>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
     done: Cell<bool>,
@@ -472,9 +495,10 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                         if let Some(t)=tab && let Some(within) = hub.borrow_mut().want_capture() {
                                             let capture = t.web.frame(within);
                                             let frames = hub.clone();
+                                            let source = owner.clone();
                                             cx.spawn(async move |_| match capture.await {
                                                 Ok(pic) => frames.borrow_mut().push_frame(pic,view),
-                                                Err(reason) => frames.borrow_mut().capture_failed(reason),
+                                                Err(reason) => frames.borrow_mut().capture_failed(reason, source.upgrade().is_some_and(|m| m.handing_off())),
                                             }).detach();
                                         }
                                         // (hosted in Baude and not shown there, watched from elsewhere (a Browser page
@@ -482,16 +506,9 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                         // never come. Let go of after a moment (Baude may be about to show it), as
                                         // GTK's: the Bot's again in an Emission of its own, which draws them where
                                         // no one sees, and its watchers (their sockets closed now) find it there)
-                                        if m.released.borrow().is_some() && (m.hidden.get() || m.unseen.get()) {
-                                            let since = *unseen.get_or_insert_with(Instant::now);
-                                            if since.elapsed() > Duration::from_secs(2) {
-                                                hub.borrow_mut().clear();
-                                                m.interrupt("bot_browser.hidden_during_action");
-                                                m.let_go();
-                                                break;
-                                            }
-                                        } else {
-                                            unseen = None;
+                                        if m.release_hidden(&mut unseen, Instant::now()) {
+                                            hub.borrow_mut().clear();
+                                            break;
                                         }
                                         let delay=hub.borrow_mut().pace_ms();
                                         // (or at once, as something's done: not what's left of a wait begun at rest)
@@ -528,9 +545,11 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         profiles::pending_note(&pid_here, Some(""), "reopen");
                         told.join(" ")
                     });
-                    model.command.replace(Some(asked));
+                    let can_change = may_change(&req.op);
+                    model.command.replace(Some((asked, can_change)));
+                    let _pending = PendingCommand(&model);
                     let mut reply = control.run(req).await;
-                    let Some(asked) = model.command.take() else { break };
+                    let Some((asked, _)) = model.command.take() else { break };
                     if let Some(note) = note {
                         reply.set_note(note);
                     }
@@ -622,10 +641,31 @@ impl Model {
         })
     }
 
+    fn handing_off(&self) -> bool {
+        self.released.borrow().is_some() && (self.hidden.get() || self.unseen.get())
+    }
+
+    fn release_hidden(&self, unseen: &mut Option<Instant>, now: Instant) -> bool {
+        if !self.handing_off() {
+            *unseen = None;
+            return false;
+        }
+        if now.duration_since(*unseen.get_or_insert(now)) <= Duration::from_secs(2) {
+            return false;
+        }
+        self.interrupt("bot_browser.hidden_during_action");
+        self.let_go();
+        true
+    }
+
     fn interrupt(&self, cause: &str) {
-        if let Some(asked) = self.command.take() {
+        if let Some((asked, can_change)) = self.command.take() {
             let reason = say(cause, &[]);
-            asked.interrupt(say("bot_browser.interrupted", &[("reason", reason.into())]));
+            asked.interrupt(if can_change {
+                say("bot_browser.interrupted", &[("reason", reason.into())])
+            } else {
+                reason
+            });
         }
     }
 
@@ -634,6 +674,7 @@ impl Model {
             Some("window_closed") => "bot_browser.closed_during_action",
             Some("idle") => "bot_browser.idle_during_action",
             Some("moved") => "bot_browser.moved_during_action",
+            _ if self.hosted && !self.agent => "bot_browser.personal_during_action",
             _ => "bot_browser.cancelled_during_action",
         });
         self.listener.take();

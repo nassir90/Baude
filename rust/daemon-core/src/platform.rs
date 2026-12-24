@@ -99,9 +99,10 @@ pub(crate) fn split_client(stream: LocalClientStream) -> (LocalClientRead, Local
     }
 }
 
-/// Linux holds 208 KB of what's written to a local socket, macOS 8. On a slow link between members that's all ahead of
-/// the next short request, whichever's turn it is (meshlink.rs): seconds of it, each way. (Linux doubles what it's
-/// given. Only a wait's at stake: left as it was where it can't be set.)
+/// Linux holds 208 KB of what's written to a local socket, macOS 8. A host linked over ssh writes to one, and on a slow
+/// link all that's held there is ahead of its next short answer, whichever's turn it is (meshlink.rs): seconds of it.
+/// (What ssh and the network hold themselves isn't this. Linux doubles what it's given. Only a wait's at stake: left as
+/// it was where it can't be set.)
 #[cfg(unix)]
 fn hold_little(stream: &tokio::net::UnixStream) {
     #[cfg(target_os = "linux")]

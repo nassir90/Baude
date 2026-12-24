@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::Timestamp;
 
 use super::{Branch, Commit, Made, Parent, Pull, PullLink, Who};
 use crate::copy::{Arg, say};

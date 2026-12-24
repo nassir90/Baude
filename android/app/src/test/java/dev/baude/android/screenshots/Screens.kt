@@ -2558,6 +2558,19 @@ Which one leads the listing?
 
     @Test fun chat() = chatAt("10-chat", "chat")
 
+    @Test fun refusedLiveMode() {
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+            if (it.id == "a") Msg.Session.from(it.json().put("mode", "bypassPermissions")
+                .put("next_permission_mode", "plan")) else it
+        }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        val pick = dev.baude.android.ModePick("plan", "bypassPermissions", "claude")
+        chat.chrome.modePick = pick
+        pick.finish(chat.chrome, Mesh.session("h1", "a"), dev.baude.android.Wording.ChatHeader.agentDeclined)
+        render("10-permission-refused") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
     @Test fun savedPermissionWithError() {
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.id == "a") Msg.Session.from(it.json().put("mode", "default")

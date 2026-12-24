@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::{
     ActiveTheme, Colorize as _, Disableable, FocusableExt as _, Icon, IconName, Selectable,
-    Sizable, Size, StyleSized, StyledExt, h_flex, spinner::Spinner, tooltip::Tooltip,
+    Sizable, Size, StyleSized, StyledExt, h_flex, press::OpensOnPress as _, spinner::Spinner, tooltip::Tooltip,
 };
 use gpui::{
     Action, AnyElement, App, ClickEvent, Corners, Div, Edges, ElementId, Hsla, InteractiveElement,
@@ -197,6 +197,8 @@ pub struct Button {
         Option<(Rc<Box<dyn Action>>, Option<SharedString>)>,
     )>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// It opens a menu on the press (press::OpensOnPress): whether that's open.
+    menu_open: Option<bool>,
     on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     loading: bool,
     loading_icon: Option<Icon>,
@@ -232,6 +234,7 @@ impl Button {
             size: Size::Medium,
             tooltip: None,
             on_click: None,
+            menu_open: None,
             on_hover: None,
             loading: false,
             compact: false,
@@ -321,6 +324,13 @@ impl Button {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// on_click opens and closes a menu: called as the button goes down (press::OpensOnPress).
+    pub(crate) fn toggles_menu(mut self, open: bool, toggle: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>) -> Self {
+        self.menu_open = Some(open);
+        self.on_click = Some(toggle);
         self
     }
 
@@ -549,6 +559,9 @@ impl RenderOnce for Button {
                 window.prevent_default();
             })
             .when_some(self.on_click, |this, on_click| {
+                if let Some(open) = self.menu_open {
+                    return if clickable { this.opens_on_press(open, move |event, window, cx| on_click(event, window, cx)) } else { this };
+                }
                 this.on_click(move |event, window, cx| {
                     // Stop handle any click event when disabled.
                     // To avoid handle dropdown menu open when button is disabled.

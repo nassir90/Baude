@@ -51,6 +51,8 @@ pub struct HostState {
     pub link: LinkState,
     /// The order supplied by the host is newest first.
     pub chats: Vec<Session>,
+    /// Its chats have come on the connection there's now: one missing from them isn't there.
+    pub chats_listed: bool,
     pub inbox: Vec<InboxAsk>,
     /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
     pub inbox_listed: bool,
@@ -330,6 +332,7 @@ impl HostState {
                         }
                     }
                     self.chats = chats;
+                    self.chats_listed = true;
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {

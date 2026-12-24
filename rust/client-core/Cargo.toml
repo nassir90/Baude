@@ -34,6 +34,8 @@ regex = "1"
 fancy-regex = "0.21.0"
 jiff = "0.2"
 web-time = "1"
+# (a notification's text: Markdown read with the parser gpui-kit draws the transcript with)
+markdown = "1.0.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 baude-bundled-themes = { path = "../bundled-themes" }

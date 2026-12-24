@@ -1930,6 +1930,7 @@ dependencies = [
  "js-sys",
  "libloading",
  "lsp-types",
+ "markdown",
  "markup5ever_rcdom",
  "md-5 0.10.6",
  "mime_guess",

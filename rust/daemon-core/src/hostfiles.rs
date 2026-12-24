@@ -773,7 +773,7 @@ mod tests {
         file.set_modified(UNIX_EPOCH + Duration::from_millis(1_766_000_000_500)).unwrap();
         let asked = wire::ListDir { path: Some(at.path().to_string_lossy().into_owned()), ..Default::default() };
         let got = list_dir(&asked).unwrap_or_default().entries.unwrap();
-        let said: Vec<_> = got.iter().map(|e| (e.name.as_deref().unwrap(), e.dir.unwrap(), e.modified)).collect();
-        assert_eq!(said, [("plans", true, None), ("bed.png", false, Some(1_766_000_000.5))]);
+        let said: Vec<_> = got.iter().map(|e| (e.name.as_deref().unwrap(), e.dir.unwrap(), e.modified.clone())).collect();
+        assert_eq!(said, [("plans", true, None), ("bed.png", false, serde_json::Number::from_f64(1_766_000_000.5))]);
     }
 }

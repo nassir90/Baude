@@ -2,28 +2,81 @@
 //! changes, whole each time) are kept apart: a head on a slow link had dozens of them waiting, each hundreds of chats
 //! as parsed JSON (6 MB), hundreds of MB in all. One's written out once, the same bytes for every head that sees the
 //! same chats, and only the newest waits: each says all there is, so one not sent yet is let go for the next. One that
-//! says just what the last did isn't sent (6 in 10 did, 1.5 MB each, twice a second to every head).
+//! says just what the last did isn't sent (6 in 10 did, 1.5 MB each, twice a second to every head). A head that asks for
+//! it (subscribe's changes: a phone) is sent only what it hasn't been told, worked out as it's its turn to be written.
 
 use std::{
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
+use baude_wire::{Outgoing, types as wire};
 use serde_json::Value;
 use tokio::sync::mpsc;
+
+/// What a head's shown: this host, and those of its chats the head may see (newest first).
+#[derive(Clone)]
+pub(crate) struct Shown {
+    pub info: Arc<wire::Info>,
+    pub chats: Arc<Vec<wire::Session>>,
+    pub archived: bool,
+    /// The chats it may see by id (a member's head's); None: every one.
+    pub visible: Option<HashSet<String>>,
+}
+
+impl Shown {
+    fn seen(&self) -> impl Iterator<Item = &wire::Session> {
+        self.chats
+            .iter()
+            .filter(|s| self.archived || s.archived != Some(true))
+            .filter(|s| self.visible.as_ref().is_none_or(|v| v.contains(&s.id)))
+    }
+
+    /// All of it.
+    pub fn whole(&self) -> wire::Sessions {
+        wire::Sessions {
+            sessions: Some(self.seen().cloned().collect()),
+            server: Some(wire::Info::clone(&self.info)),
+            ..Default::default()
+        }
+    }
+
+    /// What of it one told was hasn't been: None if there's nothing.
+    fn since(&self, was: &Self) -> Option<wire::Sessions> {
+        let mut had: HashMap<&str, &wire::Session> = was.seen().map(|s| (s.id.as_str(), s)).collect();
+        let changed: Vec<wire::Session> = self.seen().filter(|s| had.remove(s.id.as_str()) != Some(*s)).cloned().collect();
+        let gone: Vec<String> = had.into_keys().map(str::to_owned).collect();
+        let server = (self.info != was.info).then(|| wire::Info::clone(&self.info));
+        (!changed.is_empty() || !gone.is_empty() || server.is_some()).then(|| wire::Sessions {
+            changed: (!changed.is_empty()).then_some(changed),
+            gone: (!gone.is_empty()).then_some(gone),
+            server,
+            ..Default::default()
+        })
+    }
+}
 
 /// What's queued, in the order it's sent.
 enum Queued {
     Message(Value),
+    /// A subscribe's answer to a head that takes changes, and what it shows: what's changed is since that.
+    Whole(Value, Box<Shown>),
     /// The listing numbered so, if no newer one has taken its place.
     Listing(u64),
+}
+
+/// A listing not sent yet: its line, or what a head that takes changes is to be shown.
+enum Waiting {
+    Line(Arc<[u8]>),
+    Changes(Shown),
 }
 
 /// The newest listing not sent yet, and how many there have been.
 #[derive(Default)]
 struct Newest {
     count: u64,
-    line: Option<Arc<[u8]>>,
+    waiting: Option<Waiting>,
     /// The last listing queued (its hash and length), while nothing since has said otherwise of the chats or the host.
     said: Option<(u64, usize)>,
 }
@@ -39,6 +92,8 @@ pub(crate) struct Sender {
 pub(crate) struct Outbox {
     rx: mpsc::UnboundedReceiver<Queued>,
     newest: Arc<Mutex<Newest>>,
+    /// What a head that takes changes was last told.
+    told: Option<Shown>,
 }
 
 /// The connection's gone: nothing's written to it any more.
@@ -55,7 +110,7 @@ pub(crate) enum Line {
 pub(crate) fn channel() -> (Sender, Outbox) {
     let (tx, rx) = mpsc::unbounded_channel();
     let newest = Arc::<Mutex<Newest>>::default();
-    (Sender { tx, newest: newest.clone() }, Outbox { rx, newest })
+    (Sender { tx, newest: newest.clone() }, Outbox { rx, newest, told: None })
 }
 
 impl Sender {
@@ -77,9 +132,23 @@ impl Sender {
             return if self.tx.is_closed() { Err(Gone) } else { Ok(()) };
         }
         newest.said = said;
+        self.queue(newest, Waiting::Line(line))
+    }
+
+    /// A subscribe's answer to a head that takes changes: what it says all there is of.
+    pub fn send_whole(&self, answer: Value, shown: Shown) -> Result<(), Gone> {
+        self.tx.send(Queued::Whole(answer, Box::new(shown))).map_err(|_| Gone)
+    }
+
+    /// What such a head's to be shown now: what of it it hasn't been told is sent, after all that's queued.
+    pub fn send_changes(&self, shown: Shown) -> Result<(), Gone> {
+        self.queue(self.newest.lock().unwrap_or_else(|e| e.into_inner()), Waiting::Changes(shown))
+    }
+
+    /// (queued under the lock, so two sent at once are queued as they're numbered)
+    fn queue(&self, mut newest: MutexGuard<Newest>, waiting: Waiting) -> Result<(), Gone> {
         newest.count += 1;
-        newest.line = Some(line);
-        // (queued under the lock, so two sent at once are queued as they're numbered)
+        newest.waiting = Some(waiting);
         self.tx.send(Queued::Listing(newest.count)).map_err(|_| Gone)
     }
 
@@ -97,16 +166,31 @@ impl Sender {
 }
 
 impl Outbox {
-    /// What a queued one is to write: None for a listing a newer one's taken the place of.
-    fn line(&self, queued: Queued) -> Option<Line> {
+    /// What a queued one is to write: None for a listing a newer one's taken the place of, or one that says nothing new.
+    fn line(&mut self, queued: Queued) -> Option<Line> {
         match queued {
             Queued::Message(message) => Some(Line::Message(message)),
+            Queued::Whole(answer, shown) => {
+                self.told = Some(*shown);
+                Some(Line::Message(answer))
+            }
             Queued::Listing(n) => {
-                let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
-                if newest.count != n {
-                    return None;
+                let waiting = {
+                    let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+                    if newest.count != n {
+                        return None;
+                    }
+                    newest.waiting.take()?
+                };
+                match waiting {
+                    Waiting::Line(line) => Some(Line::Listing(line)),
+                    Waiting::Changes(shown) => {
+                        // (its subscribe not answered yet: the answer, to come, says all there is)
+                        let said = shown.since(self.told.as_ref()?)?;
+                        self.told = Some(shown);
+                        Some(Line::Message(Outgoing::from(said).to_json()))
+                    }
                 }
-                newest.line.take().map(Line::Listing)
             }
         }
     }
@@ -183,6 +267,51 @@ mod tests {
         tx.send_listing(listing("a")).unwrap();
         assert_eq!(outbox.try_recv(), Some(Line::Listing(listing("a"))));
         assert_eq!(outbox.try_recv(), None);
+    }
+
+    fn shown(name: &str, chats: &[(&str, &str)]) -> Shown {
+        let chat = |(id, title): &(&str, &str)| serde_json::from_value(json!({"id": id, "title": title})).unwrap();
+        Shown {
+            info: Arc::new(wire::Info { id: "h".into(), name: Some(name.into()), ..Default::default() }),
+            chats: Arc::new(chats.iter().map(chat).collect()),
+            archived: true,
+            visible: None,
+        }
+    }
+
+    fn said(outbox: &mut Outbox) -> Option<Value> {
+        outbox.try_recv().map(|line| match line {
+            Line::Message(message) => baude_wire::unnull::unnulled(message),
+            Line::Listing(_) => panic!("a whole listing"),
+        })
+    }
+
+    #[test]
+    fn a_head_that_takes_changes_is_told_only_whats_changed() {
+        let (tx, mut outbox) = channel();
+        // (one published before its subscribe's answered: the answer says it all)
+        tx.send_changes(shown("shop", &[("a", "One")])).unwrap();
+        assert_eq!(said(&mut outbox), None);
+        tx.send_whole(json!({"op": "sessions", "req": 1}), shown("shop", &[("a", "One"), ("b", "Two")])).unwrap();
+        assert_eq!(said(&mut outbox), Some(json!({"op": "sessions", "req": 1})));
+        tx.send_changes(shown("shop", &[("a", "One"), ("b", "Two")])).unwrap();
+        assert_eq!(said(&mut outbox), None);
+        // (two before it's read: what's changed since it was last told, once)
+        tx.send_changes(shown("shop", &[("c", "New"), ("a", "One"), ("b", "Two")])).unwrap();
+        tx.send_changes(shown("shop", &[("c", "Newer"), ("a", "One")])).unwrap();
+        let told = said(&mut outbox).unwrap();
+        assert_eq!((told["changed"].as_array().unwrap().len(), &told["changed"][0]["title"]), (1, &json!("Newer")));
+        assert_eq!(told["gone"], json!(["b"]));
+        assert!(told.get("sessions").is_none() && told.get("server").is_none());
+        assert_eq!(said(&mut outbox), None);
+        tx.send_changes(shown("barn", &[("c", "Newer"), ("a", "One")])).unwrap();
+        let told = said(&mut outbox).unwrap();
+        assert_eq!(told["server"]["name"], "barn");
+        assert!(told.get("changed").is_none() && told.get("gone").is_none());
+        // (one it may no longer see is gone to it)
+        let hidden = Shown { visible: Some(["a".to_owned()].into()), ..shown("barn", &[("c", "Newer"), ("a", "One")]) };
+        tx.send_changes(hidden).unwrap();
+        assert_eq!(said(&mut outbox), Some(json!({"op": "sessions", "gone": ["c"]})));
     }
 
     /// (by hand: BAUDE_LISTING, a Sessions line of a real host's, sent 25 times as it changes to 3 heads reading none:

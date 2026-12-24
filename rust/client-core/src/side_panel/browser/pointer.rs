@@ -74,14 +74,14 @@ struct TokenNum {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum TokenValue {
-    Number(f64),
-    Unit { value: f64 },
+    Number(serde_json::Number), // (not f64s: untagged, those lose a number with a fraction)
+    Unit { value: serde_json::Number },
 }
 
 impl TokenNum {
     fn as_f64(&self) -> f64 {
-        match self.value {
-            TokenValue::Number(v) | TokenValue::Unit { value: v } => v,
+        match &self.value {
+            TokenValue::Number(v) | TokenValue::Unit { value: v } => v.as_f64().unwrap_or_default(),
         }
     }
 }

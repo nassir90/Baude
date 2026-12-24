@@ -27,7 +27,7 @@ pub use palette::{Color, Palette, css_template};
 
 const MAX_TEXT: u64 = 256 * 1024;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Light,
     Dark,
@@ -93,6 +93,19 @@ impl Theme {
             Mode::Light => &self.light,
             Mode::Dark => &self.dark,
         }
+    }
+
+    /// The mode it's drawn in when `asked` for one: a theme whose window is light in both (Windows XP) is a light one
+    /// whatever the system's set to, so what's picked for the mode (inks, the code's colours) reads on it; one dark
+    /// in both, a dark one.
+    pub fn shown_mode(&self, asked: Mode) -> Mode {
+        let [light, dark] = [Mode::Light, Mode::Dark].map(|mode| {
+            self.color(mode, "baude.frame").map_or(mode, |frame| {
+                // (as light to the eye as halfway between black and white)
+                if skin::luminance(skin::rgb_f(frame)) > 0.18 { Mode::Light } else { Mode::Dark }
+            })
+        });
+        if light == dark { light } else { asked }
     }
 
     /// Available for package formats and wire ranges this desktop supports.

@@ -40,7 +40,7 @@ fn system_status(primary: Hsla, cx: &App) -> Hsla {
         .unwrap_or_else(|| crate::theme::accent_ink(primary, cx.theme().mode.is_dark()))
 }
 
-fn color(c: Hsla) -> baude_theme::Color {
+pub(crate) fn color(c: Hsla) -> baude_theme::Color {
     let c = c.to_rgb();
     baude_theme::Color([c.r, c.g, c.b, c.a].map(|x| (x * 255.).round() as u8))
 }

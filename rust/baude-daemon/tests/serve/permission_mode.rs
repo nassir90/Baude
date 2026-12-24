@@ -1,4 +1,4 @@
-use super::{ask, serve};
+use super::serve;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
@@ -23,7 +23,10 @@ impl Head {
 
     fn ask(&mut self, mut input: Value) -> Value {
         input["req"] = json!(42);
-        ask(&mut self.0, &mut self.1, &input.to_string())
+        writeln!(self.0, "{input}").unwrap();
+        // An idle mode change can reply before its transport acknowledgement.
+        // Never mistake that earlier acknowledgement for the next request.
+        self.until(|event| event["req"] == 42)
     }
 
     fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
@@ -32,10 +35,10 @@ impl Head {
             let mut line = String::new();
             assert_ne!(self.1.read_line(&mut line).unwrap(), 0);
             let event: Value = serde_json::from_str(&line).unwrap();
-            assert_ne!(event["op"], "error", "{event}");
             if matches(&event) {
                 return event;
             }
+            assert_ne!(event["op"], "error", "{event}");
         }
         panic!("no matching event");
     }
@@ -1039,6 +1042,8 @@ fn wait_report_keeps_its_member_across_mode_change_and_restart() {
     let mut member = Head::new(&socket, Some(caller));
     let mut wait = wait_for(&sid, source);
     wait["on"]["until"] = json!(epoch() + 60.0);
+    // This is the first turn and the source has no previous result to skip.
+    wait["on"]["skip"] = json!(0);
     allowed(&mut member, wait);
     let file = path.join(format!("{sid}.json"));
     let disk = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
@@ -1089,4 +1094,42 @@ fn wait_report_keeps_its_member_across_mode_change_and_restart() {
     let sent = received(&next_log, &["wait-result"]);
     assert_eq!(sent.matches("wait-result").count(), 1);
     assert!(local.listing(&sid)["delivery_hold"].is_null());
+}
+
+#[test]
+fn management_writer_can_deny_a_waiting_tool_without_shell() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    fs::write(home.path().join("claude"),r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
+      *user*) echo '{"type":"control_request","request_id":"pending","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}' ;;
+      *control_response*) printf '%s\n' "$line" >> "$HOME/received" ;;
+    esac
+done
+"#).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut local = Head::new(&socket, None);
+    let start = allowed(
+        &mut local,
+        json!({"op":"start","mode":"bypassPermissions","attach":true,"prompt":"hello"}),
+    );
+    let sid = &start["session"]["id"];
+    local.until(|e| e["msg"]["request_id"] == "pending");
+    let mut member = Head::new(&socket, Some(caller));
+    let answer = |behavior: &str| {
+        json!({"op":"input","session":sid,"msg":{"type":"control_response","response":{
+        "request_id":"pending","subtype":"success","response":{"behavior":behavior,"message":"Declined"}}}})
+    };
+    assert_denied(&mut member, answer("allow"), "shell");
+    assert_eq!(allowed(&mut member, answer("deny"))["op"], "accepted");
+    let sent = received(&log, &["deny"]);
+    assert!(!sent.contains("allow"));
+    let attached = allowed(&mut local, json!({"op":"attach","session":sid,"live":true}));
+    assert!(
+        attached["asks"].as_array().unwrap().is_empty(),
+        "{attached}"
+    );
 }

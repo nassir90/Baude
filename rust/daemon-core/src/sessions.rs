@@ -3471,8 +3471,15 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     let upto = upto.flatten();
     let count = turns.iter().position(|t| Some(t.id.as_str()) == upto.as_deref())
         .map_or(turns.len(), |index| index + 1);
-    let (going, rest): (Vec<_>, Vec<_>) = turns.iter().enumerate()
-        .partition(|(index, turn)| *index < count && agent_access::queue_access(server, session, &turn.id).is_ok());
+    let mut going = Vec::new();
+    let mut rest = Vec::new();
+    for (index, turn) in turns.iter().enumerate() {
+        if index < count && agent_access::queue_access(server, session, &turn.id).is_ok() {
+            going.push(turn);
+        } else {
+            rest.push(turn.clone());
+        }
+    }
     session.queue_access_held = going.len() < count;
     if going.is_empty() {
         // A stale Send now boundary must not keep later appends behind it.
@@ -3490,8 +3497,6 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         return Err(error);
     }
     session.meta.queue_paused = false;
-    let going: Vec<_> = going.into_iter().map(|(_, t)| t).collect();
-    let rest: Vec<_> = rest.into_iter().map(|(_, t)| t.clone()).collect();
     let writers = session.meta.queue_writers.clone();
     put_queue(server, session, &rest, None, None)?;
     session.queue_held = false;

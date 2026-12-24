@@ -15,7 +15,7 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     server::{Host, Server},
@@ -347,12 +347,6 @@ impl Found {
     }
 }
 
-/// A list read item by item: those of its items that are what it holds (null or not a list: none).
-fn each<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
-    let raw: Option<Vec<Value>> = Deserialize::deserialize(d).unwrap_or(None);
-    Ok(raw.unwrap_or_default().into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect())
-}
-
 /// An id GitHub gives as a number or a text.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -405,11 +399,11 @@ struct GhView {
     base_ref_name: Option<String>,
     #[serde(default)]
     head_ref_oid: Option<String>,
-    #[serde(default, deserialize_with = "each")]
+    #[serde(default, deserialize_with = "crate::given::each")]
     status_check_rollup: Vec<GhCheck>,
-    #[serde(default, deserialize_with = "each")]
+    #[serde(default, deserialize_with = "crate::given::each")]
     comments: Vec<GhComment>,
-    #[serde(default, deserialize_with = "each")]
+    #[serde(default, deserialize_with = "crate::given::each")]
     reviews: Vec<GhComment>,
 }
 

@@ -1,5 +1,6 @@
 //! One Baude connection, with correlated replies and ordered desktop updates.
 
+use baude_wire::text::is_id;
 use std::{
     collections::HashMap,
     io,
@@ -89,7 +90,7 @@ impl TryFrom<Where> for Endpoint {
             WhereVia::Mesh => Self::Mesh {
                 member: address
                     .host
-                    .filter(|id| valid_id(id))
+                    .filter(|id| is_id(id))
                     .ok_or_else(|| missing("a valid host id"))?,
                 socket: address.path.map(PathBuf::from),
             },
@@ -97,7 +98,7 @@ impl TryFrom<Where> for Endpoint {
                 url: address.url.unwrap_or_default(),
                 host: address
                     .host
-                    .filter(|id| valid_id(id))
+                    .filter(|id| is_id(id))
                     .ok_or_else(|| missing("a valid host id"))?,
             },
         })
@@ -246,7 +247,7 @@ impl Connection {
             keep,
         } = reach::open(endpoint).await?;
         if let Endpoint::Mesh { member, .. } = endpoint {
-            if !valid_id(member) {
+            if !is_id(member) {
                 return Err(Error::Protocol("invalid mesh member id".into()));
             }
             let relay = Relay {
@@ -287,7 +288,7 @@ impl Connection {
         let server = reply
             .server
             .ok_or_else(|| Error::Protocol("host hello has no server info".into()))?;
-        if !valid_id(&server.id) {
+        if !is_id(&server.id) {
             return Err(Error::Protocol("host hello has no valid host id".into()));
         }
 
@@ -416,23 +417,6 @@ fn with_diagnostics(error: Error, diagnostics: &Diagnostics) -> Error {
     } else {
         Error::Protocol(format!("{error}: {}", text.trim()))
     }
-}
-
-/// Can this be given to ssh as where to go: a name, user@host or an address, not an option?
-pub(crate) fn valid_destination(destination: &str) -> bool {
-    !destination.is_empty()
-        && !destination.starts_with('-')
-        && destination
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
-}
-
-pub fn valid_id(id: &str) -> bool {
-    id.len() <= 64
-        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 fn encode_message<Q: Message>(message: &Q) -> Result<String, Error> {

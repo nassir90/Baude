@@ -12,22 +12,9 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{copy::say, prefs};
+use crate::{copy::say, folders, prefs};
 
 pub const RECORD_DIED_S: u64 = 8;
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-}
-
-fn data_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share"))
-}
 
 /// What Record's opened on: nothing in particular, a chat's file, or a host's notebook (a Bot's docs: bot:<id>).
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +97,7 @@ pub fn hand_over(_what: Open) -> Option<u32> {
 
 /// Where a Record started from here writes what it says.
 pub fn log_path() -> PathBuf {
-    data_home().join("baude/server/record.log")
+    folders::data().join("baude/server/record.log")
 }
 
 /// Record opened on what: the one running here handed it (None), else one started on it (its app's command where
@@ -141,7 +128,7 @@ fn start_dir() -> PathBuf {
 }
 
 fn start_dir_in(checkout: Option<PathBuf>) -> PathBuf {
-    checkout.filter(|c| c.is_dir()).unwrap_or_else(home)
+    checkout.filter(|c| c.is_dir()).unwrap_or_else(folders::home)
 }
 
 /// Record started on what (program()'s).
@@ -183,7 +170,7 @@ pub fn died(child: &mut Child) -> Option<String> {
                 log_path()
                     .display()
                     .to_string()
-                    .replace(&home().display().to_string(), "~")
+                    .replace(&folders::home().display().to_string(), "~")
                     .into(),
             )],
         )
@@ -198,10 +185,10 @@ mod tests {
     /// home, not there (which failed as "No such file or directory" though Record was right beside Baude).
     #[test]
     fn record_starts_in_a_folder_thats_there() {
-        assert_eq!(start_dir_in(Some(PathBuf::from("/Users/runner/work/Baude/Baude/nowhere"))), home());
-        assert_eq!(start_dir_in(None), home());
+        assert_eq!(start_dir_in(Some(PathBuf::from("/Users/runner/work/Baude/Baude/nowhere"))), folders::home());
+        assert_eq!(start_dir_in(None), folders::home());
         let here = std::env::temp_dir();
         assert_eq!(start_dir_in(Some(here.clone())), here);
-        assert!(start_dir().is_dir() || home().as_os_str().is_empty());
+        assert!(start_dir().is_dir() || folders::home().as_os_str().is_empty());
     }
 }

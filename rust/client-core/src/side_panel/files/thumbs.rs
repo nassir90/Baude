@@ -227,13 +227,7 @@ const SIZES: &[(&str, u32)] = &[
 const FAIL_DIR: &str = "baude-1";
 
 fn cache_root() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
-        })
-        .join("thumbnails")
+    crate::folders::cache().join("thumbnails")
 }
 
 /// A path's URI as GLib writes it (the cache's names are this hashed).
@@ -309,13 +303,7 @@ fn cached(uri: &str, mtime: u64, sizes: &[&str]) -> Cached {
 fn thumbnailers() -> &'static HashMap<String, String> {
     static FOUND: OnceLock<HashMap<String, String>> = OnceLock::new();
     FOUND.get_or_init(|| {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let mut dirs = vec![
-            std::env::var_os("XDG_DATA_HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".local/share")),
-        ];
+        let mut dirs = vec![crate::folders::data()];
         let system = std::env::var("XDG_DATA_DIRS")
             .ok()
             .filter(|v| !v.is_empty())

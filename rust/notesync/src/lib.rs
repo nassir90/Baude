@@ -10,6 +10,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+/// A page's own name, past its parents': Ideas, of Home:Ideas.
+pub fn short_page(name: &str) -> &str {
+    name.rsplit(':').next().filter(|s| !s.is_empty()).unwrap_or(name)
+}
+
 fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

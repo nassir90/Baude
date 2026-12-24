@@ -349,16 +349,8 @@ fn write_changes(changes: &[Change]) -> Result<(Vec<String>, Option<&'static str
 
 #[derive(Default, Serialize, Deserialize)]
 struct EditsFile {
-    #[serde(default, deserialize_with = "edits_of")]
+    #[serde(default, deserialize_with = "crate::given::each")]
     edits: Vec<Edit>,
-}
-
-/// edits.json's edits: each that reads as one.
-fn edits_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Edit>, D::Error> {
-    let Value::Array(all) = Value::deserialize(d)? else {
-        return Ok(Vec::new());
-    };
-    Ok(all.into_iter().filter_map(|e| serde_json::from_value(e).ok()).collect())
 }
 
 fn edits_read(saved: &Saved) -> Result<Vec<Edit>, String> {

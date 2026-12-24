@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -52,11 +52,7 @@ pub fn login_shell() -> Vec<String> {
     vec![shell, "-l".into()]
 }
 
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
+pub use crate::folders::home;
 
 pub struct LocalPty {
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,

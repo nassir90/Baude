@@ -1744,13 +1744,7 @@ mod tests {
 
 /// Where tool schemas are kept, a folder per Claude Code version (signalrefs.tool_dir).
 pub fn tool_dir() -> std::path::PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share")
-        })
-        .join("baude/tool-schemas")
+    crate::folders::data().join("baude/tool-schemas")
 }
 
 /// The installed Claude Code's version (claude --version), or None.

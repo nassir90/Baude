@@ -431,7 +431,7 @@ impl Request {
 fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~") {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-            super::pty::home().join(rest.trim_start_matches('/'))
+            crate::folders::home().join(rest.trim_start_matches('/'))
         }
         _ => PathBuf::from(path),
     }

@@ -131,7 +131,7 @@ pub fn start(window: AnyWindowHandle, ours: impl Fn(&str) -> bool + 'static, cx:
 fn take(asked: Asked, cx: &mut AsyncApp) {
     let ask: serde_json::Value = asked.parse().unwrap_or_default();
     let (bot, name) = (ask["bot"].as_str().unwrap_or_default().to_owned(), ask["name"].as_str().map(str::to_owned));
-    if ask["op"] != "host" || !client_core::connection::valid_id(&bot) {
+    if ask["op"] != "host" || !client_core::wire::text::is_id(&bot) {
         return asked.fail("home takes host {bot, name}");
     }
     cx.spawn(async move |cx| match host(&bot, name.as_deref(), cx).await {
@@ -173,7 +173,7 @@ fn cool(pid: &str) {
 /// pages made in Baude's window and its socket served here. Only a Bot of this Mac's own host's; one at a time; not
 /// again soon after it's been let go of or couldn't be.
 async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), String> {
-    if !client_core::connection::valid_id(bot) {
+    if !client_core::wire::text::is_id(bot) {
         return Err("not a Bot".into());
     }
     if !OURS.with_borrow(|o| o.as_ref().is_some_and(|ours| ours(bot))) {

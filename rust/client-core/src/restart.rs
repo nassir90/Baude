@@ -492,12 +492,7 @@ pub fn quit_emissions() {
     let Ok(runtime) = crate::connection::runtime_dir() else {
         return;
     };
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        })
-        .join("baude/emission");
+    let data = crate::folders::data().join("baude/emission");
     let home: String = Sha1::digest(format!("{}\0home", data.display()).as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))

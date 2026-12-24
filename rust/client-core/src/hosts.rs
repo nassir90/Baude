@@ -1,6 +1,7 @@
 //! The hosts Baude knows: saved, found on this machine or through the mesh, renamed, deactivated or removed.
 //! Mirrors `Network` and `Remote` in baudelib/client.py, and the servers.json they keep.
 
+use baude_wire::text::{is_id, is_ssh_dest};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::{Deref, DerefMut},
@@ -11,7 +12,7 @@ use baude_wire::types::{Info, Member, OutLink, ServerHost, Session, Where, Where
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny, ser::SerializeMap};
 
 use crate::{
-    connection::{Client, valid_destination, valid_id},
+    connection::Client,
     state::{HostState, LinkState},
 };
 
@@ -134,7 +135,7 @@ impl Remote {
         remote.state.chats = cached
             .sessions
             .iter()
-            .filter(|session| valid_id(&session.id))
+            .filter(|session| is_id(&session.id))
             .cloned()
             .collect();
         remote.seen = cached.seen;
@@ -243,9 +244,9 @@ pub fn valid_where(address: &Where) -> bool {
     match address.via {
         WhereVia::Local => true,
         WhereVia::Unix => address.path.is_some(),
-        WhereVia::Ssh => address.dest.as_deref().is_some_and(valid_destination),
-        WhereVia::Mesh => address.host.as_deref().is_some_and(valid_id),
-        WhereVia::Server => address.host.as_deref().is_some_and(valid_id) && address.url.is_some(),
+        WhereVia::Ssh => address.dest.as_deref().is_some_and(is_ssh_dest),
+        WhereVia::Mesh => address.host.as_deref().is_some_and(is_id),
+        WhereVia::Server => address.host.as_deref().is_some_and(is_id) && address.url.is_some(),
     }
 }
 
@@ -297,7 +298,7 @@ fn deserialize_cached_sessions<'de, D: Deserializer<'de>>(
         MaybeSessions::List(items) => items
             .into_iter()
             .filter_map(|item| match item {
-                MaybeSession::Valid(session) if valid_id(&session.id) => Some(*session),
+                MaybeSession::Valid(session) if is_id(&session.id) => Some(*session),
                 _ => None,
             })
             .collect(),
@@ -628,7 +629,7 @@ impl HostBook {
         for key in gone {
             self.drop_remote(&key);
         }
-        for host in hosts.iter().filter(|host| valid_id(&host.id)) {
+        for host in hosts.iter().filter(|host| is_id(&host.id)) {
             let known = self
                 .remotes
                 .values_mut()
@@ -677,7 +678,7 @@ impl HostBook {
         if remote.mine() {
             return None;
         }
-        let id = remote.id().filter(|id| valid_id(id)).map(str::to_owned);
+        let id = remote.id().filter(|id| is_id(id)).map(str::to_owned);
         let linked = remote.by_hand && matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix);
         let straight = id.clone().filter(|_| !remote.phone());
         let unlink = (linked || straight.is_some()).then(|| Unlink {
@@ -799,7 +800,7 @@ impl HostBook {
             .members
             .into_iter()
             .flatten()
-            .filter(|member| valid_id(&member.id))
+            .filter(|member| is_id(&member.id))
             .collect();
         out.tell = self
             .remotes

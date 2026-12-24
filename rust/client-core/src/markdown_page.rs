@@ -603,13 +603,7 @@ pub fn page_path(page: &str) -> String {
     format!("{}.md", page.replace(':', "/"))
 }
 
-/// A page's own name, past its parents': Ideas, of Home:Ideas (recordstore.short_page).
-pub fn short_page(name: &str) -> &str {
-    name.rsplit(':')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(name)
-}
+pub use baude_notesync::short_page;
 
 /// The parent of a page ("" for one at the top).
 pub fn parent(page: &str) -> &str {

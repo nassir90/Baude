@@ -42,7 +42,7 @@ pub fn address(text: &str) -> String {
     }
     if text.starts_with('/') || text.starts_with('~') {
         let path = match text.strip_prefix('~') {
-            Some(rest) => crate::terminal::pty::home()
+            Some(rest) => crate::folders::home()
                 .join(rest.trim_start_matches('/'))
                 .display()
                 .to_string(),
@@ -103,7 +103,7 @@ pub fn pdf_name(title: &str, url: &str) -> String {
 
 /// This user's Downloads folder.
 pub fn downloads_folder() -> PathBuf {
-    let home = crate::terminal::pty::home();
+    let home = crate::folders::home();
     // (XDG's user-dirs, where it names one)
     if let Ok(dirs) = std::fs::read_to_string(home.join(".config/user-dirs.dirs")) {
         for line in dirs.lines() {
@@ -123,7 +123,7 @@ pub fn downloads_folder() -> PathBuf {
 pub fn pdf_path(asked: Option<&str>, title: &str, url: &str) -> Result<PathBuf, String> {
     let asked = asked.unwrap_or("");
     let expanded = match asked.strip_prefix('~') {
-        Some(rest) => crate::terminal::pty::home().join(rest.trim_start_matches('/')),
+        Some(rest) => crate::folders::home().join(rest.trim_start_matches('/')),
         None => PathBuf::from(asked),
     };
     let mut path = downloads_folder().join(&expanded);

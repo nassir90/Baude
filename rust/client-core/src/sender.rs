@@ -2,6 +2,7 @@
 //! at the message's head for the agent (wire.said_by's `<baude-sender …>…</baude-sender>`), read back so the chat
 //! draws it as SenderTurn does (grey, "from <who>" at its top) and never shows the raw tag (BaudeInternal#639).
 
+use baude_wire::text::unescape;
 use crate::copy::say;
 
 /// Who a message is from, as the tag's attributes say (wire.clean_sender's fields).
@@ -28,15 +29,6 @@ fn tag() -> &'static regex::Regex {
         regex::Regex::new(r#"\A<baude-sender((?: [a-z_]+="[^"<>]*")*)>[^<]*</baude-sender>(?:\n\n|\n|\z)"#)
             .expect("a valid pattern")
     })
-}
-
-/// The HTML escapes said_by's html.escape makes, undone.
-fn unescape(text: &str) -> String {
-    text.replace("&quot;", "\"")
-        .replace("&#x27;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
 }
 
 /// A message's sender and its words without the tag, if its host put one at its head (wire.unsaid).

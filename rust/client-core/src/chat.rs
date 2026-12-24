@@ -48,7 +48,7 @@ impl ChildOf {
                 host: Some(host_id),
                 additional: Default::default(),
             }),
-            (None, Some(of)) if crate::connection::valid_id(&of.id) => Some(crate::wire::types::StartBotOf {
+            (None, Some(of)) if baude_wire::text::is_id(&of.id) => Some(crate::wire::types::StartBotOf {
                 id: of.id,
                 name: of.name.flatten(),
                 host: of.host.flatten().filter(|h| !h.is_empty()).or(Some(host_id)),

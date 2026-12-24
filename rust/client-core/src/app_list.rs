@@ -9,7 +9,7 @@ use std::{
     process::Command,
 };
 
-use crate::{copy::say, prefs};
+use crate::{copy::say, folders, prefs};
 
 struct App {
     name: &'static str,
@@ -177,12 +177,6 @@ impl LauncherCommand {
     }
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-}
-
 /// A test's or rig's folder for every launcher (BAUDE_LAUNCHERS), not the user's.
 fn folder() -> Option<PathBuf> {
     std::env::var_os("BAUDE_LAUNCHERS")
@@ -194,20 +188,13 @@ fn registers() -> bool {
     folder().is_none()
 }
 
-fn data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|f| !f.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share"))
-}
-
 /// Where an app's launcher goes: its .app, else its .desktop entry and its logo (small: and its 16 px logo).
 fn launchers(app: &App, small: bool) -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
-        let apps = folder().unwrap_or_else(|| home().join("Applications"));
+        let apps = folder().unwrap_or_else(|| folders::home().join("Applications"));
         return vec![apps.join(format!("{}.app", app.name))];
     }
-    let share = folder().unwrap_or_else(data_dir);
+    let share = folder().unwrap_or_else(folders::data);
     let icons = share.join("icons/hicolor");
     let mut out = vec![
         share.join(format!("applications/{}.desktop", app.id)),
@@ -390,7 +377,7 @@ fn bins_folder() -> PathBuf {
     std::env::var_os("BAUDE_BINS")
         .filter(|f| !f.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/bin"))
+        .unwrap_or_else(|| folders::home().join(".local/bin"))
 }
 
 fn which(name: &str) -> Option<PathBuf> {
@@ -515,7 +502,7 @@ pub fn commands_targets() -> Vec<PathBuf> {
 
 /// The places looked for a program, as an error says them (~ for home).
 pub fn looked_said(looked: &[PathBuf]) -> String {
-    let home = home().display().to_string();
+    let home = folders::home().display().to_string();
     looked
         .iter()
         .map(|p| {
@@ -533,7 +520,7 @@ pub fn looked_said(looked: &[PathBuf]) -> String {
 /// (a macOS app's PATH hasn't ~/.local/bin on it: never relied on alone).
 fn daemon_bin(here: &Path) -> Option<PathBuf> {
     let name = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
-    [here.join(&name), data_dir().join("baude/daemon").join(&name), bins_folder().join(&name)]
+    [here.join(&name), folders::data().join("baude/daemon").join(&name), bins_folder().join(&name)]
         .into_iter()
         .find(|p| p.is_file())
         .or_else(|| which(&name))

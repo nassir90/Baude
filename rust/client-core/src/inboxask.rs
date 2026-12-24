@@ -104,11 +104,7 @@ pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
 /// Where asks' pictures are kept: the cache's baude/inbox. The one folder a head draws a Markdown picture of a file
 /// from (an ask's, pointed there by with_kept_pictures); never anywhere else on the machine.
 pub fn kept_root() -> std::path::PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
-        .join("baude/inbox")
+    crate::folders::cache().join("baude/inbox")
 }
 
 /// Whether path is one of the kept pictures (in kept_root, once links and ".." are followed): what a Markdown

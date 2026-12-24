@@ -1,5 +1,6 @@
 //! Native ways to a host: this machine's socket, another one, or ssh running the host command there.
 
+use baude_wire::text::is_ssh_dest;
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -32,7 +33,7 @@ use tokio_util::{
 
 use super::{Diagnostics, Opened};
 use crate::{
-    connection::{Endpoint, Error, HELLO_TIMEOUT, valid_destination},
+    connection::{Endpoint, Error, HELLO_TIMEOUT},
     rt,
 };
 
@@ -359,7 +360,7 @@ fn own_folder(path: &Path) -> bool {
 }
 
 fn ssh(destination: &str, strict: bool) -> Result<(Box<dyn Transport>, Option<Child>), Error> {
-    if !valid_destination(destination) {
+    if !is_ssh_dest(destination) {
         return Err(Error::Protocol("invalid SSH destination".into()));
     }
     let binary = env::var_os("BAUDE_SSH")

@@ -104,10 +104,6 @@ pub(crate) fn text_of(value: &Value) -> String {
     given::py_str(value)
 }
 
-fn words(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn cut(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
 }
@@ -609,7 +605,7 @@ fn clean(task: GivenTask, old: Option<&KeptTask>) -> Result<(KeptTask, Option<St
         .name
         .as_ref()
         .filter(|n| n.truthy())
-        .map(|n| cut(&words(&n.py_str()), 80))
+        .map(|n| cut(&crate::text::words(&n.py_str()).join(" "), 80))
         .unwrap_or_default();
     let name = if !given_name.is_empty() {
         given_name

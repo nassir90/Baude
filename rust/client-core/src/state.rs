@@ -1,5 +1,6 @@
 //! Shared desktop state. Apply connection updates in the order they arrive.
 
+use baude_wire::text::is_id;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -31,7 +32,7 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use crate::{
-    connection::{Error, Frame, valid_id},
+    connection::{Error, Frame},
     hosts::HostBook,
 };
 
@@ -226,7 +227,7 @@ impl DesktopUpdate {
                         removed: raw.removed,
                     }))),
                     MaybeInboxAsk::Unknown { id } => {
-                        id.filter(|id| valid_id(id)).map(|id| Self::InboxDropped { id })
+                        id.filter(|id| is_id(id)).map(|id| Self::InboxDropped { id })
                     }
                 }
             }
@@ -269,7 +270,7 @@ impl HostState {
                     // (this machine's own host's chats listed only kept too: no head lists them from the disk now, the
                     // host does: plain_chats)
                     let _ = own_daemon;
-                    chats.retain(|chat| valid_id(&chat.id));
+                    chats.retain(|chat| is_id(&chat.id));
                     let old: BTreeMap<_, _> = self
                         .chats
                         .iter()
@@ -300,7 +301,7 @@ impl HostState {
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
-                frame.asks.retain(|ask| valid_id(&ask.id));
+                frame.asks.retain(|ask| is_id(&ask.id));
                 self.ask_drafts.clear();
                 for ask in &mut frame.asks {
                     if let Some(draft) = ask.draft.take() {
@@ -316,7 +317,7 @@ impl HostState {
             }
             DesktopUpdate::InboxChanged(frame) => {
                 let mut ask = frame.ask;
-                if !valid_id(&ask.id) {
+                if !is_id(&ask.id) {
                     return Ok(());
                 }
                 let index = self.inbox.iter().position(|old| old.id == ask.id);
@@ -340,9 +341,9 @@ impl HostState {
                 }
             }
             DesktopUpdate::DraftChanged(frame) => {
-                if let Some(ask) = frame.ask.filter(|id| valid_id(id)) {
+                if let Some(ask) = frame.ask.filter(|id| is_id(id)) {
                     self.ask_drafts.insert(ask, Some(frame.draft));
-                } else if let Some(session) = frame.session.filter(|id| valid_id(id)) {
+                } else if let Some(session) = frame.session.filter(|id| is_id(id)) {
                     self.chat_drafts.insert(session, Some(frame.draft));
                 }
             }

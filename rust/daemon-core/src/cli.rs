@@ -8,7 +8,9 @@ use baude_wire::types as wire;
 use serde::{Deserialize, Serialize, de::{DeserializeOwned, IgnoredAny}};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::mesh::{Transport, said_where, valid_dest};
+use baude_wire::text::is_ssh_dest;
+
+use crate::mesh::{Transport, said_where};
 
 /// The commands here, for the launcher and the usage line.
 pub const COMMANDS: &[&str] = &[
@@ -158,7 +160,7 @@ pub(crate) struct Line {
 impl Line {
     pub(crate) async fn open(host: Option<&str>, member: Option<&str>) -> Result<Self> {
         let place = match host {
-            Some(dest) if valid_dest(dest) => baude_wire::types::Where {
+            Some(dest) if is_ssh_dest(dest) => baude_wire::types::Where {
                 via: baude_wire::types::WhereVia::Ssh,
                 dest: Some(dest.to_owned()),
                 ..Default::default()
@@ -248,7 +250,7 @@ fn ssh(dest: &str) -> wire::Where {
 
 /// A mesh member or link named: by its id, or where ssh goes (id, where).
 fn target(text: &str) -> (Option<String>, Option<wire::Where>) {
-    (crate::state::is_id(text).then(|| text.to_owned()), valid_dest(text).then(|| ssh(text)))
+    (crate::state::is_id(text).then(|| text.to_owned()), is_ssh_dest(text).then(|| ssh(text)))
 }
 
 /// One command, its arguments after its name: what it prints.

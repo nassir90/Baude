@@ -18,7 +18,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::{Arc, LazyLock, Mutex, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 // Free-form settings.json user preferences (signal_chats and toggles).
@@ -28,29 +27,7 @@ pub use refs::{Loc, Ref};
 
 use crate::{copy::say, side_panel::files, state::ChatSwitches};
 
-pub fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0., |d| d.as_secs_f64())
-}
-
-/// How long ago a time was, in short: just now, 5m ago, 3h ago… (widgets.time_ago).
-pub fn ago(at: f64) -> String {
-    let secs = (now() - at).max(0.) as i64;
-    for (n, key) in [
-        (365 * 86400, "time.years_ago"),
-        (30 * 86400, "time.months_ago"),
-        (7 * 86400, "time.weeks_ago"),
-        (86400, "time.days_ago"),
-        (3600, "time.hours_ago"),
-        (60, "time.minutes_ago"),
-    ] {
-        if secs >= n {
-            return say(key, &[("n", (secs / n).into())]);
-        }
-    }
-    say("time.just_now", &[])
-}
+pub use crate::when::{now, time_ago as ago};
 
 // ------------------------------------------------------------------------------------------ each chat's switches --
 

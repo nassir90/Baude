@@ -5,7 +5,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use rusqlite::{Connection, params};
@@ -21,12 +21,6 @@ pub fn path_for(folder: &Path, pid: &str) -> PathBuf {
     folder
         .join("profiles")
         .join(format!("{pid}.history.sqlite"))
-}
-
-fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 pub fn frecency(visits: i64, last: f64, now: f64) -> i64 {
@@ -109,7 +103,7 @@ impl History {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Ok(());
         }
-        let when = when.unwrap_or_else(now);
+        let when = when.unwrap_or_else(crate::when::now);
         let db = self.open()?;
         if visit {
             db.execute(
@@ -144,7 +138,7 @@ impl History {
         if typed.is_empty() || !self.path.exists() {
             return Vec::new();
         }
-        let now_s = now_s.unwrap_or_else(now);
+        let now_s = now_s.unwrap_or_else(crate::when::now);
         let like = format!(
             "%{}%",
             typed

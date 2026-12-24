@@ -104,6 +104,7 @@ private fun heard(chat: Chat, m: JSONObject) {
     val type = m.optString("type")
     val top = m.str("parent_tool_use_id") == null
     when (type) {
+        "_stderr" -> if (m.optString("subtype") == "mode_cancelled") chat.said.value = Wording.ChatHeader.modeCancelled
         "result" -> if (top) result(chat, m)
         "system" -> when (val sub = m.optString("subtype")) {
             "task_started", "task_progress", "task_updated", "task_notification" -> taskEvent(c, sub, m)

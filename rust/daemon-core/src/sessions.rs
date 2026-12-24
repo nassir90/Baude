@@ -294,18 +294,20 @@ fn prepare_mode(session: &mut Session, mode: String) {
 }
 
 fn local_claude(model: Option<&str>) -> bool {
-    program(model) == "claude" && crate::models::proxied(model).is_none()
+    crate::models::proxied(model).is_none() && crate::models::model_program(model) == "claude"
 }
 
 /// A saved choice belongs to the local Claude launch that refused it.
 /// Never revive it when a chat comes back from a different provider.
-pub(crate) fn cancel_incompatible_mode(server: &Server, session: &mut Session) {
+pub(crate) fn cancel_incompatible_mode(server: &Server, session: &mut Session) -> bool {
     if session.meta.bypass_on_restart && !local_claude(session.meta.model.as_deref()) {
         session.meta.bypass_on_restart = false;
         let note = crate::wording::say("chat_header.mode_cancelled", &[]);
         server.session_event(session, crate::server::claude(session.session_id(),
-            &json!({"type":"_note","text":note})), false, None);
+            &json!({"type":"_stderr","subtype":"mode_cancelled","text":note})), false, None);
+        return true;
     }
+    false
 }
 
 /// A failed spawn must leave both the old mode and the saved choice intact.
@@ -974,7 +976,16 @@ fn session_request(
             // (what the head sends on to the agent, read once: the line itself passed on)
             let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
             let going = said.is("user");
-            if input_needs_shell(session, &said) && !server.allowed(conn, "shell", Some(session))
+            let command_perm = said.is("control_response")
+                && said.response.response.behavior.as_deref() != Some("deny")
+                && ask_key(&said.response.request_id)
+                    .and_then(|id| session.asks.get(&id))
+                    .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
+            let command_mode = said.is("control_request")
+                && said.request.subtype.as_deref() == Some("set_permission_mode")
+                && !safe_mode(said.request.mode.as_deref());
+            if (command_perm || command_mode || going && unsafe_session(session))
+                && !server.allowed(conn, "shell", Some(session))
             {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
             }
@@ -1749,8 +1760,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             proc.stop(true, true);
         }
     }
-    if session.meta.bypass_on_restart && !local_claude(session.meta.model.as_deref()) {
-        cancel_incompatible_mode(server, session);
+    if cancel_incompatible_mode(server, session) {
         session.save(&server.dir)?;
     }
     let adapter = !matches!(program(session.meta.model.as_deref()), "claude" | "apple" | "pi");
@@ -3490,18 +3500,6 @@ fn safe_mode(mode: Option<&str>) -> bool {
     matches!(mode, None | Some("default" | "plan" | "acceptEdits"))
 }
 
-fn input_needs_shell(session: &Session, said: &crate::agentmsg::HeadSaid) -> bool {
-    let command_perm = said.is("control_response")
-        && said.response.response.behavior.as_deref() != Some("deny")
-        && ask_key(&said.response.request_id)
-            .and_then(|id| session.asks.get(&id))
-            .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
-    let command_mode = said.is("control_request")
-        && said.request.subtype.as_deref() == Some("set_permission_mode")
-        && !safe_mode(said.request.mode.as_deref());
-    command_perm || command_mode || said.is("user") && unsafe_session(session)
-}
-
 fn unsafe_session(session: &Session) -> bool {
     !safe_mode(session.meta.mode.as_deref())
         || session.meta.bypass_on_restart
@@ -3601,15 +3599,10 @@ mod tests {
         session.process = Some(agent::Agent::proxied(1, input));
         prepare_mode(&mut session, "auto".into());
         request_mode(&mut session.pending_modes, "one".into(), "auto".into());
-        let wire = json!({"op":"input","session":"chat","msg":{"type":"user","message":{"role":"user","content":"check"}}});
-        assert!(matches!(Request::decode(&wire), Ok(Request::Input(_))));
-        let send = crate::agentmsg::HeadSaid::of(&wire["msg"]);
-        assert!(input_needs_shell(&session, &send));
         assert!(unsafe_session(&session));
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(!finish_mode(&mut session, "one", false, Some("denied")));
         assert!(!unsafe_session(&session));
-        assert!(!input_needs_shell(&session, &send));
         session.process.as_mut().unwrap().stopping = true;
         prepare_mode(&mut session, "plan".into());
         assert_eq!(session.meta.mode.as_deref(), Some("plan"));

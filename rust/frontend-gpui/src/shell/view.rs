@@ -172,6 +172,14 @@ impl Render for Shell {
         // (a Continue pressed: done once the chat's host lists it as carried on)
         self.follow_end_lines();
         // (the sign-in card's: a finished one let go of, its code's box made)
+        #[cfg(feature = "snapshot")]
+        if self.login.scene.as_deref() == Some("expired") && self.shown.is_empty() {
+            Rc::make_mut(&mut self.history).blocks = vec![
+                ChatBlock::User("Check the release notes.".into()),
+                ChatBlock::ApiError(super::chat_login::EXPIRED_REASON.into()),
+            ];
+            self.reshape_rebuilt();
+        }
         self.login_follow(window, cx);
         // (a view moved out of another window: over this one, its title saying it)
         if let Some((kind, host)) = self.view_out.take() {
@@ -2848,6 +2856,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             });
         }
         let link_base = self.link_base();
+        let (login_card, replaces_error) = self.login_card(cx)
+            .map_or((None, false), |(card, replaces)| (Some(card), replaces));
         let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
             // Each tiled transcript is laid out after the shell has traded
             // its active well back. Use the folder captured for this list.
@@ -2901,20 +2911,25 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 return row.into_any_element();
             }
-            // (the last block: the queued messages under it, scrolled with the chat, the chat's end padding under them)
+            // Hide only the duplicate error. Queued turns still belong
+            // below the last row, even when the sign-in card replaces it.
+            let item = if replaces_error && index + 1 == shown.len() {
+                div().into_any_element()
+            } else {
+                transcript_item(
+                    &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
+                )
+            };
             if index + 1 == shown.len()
                 && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
             {
-                let item = transcript_item(&item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx);
                 return column()
                     .w_full()
                     .child(item)
                     .child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
                     .into_any_element();
             }
-            transcript_item(
-                &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
-            )
+            item
         }))
         .flex_1()
         .min_h_0()
@@ -2970,7 +2985,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let voice = placement == MicPlacement::Primary;
         let button_side = 28.;
         let exhausted = self.context_exhausted();
-        let login_card = self.login_card(cx);
         let end_lines: Vec<AnyElement> = match self.view.selected_chat.clone() {
             Some(item) => {
                 let continuing = self.continuing.as_ref() == Some(&item);

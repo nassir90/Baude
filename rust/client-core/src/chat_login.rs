@@ -17,6 +17,16 @@ pub fn login_of(app: &AppState, item: &HostItem) -> Option<ChatLogin> {
     app.hosts.remotes.get(&item.host)?.attached.get(&item.id)?.login.clone().flatten()
 }
 
+/// The host reports the first sentence of the sign-in error, capped at
+/// 200 characters. Keep unrelated errors and all earlier turns visible.
+pub fn replaces_error(last: Option<&crate::history::ChatBlock>, reason: Option<&str>) -> bool {
+    let Some(crate::history::ChatBlock::ApiError(text)) = last else { return false };
+    let Some(reason) = reason.map(str::trim).filter(|s| !s.is_empty()) else { return false };
+    text.trim().strip_prefix(reason).is_some_and(|tail| {
+        tail.is_empty() || tail.starts_with(char::is_whitespace) || reason.chars().count() == 200
+    })
+}
+
 /// What this head's own sign-in hears.
 #[derive(Debug)]
 pub enum Heard {
@@ -161,6 +171,18 @@ mod tests {
             who: Some(Some("naza@example.com".into())),
             turn: None,
         }
+    }
+
+    #[test]
+    fn only_a_matching_trailing_login_error_is_replaced() {
+        use crate::history::ChatBlock;
+        let error = ChatBlock::ApiError("OAuth token has expired. Please sign in again.".into());
+        let reason = Some("OAuth token has expired.");
+        assert!(replaces_error(Some(&error), reason));
+        assert!(!replaces_error(Some(&error), Some("OAuth token has expire")));
+        assert!(!replaces_error(Some(&error), None));
+        assert!(!replaces_error(Some(&ChatBlock::ApiError("API Error: 529".into())), reason));
+        assert!(!replaces_error(Some(&ChatBlock::Reply("OAuth token has expired.".into())), reason));
     }
 
     #[test]

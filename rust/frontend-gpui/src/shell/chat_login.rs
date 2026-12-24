@@ -227,7 +227,7 @@ impl Shell {
     }
 
     /// The card as it is now for the open chat: this window's own sign-in for it, else its host's say, else none.
-    pub(super) fn login_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn login_card(&self, cx: &mut Context<Self>) -> Option<(AnyElement, bool)> {
         let item = self.view.selected_chat.clone();
         let (card, cancel, again) = if let Some(scene) = self.login.scene.clone() {
             let card = scene_card(&scene);
@@ -242,6 +242,10 @@ impl Shell {
             let done = card.done;
             (card, false, done)
         };
+        let replaces_error = card.again && chat_login::replaces_error(
+            self.shown.last().map(|block| block.as_ref()),
+            card.body.as_ref().map(|body| body.0.as_str()),
+        );
         let theme = cx.theme().clone();
         let code_box = card.code_box.then(|| self.login.code.clone()).flatten();
         let typed = code_box.as_ref().is_some_and(|c| !c.read(cx).value().trim().is_empty());
@@ -291,7 +295,7 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.login_send_again(cx))),
                 )
             });
-        Some(
+        Some((
             div()
                 .mx(px(10.))
                 .mb(px(6.))
@@ -330,9 +334,12 @@ impl Shell {
                 .children(card.note.clone().map(|note| div().text_color(theme.muted_foreground).child(note)))
                 .child(buttons)
                 .into_any_element(),
-        )
+            replaces_error,
+        ))
     }
 }
+
+pub(super) const EXPIRED_REASON: &str = "OAuth token has expired. Please obtain a new token or refresh your existing token.";
 
 /// A scene's card (login:needed, login:page): its host saying the chat isn't signed in, or a sign-in of this window's
 /// at its page.
@@ -353,7 +360,7 @@ fn scene_card(which: &str) -> SignInCard {
                 port: None,
                 opened: None,
                 expired: Some(true),
-                reason: Some(Some("OAuth token has expired. Please obtain a new token or refresh your existing token.".into())),
+                reason: Some(Some(EXPIRED_REASON.into())),
                 who: None,
                 turn: None,
             },

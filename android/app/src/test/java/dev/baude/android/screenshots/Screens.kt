@@ -3117,6 +3117,21 @@ Which one leads the listing?
         activity.window.decorView.captureRoboImage("$shots/41-chat-queued-tapped$suffix.png")
     }
 
+    /** A chat opened again whose draft's pictures can't be read any more: said, and what was queued with them waiting. */
+    @Test fun chatQueuePictureLost() {
+        val chat = Mesh.openChat("h1", "a")
+        chat.lines.addAll(listOf(Line("you", "Tidy the release notes for 0.9.", uuid = "u1"),
+            Line("bot", "Here's a tidier draft, grouped by area. Want me to write it to `CHANGELOG.md`?")))
+        chat.loaded.value = true
+        val why = dev.baude.android.unreadable("Screenshot 1.png")
+        chat.said.value = why
+        chat.queued.add(dev.baude.android.Queued("", emptyList(), "q1", offline = true, failed = why))
+        chat.queued.add(dev.baude.android.Queued("Is this the page you mean?", emptyList(), "q2", offline = true, failed = why))
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}) }
+        repeat(20) { frame() }
+        activity.window.decorView.captureRoboImage("$shots/52-chat-queue-picture-lost.png")
+    }
+
     /** A chat at a turn with two messages queued under it, another chat opened, then the first again: its queue as it
      * was left. */
     @Test fun chatQueueKept() {

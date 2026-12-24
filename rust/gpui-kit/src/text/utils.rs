@@ -1,61 +1,22 @@
-const NUMBERED_PREFIXES_1: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const NUMBERED_PREFIXES_2: &str = "abcdefghijklmnopqrstuvwxyz";
-
-const BULLETS: [&str; 5] = ["▪", "•", "◦", "‣", "⁃"];
-
-/// Returns the prefix for a list item.
-pub(super) fn list_item_prefix(ix: usize, ordered: bool, depth: usize) -> String {
+/// What a list item starts with: its own number, or a bullet, • and one level in ◦, in turn, as pages and the boxes
+/// messages are written in have them.
+pub(super) fn list_item_prefix(number: usize, ordered: bool, depth: usize) -> String {
     if ordered {
-        if depth == 0 {
-            return format!("{}. ", ix + 1);
-        }
-
-        if depth == 1 {
-            return format!(
-                "{}. ",
-                NUMBERED_PREFIXES_1
-                    .chars()
-                    .nth(ix % NUMBERED_PREFIXES_1.len())
-                    .unwrap()
-            );
-        } else {
-            return format!(
-                "{}. ",
-                NUMBERED_PREFIXES_2
-                    .chars()
-                    .nth(ix % NUMBERED_PREFIXES_2.len())
-                    .unwrap()
-            );
-        }
+        format!("{number}. ")
+    } else if depth % 2 == 1 {
+        "◦ ".into()
     } else {
-        let depth = depth.min(BULLETS.len() - 1);
-        let bullet = BULLETS[depth];
-        return format!("{} ", bullet);
+        "• ".into()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::text::utils::list_item_prefix;
+    use super::list_item_prefix;
 
     #[test]
-    fn test_list_item_prefix() {
-        assert_eq!(list_item_prefix(0, true, 0), "1. ");
-        assert_eq!(list_item_prefix(1, true, 0), "2. ");
-        assert_eq!(list_item_prefix(2, true, 0), "3. ");
-        assert_eq!(list_item_prefix(10, true, 0), "11. ");
-        assert_eq!(list_item_prefix(0, true, 1), "A. ");
-        assert_eq!(list_item_prefix(1, true, 1), "B. ");
-        assert_eq!(list_item_prefix(2, true, 1), "C. ");
-        assert_eq!(list_item_prefix(0, true, 2), "a. ");
-        assert_eq!(list_item_prefix(1, true, 2), "b. ");
-        assert_eq!(list_item_prefix(6, true, 2), "g. ");
-        assert_eq!(list_item_prefix(0, true, 1), "A. ");
-        assert_eq!(list_item_prefix(0, true, 2), "a. ");
-        assert_eq!(list_item_prefix(0, false, 0), "▪ ");
-        assert_eq!(list_item_prefix(0, false, 1), "• ");
-        assert_eq!(list_item_prefix(0, false, 2), "◦ ");
-        assert_eq!(list_item_prefix(0, false, 3), "‣ ");
-        assert_eq!(list_item_prefix(0, false, 4), "⁃ ");
+    fn items_start_with_their_number_or_a_bullet_by_level() {
+        assert_eq!([0, 1, 2].map(|depth| list_item_prefix(3, true, depth)), ["3. "; 3]);
+        assert_eq!([0, 1, 2, 3].map(|depth| list_item_prefix(0, false, depth)), ["• ", "◦ ", "• ", "◦ "]);
     }
 }

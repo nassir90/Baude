@@ -45,7 +45,7 @@ impl InputState {
         direction: Option<MoveDirection>,
         cx: &mut Context<Self>,
     ) {
-        let offset = offset.clamp(0, self.text.len());
+        let offset = self.past_lead(offset.clamp(0, self.text.len()), true);
         self.selected_range = (offset..offset).into();
         self.went_vertically = false;
         self.scroll_to(offset, direction, cx);
@@ -150,10 +150,52 @@ impl InputState {
         self.text_wrapper.hidden_around(offset).map_or(offset, |r| if forward { r.end } else { r.start })
     }
 
+    /// An offset in or before the mark its line starts with (LineSpans::lead) moved past it, or back to the end of
+    /// the line above if there's one.
+    pub(super) fn past_lead(&self, offset: usize, forward: bool) -> usize {
+        let (start, lead) = self.text_wrapper.lead(offset);
+        if offset >= start + lead {
+            offset
+        } else if forward || start == 0 {
+            start + lead
+        } else {
+            start - 1
+        }
+    }
+
+    /// The caret right after the mark its line starts with: what Backspace takes of it (all, or its last part).
+    pub(super) fn lead_behind(&self) -> Option<std::ops::Range<usize>> {
+        let at = self.cursor();
+        let (start, lead) = self.text_wrapper.lead(at);
+        (lead > 0 && at == start + lead).then(|| start + self.text_wrapper.lead_step(at)..at)
+    }
+
+    /// The caret, if text changed around it, out of the mark its line starts with.
+    pub(super) fn settle_caret(&mut self) {
+        if self.selected_range.is_empty() {
+            let at = self.past_lead(self.cursor().min(self.text.len()), true);
+            self.selected_range = (at..at).into();
+        }
+    }
+
+    /// Where a delete forward to a line's start ends: past the mark it starts with, as its words join the line above.
+    /// An empty line above is taken alone, and the mark stays.
+    pub(super) fn joined(&self, to: usize) -> usize {
+        let from = self.cursor().min(self.selected_range.start);
+        let row = self.text.offset_to_point(from).row;
+        if self.text.line_start_offset(row) == self.text.line_end_offset(row) {
+            let (start, lead) = self.text_wrapper.lead(to);
+            if lead > 0 && to <= start + lead { start } else { to }
+        } else {
+            self.past_lead(to, true)
+        }
+    }
+
     pub(super) fn left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.pause_blink_cursor(cx);
         if self.selected_range.is_empty() {
-            self.move_to(self.past_hidden(self.previous_boundary(self.cursor()), false), None, cx);
+            let to = self.past_hidden(self.previous_boundary(self.cursor()), false);
+            self.move_to(self.past_lead(to, false), None, cx);
         } else {
             self.move_to(self.selected_range.start, None, cx)
         }
@@ -272,7 +314,7 @@ impl InputState {
         cx: &mut Context<Self>,
     ) {
         let offset = self.previous_start_of_word();
-        self.move_to(offset, None, cx);
+        self.move_to(self.past_lead(offset, false), None, cx);
     }
 
     pub(super) fn move_to_next_word(

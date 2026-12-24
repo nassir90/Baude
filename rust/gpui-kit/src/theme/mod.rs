@@ -74,6 +74,9 @@ pub struct Theme {
     pub quote_width: f32,
     pub quote_rule_opacity: f32,
     pub quote_padding: f32,
+    /// How strong a quote's words are, and a list's bullets, against the text they're in.
+    pub quote_opacity: f32,
+    pub marker_opacity: f32,
     /// Tile grid size, default is 4px.
     pub tile_grid_size: Pixels,
     /// The shadow of the tile panel.
@@ -210,6 +213,8 @@ impl From<&ThemeColor> for Theme {
             quote_width: 3.,
             quote_rule_opacity: 0.25,
             quote_padding: 10.,
+            quote_opacity: 0.85,
+            marker_opacity: 0.7,
             tile_grid_size: px(8.),
             tile_shadow: true,
             tile_radius: px(0.),

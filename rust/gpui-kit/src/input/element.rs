@@ -1512,7 +1512,7 @@ impl Element for TextElement {
             let high = line.size(line_height).height;
             match mark {
                 super::LineMark::None => {}
-                super::LineMark::Quote => {
+                super::LineMark::Quote(deep) => {
                     // A hard break within a single source line starts a display-only addition.
                     // Soft wraps still belong to the quote, but the added rows do not.
                     let quote_height = line.map().and_then(|(map, rows)| {
@@ -1520,7 +1520,11 @@ impl Element for TextElement {
                         let row = rows.iter().position(|r| r.contains(&end))?;
                         Some(line.row_top(row + 1, line_height))
                     }).unwrap_or(high);
-                    window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), quote_height)), rule));
+                    let (width, pad) = (cx.theme().quote_width, cx.theme().quote_padding);
+                    for bar in 0..deep {
+                        let at = p + point(px((width + pad) * bar as f32), px(0.));
+                        window.paint_quad(fill(Bounds::new(at, size(px(width), quote_height)), rule));
+                    }
                 }
                 super::LineMark::Shade(color) => {
                     window.paint_quad(fill(Bounds::new(p, size(bounds.size.width, high)), color));

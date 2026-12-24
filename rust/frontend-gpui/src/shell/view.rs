@@ -3253,7 +3253,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(meter);
         let empty = self.history.blocks.is_empty();
         let unplaced = self.unplaced_ask_cards(metrics, cx);
+        // Find owns focus even while an empty chat is still loading.
         inside = inside
+            .children(self.find_bar(cx))
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
                     let hour = jiff::Zoned::now().hour();
@@ -3292,12 +3294,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .children(greeting)
                     .into_any_element()
             } else {
-                // (find's bar over the chat, while it's open)
                 column()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .children(self.find_bar(cx))
                     // (a drag across paragraphs selects across them: chat_select.rs)
                     .child(
                         div()

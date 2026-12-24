@@ -683,6 +683,10 @@ impl Shell {
     /// one still waiting opened in its place, as the Inbox is read now (inbox::next_open: never the one just answered,
     /// nor one answered meanwhile on another head); none, the list.
     fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
+        // A choice can answer the ask without going through send_reply.
+        if let Some(input) = self.inbox_inputs.writes.get(item).cloned() {
+            self.stop_draft(&input);
+        }
         // (anything left attached to its box let go of: it's answered)
         self.ask_attachments.remove(item);
         let at = self.inbox_inputs.tabs.iter().position(|t| t == item);

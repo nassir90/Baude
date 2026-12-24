@@ -568,38 +568,63 @@ impl Shell {
         false
     }
 
-    /// Regression scene for #729. Exercise the real key dispatch and editor poller
-    /// with a synthetic partial, without opening a microphone or sending anything.
+    /// #729. Exercise key dispatch and the live editor poller with simulated
+    /// words. Use the bundled picture or a local media fixture; no microphone.
     #[cfg(feature = "snapshot")]
-    pub(super) fn scene_escape_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scene_escape_media(&mut self, path: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let media = match path {
+            Some(path) => super::linked_media::File::here(path.as_ref()).expect("local media fixture").shown(),
+            None => super::lightbox::Shown {
+                data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
+                name: "flow.png".into(), path: None, url: None, media: None,
+            },
+        };
         let composer = self.composer.clone();
         self.voice.dictation = baude_voice::Dictation::scene("listening");
         self.voice.dictation_owner = self.box_key();
         self.watch_dictation(composer.clone(), window, cx);
         cx.spawn_in(window, async move |owner, cx| {
+            // Snapshot windows can be occluded. Draw between input events so
+            // dispatch sees the new focus tree even without a display tick.
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
                 composer.update(cx, |input, cx| input.focus(window, cx));
-                let image = super::lightbox::Shown {
-                    data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
-                    name: "flow.png".into(), path: None, url: None, media: None,
-                };
-                shell.open_picture(&image, None, window, cx);
+                shell.open_picture(&media, None, window, cx);
+                shell.voice.dictation.as_mut().unwrap().preview.partial("Still".into());
             });
             cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+            let _ = owner.update_in(cx, |shell, window, cx| {
+                assert_eq!(composer.read(cx).value().as_ref(), "Still");
+                assert!(shell.lightbox_focus().is_some_and(|f| f.is_focused(window)));
+                frontend_gpui::palette::PaletteOps::open_palette(shell, "", window, cx);
+            });
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = cx.update(|window, cx| {
                 window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
             });
+            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+            let _ = owner.update_in(cx, |shell, window, _| {
+                assert!(shell.area.overlays.is_empty());
+                assert!(shell.lightbox_focus().is_some_and(|f| f.is_focused(window)));
+            });
+            let _ = cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);
+                window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            });
             let _ = owner.update(cx, |shell, _| {
+                assert!(!shell.voice.space_down);
                 let recording = shell.voice.dictation.as_mut().expect("Escape cancelled dictation");
                 assert!(recording.listening());
                 recording.preview.partial("Still recording".into());
             });
             cx.background_executor().timer(Duration::from_millis(600)).await;
-            let _ = owner.update(cx, |shell, cx| {
+            let _ = owner.update_in(cx, |shell, window, cx| {
                 assert!(shell.lightbox.is_none());
+                assert!(shell.dictation_focused(window, cx));
                 assert!(shell.voice.dictation.as_ref().is_some_and(|d| d.listening()));
                 assert_eq!(composer.read(cx).value().as_ref(), "Still recording");
-                eprintln!("voice:escape-image passed");
+                eprintln!("voice:escape-media passed for {}", media.name);
             });
         }).detach();
     }

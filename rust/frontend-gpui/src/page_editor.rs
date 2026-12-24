@@ -12,18 +12,20 @@ use gpui::{
 };
 use gpui_kit::input::{Enter, Input, InputState};
 
-/// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
-/// lists' bullets real ones (as a message box's; text_of gives Markdown back).
-fn page_layout(text: &str) -> Vec<gpui_kit::input::PageLine> {
+fn page_layout(text: &str, cx: &App) -> Vec<gpui_kit::input::PageLine> {
     use client_core::markdown_box::{block_looks, LineLook};
     use gpui_kit::input::PageLine;
+    use gpui_kit::ActiveTheme;
+    let theme = cx.theme();
     block_looks(text).into_iter().map(|look| match look {
         Some(LineLook::Heading(level)) => PageLine::Heading(match level { 1 => 1.3, 2 => 1.2, _ => 1.1 }),
-        Some(LineLook::Quote) => PageLine::Quote,
+        Some(LineLook::Quote) => PageLine::Quote(px(theme.quote_width + theme.quote_padding)),
         _ => PageLine::Body,
     }).collect()
 }
 
+/// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
+/// lists' bullets real ones (as a message box's; text_of gives Markdown back).
 /// scroll: what scrolls the page it's in (its caret and find's matches brought into sight there).
 pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);

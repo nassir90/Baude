@@ -48,7 +48,7 @@ pub(super) struct LongestRow {
 ///
 /// After use lines to calculate the scroll size of the Editor.
 pub(super) struct TextWrapper {
-    pub(super) page_layout: Option<fn(&str) -> Vec<PageLine>>,
+    pub(super) page_layout: Option<fn(&str, &App) -> Vec<PageLine>>,
     pub(super) blocks: Vec<PageLine>,
     pub(super) tables: Vec<super::page_tables::Preview>,
     text: Rope,
@@ -233,7 +233,7 @@ impl TextWrapper {
             let raw = changed_text.to_string();
             self.restore_rows();
             self.tables = super::page_tables::parse(&raw);
-            let blocks = layout(&raw);
+            let blocks = layout(&raw, cx);
             // A changed fence may restyle lines beyond the edited range.
             let first = changed_text.offset_to_point(range.start).row;
             let old_end = self.text.offset_to_point(range.end.min(self.text.len())).row + 1;

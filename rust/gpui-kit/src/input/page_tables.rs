@@ -75,13 +75,13 @@ impl InputState {
             elements.push(div().absolute().top(top).left_0().right_0().occlude()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(formatted)
-                .on_children_prepainted(move |bounds, window, cx| {
+                .on_children_prepainted(move |bounds, _, cx| {
                     let Some(b) = bounds.first() else { return };
                     let height = (b.size.height / line).ceil() as usize;
                     if measure.upgrade().is_some_and(|input| input.read(cx).text_wrapper.tables.iter()
                         .any(|t| t.rows.start == first && t.height != height)) {
                         let measure = measure.clone();
-                        window.on_next_frame(move |_, cx| {
+                        cx.defer(move |cx| {
                             let _ = measure.update(cx, |state, cx| {
                                 if let Some(t) = state.text_wrapper.tables.iter_mut().find(|t| t.rows.start == first) {
                                     t.height = height;

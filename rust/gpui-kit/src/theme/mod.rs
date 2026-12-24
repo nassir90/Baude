@@ -70,6 +70,9 @@ pub struct Theme {
     /// (Baude) Classic scrollbars, a theme's (its skin's "scrollbars": "classic"): always shown, a square raised thumb
     /// the bar's width on a trough, bevelled from the window's face (classic_scrollbar).
     pub scrollbar_classic: bool,
+    /// Markdown blockquote rule width and space before its text, in points.
+    pub quote_width: f32,
+    pub quote_padding: f32,
     /// Tile grid size, default is 4px.
     pub tile_grid_size: Pixels,
     /// The shadow of the tile panel.
@@ -203,6 +206,8 @@ impl From<&ThemeColor> for Theme {
             shadow: true,
             scrollbar_show: ScrollbarShow::default(),
             scrollbar_classic: false,
+            quote_width: 3.,
+            quote_padding: 10.,
             tile_grid_size: px(8.),
             tile_shadow: true,
             tile_radius: px(0.),

@@ -132,7 +132,11 @@ fn apply_inner(
         asked: mode,
         shown: [ThemeMode::Light, ThemeMode::Dark].map(|asked| shown_mode(package, asked)),
     });
+    let rule = number_or("markdown.quote-rule", 3., cx);
+    let pad = number_or("markdown.quote-pad", 10., cx);
     let theme = Theme::global_mut(cx);
+    theme.quote_width = rule;
+    theme.quote_padding = pad;
     for config in themes.themes {
         let config = Rc::new(config);
         if config.mode.is_dark() {

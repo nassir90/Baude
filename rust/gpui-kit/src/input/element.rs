@@ -1429,7 +1429,7 @@ impl Element for TextElement {
                 continue;
             }
             if line.inset > px(0.) {
-                window.paint_quad(fill(Bounds::new(p, size(px(3.), line.size(line_height).height)), rule));
+                window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), line.size(line_height).height)), rule));
             }
             _ = line.paint(p, line_height, window, cx);
             if let Some(selection) = &page_selection {

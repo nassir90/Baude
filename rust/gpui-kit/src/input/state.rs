@@ -354,7 +354,7 @@ pub enum PageLine {
     #[default]
     Body,
     Heading(f32),
-    Quote,
+    Quote(Pixels),
 }
 
 impl PageLine {
@@ -363,7 +363,7 @@ impl PageLine {
     }
 
     pub(super) fn inset(self) -> Pixels {
-        if matches!(self, Self::Quote) { px(13.) } else { px(0.) }
+        if let Self::Quote(inset) = self { inset } else { px(0.) }
     }
 }
 
@@ -461,7 +461,7 @@ impl InputState {
     }
 
     /// Optional per-paragraph geometry shared by wrapping, shaping and hit testing.
-    pub fn page_layout(mut self, layout: fn(&str) -> Vec<PageLine>) -> Self {
+    pub fn page_layout(mut self, layout: fn(&str, &App) -> Vec<PageLine>) -> Self {
         self.text_wrapper.page_layout = Some(layout);
         self
     }

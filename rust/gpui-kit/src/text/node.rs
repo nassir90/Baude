@@ -1432,9 +1432,10 @@ impl Node {
                         .id("blockquote")
                         .w_full()
                         .text_color(cx.theme().muted_foreground)
-                        .border_l_3()
-                        .border_color(node_cx.style.quote_rule.unwrap_or(cx.theme().secondary_active))
-                        .px_4()
+                        .border_l(px(cx.theme().quote_width))
+                        .border_color(node_cx.style.quote_rule.unwrap_or_else(|| cx.theme().muted_foreground.opacity(0.7)))
+                        .pl(px(cx.theme().quote_padding))
+                        .pr_4()
                         .children({
                             let children_len = children.len();
                             children.into_iter().enumerate().map(move |(index, c)| {

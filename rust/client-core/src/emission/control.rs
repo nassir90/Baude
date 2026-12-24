@@ -1785,7 +1785,7 @@ mod tests {
                 }
                 Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })))
             }
-            fn alive(&self) -> bool { unreachable!() }
+            fn alive(&self) -> bool { true }
             fn state(&self) -> PageState { unreachable!() }
             fn load(&self, _: &str) { unreachable!() }
             fn back(&self) { unreachable!() }
@@ -1793,7 +1793,7 @@ mod tests {
             fn reload(&self) { unreachable!() }
             fn pdf(&self, _: PathBuf) -> Fut<Result<(), String>> { unreachable!() }
             fn move_to(&self, _: f64, _: f64) { unreachable!() }
-            fn click( &self, _: f64, _: f64, _: &str, _: u32, _: &[String], _: Option<u64>) { unreachable!() }
+            fn click(&self, _: f64, _: f64, _: &str, _: u32, _: &[String], _: Option<u64>) { unreachable!() }
             fn drag(&self, _: &[(f64, f64)]) { unreachable!() }
             fn key(&self, _: &str, _: &[String]) -> Result<(), String> { unreachable!() }
             fn type_char(&self, _: char) -> bool { unreachable!() }

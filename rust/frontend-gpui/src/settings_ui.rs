@@ -239,9 +239,8 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let s = host.settings_now();
     let offered = host.meta_offered();
     let listed = meta_settings::listed(&s, &offered);
-    let value = meta_settings::model(&s);
-    let picked = meta_settings::entry(&value, &offered).cloned();
-    let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
+    let picked = meta_settings::entry(&meta_settings::model(&s), &offered).cloned();
+    let name = meta_settings::model_name(&s, &offered);
     let mut rows = vec![];
     let face_icon = picked
         .as_ref()
@@ -274,7 +273,12 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let list = open.then(|| {
         let entries: Vec<model_palette::Entry> = listed
             .iter()
-            .map(|m| model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
+            .map(|m| model_palette::Entry {
+                value: m.value.clone(),
+                label: m.label.clone(),
+                slug: m.value.clone(),
+                not_here: None,
+            })
             .collect();
         let ink = model_palette::Ink { fg: look.fg, dim: look.dim };
         let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, _, cx| {

@@ -1,5 +1,5 @@
 //! Where the selected chat model can run, as seen from the chat's own host.
-use baude_wire::types::{Info, ProviderModel};
+use baude_wire::types::{Info, Provider, ProviderModel};
 
 #[derive(Clone, Debug)]
 pub struct Choice {
@@ -7,6 +7,7 @@ pub struct Choice {
     pub provider: String,
     pub value: String,
     pub source: String,
+    pub digest: Option<String>,
     pub label: String,
 }
 
@@ -49,25 +50,25 @@ fn routed_name(http: bool, m: &ProviderModel) -> &str {
     }
 }
 
-fn name(model: &ProviderModel) -> &str {
-    model
-        .id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or(model.display_name.as_deref())
-        .unwrap_or(&model.value)
+/// A provider a chat's host can run a model on: its own, or a mesh member's.
+struct Group<'a> {
+    /// The member it's on; None: the chat's own host.
+    member: Option<&'a str>,
+    /// What its models' values start with, picked from the chat's host.
+    prefix: String,
+    http: bool,
+    host: &'a str,
+    provider: &'a Provider,
 }
 
-pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> Option<Picker> {
-    if crate::models::runs_on(value) != "pi" {
-        return None;
-    }
+/// Every provider info's host reaches, its own first.
+fn groups<'a>(info: &'a Info, host: &'a str, local_id: Option<&str>) -> Vec<Group<'a>> {
     let own = info.providers.iter().flatten().map(|p| (None, host, p));
     let remote = info
         .mesh
         .iter()
         .flat_map(|mesh| mesh.members.iter().flatten())
-        .filter(|m| !m.id.is_empty())
+        .filter(|m| !m.id.is_empty() && m.id != info.id)
         .flat_map(|m| {
             let label = if local_id == Some(m.id.as_str()) {
                 "local"
@@ -80,27 +81,75 @@ pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> O
                 .map(move |p| (Some(m.id.as_str()), label, p))
         });
     // Build the proxy endpoint once per provider, never once per model.
-    let groups: Vec<_> = own
-        .chain(remote)
-        .map(|(member, host, p)| {
-            let http = member.is_some() && p.http == Some(true);
+    own.chain(remote)
+        .map(|(member, host, provider)| {
+            let http = member.is_some() && provider.http == Some(true);
             let prefix = match member {
                 None => String::new(),
-                Some(id) if http => format!("openai/{}/", baude_wire::endpoint_id(id, &p.id)),
+                Some(id) if http => format!("openai/{}/", baude_wire::endpoint_id(id, &provider.id)),
                 Some(id) => format!("agent/{id}/"),
             };
-            (prefix, http, host, p)
+            Group { member, prefix, http, host, provider }
         })
-        .collect();
-    let selected = groups.iter().find_map(|(prefix, http, _, p)| {
-        let key = value.strip_prefix(prefix)?;
-        p.models
+        .collect()
+}
+
+/// A model another host of the mesh has, as info's host runs it.
+pub(crate) struct Elsewhere<'a> {
+    pub member: &'a str,
+    pub host: &'a str,
+    pub provider: &'a Provider,
+    pub model: &'a ProviderModel,
+    /// What info's host runs it by.
+    pub value: String,
+}
+
+/// The models the other hosts of info's mesh serve it, in the members' order.
+pub(crate) fn elsewhere(info: &Info) -> Vec<Elsewhere<'_>> {
+    groups(info, "", None)
+        .into_iter()
+        .filter_map(|g| Some((g.member?, g)))
+        .flat_map(|(member, g)| {
+            g.provider.models.iter().flatten().filter(|m| !m.value.is_empty()).map(move |model| Elsewhere {
+                member,
+                host: g.host,
+                provider: g.provider,
+                model,
+                value: format!("{}{}", g.prefix, routed_name(g.http, model)),
+            })
+        })
+        .collect()
+}
+
+/// What info's host runs a model picked by value (and digest, where its name isn't enough) as: its own if it has
+/// it, else the first host of its mesh that does. As picked where none's known to have it.
+pub fn routed(info: &Info, value: &str, digest: Option<&str>) -> String {
+    let same = |v: &str, d: Option<&str>| {
+        v.eq_ignore_ascii_case(value) && !matches!((digest, d), (Some(a), Some(b)) if a != b)
+    };
+    if let Some(own) = crate::models::host_models(info).into_iter().find(|m| same(&m.value, m.digest.as_deref())) {
+        return own.value;
+    }
+    elsewhere(info)
+        .into_iter()
+        .find(|e| same(&e.model.value, e.model.digest.as_deref()))
+        .map_or_else(|| value.to_owned(), |e| e.value)
+}
+
+pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> Option<Picker> {
+    if crate::models::runs_on(value) != "pi" {
+        return None;
+    }
+    let groups = groups(info, host, local_id);
+    let selected = groups.iter().find_map(|g| {
+        let key = value.strip_prefix(g.prefix.as_str())?;
+        g.provider.models
             .iter()
             .flatten()
-            .find(|m| routed_name(*http, m) == key)
+            .find(|m| routed_name(g.http, m) == key)
     })?;
     let mut choices = Vec::new();
-    for (prefix, http, host, provider) in groups {
+    for Group { prefix, http, host, provider, .. } in groups {
         let mut models = provider.models.iter().flatten();
         let Some(m) = models
             .clone()
@@ -116,8 +165,9 @@ pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> O
         choices.push(Choice {
             host: host.into(),
             source: m.value.clone(),
+            digest: m.digest.clone(),
             provider: provider.name.clone().unwrap_or_else(|| provider.id.clone()),
-            label: m.display_name.clone().unwrap_or_else(|| name(m).into()),
+            label: crate::models::RawModel::from(m).name(),
             value,
         });
     }
@@ -134,6 +184,7 @@ pub fn sample() -> Picker {
         host: h.into(),
         provider: p.into(),
         source: v.into(),
+        digest: None,
         value: v.into(),
         label: "Sample".into(),
     });
@@ -186,6 +237,32 @@ mod tests {
         assert_eq!(remote.choices[remote.picked].host, "Studio");
         assert_eq!(remote.choices[0].value, "ollama/sample");
         assert_eq!(remote.choices[1].value, "agent/remote/ollama/sample");
+    }
+
+    #[test]
+    fn a_model_only_another_host_has_is_run_there() {
+        let info: Info = serde_json::from_value(serde_json::json!({
+            "id":"here","providers":[{"id":"ollama","models":[
+                {"value":"ollama/both","digest":"a"}, {"value":"ollama/named","digest":"a"}
+            ]}],
+            "mesh":{"members":[
+                {"id":"studio","name":"Studio","providers":[
+                    {"id":"ollama","http":true,"models":[
+                        {"id":"both","value":"ollama/both","digest":"a"}, {"id":"named","value":"ollama/named","digest":"b"},
+                        {"id":"big","value":"ollama/big"}
+                    ]},
+                    {"id":"mlx","models":[{"value":"mlx-sample"}]}
+                ]},
+                {"id":"other","providers":[{"id":"ollama","http":true,"models":[{"id":"big","value":"ollama/big"}]}]}
+            ]}
+        })).unwrap();
+        assert_eq!(routed(&info, "ollama/both", Some("a")), "ollama/both", "its own first");
+        assert_eq!(routed(&info, "OLLAMA/both", None), "ollama/both");
+        assert_eq!(routed(&info, "ollama/named", Some("b")), "openai/mesh-studio-ollama/named", "the model picked, not its namesake");
+        assert_eq!(routed(&info, "ollama/big", None), "openai/mesh-studio-ollama/big", "the first host that has it");
+        assert_eq!(routed(&info, "mlx-sample", None), "agent/studio/mlx-sample");
+        assert_eq!(routed(&info, "opus", None), "opus");
+        assert_eq!(picker(&info, "local", None, "openai/mesh-studio-ollama/big").unwrap().face(), "Studio / ollama");
     }
 
     #[test]

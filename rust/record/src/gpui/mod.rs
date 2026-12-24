@@ -2660,7 +2660,7 @@ impl Record {
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {
-                    l.typed = None;
+                    l.refresh = true;
                 }
                 this.at_last = None;
                 cx.notify();
@@ -3424,7 +3424,7 @@ impl Record {
             if let Some(p) = self.palette.as_mut() { p.replace_items(items, host); }
         }
         if let Some(list) = self.at_list.as_mut().filter(|l| matches!(l.mark, '@' | '#')) {
-            list.typed = None;
+            list.refresh = true;
             self.at_last = None;
         }
         cx.notify();

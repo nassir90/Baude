@@ -35,6 +35,19 @@ pub enum RefTarget {
     Name { kind: String },
 }
 
+/// A keyboard pick follows its item across an asynchronous refresh. If it
+/// vanished, stay at the same position, bounded by the new list.
+pub fn refreshed_pick(previous: Option<&RefItem>, index: usize, found: &[RefItem]) -> usize {
+    let Some(old) = previous else { return 0 };
+    found.iter().position(|new| match (&old.target, &new.target) {
+        (RefTarget::Chat { item: a, .. }, RefTarget::Chat { item: b, .. }) => a == b,
+        (RefTarget::Name { kind: a }, RefTarget::Name { kind: b }) => {
+            a == b && old.host == new.host && old.surface == new.surface && old.canonical == new.canonical
+        }
+        _ => false,
+    }).unwrap_or_else(|| index.min(found.len().saturating_sub(1)))
+}
+
 /// Rows shown at most: ⌘K's (the @ list shows fewer: its own limit).
 pub const SEARCH_LIMIT: usize = 400;
 
@@ -497,6 +510,35 @@ mod tests {
             host: host.into(),
             target: RefTarget::Name { kind: "x".into() },
         }
+    }
+
+    #[test]
+    fn at_pick_follows_the_third_name_when_a_name_arrives_above_it() {
+        let mut found = ["Birch", "Elm", "Fir", "Oak"].map(|s| item(s, None, "local")).to_vec();
+        let old = found[2].clone();
+        found.insert(0, item("Ash", None, "local"));
+        let pick = refreshed_pick(Some(&old), 2, &found);
+        assert_eq!(pick, 3);
+        assert_eq!(found[pick].surface, "Fir");
+        found.remove(pick);
+        assert_eq!(refreshed_pick(Some(&old), 2, &found), 2);
+        assert_eq!(refreshed_pick(Some(&old), 2, &found[..2]), 1);
+        assert_eq!(refreshed_pick(Some(&old), 2, &[]), 0);
+    }
+
+    #[test]
+    fn palette_pick_follows_the_third_page_when_a_page_arrives_above_it() {
+        let page = |name| RefItem {
+            target: RefTarget::Name { kind: "page".into() },
+            ..item(name, None, "")
+        };
+        let mut found = ["Brief", "Draft", "Plan", "Review"].map(page).to_vec();
+        let old = found[2].clone();
+        found.insert(0, page("Agenda"));
+        let pick = refreshed_pick(Some(&old), 2, &found);
+        assert_eq!(pick, 3);
+        assert_eq!(found[pick].surface, "Plan");
+        assert_eq!(refreshed_pick(None, 2, &found), 0);
     }
 
     #[test]

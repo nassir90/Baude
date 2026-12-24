@@ -1004,15 +1004,6 @@ fn session_request(
             Outgoing::from(wire::Stopped { req, session: sid, ..Default::default() })
         }
         Request::Input(_) => {
-            // (what the head sends on to the agent, read once: the line itself passed on)
-            let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
-            let writer = Writer::from_connection(server, conn);
-            // A denial can include free text. Question answers, history and
-            // launch requests also reach the agent without a user turn.
-            if let Some(needs_shell) = input_access(session, &said) {
-                writer.check(server, session, needs_shell)
-                    .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))?;
-            }
             input(server, conn, msg, session, msg["msg"].clone(), false)?;
             return Ok(request
                 .req()
@@ -1393,7 +1384,8 @@ fn session_request(
             let sending = asked.add.clone().flatten().is_some_and(|q| !q.is_empty())
                 || asked.upto.clone().flatten().is_some();
             if sending {
-                authorize_send(server, conn, session, &req)?;
+                Writer::from_connection(server, conn).check(server, session, false)
+                    .map_err(|cap| Failure::Reply(agent_access::refusal(req, cap).into()))?;
                 desktop_ready(server, session)?;
             }
             return queue_change(server, conn, asked, msg, session).map(Some);
@@ -1403,7 +1395,6 @@ fn session_request(
                 return bad("no such message held for it");
             };
             if held.send == Some(true) {
-                authorize_send(server, conn, session, &req)?;
                 input(
                     server,
                     conn,
@@ -1888,6 +1879,12 @@ fn input(
     let sid = session.session_id().to_owned();
     // (what's read of it, read once: value itself is what's passed on, edited where it is)
     let said = crate::agentmsg::HeadSaid::of(&value);
+    // Direct and held sends use the acting connection. The host's own
+    // deliveries (conn 0) check their saved writers before joining text.
+    if !start && conn != 0 && let Some(needs_shell) = input_access(session, &said) {
+        Writer::from_connection(server, conn).check(server, session, needs_shell)
+            .map_err(|cap| Failure::Reply(agent_access::refusal(req_of(msg), cap).into()))?;
+    }
     match said.kind.as_deref() {
         // A completed Realtime utterance is already answered by the audio
         // model. Append it to both histories without starting a second turn.
@@ -3555,8 +3552,10 @@ fn shell_tool(tool: &Value) -> bool {
 /// None for reads, stopping and reducing permissions. Other requests
 /// need send access, plus shell access when they can configure tools.
 fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid) -> Option<bool> {
+    if said.is("user") || said.is("realtime_message") {
+        return Some(false);
+    }
     Some(match said.kind.as_deref() {
-        Some("user" | "realtime_message") => false,
         Some("control_response") => said.response.response.behavior.as_deref() != Some("deny")
             && ask_key(&said.response.request_id)
                 .and_then(|id| session.asks.get(&id))
@@ -3571,12 +3570,6 @@ fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid) -> Option<b
         },
         _ => true,
     })
-}
-
-/// Check the destination at send time, including messages held across a restart.
-fn authorize_send(server: &Server, conn: u64, session: &Session, req: &crate::server::Req) -> Result<(), Failure> {
-    Writer::from_connection(server, conn).check(server, session, false)
-        .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))
 }
 
 fn safe_mode(mode: Option<&str>) -> bool {

@@ -541,6 +541,26 @@ impl Record {
             }
             match mode.as_str() {
                 "delete"|"restore" => {
+                    if mode == "delete" {
+                        frame(cx).await;
+                        let body = bounds("removed-body");
+                        let start = gpui::point(body.left() + px(1.), body.center().y);
+                        let end = gpui::point(body.right() - px(1.), start.y);
+                        for event in [
+                            E::MouseMove(gpui::MouseMoveEvent { position: start, ..Default::default() }),
+                            E::MouseDown(gpui::MouseDownEvent { position: start, button: B::Left, click_count: 1, ..Default::default() }),
+                            E::MouseMove(gpui::MouseMoveEvent { position: end, pressed_button: Some(B::Left), ..Default::default() }),
+                            E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Left, click_count: 1, ..Default::default() }),
+                        ] {
+                            cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                            frame(cx).await;
+                        }
+                        let (view, text) = cx.update(|w,c| {
+                            gpui_kit::text::selected_text_view(w.window_handle().window_id(), c)
+                        }).unwrap().expect("deleted page text must be selectable");
+                        assert!(view.contains("removed-body"), "{view}");
+                        assert!(text.contains("previous trail crosses the old bridge"), "{text}");
+                    }
                     weak.update_in(cx,|this,w,c| {
                         assert!(matches!(this.tabs.get(this.selected),Some(Tab::Deleted(p,t)) if p=="Archive" && t.contains("old bridge")));
                         assert!(!this.notebook().unwrap().pages.contains_key("Archive"));

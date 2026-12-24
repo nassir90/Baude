@@ -3887,10 +3887,15 @@ impl Record {
             }
             Some(Tab::Deleted(page, text)) => {
                 let color = page_tint(&PageMark::Removed(""), cx);
+                let body = div().bg(color).line_through().child(
+                    gpui_kit::text::TextView::markdown("removed-body", text.clone(), window, cx).selectable(true),
+                );
+                #[cfg(feature = "snapshot")]
+                let body = edits::measured(body, "removed-body".into());
                 div().id("removed-page").size_full().overflow_y_scroll()
                     .child(width(div(), 820.).p(px(22.)).flex().flex_col().gap(px(8.))
                         .child(div().bg(color).text_size(px(26. * self.scale)).line_through().child(short_page(page).to_owned()))
-                        .child(div().bg(color).line_through().child(gpui_kit::text::TextView::markdown("removed-body", text.clone(), window, cx).selectable(true))))
+                        .child(body))
                     .into_any_element()
             }
             Some(Tab::Fixes) => div()

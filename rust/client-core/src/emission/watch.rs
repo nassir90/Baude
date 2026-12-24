@@ -127,8 +127,11 @@ impl Newest {
     }
 }
 
+type Update = Result<Arc<WatchState>, String>;
+
 struct WatcherHandle {
-    tx: mpsc::UnboundedSender<Arc<WatchState>>,
+    failures: u8,
+    tx: mpsc::UnboundedSender<Update>,
     newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
@@ -187,6 +190,7 @@ impl WatchHub {
         let kicked = Arc::clone(&self.kicked);
         let newest = Arc::new(Newest::default());
         let handle = WatcherHandle {
+            failures: 0,
             tx,
             newest: Arc::clone(&newest),
             bounds: Arc::clone(&bounds),
@@ -222,7 +226,7 @@ impl WatchHub {
     pub fn push_state(&mut self, state: WatchState) {
         let state = Arc::new(state);
         for w in &self.watchers {
-            let _ = w.tx.send(Arc::clone(&state));
+            let _ = w.tx.send(Ok(Arc::clone(&state)));
         }
     }
 
@@ -260,13 +264,22 @@ impl WatchHub {
             self.same_frames = self.same_frames.saturating_add(1);
         }
         let frame = Arc::new(RawFrame { pic, view, crc });
-        for w in &self.watchers {
+        for w in &mut self.watchers {
+            w.failures = 0;
             w.newest.put(Arc::clone(&frame));
         }
     }
 
-    pub fn capture_failed(&mut self) {
+    /// Clients treat an error frame as terminal. Allow transient failures
+    /// during resize or tab changes before ending each affected watch.
+    pub fn capture_failed(&mut self, reason: String) {
         self.capturing = None;
+        for watcher in &mut self.watchers {
+            watcher.failures = watcher.failures.saturating_add(1);
+            if watcher.failures == 3 {
+                let _ = watcher.tx.send(Err(reason.clone()));
+            }
+        }
     }
 
     /// Current adaptive tick interval in milliseconds.
@@ -295,7 +308,7 @@ impl WatchHub {
 async fn run_watcher(
     stream: tokio::net::UnixStream,
     leftover: Vec<u8>,
-    mut rx: mpsc::UnboundedReceiver<Arc<WatchState>>,
+    mut rx: mpsc::UnboundedReceiver<Update>,
     newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
@@ -346,7 +359,14 @@ async fn run_watcher(
                 }
             }
             state = rx.recv() => {
-                let Some(state) = state else { break };
+                let state = match state {
+                    Some(Ok(state)) => state,
+                    Some(Err(error)) => {
+                        let _ = write_msg(&mut write, &WatchMessage::Error { error }).await;
+                        break;
+                    }
+                    None => break,
+                };
                 if sent_state.as_deref() != Some(state.as_ref()) {
                     let msg = WatchMessage::State { state: (*state).clone() };
                     if !write_msg(&mut write, &msg).await {
@@ -483,6 +503,38 @@ mod tests {
         let mut flight = Flight::new();
         flight.acked(3, start);
         assert!(flight.has_room() && flight.alone.is_none());
+    }
+
+    #[test]
+    fn persistent_capture_failure_reaches_each_watcher_after_recovery() {
+        crate::lines::runtime().block_on(async {
+            let mut hub = WatchHub::new();
+            let mut readers = Vec::new();
+            for _ in 0..2 {
+                let (client, server) = tokio::net::UnixStream::pair().unwrap();
+                hub.add(server, vec![], &WatchRequest {
+                    from_pane: false, max_w: None, max_h: None, shm: false,
+                });
+                readers.push(BufReader::new(client));
+            }
+            hub.capture_failed("resizing".into());
+            hub.capture_failed("resizing".into());
+            hub.push_frame(Picture { width: 2, height: 2, rgba: vec![255; 16] }, None);
+            for reader in &mut readers {
+                let mut line = String::new();
+                tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
+                assert!(matches!(serde_json::from_str::<WatchMessage>(&line).unwrap(), WatchMessage::Frame { .. }));
+            }
+            for reason in ["first", "second", "surface unavailable"] {
+                hub.capture_failed(reason.into());
+            }
+            for reader in &mut readers {
+                let mut line = String::new();
+                tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
+                assert!(matches!(serde_json::from_str::<WatchMessage>(&line).unwrap(),
+                    WatchMessage::Error { error } if error == "surface unavailable"));
+            }
+        });
     }
 
     #[test]

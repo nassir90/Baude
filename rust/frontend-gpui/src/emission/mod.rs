@@ -471,7 +471,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                             let frames = hub.clone();
                                             cx.spawn(async move |_| match capture.await {
                                                 Ok(pic) => frames.borrow_mut().push_frame(pic,view),
-                                                Err(_) => frames.borrow_mut().capture_failed(),
+                                                Err(reason) => frames.borrow_mut().capture_failed(reason),
                                             }).detach();
                                         }
                                         // (hosted in Baude and not shown there, watched from elsewhere (a Browser page

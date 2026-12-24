@@ -3406,6 +3406,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground)
                             .child(say("chat_banner.active_elsewhere", &[])))
                     })
+                    // A host may be holding work from another member. Keep the
+                    // reason visible across reconnects and alongside other errors.
+                    .when_some(self.current().and_then(|chat| chat.delivery_hold.clone()), |c, why| {
+                        c.child(div().px(px(10.)).pb(px(4.)).text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground).child(why))
+                    })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:

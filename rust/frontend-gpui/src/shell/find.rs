@@ -44,7 +44,7 @@ impl Shell {
     }
 
     /// The chat as it's drawn this frame told to its bar, but what a revert hides from hidden on.
-    pub(super) fn find_read(&mut self, hidden: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn find_read(&self, hidden: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(find) = self.find.clone() else { return };
         let more = self.view.selected_chat.as_ref().is_some_and(|c| {
             self.network.read(|app| app.hosts.remotes.get(&c.host)?.transcripts.get(&c.id)?.held()).is_some_and(|(first, _)| first > 0)

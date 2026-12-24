@@ -231,7 +231,7 @@ pub struct Record {
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     /// Find in the chat read, while its bar's open: over the chat it was opened in.
-    chat_find: Option<(PathBuf, Entity<frontend_gpui::chat_find::ChatFind>)>,
+    chat_find: Option<(String, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
     project: Reading,
     catalogue_loading: Option<u64>,
@@ -4019,12 +4019,14 @@ impl Record {
                             .child(gpui_kit::text::findable(said_id(c, i), text.clone()))
                             .into_any_element(),
                     })
-                    .enumerate()
-                    .map(|(i, item)| match &find {
-                        Some(find) => find.read(cx).mark(i, item, cx),
-                        None => item,
-                    })
                     .collect();
+                let items: Vec<gpui::AnyElement> = match &find {
+                    Some(find) => {
+                        let find = find.read(cx);
+                        items.into_iter().enumerate().map(|(i, item)| find.mark(i, item, cx)).collect()
+                    }
+                    None => items,
+                };
                 // (nothing said in it yet: said so, as GTK's reader's status page)
                 if items.is_empty() {
                     return div()

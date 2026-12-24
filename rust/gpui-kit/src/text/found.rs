@@ -51,21 +51,13 @@ thread_local! {
 /// child, with marks' words shaded in it: its nth match (counted as they're painted) the current one, its place left
 /// in spot.
 pub fn found_in(marks: FindMarks, nth: Option<usize>, spot: FoundSpot, child: AnyElement) -> FoundIn {
-    FoundIn { marking: Rc::new(Marking { marks, nth, painted: Cell::new(0), spot }), child, placed: None }
+    let marking = Marking { marks, nth, painted: Cell::new(0), spot };
+    FoundIn { around: Around::Marks(Rc::new(marking)), child, placed: None }
 }
 
-pub struct FoundIn {
-    marking: Rc<Marking>,
-    child: AnyElement,
-    placed: Option<Box<dyn Fn(Bounds<Pixels>)>>,
-}
-
-impl FoundIn {
-    /// Told where it is as it's laid out.
-    pub fn placed(mut self, told: impl Fn(Bounds<Pixels>) + 'static) -> Self {
-        self.placed = Some(Box::new(told));
-        self
-    }
+/// child, in a box that scrolls by itself: a match in it is brought into view there too.
+pub(super) fn scrolling_box(handle: ScrollHandle, child: impl IntoElement) -> FoundIn {
+    FoundIn { around: Around::Box(handle), child: child.into_any_element(), placed: None }
 }
 
 /// Text drawn as any is, its words shaded where they're looked for (a note between messages: no view of its own).
@@ -91,86 +83,84 @@ pub(super) fn paint_match(bounds: Bounds<Pixels>) -> Hsla {
     m.marks.current
 }
 
-/// child, in a box that scrolls by itself: a match in it is brought into view there too.
-pub(super) fn scrolling_box(handle: ScrollHandle, child: impl IntoElement) -> ScrollingBox {
-    ScrollingBox { handle, child: child.into_any_element() }
+enum Around {
+    Marks(Rc<Marking>),
+    Box(ScrollHandle),
 }
 
-pub(super) struct ScrollingBox {
-    handle: ScrollHandle,
+/// A child laid out as it is, painted with what's looked for in it (or the scrolling box it's in) known to its text.
+pub struct FoundIn {
+    around: Around,
     child: AnyElement,
+    placed: Option<Box<dyn Fn(Bounds<Pixels>)>>,
 }
 
-macro_rules! draws_child {
-    ($name:ty, |$this:ident, $window:ident, $cx:ident| $paint:block, |$laid:ident, $bounds:ident| $placed:expr) => {
-        impl IntoElement for $name {
-            type Element = Self;
-            fn into_element(self) -> Self {
-                self
-            }
-        }
-
-        impl Element for $name {
-            type RequestLayoutState = ();
-            type PrepaintState = ();
-
-            fn id(&self) -> Option<ElementId> {
-                None
-            }
-
-            fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-                None
-            }
-
-            fn request_layout(
-                &mut self,
-                _: Option<&GlobalElementId>,
-                _: Option<&InspectorElementId>,
-                window: &mut Window,
-                cx: &mut App,
-            ) -> (LayoutId, ()) {
-                (self.child.request_layout(window, cx), ())
-            }
-
-            fn prepaint(
-                &mut self,
-                _: Option<&GlobalElementId>,
-                _: Option<&InspectorElementId>,
-                $bounds: Bounds<Pixels>,
-                _: &mut (),
-                window: &mut Window,
-                cx: &mut App,
-            ) {
-                let $laid = &*self;
-                $placed;
-                self.child.prepaint(window, cx);
-            }
-
-            fn paint(
-                &mut self,
-                _: Option<&GlobalElementId>,
-                _: Option<&InspectorElementId>,
-                _: Bounds<Pixels>,
-                _: &mut (),
-                _: &mut (),
-                $window: &mut Window,
-                $cx: &mut App,
-            ) {
-                let $this = self;
-                $paint
-            }
-        }
-    };
+impl FoundIn {
+    /// Told where it is as it's laid out.
+    pub fn placed(mut self, told: impl Fn(Bounds<Pixels>) + 'static) -> Self {
+        self.placed = Some(Box::new(told));
+        self
+    }
 }
 
-draws_child!(FoundIn, |this, window, cx| {
-    let before = MARKING.replace(Some(Rc::clone(&this.marking)));
-    this.child.paint(window, cx);
-    MARKING.set(before);
-}, |this, bounds| if let Some(told) = &this.placed { told(bounds) });
+impl Element for FoundIn {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
 
-draws_child!(ScrollingBox, |this, window, cx| {
-    let before = INSIDE.replace(Some(this.handle.clone()));
-    this.child.paint(window, cx);
-    INSIDE.set(before);
-}, |_this, _bounds| ());
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(told) = &self.placed {
+            told(bounds);
+        }
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match &self.around {
+            Around::Marks(marking) => {
+                let before = MARKING.replace(Some(Rc::clone(marking)));
+                self.child.paint(window, cx);
+                MARKING.set(before);
+            }
+            Around::Box(handle) => {
+                let before = INSIDE.replace(Some(handle.clone()));
+                self.child.paint(window, cx);
+                INSIDE.set(before);
+            }
+        }
+    }
+}

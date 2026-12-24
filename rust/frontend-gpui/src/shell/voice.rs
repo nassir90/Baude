@@ -573,8 +573,7 @@ impl Shell {
         }
         if self.voice.call.is_some() || !gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
             || (!click && (composer.read(cx).has_selection() || composer.read(cx).cursor() != composer.read(cx).value().len()))
-            || (!editor && !meta && ((self.pending && owner.is_some()) || self.read_only().0
-                || self.attachments.get(&owner).is_some_and(|a| !a.is_empty()))) {
+            || (!editor && !meta && ((self.pending && owner.is_some()) || self.read_only().0)) {
             return false;
         }
         self.voice.epoch += 1;
@@ -936,8 +935,7 @@ impl Shell {
                         let focused = gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window);
                         let owner = this.box_key();
                         let moved = chat && owner != this.voice.dictation_owner;
-                        let blocked = chat && (this.read_only().0
-                            || this.attachments.get(&owner).is_some_and(|a| !a.is_empty()));
+                        let blocked = chat && this.read_only().0;
                         let foreground = window.is_window_active();
                         // Only the initial hold needs focus. The editor still owns its
                         // recording under a menu, image, page or another application.
@@ -2009,7 +2007,6 @@ impl Shell {
             && session.account_disabled != Some(true)
             && !client_core::main_menu::active_elsewhere(Some(session))
             && !client_core::main_menu::read_only(&self.area.settings, &item.id)
-            && (self.voice.call.is_some() || self.attachments.get(&Some(item.clone())).is_none_or(Vec::is_empty))
     }
 
     /// The main composer changes without raising its window. Use the same

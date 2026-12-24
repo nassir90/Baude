@@ -3157,6 +3157,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .hover(|s| s.bg(theme.foreground.opacity(0.1)))
             .child(tinted("adwaita/list-add-symbolic.svg", theme.foreground))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
+            // (the box keeps the keyboard, as with a file's ✕)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
         // (the @ list's keys caught before the box's own: palette.rs)
         let work_mic = (placement == MicPlacement::Alongside).then(|| {

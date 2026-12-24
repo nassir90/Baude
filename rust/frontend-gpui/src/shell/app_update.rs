@@ -129,7 +129,7 @@ impl Shell {
                         }
                         TRIED.set(Some(code));
                         let handle = shell.read(cx).window;
-                        let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.restart_onto(ready_program(), window, cx)));
+                        let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| if let Some(program) = ready_program() { s.restart_onto(Some(program), window, cx); }));
                         // (back here: the restart didn't go)
                         app_update::forget_update_intent(App::Gpui);
                     });

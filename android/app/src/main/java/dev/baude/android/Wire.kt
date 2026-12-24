@@ -446,6 +446,8 @@ open class Connection(
             s.setConfig("kex", KEX)
             s.setConfig("server_host_key", HOST_KEYS)
             s.setConfig("PubkeyAcceptedAlgorithms", "ecdsa-sha2-nistp256")
+            for (way in listOf("compression.s2c", "compression.c2s")) s.setConfig(way, "zlib@openssh.com,none") // (what's
+            s.setConfig("zlib@openssh.com", "com.jcraft.jsch.juz.Compression") // said is JSON and base64; by Android's own zlib)
             s.setServerAliveInterval(15_000)
             s.setServerAliveCountMax(3)
             val socket = Sockets { byteAt = SystemClock.elapsedRealtime() }

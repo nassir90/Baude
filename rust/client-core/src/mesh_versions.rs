@@ -97,7 +97,7 @@ pub struct Machine {
     pub apps: Vec<(String, Code)>,
     /// What's said of one not reached now (greyed), else None.
     pub down: Option<String>,
-    /// The restart its daemon keeps for a newer version it has downloaded, while something running there holds it.
+    /// The restart its daemon keeps for a newer version it has ready, while something running there holds it.
     pub waiting: Option<WireRestartState>,
 }
 
@@ -113,10 +113,13 @@ impl Machine {
         self.behind() && self.ask.is_some()
     }
 
-    /// Why it's still on the older version, if it has the newer one: what's downloaded, and how much it waits for.
+    /// Why it's still on the older version, if it has the newer one: what's ready, and how much it waits for.
     pub fn waiting_said(&self) -> Option<String> {
         let state = self.waiting.as_ref()?;
-        let version: String = state.to.as_deref()?.chars().take(7).collect();
+        let to = state.to.as_deref()?;
+        // (a commit, short as the rows have it; one without a name says its version code)
+        let commit = to.chars().all(|c| c.is_ascii_hexdigit());
+        let version: String = to.chars().take(if commit { 7 } else { usize::MAX }).collect();
         Some(say(
             "mesh_versions.update_waiting",
             &[("version", version.into()), ("n", state.blockers.len().into())],
@@ -443,12 +446,14 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_with_a_newer_version_downloaded_says_what_it_waits_for() {
+    fn a_daemon_with_a_newer_version_ready_says_what_it_waits_for() {
         let one = r#"{"by": "update", "to": "7d71fac59", "paused": false, "blockers": [{"kind": "chat", "name": "A"}]}"#;
         assert_eq!(
             machine(Some(one)).waiting_said().as_deref(),
-            Some("7d71fac is downloaded: it starts once 1 thing running there is done")
+            Some("7d71fac is ready: it starts once 1 thing running there is done")
         );
+        let unnamed = one.replace("7d71fac59", "version code 12");
+        assert!(machine(Some(&unnamed)).waiting_said().unwrap().starts_with("version code 12 is ready"));
         // (a restart onto the same code: nothing's behind)
         let same = r#"{"by": "head", "paused": false, "blockers": [{"kind": "chat", "name": "A"}]}"#;
         assert_eq!(machine(Some(same)).waiting_said(), None);

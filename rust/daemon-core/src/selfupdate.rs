@@ -450,6 +450,11 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     .ok()
                     .flatten();
                 looked = Some(Instant::now());
+                if !host_enabled(asked) {
+                    // (turned off as it looked: the restart let go of now, the rest at the next turn of the loop)
+                    drop_restart(&mut host.lock().unwrap(), "update");
+                    continue;
+                }
                 if let Some(r) = found.filter(|r| ready.as_ref() != Some(r)) {
                     let (started_c, root_c, r_c) = (started.clone(), root.clone(), r.clone());
                     let n = tokio::task::spawn_blocking(move || {

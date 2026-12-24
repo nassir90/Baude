@@ -49,6 +49,9 @@ static CHECKING: Mutex<()> = Mutex::new(());
 static MISMATCHED: Mutex<std::collections::BTreeMap<u64, u32>> =
     Mutex::new(std::collections::BTreeMap::new());
 const MISMATCHES: u32 = 3;
+/// Held while install.json is read, changed and written (the binaries it names put in place with it): a version kept
+/// (confirm) as a look puts another in place would else write back what it read before.
+static INFO: Mutex<()> = Mutex::new(());
 /// An update's being downloaded, tried and put in place: no restart meanwhile (replacing).
 static REPLACING: AtomicBool = AtomicBool::new(false);
 
@@ -314,7 +317,9 @@ pub fn confirm() {
 }
 
 fn confirmed_as(exe: &Path) {
-    if let Some(mut info) = pending_here(exe) {
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // (one not started isn't this process's: an update put in place since it started, waiting for its restart)
+    if let Some(mut info) = pending_here(exe).filter(|i| i.pending.as_ref().is_some_and(|p| p.started)) {
         info.pending = None;
         let _ = install::write_info(&info);
     }
@@ -399,10 +404,11 @@ fn look() -> (Option<String>, Option<&'static str>) {
         }
     };
     let to = folder.join("baude-daemon");
-    // (the one it replaces kept, to roll back to; one never started, only waiting for a restart, isn't: the one kept
-    // when it was put in place is still the last that ran)
-    let unstarted = install::installed().and_then(|i| i.pending).is_some_and(|p| !p.started);
-    if !unstarted
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // (the one it replaces kept, to roll back to; one still pending, waiting for its restart or not up for CONFIRM_S
+    // yet, isn't: the one kept when it was put in place is still the last known to stay up)
+    let unproven = install::installed().is_some_and(|i| i.pending.is_some());
+    if !unproven
         && to.is_file() && install::put(&to, &previous()).is_err() {
         return (None, None);
     }
@@ -411,7 +417,7 @@ fn look() -> (Option<String>, Option<&'static str>) {
     }
     let _ = std::fs::remove_dir_all(&new);
     if let Some(mut info) = install::installed() {
-        if !unstarted {
+        if !unproven {
             info.previous =
                 Some(install::Version { version_code: info.version_code, version_name: info.version_name.take() });
         }
@@ -600,6 +606,15 @@ mod tests {
         assert_eq!(std::fs::read(previous()).unwrap(), b"old");
         let info = install::installed().unwrap();
         assert_eq!((info.version_code, info.previous.map(|p| p.version_code)), (16, Some(10)));
+        // (kept by the version running, up for a while: not the one waiting, which keeps its guard)
+        confirmed_as(&to);
+        assert_eq!(install::installed().unwrap().pending.map(|p| p.started), Some(false));
+        // (one started and not up for a while yet, then a newer one: what's rolled back to is the last that stayed up)
+        assert_eq!(started_as(&to, true), None);
+        with_feed(feed(17, "good.tar.gz", good.len(), &sha(&good)));
+        assert_eq!(check(), (Some("c17".into()), None));
+        assert_eq!(std::fs::read(previous()).unwrap(), b"old");
+        assert_eq!(install::installed().unwrap().previous.map(|p| p.version_code), Some(10));
         // (started, kept once it's served a while: nothing rolled back)
         assert_eq!(started_as(&to, true), None);
         confirmed_as(&to);
@@ -607,7 +622,7 @@ mod tests {
         assert_eq!(started_as(&to, true), None);
         // (pending again, started, then started again without being kept: rolled back)
         let mut info = install::installed().unwrap();
-        info.pending = Some(install::Pending { version_code: Some(16), started: false });
+        info.pending = Some(install::Pending { version_code: Some(17), started: false });
         install::write_info(&info).unwrap();
         assert_eq!(started_as(&to, true), None);
         // (a head's connect meanwhile isn't the update failing)
@@ -615,7 +630,7 @@ mod tests {
         assert_eq!(started_as(&to, true), Some(to.clone()));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         let info = install::installed().unwrap();
-        assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(16)));
+        assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(17)));
         assert!(info.pending.is_none());
         // (and that version isn't installed again)
         assert_eq!(check(), (None, Some("broken")));

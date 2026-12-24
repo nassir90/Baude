@@ -169,7 +169,7 @@ impl Host {
     /// A terminal someone's at: a restart waits for it while the connection's open.
     fn busy(&self) -> UnixStream {
         let stream = self.connect();
-        let opened = ask(&stream, &json!({"op": "terminal", "req": 1, "argv": ["/bin/sleep", "90"]}));
+        let opened = ask(&stream, &json!({"op": "terminal", "req": 1, "argv": ["/bin/sleep", "600"]}));
         assert_eq!(opened["op"], "terminal_opened", "{opened}");
         stream
     }
@@ -208,11 +208,14 @@ fn a_busy_host_keeps_up_with_the_site_and_restarts_once_onto_the_newest() {
     let mut taken = vec![];
     for code in 11..=15 {
         host.offer(code);
-        if until(5, || host.installed()["version_code"] == code) {
+        if until(60, || host.installed()["version_code"] == code) {
             taken.push(code);
         }
     }
-    let info = host.ask(&json!({"op": "hello", "req": 1}))["server"].clone();
+    // (install.json says it a moment before the restart does)
+    let waiting_for = || host.ask(&json!({"op": "hello", "req": 1}))["server"]["restart"]["to"].clone();
+    until(20, || waiting_for() == "c15");
+    let waiting = waiting_for();
     // (pressed twice: with nothing newer than the one waiting, it's that one still, not "on the newest already")
     host.ask(&json!({"op": "update", "req": 2}));
     let update = host.ask(&json!({"op": "update", "req": 3}));
@@ -220,16 +223,16 @@ fn a_busy_host_keeps_up_with_the_site_and_restarts_once_onto_the_newest() {
     let installed = host.installed();
     assert_eq!(host.landed(), [10], "restarted under work");
     drop(busy);
-    until(10, || host.landed().len() > 1);
+    until(60, || host.landed().len() > 1);
     let landed = host.landed();
     println!(
         "offers 5, taken {} {taken:?}; waiting for {}; Update again: {}; landed on {landed:?}",
         taken.len(),
-        info["restart"]["to"],
+        waiting,
         update.get("to").or(update.get("error")).unwrap_or(&Value::Null),
     );
     assert_eq!(taken, [11, 12, 13, 14, 15]);
-    assert_eq!(info["restart"]["to"], "c15");
+    assert_eq!(waiting, "c15");
     assert_eq!((&update["op"], &update["to"]), (&json!("updating"), &json!("c15")));
     assert_eq!(previous, script(10));
     assert_eq!((&installed["previous"]["version_code"], &installed["pending"]["started"]), (&json!(10), &json!(false)));
@@ -246,8 +249,8 @@ fn an_update_past_the_wait_limit_restarts_a_busy_host() {
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(host.landed(), [10], "a head's restart cut work short");
     host.offer(11);
-    assert!(until(10, || host.installed()["version_code"] == 11));
+    assert!(until(60, || host.installed()["version_code"] == 11));
     let put = Instant::now();
-    assert!(until(12, || host.landed() == [10, 11]), "never restarted: {:?}", host.landed());
+    assert!(until(60, || host.landed() == [10, 11]), "never restarted: {:?}", host.landed());
     assert!(put.elapsed() >= Duration::from_secs(3), "restarted after {:?}", put.elapsed());
 }

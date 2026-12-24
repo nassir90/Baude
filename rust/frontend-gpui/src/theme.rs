@@ -129,6 +129,8 @@ fn apply_inner(
         light: package.palette(baude_theme::Mode::Light).colors.clone(),
         dark: package.palette(baude_theme::Mode::Dark).colors.clone(),
         tree: package.palette(baude_theme::Mode::Light).tokens.clone(),
+        asked: mode,
+        shown: [ThemeMode::Light, ThemeMode::Dark].map(|asked| shown_mode(package, asked)),
     });
     let theme = Theme::global_mut(cx);
     for config in themes.themes {
@@ -146,16 +148,39 @@ fn apply_inner(
         .and_then(|skin| skin.properties.get("scrollbars"))
         .and_then(|value| value.as_str())
         == Some("classic");
-    Theme::change(mode, window, cx);
+    Theme::change(shown_mode(package, mode), window, cx);
     crate::accent::theme_loaded(cx);
     Ok(())
+}
+
+/// The mode the theme is drawn in when asked for this one (baude_theme's Theme::shown_mode).
+fn shown_mode(package: &baude_theme::Theme, asked: ThemeMode) -> ThemeMode {
+    let mode = if asked.is_dark() { baude_theme::Mode::Dark } else { baude_theme::Mode::Light };
+    match package.shown_mode(mode) {
+        baude_theme::Mode::Light => ThemeMode::Light,
+        baude_theme::Mode::Dark => ThemeMode::Dark,
+    }
+}
+
+/// Light or dark as the system (or the command line) asked for it, whatever the theme in use is drawn in: what
+/// another theme is put on with.
+pub fn asked_mode(cx: &App) -> ThemeMode {
+    cx.try_global::<Tokens>().map_or_else(|| Theme::global(cx).mode, |tokens| tokens.asked)
 }
 
 /// The package already installed both palettes. Reuse them without loading its
 /// fonts or artwork again when the system switches between light and dark.
 pub fn follow_appearance(window: &Window) {
     window.observe_window_appearance(|window, cx| {
-        let mode = ThemeMode::from(window.appearance());
+        let asked = ThemeMode::from(window.appearance());
+        let mode = match cx.has_global::<Tokens>() {
+            true => {
+                let tokens = cx.global_mut::<Tokens>();
+                tokens.asked = asked;
+                tokens.shown[usize::from(asked.is_dark())]
+            }
+            false => asked,
+        };
         if Theme::global(cx).mode != mode {
             gpui_kit::text::forget_parses();
             Theme::change(mode, Some(window), cx);
@@ -261,6 +286,9 @@ struct Tokens {
     /// The token tree, for the groups that are the same in light and dark (accent.*, git.*, signal.*, color.*: GTK's
     /// CSS names them by their hex), which the resolved colours leave out.
     tree: serde_json::Value,
+    /// The mode asked for, and the one drawn for each (light, dark): the same but for a theme light or dark in both.
+    asked: ThemeMode,
+    shown: [ThemeMode; 2],
 }
 
 impl Global for Tokens {}
@@ -332,6 +360,13 @@ pub fn accent_text_of(theme: &gpui_kit::Theme) -> Hsla {
 pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
     c.l = if dark { c.l.max(0.7) } else { c.l.min(0.48) };
     c
+}
+
+/// A colour that means something (added, removed, a pull request's state) as it reads on this ground: itself on the
+/// near-white and near-black ones it's picked for, moved toward the theme's ink on one between (IceWM's grey).
+pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
+    use crate::accent::color;
+    crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
 }
 
 /// Each font added on its own (add), so one that can't be read doesn't keep the others out: those that couldn't be

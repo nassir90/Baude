@@ -229,7 +229,6 @@ pub fn run(launch: Launch) -> ExitCode {
             let bounds = crate::app_window::place(launch.size, (1280., 900.), cx);
             let m = Rc::clone(&model);
             let c = Rc::clone(&control);
-            let follow = (!launch.dark).then(|| Rc::new(package));
             let opening = cx.open_window(
                 WindowOptions {
                     show: !launch.agent && !crate::snapshot::hidden(launch.snapshot.is_some()),
@@ -240,23 +239,10 @@ pub fn run(launch: Launch) -> ExitCode {
                     // Only a standalone Emission owns the native window. A hosted page keeps Baude's icon.
                     #[cfg(target_os = "linux")]
                     crate::accent::WindowLogo::default().sync(ICON, None, window);
-                    let view = cx.new(|cx| {
-                        // (the system's light or dark changed while it's open: the theme's other half drawn)
-                        if let Some(package) = follow {
-                            cx.observe_window_appearance(window, move |_, window, cx| {
-                                let mode = match window.appearance() {
-                                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => ThemeMode::Dark,
-                                    _ => ThemeMode::Light,
-                                };
-                                if cx.theme().mode != mode {
-                                    let _ = gpui_theme::apply(&package, mode, Some(window), cx);
-                                    cx.notify();
-                                }
-                            })
-                            .detach();
-                        }
-                        EmissionView::new(m, c, dress, window, cx)
-                    });
+                    if !launch.dark {
+                        gpui_theme::follow_appearance(window);
+                    }
+                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );

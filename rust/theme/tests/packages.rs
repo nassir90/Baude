@@ -32,6 +32,36 @@ fn resolver_preserves_aliases_and_gtk_css() {
     assert_eq!(Color::from_skin("#80332211").unwrap().css(), "#33221180");
 }
 
+/// A theme that's light in both modes (Windows XP) is drawn as a light one when dark's asked for, and the other way
+/// round; one with a light and a dark half as it's asked.
+#[test]
+fn a_theme_with_one_ground_is_drawn_in_its_mode() {
+    let frame = |light: &str, dark: &str| {
+        let half = |hex: &str| json!([{"baude":{"frame":{"$value":{"hex":hex}}}}]);
+        let tokens = json!({
+            "sets":{"custom":{"sources":half(light)}},
+            "modifiers":{"theme":{"contexts":{"dark":half(dark)}}}
+        });
+        let theme = Theme::from_files("Custom", None, Some(&tokens.to_string())).unwrap();
+        [Mode::Light, Mode::Dark].map(|asked| theme.shown_mode(asked))
+    };
+    assert_eq!(frame("#ece9d8", "#ece9d8"), [Mode::Light; 2]);
+    assert_eq!(frame("#202020", "#101010"), [Mode::Dark; 2]);
+    assert_eq!(frame("#c0c0c0", "#404040"), [Mode::Light, Mode::Dark]);
+    let plain = Theme::from_files("Default", None, None).unwrap();
+    assert_eq!([Mode::Light, Mode::Dark].map(|asked| plain.shown_mode(asked)), [Mode::Light, Mode::Dark]);
+}
+
+/// A switch that's off has a track of its own, not the panel's colour.
+#[test]
+fn an_off_switch_is_seen_on_its_ground() {
+    let theme = Theme::from_files("Default", None, None).unwrap();
+    for half in theme.gpui_theme_set()["themes"].as_array().unwrap() {
+        let track = &half["colors"]["switch.background"];
+        assert!(track.is_string() && track != &half["colors"]["background"], "{track}");
+    }
+}
+
 #[test]
 fn published_packages_match_their_python_resolved_colors() {
     let Some(directory) = std::env::var_os("BAUDE_TEST_THEME_DIR") else {

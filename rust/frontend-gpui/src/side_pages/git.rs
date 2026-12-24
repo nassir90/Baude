@@ -1230,20 +1230,22 @@ fn card_page(
                 let biggest = card
                     .files
                     .iter()
-                    .map(|f| f.1.unwrap_or(0) + f.2.unwrap_or(0))
+                    .map(|f| f.added.unwrap_or(0) + f.removed.unwrap_or(0))
                     .max()
                     .unwrap_or(1)
                     .max(1);
                 let mut files = widgets::boxed_list(skin, metrics, theme);
-                for (i, (path, a, r)) in card.files.iter().enumerate() {
+                for (i, f) in card.files.iter().enumerate() {
+                    let (a, r) = (f.added, f.removed);
+                    let named = f.named();
                     let sha = card.sha.clone();
-                    let p = path.clone();
-                    let tip = say("git.file_diff_tip", &[("path", path.as_str().into())]);
+                    let p = f.path.clone();
+                    let tip = say("git.file_diff_tip", &[("path", named.as_str().into())]);
                     let count: AnyElement = match a {
                         None => div().child(say("git.binary", &[])).into_any_element(),
                         Some(a) => rich_text(
                             format!("git-file-n-{i}").into(),
-                            &text::delta(*a, r.unwrap_or(0)),
+                            &text::delta(a, r.unwrap_or(0)),
                             None,
                             theme,
                         ),
@@ -1266,7 +1268,7 @@ fn card_page(
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .font_family(theme.mono_font_family.clone())
-                                    .child(start_cut(path, 44)),
+                                    .child(start_cut(&named, 44)),
                             )
                             .child(
                                 div()

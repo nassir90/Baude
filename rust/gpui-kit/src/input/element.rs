@@ -1525,7 +1525,7 @@ impl Element for TextElement {
                 continue;
             }
             let mark = marks.get(row).copied().unwrap_or_default();
-            let high = line.size(line_height).height;
+            let high = line.words_height(line_height);
             match mark {
                 super::LineMark::None => {}
                 super::LineMark::Quote(deep) => {

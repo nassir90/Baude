@@ -486,3 +486,25 @@ fn review_controls_follow_their_own_insert_and_leave_no_bytes(cx: &mut TestAppCo
     assert_eq!(at(&input, cx, 16), before);
     assert!(input.read_with(cx, |i, _| i.insert_bounds(0).is_empty()));
 }
+
+/// Room under a line: the lines below move down by it, and it's the line's own to click in and nothing's to draw in.
+#[gpui::test]
+fn room_under_a_line_moves_what_follows(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\ntwo\nsix", &Spans::default(), cx);
+    let before = at(&input, cx, 8);
+    act(&input, cx, |i, _, cx| i.set_page_rooms(vec![(1, px(50.))], cx));
+    let two = at(&input, cx, 4);
+    assert_eq!(at(&input, cx, 8).top(), before.top() + px(50.));
+    input.read_with(cx, |i, _| {
+        assert_eq!(i.line_spot(1), Some((px(20.), px(40.))));
+        assert_eq!(i.line_spot(2), Some((px(90.), px(110.))));
+    });
+    let in_room = Bounds::new(two.origin + point(px(0.), px(40.)), two.size);
+    click(cx, in_room, 2.);
+    assert!((4..=7).contains(&caret(&input, cx)), "the line the room's under");
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    assert!(caret(&input, cx) >= 8);
+    act(&input, cx, |i, _, cx| i.set_page_rooms(vec![], cx));
+    assert_eq!(at(&input, cx, 8), before);
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "one\ntwo\nsix");
+}

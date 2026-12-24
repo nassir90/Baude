@@ -35,6 +35,8 @@ pub(super) struct Voice {
     pub(super) drawer_frame: Option<gpui::AnyWindowHandle>,
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
+    /// The floating card's window, while it's open.
+    card: Option<gpui::AnyWindowHandle>,
     responding: bool,
     started_meta: bool,
     queued_meta: Vec<String>,
@@ -56,7 +58,7 @@ pub(super) struct Voice {
     /// key-up, even once what it began is over (a hold abandoned, a send done).
     pub(super) space_down: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
-    dictation_owner: Option<HostItem>,
+    pub(super) dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,
@@ -519,7 +521,7 @@ impl Shell {
         false
     }
 
-    fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gesture) = &self.voice.dictation else { return };
         let mut ready = false;
         let started = gesture.started();
@@ -1710,10 +1712,19 @@ impl gpui::Render for VoiceWidget {
             .into_any_element()
     }
 }
+/// Once what's running is over: it may be the card's own button.
+fn close_card(card: Option<gpui::AnyWindowHandle>, cx: &mut App) {
+    if let Some(card) = card {
+        cx.defer(move |cx| { let _ = card.update(cx, |_, window, _| window.remove_window()); });
+    }
+}
+
 impl Shell {
     fn float_voice(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.voice.floating != show {
             self.voice.floating = show;
+            // (closed here, not by its next frame: a window that's covered draws none)
+            close_card(self.voice.card.take(), cx);
             if show {
                 self.show_voice_widget(self.voice.epoch, cx);
             }
@@ -1723,22 +1734,27 @@ impl Shell {
 
     fn show_voice_widget(&self, epoch: u64, cx: &mut Context<Self>) {
         use gpui::{
-            AppContext, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+            AppContext, WindowBackgroundAppearance, WindowBounds, WindowOptions,
         };
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
             let owner = weak.clone();
-            let Ok(bounds) = handle.update(cx, |_, w, _| w.bounds()) else {
+            let Ok((mut bounds, display)) = handle.update(cx, |_, w, cx| (w.bounds(), w.display(cx))) else {
                 return;
             };
-            let mut bounds = bounds;
             bounds.origin.x += bounds.size.width - px(super::voice_widget::WIDTH + 28.);
             bounds.origin.y += px(80.);
             bounds.size = gpui::size(px(super::voice_widget::WIDTH), px(super::voice_widget::HEIGHT));
+            if let Some(display) = &display {
+                let screen = display.bounds();
+                bounds.origin.x = bounds.left().min(screen.right() - bounds.size.width).max(screen.left());
+                bounds.origin.y = bounds.top().min(screen.bottom() - bounds.size.height).max(screen.top());
+            }
             let out = cx
                 .open_window(
                     WindowOptions {
-                        kind: WindowKind::Floating,
+                        kind: super::voice_widget::KIND,
+                        display_id: display.map(|d| d.id()),
                         focus: false,
                         titlebar: None,
                         is_resizable: false,
@@ -1746,7 +1762,9 @@ impl Shell {
                         window_background: WindowBackgroundAppearance::Transparent,
                         ..Default::default()
                     },
-                    move |_, cx| {
+                    move |window, cx| {
+                        super::voice_widget::keep_on_top(window, true);
+                        let this = window.window_handle();
                         cx.new(|cx| {
                             if let Some(shell) = owner.upgrade() {
                                 cx.observe(&shell, |_, _, cx| cx.notify()).detach();
@@ -1755,7 +1773,9 @@ impl Shell {
                             let source = owner.clone();
                             cx.on_release(move |_, cx| {
                                 let _ = source.update(cx, |s, cx| {
-                                    if s.voice.epoch == epoch && s.voice.floating {
+                                    // (this card, not one opened since)
+                                    if s.voice.card == Some(this) {
+                                        s.voice.card = None;
                                         s.voice.floating = false;
                                         cx.notify()
                                     }
@@ -1767,13 +1787,15 @@ impl Shell {
                     },
                 )
                 .await;
-            if out.is_err() {
-                let _ = weak.update(cx, |s, _| {
-                    if s.voice.epoch == epoch {
-                        s.voice.floating = false
-                    }
-                });
-            }
+            let _ = weak.update(cx, |s, cx| {
+                let wanted = s.voice.epoch == epoch && s.voice.floating;
+                match out {
+                    Ok(card) if wanted => close_card(s.voice.card.replace(card.into()), cx),
+                    Ok(card) => close_card(Some(card.into()), cx),
+                    Err(_) if wanted => s.voice.floating = false,
+                    Err(_) => {}
+                }
+            });
         })
         .detach();
     }

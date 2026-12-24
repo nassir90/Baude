@@ -198,7 +198,7 @@ pub struct Record {
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
-    reading: Reading,
+    project: Reading,
     /// Recheck the transcript length every couple of seconds while the viewer is open.
     panel_probe: Option<(String, std::time::Instant, u64)>,
     selected: usize,
@@ -443,7 +443,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             chat_scroll: gpui::ScrollHandle::new(),
             cited: None,
-            reading: Reading::default(),
+            project: Reading::default(),
             panel_probe: None,
             selected: 0,
             side: true,
@@ -2115,13 +2115,13 @@ impl Record {
         if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) {
             return self.palette_open(&item, window, cx);
         }
-        if self.reading.loading {
-            self.reading.pending = Some(name.to_owned());
+        if self.project.loading {
+            self.project.pending = Some(name.to_owned());
             return;
         }
-        let folder = self.reading.folder.clone();
+        let folder = self.project.folder.clone();
         // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
-        if let (Some((repo, n)), Some(origin)) = (name.rsplit_once('#'), self.reading.github.as_deref()) {
+        if let (Some((repo, n)), Some(origin)) = (name.rsplit_once('#'), self.project.github.as_deref()) {
             if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && repo.contains('/') {
                 if origin.eq_ignore_ascii_case(repo) {
                     return cx.open_url(&format!("https://github.com/{repo}/issues/{n}"));
@@ -2628,7 +2628,7 @@ impl Record {
     fn ask_issues(&mut self, cx: &mut Context<Self>) {
         use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
         use frontend_gpui::resources::ResourcesHost;
-        let Some(folder) = self.reading.folder.clone() else { return };
+        let Some(folder) = self.project.folder.clone() else { return };
         if self.issues_asked.as_deref() == Some(folder.as_str()) {
             return;
         }
@@ -3368,13 +3368,13 @@ impl Record {
     // A note uses the last chat selected, including an already-open tab.
     fn remember_reading(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.chat_read() else { return };
-        if self.reading.generation != 0 && self.store.reading.as_ref() == Some(chat) {
+        if self.project.generation != 0 && self.store.reading.as_ref() == Some(chat) {
             return;
         }
-        let generation = self.reading.generation + 1;
+        let generation = self.project.generation + 1;
         let folder = chat.folder();
         self.store.reading = Some(chat.clone());
-        self.reading = Reading { generation, folder: folder.clone(), loading: folder.is_some(), ..Default::default() };
+        self.project = Reading { generation, folder: folder.clone(), loading: folder.is_some(), ..Default::default() };
         self.name_card = None;
         self.at_last = None;
         self.at_list = None;
@@ -3394,10 +3394,10 @@ impl Record {
     }
 
     fn names_loaded(&mut self, generation: u64, names: Vec<client_core::ref_search::RefItem>, github: Option<String>, cx: &mut Context<Self>) {
-        if self.reading.generation != generation { return; }
-        self.reading.names = names;
-        self.reading.github = github;
-        self.reading.loading = false;
+        if self.project.generation != generation { return; }
+        self.project.names = names;
+        self.project.github = github;
+        self.project.loading = false;
         if let Some(list) = self.at_list.as_mut().filter(|l| l.mark == '@') {
             list.typed = None;
             self.at_last = None;
@@ -3800,7 +3800,7 @@ impl Render for Record {
             self.window_logo.sync("record", self.res_settings.accent(), window);
         }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
-        if !self.reading.loading && let Some(name) = self.reading.pending.take() {
+        if !self.project.loading && let Some(name) = self.project.pending.take() {
             self.open_ref(&name, window, cx);
         }
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
@@ -4335,7 +4335,7 @@ impl Record {
             return right_panel::panel(width, switcher, body, &skin, cx).into_any_element();
         }
         let chat = self.chat_read().cloned();
-        let folder = self.reading.folder.clone();
+        let folder = self.project.folder.clone();
         let length = chat.as_ref().map_or(0, |c| {
             if let Some((_, _, len)) = self.panel_probe.as_ref()
                 .filter(|(path, at, _)| *path == c.path && at.elapsed() < std::time::Duration::from_secs(2)) {
@@ -5084,7 +5084,7 @@ impl frontend_gpui::ref_list::AtHost for Record {
     }
 
     fn at_issues(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
-        let folder = self.reading.folder.clone();
+        let folder = self.project.folder.clone();
         match &self.issues {
             Some((f, items)) if Some(f.as_str()) == folder.as_deref() => client_core::ref_search::issue_search(items, query),
             _ => Vec::new(),
@@ -5093,7 +5093,7 @@ impl frontend_gpui::ref_list::AtHost for Record {
 
     fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
         let (mut items, host) = self.network.read(|app| client_core::ref_search::space(app, None));
-        items.extend(self.reading.names.iter().cloned());
+        items.extend(self.project.names.iter().cloned());
         (items, host)
     }
 }
@@ -5114,12 +5114,12 @@ impl frontend_gpui::palette::PaletteHost for Record {
         let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
-        (items, host, self.reading.folder.clone())
+        (items, host, self.project.folder.clone())
     }
 
     fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
         let (mut items, host, _) = self.initial_palette();
-        items.extend(self.reading.names.iter().cloned());
+        items.extend(self.project.names.iter().cloned());
         (items, host)
     }
 
@@ -5162,7 +5162,7 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_cwd(&self) -> Option<String> {
-        self.reading.folder.clone()
+        self.project.folder.clone()
     }
 
     fn signal_history_len(&self) -> usize {

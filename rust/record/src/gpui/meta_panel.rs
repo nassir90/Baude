@@ -472,7 +472,7 @@ impl Record {
         };
         let current = page.as_ref().and_then(|p| self.notebook()?.pages.get(p))
             .is_some_and(|body| self.meta.passages.picks.first().is_some_and(|s| body.contains(s)));
-        let names = if page.is_none() { self.reading.names.as_slice() } else { &[] };
+        let names = if page.is_none() { self.project.names.as_slice() } else { &[] };
         let text = self.meta.passages.message(&question, &file, current, names);
         let start = if chat.is_none() {
             let (told, brief) = self.meta_told();
@@ -569,7 +569,7 @@ impl Record {
             .find(|(k, _, _)| *k == self.store.host)
             .map(|(_, n, _)| n)
             .unwrap_or_else(|| HERE_HOST.to_owned());
-        let folder = self.reading.folder.clone();
+        let folder = self.project.folder.clone();
         let folder = folder.as_deref().ok_or("no chat is read beside the notes");
         let here = self.here();
         let id = self.current.clone();

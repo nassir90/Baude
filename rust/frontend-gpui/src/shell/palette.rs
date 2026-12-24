@@ -216,10 +216,17 @@ impl Shell {
             super::markdown_input::indent_message(&this.composer, -1, window, cx);
         }))
         .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+            let again = this.enter_again();
             // (the / list's pick put in on Enter; ⌘Enter / Ctrl+Enter sends as ever)
             if this.slash_list_up(cx) && !enter.secondary {
                 let at = this.slash_list.as_ref().map_or(0, |l| l.pick);
                 this.slash_accept(at, window, cx);
+                return cx.stop_propagation();
+            }
+            let words = this.at_list.as_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));
+            let picking = this.at_list_up(cx) && !words;
+            if !picking && !enter.secondary && this.enter_sends_dictated(again, window, cx) {
+                this.at_list = None;
                 return cx.stop_propagation();
             }
             if !this.at_list_up(cx) {
@@ -233,7 +240,6 @@ impl Shell {
                 }
                 return;
             }
-            let words = this.at_list.as_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));
             if enter.secondary || words {
                 this.at_list = None;
                 return;

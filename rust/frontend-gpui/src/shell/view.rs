@@ -3927,7 +3927,7 @@ pub(super) fn transcript_item_beside(
                     let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                         markdown_as((id, key).into(), md, window, cx).into_any_element()
                     };
-                    super::side_panel::signal::reply(piece, key, shell, metrics, &draw, window, cx)
+                    super::side_panel::signal::reply(piece, key, shell, metrics, None, &draw, window, cx)
                         .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
                 },
                 cx,
@@ -3935,7 +3935,7 @@ pub(super) fn transcript_item_beside(
             if let Some(pieces) = pieces {
                 column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
             } else {
-                match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
+                match super::side_panel::signal::reply(text, key, shell, metrics, None, &draw, window, cx) {
                     Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
                     None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
                 }

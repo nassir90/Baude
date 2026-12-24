@@ -224,7 +224,7 @@ impl State {
 /// compressed bytes only for current visits. The shared worker cache handles revisits.
 fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32, h: f32) -> AnyElement {
     let key = crate::ui::hash((&path, size));
-    visible(key, move |visit, cx| {
+    visible(key, move |visit, window, cx| {
         let key = (path, size);
         let hit = page.upgrade().and_then(|entity| {
             entity
@@ -232,16 +232,14 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
                 .state
                 .thumbs
                 .get(&key)
-                .filter(|(ticket, _)| ticket.current())
+                .filter(|(ticket, data)| ticket.current() || data.is_some())
                 .cloned()
         });
         match hit {
-            Some((_, Some(bytes))) if bytes.is_empty() => icon(icon_asset(core::file_icon(&key.0))).into_any_element(),
-            Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), cx)
-                .rounded(px(if size == core::THUMB * 2 { 3. } else { 6. }))
-                .size_full()
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
+            Some((_, Some(bytes))) if bytes.is_empty() => gpui_kit::thumbnail::unavailable(&key.0, cx),
+            Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &key.0,
+                if size == core::PREVIEW { gpui::ObjectFit::ScaleDown } else { gpui::ObjectFit::Contain },
+                px(if size == core::THUMB * 2 { 3. } else { 6. }), window, cx),
             Some((_, None)) => crate::picture::loading(cx)(),
             None => {
                 cx.defer(move |cx| {
@@ -257,7 +255,13 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
 }
 
 fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &mut Context<FilesPage>) {
-    page.state.thumbs.retain(|_, (ticket, _)| ticket.current());
+    let mut spare = 16 * 1024 * 1024usize;
+    page.state.thumbs.retain(|_, (ticket, data)| ticket.current() || data.as_ref().is_some_and(|d| {
+        let cost = d.len() + 256;
+        if cost > spare { return false; }
+        spare -= cost;
+        true
+    }));
     if !visit.current() || page.state.thumbs.contains_key(&key) {
         return;
     }

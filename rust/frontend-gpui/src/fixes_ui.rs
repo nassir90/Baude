@@ -310,9 +310,16 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, visit: gpui_kit::thumbna
     if !visit.current() {
         return;
     }
-    this.fixes()
-        .images
-        .retain(|_, slot| !matches!(slot,Slot::Loading(v)|Slot::Ready(_,v) if !v.current()));
+    let mut spare = 32 * 1024 * 1024usize;
+    this.fixes().images.retain(|_, slot| match slot {
+        Slot::Loading(v) => v.current(),
+        Slot::Ready(d,v) if !v.current() => {
+            if d.len() > spare { return false; }
+            spare -= d.len();
+            true
+        }
+        _ => true,
+    });
     if this.fixes().images.contains_key(&key) {
         return;
     }
@@ -667,12 +674,14 @@ fn fixes_note<H: FixesHost>(this: &mut H, item: &FixItem, n: usize, note: &fp::L
 fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Option<String>, id: &str, cx: &mut Context<H>) -> AnyElement {
     let weak = cx.entity().downgrade();
     let data = match this.fixes_ref().images.get(&key) {
-        Some(Slot::Ready(data, v)) if v.current() => Some(Arc::clone(data)),
+        Some(Slot::Ready(data, _)) => Some(Arc::clone(data)),
         _ => None,
     };
     let failed = matches!(this.fixes_ref().images.get(&key), Some(Slot::Failed));
     let open = data.clone();
-    let image = gpui_kit::thumbnail::visible(crate::ui::hash(("fix", &key)), move |visit, cx| {
+    let label = name.clone();
+    let size = data.as_ref().and_then(crate::picture::size);
+    let image = gpui_kit::thumbnail::visible(crate::ui::hash(("fix", &key)), move |visit, window, cx| {
         if failed {
             return div()
                 .text_size(px(12.))
@@ -681,10 +690,7 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
                 .into_any_element();
         }
         if let Some(data) = data {
-            return gpui_kit::thumbnail::image(crate::picture::source_in(&data, px(360.)), cx)
-                .size_full()
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element();
+            return gpui_kit::thumbnail::image(crate::picture::source_in(&data, px(360.)), &label, gpui::ObjectFit::Contain, px(0.), window, cx);
         }
         cx.defer(move |cx| {
             let _ = weak.update(cx, |this, cx| fixes_image(this, key, visit, cx));
@@ -695,7 +701,8 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
         .id(SharedString::from(format!("fix-shot:{id}")))
         .border_1()
         .border_color(cx.theme().border)
-        .h(px(360.))
+        .when_some(size, |d,(w,h)| d.aspect_ratio(w as f32 / h.max(1) as f32).max_h(px(360.)))
+        .when(size.is_none(), |d| d.h(px(120.)))
         .w_full()
         .child(image.size_full());
     thumb

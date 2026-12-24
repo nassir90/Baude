@@ -669,6 +669,7 @@ impl Paragraph {
                 // relative path or a name, drawn as its alt text, not asked of the web as an address)
                 let url = image.url.to_string();
                 let mut pending = None;
+                let mut local = None;
                 let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
                     // (only what the app allows asked of the web: set_web_image_filter)
                     WEB_IMAGE_OK.get().is_none_or(|ok| ok(&url)).then(|| image.url.clone().into())
@@ -680,11 +681,8 @@ impl Paragraph {
                     // (one that isn't there drawn as its alt text, not logged as a failed load)
                     // (and only one the app allows read: set_local_image_filter)
                     pending = PENDING.with_borrow(|all| all.get(std::path::Path::new(&path)).cloned());
-                    (pending.is_none()
-                        && path.starts_with('/')
-                        && std::path::Path::new(&path).is_file()
-                        && local_image_ok(std::path::Path::new(&path)))
-                    .then(|| std::path::PathBuf::from(path).into())
+                    local = path.starts_with('/').then(|| std::path::PathBuf::from(path));
+                    local.clone().map(Into::into)
                 };
                 if source.is_none() && pending.is_none() {
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
@@ -722,31 +720,48 @@ impl Paragraph {
                         .into_any_element(),
                     );
                 }
+                let label = image.alt.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string().into());
+                let src = url.clone();
+                let known = IMAGE_SIZES.with_borrow(|sizes| sizes.get(&src).copied());
                 child_nodes.push(
                     div()
                         .id(ix)
-                        .w_full()
-                        .h(px(240.))
+                        .when_some(known, |d, size| d.w(size.width).aspect_ratio(size.width / size.height))
+                        .when(known.is_none(), |d| d.w_full().h(px(20.)))
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
                         .child(
-                            crate::thumbnail::visible(ix as u64, move |_, cx| match source {
-                                Some(source) => crate::thumbnail::image(source, cx).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-                                None => {
-                                    if let Some(ask) = pending {
-                                        ask(cx);
-                                    }
-                                    div()
-                                        .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("…")
-                                        .into_any_element()
+                            crate::thumbnail::visible(ix as u64, move |_, window, cx| {
+                                if let Some(ask) = pending {
+                                    ask(cx);
+                                    return crate::thumbnail::loading(cx)();
                                 }
-                            })
-                            .size_full(),
+                                if let Some(path) = local {
+                                    match window.use_asset::<AllowedPicture>(&path, cx) {
+                                        None => return crate::thumbnail::loading(cx)(),
+                                        Some(false) => return crate::thumbnail::unavailable(&label, cx),
+                                        Some(true) => {}
+                                    }
+                                }
+                                let Some(source) = source else { return crate::thumbnail::unavailable(&label, cx) };
+                                match crate::thumbnail::resolve(source, window, cx) {
+                                    None => crate::thumbnail::loading(cx)(),
+                                    Some(Err(_)) => crate::thumbnail::unavailable(&label, cx),
+                                    Some(Ok(data)) => {
+                                        let mut probe = gpui::img(data.clone()).into_any_element();
+                                        let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MaxContent,gpui::AvailableSpace::MaxContent),window,cx);
+                                        if known != Some(size) && size.height > px(0.) {
+                                            IMAGE_SIZES.with_borrow_mut(|sizes| {
+                                                if sizes.len() >= 4096 { sizes.clear(); }
+                                                sizes.insert(src, size);
+                                            });
+                                            let view = window.current_view();
+                                            cx.defer(move |cx| cx.notify(view));
+                                        }
+                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).into_any_element()
+                                    }
+                                }
+                            }).size_full(),
                         )
                         // (not a link: one the app opens itself, large (set_picture_opener), clickable)
                         .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
@@ -1527,15 +1542,14 @@ pub fn set_web_image_filter(ok: fn(&str) -> bool) {
 static LOCAL_IMAGE_OK: std::sync::OnceLock<fn(&std::path::Path) -> bool> = std::sync::OnceLock::new();
 
 /// Whether a Markdown picture may read path, the answer kept per path (asked as every frame's drawn).
-fn local_image_ok(path: &std::path::Path) -> bool {
-    let Some(ok) = LOCAL_IMAGE_OK.get() else { return true };
-    thread_local!(static SEEN: std::cell::RefCell<HashMap<std::path::PathBuf, bool>> = std::cell::RefCell::default());
-    SEEN.with_borrow_mut(|seen| {
-        if seen.len() > 512 {
-            seen.clear();
-        }
-        *seen.entry(path.to_owned()).or_insert_with(|| ok(path))
-    })
+thread_local!(static IMAGE_SIZES: std::cell::RefCell<HashMap<String,gpui::Size<gpui::Pixels>>> = Default::default());
+struct AllowedPicture;
+impl gpui::Asset for AllowedPicture {
+    type Source = std::path::PathBuf;
+    type Output = bool;
+    fn load(path: Self::Source, _: &mut App) -> impl std::future::Future<Output=bool> + Send + 'static {
+        async move { LOCAL_IMAGE_OK.get().is_none_or(|ok| ok(&path)) && path.is_file() }
+    }
 }
 
 /// Which files on this machine a Markdown picture may read (Baude: only an Inbox ask's kept picture, whoever's text

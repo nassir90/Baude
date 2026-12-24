@@ -2441,9 +2441,9 @@ impl Shell {
     fn ask_thumbnail(ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, cx: &mut Context<Self>) -> AnyElement {
         let (host, id) = (ask.host.clone(), ask.ask.id.clone());
         let weak = cx.entity().downgrade();
-        gpui_kit::thumbnail::visible(frontend_gpui::ui::hash((&host, &id, number, &name)), move |visit, cx| {
+        gpui_kit::thumbnail::visible(frontend_gpui::ui::hash((&host, &id, number, &name)), move |visit, window, cx| {
             if let Some(path) = path {
-                return gpui::StyledImage::object_fit(gpui_kit::thumbnail::image(path.into(), cx).size_full().rounded(px(8.)), gpui::ObjectFit::Cover).into_any_element();
+                return gpui_kit::thumbnail::image(path.into(), &name, gpui::ObjectFit::Cover, px(8.), window, cx);
             }
             cx.defer(move |cx| {
                 if visit.current() {

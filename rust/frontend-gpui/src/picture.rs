@@ -344,26 +344,24 @@ impl ImageCacheProvider for EachFrame {
 
 /// Every window's pictures held as source's are: called once, as an app starts.
 pub fn init(cx: &mut App) {
+    gpui_kit::thumbnail::set_loader(|r, window, cx| Pictures.load(r, window, cx));
     let pictures = cx.new(|_| Pictures);
     gpui_kit::set_root_images(cx, move || Box::new(EachFrame { pictures: pictures.clone(), begun: false }));
 }
 
 /// A picture's size in px, from its file's header: read once, not each frame, for the last few asked.
 pub fn size(data: &Arc<[u8]>) -> Option<(u32, u32)> {
-    const KEPT: usize = 64;
-    type Sizes = Vec<(Weak<[u8]>, (u32, u32))>;
+    type Sizes = HashMap<usize, (Weak<[u8]>, Option<(u32,u32)>)>;
     thread_local!(static SIZES: RefCell<Sizes> = RefCell::default());
     SIZES.with_borrow_mut(|sizes| {
-        if let Some((_, size)) = sizes.iter().find(|(d, _)| std::ptr::addr_eq(d.as_ptr(), Arc::as_ptr(data))) {
-            return Some(*size);
+        let key = data.as_ptr() as usize;
+        if let Some((_, size)) = sizes.get(&key) { return *size; }
+        if sizes.len() >= 512 && sizes.len() % 128 == 0 {
+            sizes.retain(|_,(d,_)| d.strong_count() > 0);
         }
-        let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok()?.into_dimensions().ok()?;
-        sizes.retain(|(d, _)| d.strong_count() > 0);
-        if sizes.len() >= KEPT {
-            sizes.remove(0);
-        }
-        sizes.push((Arc::downgrade(data), size));
-        Some(size)
+        let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+        sizes.insert(key, (Arc::downgrade(data), size));
+        size
     })
 }
 
@@ -571,12 +569,8 @@ mod tests {
 pub fn thumbnail(data: &Arc<[u8]>, tall: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
     use gpui::{IntoElement as _, Styled as _, StyledImage as _};
     let data = data.clone();
-    gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, cx| {
-        gpui_kit::thumbnail::image(source_in(&data, tall), cx)
-            .size_full()
-            .rounded(gpui::px(4.))
-            .object_fit(gpui::ObjectFit::Contain)
-            .into_any_element()
+    gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, window, cx| {
+        gpui_kit::thumbnail::image(source_in(&data, tall), "", gpui::ObjectFit::Contain, gpui::px(4.), window, cx)
     })
 }
 
@@ -587,7 +581,7 @@ pub use gpui_kit::thumbnail::loading;
 pub fn capture(cap: client_core::feedback::Capture, color: [f32; 3]) -> impl gpui::IntoElement + gpui::Styled {
     use gpui::{IntoElement as _, Styled as _};
     let cap = Arc::new(cap);
-    gpui_kit::thumbnail::visible(Arc::as_ptr(&cap) as u64, move |_, cx| {
+    gpui_kit::thumbnail::visible(Arc::as_ptr(&cap) as u64, move |_, window, cx| {
         let digest = crate::ui::hash((&cap.png, &cap.regions, color.map(f32::to_bits)));
         gpui_kit::thumbnail::image(ImageSource::Custom(Arc::new(move |window, cx| {
             let file = File {
@@ -597,8 +591,6 @@ pub fn capture(cap: client_core::feedback::Capture, color: [f32; 3]) -> impl gpu
                 tall: Some((160. * window.scale_factor()) as u32),
             };
             drawn::<Decode>(&Of::File(file.clone()), &file, window, cx)
-        })), cx)
-        .size_full()
-        .into_any_element()
+        })), "", gpui::ObjectFit::Contain, gpui::px(0.), window, cx)
     })
 }

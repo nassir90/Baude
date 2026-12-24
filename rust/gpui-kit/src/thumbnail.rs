@@ -67,16 +67,20 @@ pub fn frame(id: WindowId, open: &[WindowId], cx: &mut App) {
     });
 }
 
-pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut App) -> AnyElement + 'static) -> impl IntoElement + Styled {
+pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut gpui::Window, &mut App) -> AnyElement + 'static) -> impl IntoElement + Styled {
     canvas(
         move |bounds, window, cx| {
             let clip = window
                 .content_mask()
                 .bounds
                 .intersect(&Bounds::new(Default::default(), window.viewport_size()));
+            let mut clip = clip;
+            let margin = window.viewport_size().height * 0.5;
+            clip.origin.y -= margin;
+            clip.size.height += margin * 2.;
             let id = window.window_handle().window_id();
             let ticket = WINDOWS.with_borrow_mut(|all| all.entry(id).or_default().request(key, bounds, clip))?;
-            let mut child = draw(ticket, cx);
+            let mut child = draw(ticket, window, cx);
             child.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
             Some(child)
         },
@@ -88,11 +92,40 @@ pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut App) -> AnyElement + 'sta
     )
 }
 
-/// GPUI tracks loading state only for images with an element ID. The
-/// containing tile supplies the unique parent ID for each slot.
-pub fn image(source: gpui::ImageSource, cx: &App) -> impl IntoElement + Styled + gpui::StyledImage + use<> {
+type PixelsReady = Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>>;
+type Load = fn(&gpui::Resource, &mut gpui::Window, &mut App) -> PixelsReady;
+static LOAD: std::sync::OnceLock<Load> = std::sync::OnceLock::new();
+pub fn set_loader(loader: Load) {
+    let _ = LOAD.set(loader);
+}
+
+pub fn resolve(source: gpui::ImageSource, window: &mut gpui::Window, cx: &mut App) -> PixelsReady {
+    match source {
+        gpui::ImageSource::Custom(load) => load(window, cx),
+        gpui::ImageSource::Resource(r) => match LOAD.get() {
+            Some(load) => load(&r, window, cx),
+            None => window.use_asset::<gpui::ImgResourceLoader>(&r, cx),
+        },
+        gpui::ImageSource::Render(data) => Some(Ok(data)),
+        _ => unreachable!("thumbnail inputs are paths, URLs or custom decoders"),
+    }
+}
+
+pub fn unavailable(label: &str, cx: &App) -> AnyElement {
+    use crate::ActiveTheme as _;
+    use gpui::ParentElement as _;
+    gpui::div().size_full().overflow_hidden().text_color(cx.theme().muted_foreground)
+        .child(format!("⊠ {label}")).into_any_element()
+}
+
+/// GPUI delays with_loading by 200ms. Keep the placeholder through decode as well as fetch.
+pub fn image(source: gpui::ImageSource, label: &str, fit: gpui::ObjectFit, radius: Pixels, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
     use gpui::{InteractiveElement as _, StyledImage as _};
-    gpui::img(source).id("thumbnail-image").with_loading(loading(cx))
+    match resolve(source, window, cx) {
+        Some(Ok(data)) => gpui::img(data).id("thumbnail-image").size_full().object_fit(fit).rounded(radius).into_any_element(),
+        Some(Err(_)) => unavailable(label, cx),
+        None => loading(cx)(),
+    }
 }
 
 pub fn loading(cx: &App) -> impl Fn() -> gpui::AnyElement + use<> {

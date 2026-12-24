@@ -697,21 +697,11 @@ fn forget(file: &File, visit: &Visit) {
     });
 }
 
-fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, cx: &mut App) -> AnyElement {
+fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
     match made {
         Some(p) => match &p.picture {
-            Some(data) => gpui_kit::thumbnail::image(frontend_gpui::picture::source_in(data, tall), cx)
-                .rounded(px(token("radius")))
-                .size_full()
-                .object_fit(gpui::ObjectFit::Cover)
-                .into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(media::icon(file.kind)).text_color(cx.theme().muted_foreground))
-                .into_any_element(),
+            Some(data) => gpui_kit::thumbnail::image(frontend_gpui::picture::source_in(data, tall), &file.name(), gpui::ObjectFit::Cover, px(token("radius")), window, cx),
+            None => gpui_kit::thumbnail::unavailable(&file.name(), cx),
         },
         None => frontend_gpui::picture::loading(cx)(),
     }
@@ -733,9 +723,9 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
         .w(px((tall * shape).round()))
         .child(div().w_full().aspect_ratio(shape))
         .child(
-            visible(frontend_gpui::ui::hash(file.key()), move |visit, cx| {
+            visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
                 let made = preview(&file, visit, &shell, cx);
-                visible_tile(&file, tall, named, key, &shell, made, cx)
+                visible_tile(&file, tall, named, key, &shell, made, window, cx)
             })
             .absolute()
             .inset_0()
@@ -751,6 +741,7 @@ fn visible_tile(
     key: String,
     shell: &WeakEntity<Shell>,
     made: Option<Rc<Preview>>,
+    window: &mut gpui::Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -771,7 +762,7 @@ fn visible_tile(
         .bg(theme.foreground.opacity(0.06))
         .border_1()
         .border_color(theme.foreground.opacity(0.1))
-        .child(slot(file, made.as_deref(), px(tall), cx))
+        .child(slot(file, made.as_deref(), px(tall), window, cx))
         .when(file.kind == Kind::Video, |el| {
             el.child(play_badge(if tall >= token("one") { 48. } else { 36. }))
         })
@@ -804,7 +795,7 @@ fn visible_tile(
 /// A sound: ▶, its name over its shape, how long it is; played in its place.
 fn sound_card(file: &File, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
     let (file, shell) = (file.clone(), shell.clone());
-    visible(frontend_gpui::ui::hash(file.key()), move |visit, cx| {
+    visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
         visible_sound(&file, key, &shell, visit, cx)
     }).w_full().max_w(px(token("audio"))).h(px(token("audio-height"))).into_any_element()
 }
@@ -902,9 +893,9 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
             .child(match &item.media {
                 Some(file) => {
                     let (file, shell) = (file.clone(), shell.clone());
-                    visible(frontend_gpui::ui::hash(file.key()), move |visit, cx| {
+                    visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
                         let p = preview(&file, visit, &shell, cx);
-                        slot(&file, p.as_deref(), side * 1.5, cx)
+                        slot(&file, p.as_deref(), side * 1.5, window, cx)
                     })
                     .size_full()
                     .into_any_element()

@@ -32,7 +32,8 @@ impl Shell {
                         let drawn = s.scene_drawn(cx);
                         // (after what was there before, once that's come)
                         assert!(drawn.len() <= 2 || drawn[0] != WORDS, "{drawn:?}");
-                        assert!(!s.scene_unanswered().is_some_and(|said| s.view.selected_chat.as_ref().is_some_and(|c| said.contains(&c.host))));
+                        // (its host named, though it hasn't been heard from since the app started)
+                        if let Some(said) = s.scene_unanswered() { assert!(said.contains("studio"), "{said}"); }
                         let times = |words: &str| drawn.iter().filter(|t| *t == words).count();
                         (s.composer.read(cx).value().to_string(), times(WORDS), times(BEHIND), s.scene_unanswered())
                     }).unwrap();

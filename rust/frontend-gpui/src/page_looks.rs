@@ -45,12 +45,12 @@ pub fn heading_space(level: u8) -> (f32, f32) {
 
 pub fn quote_ink(cx: &App) -> Hsla {
     let theme = cx.theme();
-    theme.background.blend(theme.foreground.opacity(crate::theme::number_or("markdown.quote-opacity", 0.85, cx)))
+    theme.background.blend(theme.foreground.opacity(theme.quote_opacity))
 }
 
 pub fn marker_ink(cx: &App) -> Hsla {
     let theme = cx.theme();
-    theme.background.blend(theme.foreground.opacity(crate::theme::number_or("markdown.marker-opacity", 0.7, cx)))
+    theme.background.blend(theme.foreground.opacity(theme.marker_opacity))
 }
 
 /// Markup where it shows: faint.
@@ -140,11 +140,13 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
                     (out.inset, out.hang) = (px(item), look.marker);
                 }
                 LineKind::Quote => {
-                    out.inset = px(theme.quote_width + theme.quote_padding);
-                    out.mark = LineMark::Quote;
-                    if hides {
-                        out.spans.hide(0..look.marker);
-                    }
+                    // (a bar for each >, side by side; Backspace takes the last of them)
+                    let mark = &line[..look.marker];
+                    let deep = mark.matches('>').count();
+                    out.inset = px((theme.quote_width + theme.quote_padding) * deep as f32);
+                    out.mark = LineMark::Quote(deep);
+                    // (its > is the bar, on the caret's line too)
+                    out.spans.lead(look.marker, mark.rfind('>').unwrap_or(0));
                 }
                 LineKind::Code { .. } => {
                     out.family = Some(theme.mono_font_family.clone());

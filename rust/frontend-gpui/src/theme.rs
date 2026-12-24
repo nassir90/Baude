@@ -134,7 +134,9 @@ fn apply_inner(
     let rule = number_or("markdown.quote-rule", 3., cx);
     let opacity = number_or("markdown.quote-rule-opacity", 0.25, cx);
     let pad = number_or("markdown.quote-pad", 10., cx);
+    let (quote, marker) = (number_or("markdown.quote-opacity", 0.85, cx), number_or("markdown.marker-opacity", 0.7, cx));
     let theme = Theme::global_mut(cx);
+    (theme.quote_opacity, theme.marker_opacity) = (quote, marker);
     theme.quote_width = rule;
     theme.quote_rule_opacity = opacity;
     theme.quote_padding = pad;

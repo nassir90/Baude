@@ -39,7 +39,9 @@ impl ChildOf {
     /// Other drafts in the window can be on a different provider.
     pub fn inherit_options(&mut self, options: &mut ChatOptions) {
         if let Some(model) = &self.model {
-            options.model = Some(model.clone());
+            if options.model.as_ref() != Some(model) {
+                options.apply(ChatSetting::Model(model.clone()));
+            }
         } else if options.model.as_deref().and_then(crate::account_picker::program_of).is_some() {
             self.account = None;
         }
@@ -1432,8 +1434,12 @@ mod child_draft_tests {
     fn child_uses_its_own_model_and_latest_successful_subscription() {
         let (mut saved, parent, chat) = setup();
         let mut child = saved.resume(&parent).unwrap().child.clone();
-        let mut options = ChatOptions { model: Some("codex/gpt".into()), ..Default::default() };
+        let mut options = ChatOptions {
+            model: Some("codex/gpt".into()), fast: true, effort: Some("high".into()), ..Default::default()
+        };
         child.inherit_options(&mut options);
+        assert!(!options.fast);
+        assert!(options.effort.is_none());
         assert_eq!(options.model.as_deref(), Some("opus"));
         assert_eq!(child.account.as_deref(), Some("local"));
         saved.account_selected(&chat, "work");

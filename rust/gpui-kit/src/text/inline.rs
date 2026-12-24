@@ -113,7 +113,6 @@ impl Inline {
 
     fn layout_selections(
         &self,
-        saved: Option<super::hooks::SharedSelection>,
         text_layout: &TextLayout,
         window: &mut Window,
         cx: &mut App,
@@ -125,7 +124,7 @@ impl Inline {
         let text_view_state = text_view_state.read(cx);
         // (under a selection shared across views: from its start to its end in reading order, whatever view each is in)
         if text_view_state.is_shared {
-            let Some(drag) = saved.or_else(|| super::hooks::shared_selection(window.window_handle().window_id())) else { return (true, false, None) };
+            let Some(drag) = super::hooks::shared_selection(window.window_handle().window_id()) else { return (true, false, None) };
             let (a, b) = (drag.anchor, drag.head);
             let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
             // (kept to its pane's columns: a conversation beside it not shaded)
@@ -450,16 +449,7 @@ impl Element for Inline {
 
         // layout selections
         let (is_selectable, is_selection, selection) =
-            self.layout_selections(None, &text_layout, window, cx);
-        if let Some(spans) = super::hooks::saved_selections(window.window_handle().window_id())
-            && GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
-        {
-            for span in spans.iter() {
-                if let Some(range) = self.layout_selections(Some(*span), &text_layout, window, cx).2 {
-                    Self::paint_selection(&range, &text_layout, &bounds, window, cx);
-                }
-            }
-        }
+            self.layout_selections(&text_layout, window, cx);
 
         state.selection = selection;
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)

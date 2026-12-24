@@ -154,7 +154,9 @@ impl Passages {
         let question = if question.is_empty() { say("record_meta.explain", &[]) } else { question.to_owned() };
         let text = self.words();
         let context = if let Some(page) = &self.page {
-            let why = if current {
+            let why = if self.limited {
+                "Only the beginning of the selection is shown. Read the page before proposing an edit."
+            } else if current {
                 "A change to this selection is a propose_edit with this exact Markdown as old_text."
             } else {
                 "The page changed after this passage was selected. Check the current page before proposing an edit."
@@ -220,6 +222,8 @@ fn selected_notes_send_markdown_without_the_label() {
     let msg = note.message("Change", "Home.md", true, &[]);
     assert!(msg.contains("<selection page=\"Home\" file=\"Home.md\">\n- Ship Monday\n</selection>"));
     assert!(msg.contains("old_text"));
+    let long = Passages::note("Home", &"long ".repeat(1400)).unwrap();
+    assert!(!long.message("Change", "", true, &[]).contains("old_text"));
     assert_eq!(said_of(&msg), "> Home · - Ship Monday\n\nChange");
 }
 

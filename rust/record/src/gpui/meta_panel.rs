@@ -52,7 +52,7 @@ pub(super) struct MetaPanel {
     link: Rc<Link>,
     input: Entity<InputState>,
     pub(super) passages: record_meta::Passages,
-    pub(super) selection: super::ReadSelection,
+    pub(super) reading: bool,
     failed: Vec<(Option<String>, record_meta::Passages, String)>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
@@ -99,7 +99,7 @@ impl MetaPanel {
             link: Rc::new(Link::of_tools(record_meta::tools(), "Record")),
             input,
             passages: Default::default(),
-            selection: Default::default(),
+            reading: false,
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
@@ -431,7 +431,6 @@ impl Record {
             }
             input.update(cx, |i, cx| i.set_value("", window, cx));
             self.meta.passages = Default::default();
-            self.meta.selection.clear();
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
             self.meta.drawn = u64::MAX;
@@ -487,7 +486,6 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
-        self.meta.selection.clear();
         let passages = std::mem::take(&mut self.meta.passages);
         let source = self.current.clone();
         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -770,7 +768,6 @@ impl Record {
                         if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
                             this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft));
                         }
-                        this.meta.selection.clear();
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
                         cx.notify();
@@ -789,7 +786,6 @@ impl Record {
                             .tooltip(say("record_meta.drop_quote", &[]))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.meta.passages = Default::default();
-                                this.meta.selection.clear();
                                 this.meta.input.update(cx, |i, cx| i.focus(window, cx));
                                 cx.notify();
                             }))))

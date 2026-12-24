@@ -3,6 +3,10 @@ package dev.baude.android
 import java.util.Locale
 import kotlin.math.abs
 
+/** Bytes' SHA-1, in hex. */
+fun hexSha1(bytes: ByteArray): String =
+    java.security.MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }
+
 enum class ByteStyle { FILE, IEC, MEMORY, IMAGE }
 
 /** A byte count formatted for display (baudelib.wording.format_bytes). */

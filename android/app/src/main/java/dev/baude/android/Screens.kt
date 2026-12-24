@@ -1103,7 +1103,7 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
         r.openInputStream(uri)?.use { it.readBytes() }
     } catch (e: Exception) {
         null
-    } ?: return null to "$name couldn't be read"
+    } ?: return null to unreadable(name)
     if (mime.startsWith("image/")) {
         val (type, data) = prepare(bytes, mime) ?: return null to "$name isn't a picture this phone can read"
         return Picked(name, type, data) to null
@@ -1113,9 +1113,13 @@ private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
     return Picked(name, mime, bytes) to null
 }
 
+/** Why a file isn't attached: it's gone, or not as it was. */
+internal fun unreadable(name: String) = "$name couldn't be read"
+
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
- * (5 MB once base64'd), made smaller and a JPEG (or a PNG, with see-through parts) where it isn't. */
-private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
+ * (5 MB once base64'd), made smaller where it isn't. One that was a PNG (a screenshot, its text sharp) or has
+ * see-through parts stays a PNG if that's small enough; a photo is a JPEG. */
+internal fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     val (wide, high) = pictureSize(bytes) ?: return null
     val turn = try { // (a camera's picture, upright as it was taken: its EXIF orientation)
         when (android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
@@ -1133,9 +1137,9 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
     var bmp = decodeAt(bytes, MAX_EDGE, ::maxOf) ?: return null // (a 50 MP photo isn't held whole)
     if (turn != 0f) {
         bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
-            android.graphics.Matrix().apply { postRotate(turn) }, true)
+            android.graphics.Matrix().apply { postRotate(turn) }, false)
     }
-    if (bmp.hasAlpha()) {
+    if (mediaType(bytes)?.first == "image/png" || seeThrough(bmp)) {
         val png = java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         if (png.size() <= MAX_BYTES) return "image/png" to png.toByteArray()
     }
@@ -1149,6 +1153,16 @@ private fun prepare(bytes: ByteArray, mime: String): Pair<String, ByteArray>? {
         if (jpg.size() <= MAX_BYTES) return "image/jpeg" to jpg.toByteArray()
     }
     return null
+}
+
+/** Has it a see-through pixel? (hasAlpha says only that it could.) */
+internal fun seeThrough(b: android.graphics.Bitmap): Boolean {
+    if (!b.hasAlpha()) return false
+    val row = IntArray(b.width)
+    return (0 until b.height).any { y ->
+        b.getPixels(row, 0, b.width, 0, y, b.width, 1)
+        row.any { it ushr 24 != 255 }
+    }
 }
 
 private const val MAX_EDGE = WireConstants.IMAGE_EDGE_MAX

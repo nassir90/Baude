@@ -227,14 +227,16 @@ open class Connection(
 
     companion object {
         const val NOT_CONNECTED = "not connected"  // (a request's error: never written)
+        private val END = JSONObject()             // (in writes: nothing more to send)
         const val WENT = "the connection went"     // (a request's error: written, and maybe had)
         private val timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "conn-timer").apply { isDaemon = true } // (held requests' and probes' time up)
         }
     }
     private val nextReq = AtomicInteger(100)
-    @Volatile private var writes: LinkedBlockingQueue<ByteArray>? = null // (sent on a thread of its own: Android
-    // allows no network from its main thread)
+    @Volatile private var writes: LinkedBlockingQueue<JSONObject>? = null // (made text and sent on a thread of its own:
+    // Android allows no network from its main thread, and a picture's megabytes held it up. A message is its connection's
+    // once it's sent: not changed after)
 
     open fun start() {
         running = true
@@ -493,13 +495,13 @@ open class Connection(
             } catch (_: Exception) {
             }
         }
-        val queue = LinkedBlockingQueue<ByteArray>()
+        val queue = LinkedBlockingQueue<JSONObject>()
         val writer = thread(name = "write-$id", isDaemon = true) {
             try {
                 while (true) {
                     val line = queue.take()
-                    if (line.isEmpty()) break
-                    stream.write(line)
+                    if (line === END) break
+                    stream.write(JsonBytes.line(line))
                     if (queue.isEmpty()) stream.flush()
                 }
             } catch (e: Exception) {
@@ -586,7 +588,7 @@ open class Connection(
             if (!stopped && state == "up") going() // (down before it's let go of: what's asked meanwhile held, not
             pinger.interrupt()                     // refused as not connected)
             writes = null
-            queue.put(ByteArray(0))
+            queue.put(END)
             writer.join(1_000)
             for (i in 0 until 10) if (!ch.closed) Thread.sleep(50) // (its exit status comes after its end: a moment)
             stderr.join(500)
@@ -627,8 +629,7 @@ open class Connection(
         // (traced only once it's up on this try: info's from the last one till its hello's answered, and a member's
         // relay goes to its via-host, which may not take traces)
         Traces.onto(msg, state == "up" && info?.traces == true).optJSONObject("trace")?.let { lastTrace = it.optString("id") }
-        val line = checked(msg) ?: return true
-        q.put((line.toString() + "\n").toByteArray(Charsets.UTF_8))
+        q.put(checked(msg) ?: return true)
         return true
     }
 

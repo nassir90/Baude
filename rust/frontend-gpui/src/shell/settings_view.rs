@@ -3,7 +3,6 @@
 //! host_pages. What each row shows and writes is client-core's; the accent and theme picked are applied here.
 
 use client_core::{
-    app_list,
     copy::say,
     prefs::{self, Flag, GeneralSettings, Scale},
 };
@@ -89,12 +88,7 @@ impl Shell {
             self.view.sidebar_grouping = grouping;
             self.refresh(cx);
         }
-        let accent = self.area.settings.accent().map(str::to_owned);
-        if frontend_gpui::accent::apply(accent.as_deref(), cx) {
-            let svg = app_list::baude_logo(accent.as_deref());
-            client_core::dock::set_icon(&svg);
-            std::thread::spawn(move || app_list::redraw_logos(accent.as_deref()));
-        }
+        frontend_gpui::accent::apply_with_logo("baude", self.area.settings.accent(), cx);
         // (another of the theme's options' choices picked, here or in another app: its skin made again, the choice's
         // CSS after the theme's)
         let picked = self.area.settings.theme_options.as_ref().and_then(|all| all.get(&self.package.name)).cloned().unwrap_or_default();

@@ -151,6 +151,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        {
+            use client_core::prefs::GeneralSettings as _;
+            self.window_logo.sync("baude", self.area.settings.accent(), window);
+        }
         // A worker can invalidate several windows between network refreshes.
         super::md_links::set_base(self.link_base());
         frontend_gpui::fixes_ui::watch_notes(self, cx);

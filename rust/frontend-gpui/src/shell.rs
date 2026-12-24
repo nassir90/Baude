@@ -287,15 +287,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             // (the magnifying glass over pictures that open large, as GTK's shows: gpui_kit::text::PICTURE_CURSOR)
             client_core::macos_cursor::glass_for_vertical_ibeam();
-            // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
-            // accent changed, so with none the app had no icon of its own)
-            {
-                use client_core::prefs::GeneralSettings as _;
-                let settings = client_core::state::Settings::load_default().ok();
-                client_core::dock::set_icon(&client_core::app_list::baude_logo(
-                    settings.as_ref().and_then(|s| s.accent()),
-                ));
-            }
             match snapshot {
                 Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, browser_window, resize, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
@@ -734,6 +725,8 @@ struct Shell {
     /// The code blocks' height at most last drawn at (the list remeasured when it changes).
     applied_code_max: std::cell::Cell<Option<f32>>,
     /// Text, icon and chat scales used for the last list measurements.
+    #[cfg(target_os = "linux")]
+    window_logo: frontend_gpui::accent::WindowLogo,
     applied_scales: Option<(f64, f64, f64)>,
     /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
     /// change isn't typing), and what a send just took out of the box.
@@ -1224,6 +1217,8 @@ impl Shell {
             carried_children: Default::default(),
             new_parent: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
+            #[cfg(target_os = "linux")]
+            window_logo: Default::default(),
             applied_scales: None,
             applied_code_max: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),

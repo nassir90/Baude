@@ -291,3 +291,71 @@ mod tests {
         });
     }
 }
+
+/// Settings watchers in multiple windows can receive the same save. Update the
+/// Dock once per application and keep expensive launcher writes in order.
+struct Logos {
+    accent: Option<String>,
+    redraw: std::sync::mpsc::Sender<Option<String>>,
+}
+
+impl Global for Logos {}
+
+pub fn apply_with_logo(icon: &'static str, name: Option<&str>, cx: &mut App) {
+    apply(name, cx);
+    if let Some(logos) = cx.try_global::<Logos>() {
+        if logos.accent.as_deref() == name {
+            return;
+        }
+    } else {
+        let (redraw, changes) = std::sync::mpsc::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            while let Ok(first) = changes.recv() {
+                let latest = changes.try_iter().last().unwrap_or(first);
+                client_core::app_list::redraw_logos(latest.as_deref());
+            }
+        });
+        cx.set_global(Logos { accent: None, redraw });
+    }
+    let logos = cx.global_mut::<Logos>();
+    logos.accent = name.map(str::to_owned);
+    let _ = logos.redraw.send(logos.accent.clone());
+    client_core::dock::set_icon(&client_core::app_list::logo(icon, name));
+}
+
+/// X11 stores an unpremultiplied ARGB icon on each individual window.
+/// Wayland compositors resolve the desktop entry by application ID.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct WindowLogo(Option<Option<String>>);
+
+#[cfg(target_os = "linux")]
+impl WindowLogo {
+    pub fn sync(&mut self, icon: &str, name: Option<&str>, window: &gpui::Window) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::{connection::Connection, protocol::xproto::{AtomEnum, ConnectionExt, PropMode}, wrapper::ConnectionExt as _};
+        if self.0.as_ref().is_some_and(|last| last.as_deref() == name) {
+            return;
+        }
+        self.0 = Some(name.map(str::to_owned));
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let id = match handle.as_raw() {
+            RawWindowHandle::Xcb(h) => h.window.get(),
+            RawWindowHandle::Xlib(h) => h.window as u32,
+            _ => return,
+        };
+        let svg = client_core::app_list::logo(icon, name);
+        let Some(png) = client_core::app_list::icon_png(&svg, 128, false) else { return };
+        let Ok(image) = image::load_from_memory(&png) else { return };
+        let mut words = vec![128, 128];
+        words.extend(image.into_rgba8().pixels().map(|pixel| {
+            let [r, g, b, a] = pixel.0;
+            u32::from_be_bytes([a, r, g, b])
+        }));
+        let Ok((conn, _)) = x11rb::connect(None) else { return };
+        let Ok(cookie) = conn.intern_atom(false, b"_NET_WM_ICON") else { return };
+        let Ok(atom) = cookie.reply() else { return };
+        let _ = conn.change_property32(PropMode::REPLACE, id, atom.atom, AtomEnum::CARDINAL, &words);
+        let _ = conn.flush();
+    }
+}

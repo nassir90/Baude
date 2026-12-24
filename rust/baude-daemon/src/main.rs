@@ -37,18 +37,49 @@ fn main() -> ExitCode {
         // SAFETY: no other thread is running yet; the runtime starts below.
         unsafe { env::set_var("PATH", path) };
     }
-    let result = tokio::runtime::Builder::new_current_thread()
+    let ran = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .and_then(|runtime| runtime.block_on(run()));
-    if let Err(error) = result {
-        eprintln!("baude-headless: {error}");
+        .and_then(|runtime| {
+            let Some(options) = runtime.block_on(run())? else {
+                return Ok(());
+            };
+            if !daemon_core::menubar::can_show(&options) {
+                return runtime.block_on(host(options));
+            }
+            // (AppKit's run loop has the main thread, for the item in the menu bar: the host is on one of its own,
+            // its stack the main thread's size, and the process goes as it does)
+            std::thread::Builder::new()
+                .name("host".into())
+                .stack_size(8 << 20)
+                .spawn(move || {
+                    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        runtime.block_on(host(options))
+                    }));
+                    std::process::exit(match ended {
+                        Ok(ended) => i32::from(failed(ended)),
+                        Err(_) => 101,
+                    })
+                })?;
+            daemon_core::menubar::run();
+            Ok(())
+        });
+    if failed(ran) {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-async fn run() -> io::Result<()> {
+/// Whether it failed, said if it did.
+fn failed(ran: io::Result<()>) -> bool {
+    if let Err(error) = &ran {
+        eprintln!("baude-headless: {error}");
+    }
+    ran.is_err()
+}
+
+/// The command given, run; the options to serve with if that's what was asked.
+async fn run() -> io::Result<Option<Options>> {
     let mut args = env::args().skip(1).peekable();
     // (as Python's baude-headless takes them: `[--auto-update] connect`, for ssh)
     let mut auto_update = false;
@@ -62,10 +93,10 @@ async fn run() -> io::Result<()> {
     match args.peek().map(String::as_str) {
         Some("socket") => {
             println!("{}", default_socket().display());
-            return Ok(());
+            return Ok(None);
         }
         Some("connect") => {
-            return connect(&default_socket(), auto_update).await;
+            return connect(&default_socket(), auto_update).await.map(|()| None);
         }
         Some("--version") => {
             println!(
@@ -75,12 +106,12 @@ async fn run() -> io::Result<()> {
                     .map_or("a checkout's build", |c| &c[..12.min(c.len())]),
                 daemon_core::install::TARGET,
             );
-            return Ok(());
+            return Ok(None);
         }
         Some("install") => {
             let rest: Vec<String> = args.skip(1).collect();
             println!("{}", daemon_core::install::install(&rest)?);
-            return Ok(());
+            return Ok(None);
         }
         Some("fix") => {
             // (one round of a feedback's fix: Feedback's Fix, started by the host as a process of its own)
@@ -107,7 +138,7 @@ async fn run() -> io::Result<()> {
             // (a host's chats and the mesh, from a terminal: daemon_core::cli)
             let command = command.to_owned();
             let rest: Vec<String> = args.skip(1).collect();
-            return daemon_core::cli::run(&command, &rest).await;
+            return daemon_core::cli::run(&command, &rest).await.map(|()| None);
         }
         Some("mcp-relay") => {
             // (an agent run here's MCP server, relayed to its caller: agentproxy's --mcp-config names this)
@@ -124,11 +155,11 @@ async fn run() -> io::Result<()> {
                     "mcp-relay: --socket PATH first",
                 ));
             }
-            return daemon_core::mcp_relay(std::path::Path::new(socket), run, name, token).await;
+            return daemon_core::mcp_relay(std::path::Path::new(socket), run, name, token).await.map(|()| None);
         }
         Some("uninstall") => {
             println!("{}", daemon_core::install::uninstall()?);
-            return Ok(());
+            return Ok(None);
         }
         Some("quit") => {
             // (--socket picks the host; anything else refused, so a mistyped quit never stops this machine's own)
@@ -149,7 +180,7 @@ async fn run() -> io::Result<()> {
                     ));
                 }
             };
-            return quit_local(&socket).await;
+            return quit_local(&socket).await.map(|()| None);
         }
         Some("serve") => {
             args.next();
@@ -183,12 +214,14 @@ async fn run() -> io::Result<()> {
             "--auto-update" => options.auto_update = true,
             "--follow-checkout" => options.follow_checkout = true,
             "--mesh" => options.mesh = true,
+            // (an older connect started hosts with --no-menu-bar, kept as they restart onto an update, before there
+            // was an item: BAUDE_MENU_BAR=0 keeps it out)
             "--no-menu-bar" | "--advertise" | "--no-advertise" => {}
             "--help" | "-h" => {
                 println!(
                     "Usage: baude-daemon [serve|socket|connect|quit|install|uninstall|--version] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N] [--mesh]\n  A --state other than this user's own runs in no mesh (--mesh links it), on a socket in that folder unless --socket says one."
                 );
-                return Ok(());
+                return Ok(None);
             }
             _ => {
                 return Err(io::Error::new(
@@ -204,6 +237,11 @@ async fn run() -> io::Result<()> {
     if !socket_given && options.isolated() {
         options.socket = options.state.join("host.sock");
     }
+    Ok(Some(options))
+}
+
+/// The host served till it's stopped, then started again if that's to restart it.
+async fn host(options: Options) -> io::Result<()> {
     if serve(options).await? {
         // (the binary an update built, else this one: daemon_core::restart_exe)
         let exe = match daemon_core::restart_exe() {

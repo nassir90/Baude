@@ -78,6 +78,8 @@ struct Shared {
     identity: Identity,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
+    /// The chats picked in this machine's host's menu bar item: a window's to show.
+    shown_chats: tokio::sync::broadcast::Sender<crate::state::HostItem>,
     /// Itself, for the saves its own thread makes.
     me: Weak<Shared>,
     /// servers.json's saves: at most one in flight, those asked for meanwhile made after it, as one.
@@ -148,6 +150,7 @@ impl Network {
             readonly: options.readonly,
             identity: options.identity,
             app_tools: tokio::sync::broadcast::channel(256).0,
+            shown_chats: tokio::sync::broadcast::channel(16).0,
             me: me.clone(),
             saving: Mutex::default(),
             disk: Mutex::default(),
@@ -233,12 +236,17 @@ impl Network {
         }
     }
 
-    /// The connection to a host, for requests.
+    /// The chats picked in this machine's host's menu bar item, from now.
+    pub fn shown_chats(&self) -> tokio::sync::broadcast::Receiver<crate::state::HostItem> {
+        self.shared.shown_chats.subscribe()
+    }
+
     /// What hosts relay of this app's own tools (app_tools: Meta's), each with its host's key, from now.
     pub fn app_tools(&self) -> tokio::sync::broadcast::Receiver<(String, crate::state::AppToolEvent)> {
         self.shared.app_tools.subscribe()
     }
 
+    /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
@@ -524,6 +532,11 @@ impl Shared {
             DesktopEvent::Update(crate::state::DesktopUpdate::AppTool(event)) => {
                 remote.seen = now();
                 let _ = self.app_tools.send((remote.key.clone(), event));
+                return;
+            }
+            DesktopEvent::Update(crate::state::DesktopUpdate::ShowChat(shown)) => {
+                remote.seen = now();
+                let _ = self.shown_chats.send(crate::state::HostItem { host: remote.key.clone(), id: shown.session });
                 return;
             }
             DesktopEvent::Update(update) => {

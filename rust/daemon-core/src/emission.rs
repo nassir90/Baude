@@ -404,43 +404,10 @@ fn call<A: DeserializeOwned>(pid: &str, msg: &impl Serialize, timeout: Duration)
 
 #[cfg(target_os = "macos")]
 fn usable_display() -> bool {
-    use std::ffi::CString;
     if std::env::var_os("EMISSION_VIRTUAL_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return false;
     }
-    // (a session at its screen: CoreGraphics' CGSessionCopyCurrentDictionary, as Python asks it)
-    unsafe {
-        let cg =
-            CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").unwrap();
-        let lib = libc::dlopen(cg.as_ptr(), libc::RTLD_LAZY);
-        if lib.is_null() {
-            return false;
-        }
-        let sym = CString::new("CGSessionCopyCurrentDictionary").unwrap();
-        let f = libc::dlsym(lib, sym.as_ptr());
-        if f.is_null() {
-            return false;
-        }
-        let copy: extern "C" fn() -> *const libc::c_void = std::mem::transmute(f);
-        let session = copy();
-        if session.is_null() {
-            return false;
-        }
-        let cf = CString::new("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-            .unwrap();
-        let cflib = libc::dlopen(cf.as_ptr(), libc::RTLD_LAZY);
-        let release = CString::new("CFRelease").unwrap();
-        let r = if cflib.is_null() {
-            std::ptr::null_mut()
-        } else {
-            libc::dlsym(cflib, release.as_ptr())
-        };
-        if !r.is_null() {
-            let release: extern "C" fn(*const libc::c_void) = std::mem::transmute(r);
-            release(session);
-        }
-        true
-    }
+    crate::platform::at_the_screen()
 }
 
 #[cfg(not(target_os = "macos"))]

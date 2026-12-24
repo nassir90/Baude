@@ -133,6 +133,30 @@ impl Shell {
         .detach();
     }
 
+    /// A chat picked in this machine's host's menu bar item: shown by one window, Meta's answering one, brought to
+    /// the front.
+    pub(super) fn show_picked_chats(&mut self, cx: &mut Context<Self>) {
+        use tokio::sync::broadcast::error::RecvError;
+        let (mut picked, handle) = (self.network.shown_chats(), self.window);
+        cx.spawn(async move |weak, cx| {
+            loop {
+                let item = match picked.recv().await {
+                    Ok(item) => item,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                };
+                let Ok(ours) = weak.update(cx, |this, cx| this.meta_answers(cx)) else { return };
+                if ours {
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        Self::open_told(&weak, handle, item, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     /// A notification clicked: the window brought up with its chat.
     fn open_told(weak: &WeakEntity<Self>, handle: AnyWindowHandle, item: HostItem, cx: &mut App) {
         let _ = cx.update_window(handle, |_, window, cx| {

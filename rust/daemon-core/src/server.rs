@@ -133,6 +133,7 @@ fn look(host: &Host) {
             // (compared with the last off the lock; what's sent to whom decided under it, made and sent off it)
             let changed = listing != *last;
             let listing = Arc::new(listing);
+            crate::menubar::sessions(&listing);
             let publish = host.lock().unwrap().tick_publish(listing, &last, changed);
             if let Some(publish) = publish {
                 publish.send();
@@ -857,6 +858,7 @@ impl Server {
     }
 
     pub fn quitting(&self, left: usize, total: usize) {
+        crate::menubar::stopping(crate::menubar::Stopping { restart: self.restart, left: Some((left, total)) });
         let msg = wire::Stopping {
             left: Some((left as i64).into()),
             procs: Some((total as i64).into()),
@@ -1846,6 +1848,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         );
         io::stdout().flush()?;
     }
+    crate::menubar::start(&local);
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
@@ -1978,7 +1981,6 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
             let mut command = std::process::Command::new(env::current_exe()?);
             command
                 .arg("serve")
-                .arg("--no-menu-bar")
                 .args(auto_update.then_some("--auto-update"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

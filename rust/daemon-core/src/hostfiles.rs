@@ -445,15 +445,43 @@ fn card(top: &str, sha: &str) -> Result<Said, Failure> {
     })
 }
 
-/// git {cwd, what, ...}: log, card, diff, page or pulls.
+/// One pull request, what it says (gh signed in): asked of gh each time, the app keeps it.
+fn pull(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
+    let mut repo = g.repo.as_deref().filter(|r| repo_re().is_match(r)).map(str::to_owned);
+    if repo.is_none() {
+        let cwd = inside(host, g.cwd.as_deref(), false)?;
+        repo = gitread::top_of(&cwd).and_then(|top| gitread::github_repo(&top));
+    }
+    let number = g.number.as_ref().and_then(Integer::as_i64).filter(|n| *n > 0);
+    let (Some(repo), Some(number)) = (repo, number) else {
+        return Ok(Said { error: Some("a GitHub repository's pull request, please".into()), ..said("pull") });
+    };
+    Ok(match gitread::pull_page(&repo, number) {
+        Ok(p) => Said {
+            pr: Some(Some(p.info)),
+            author: Some(p.author),
+            at: Some(p.at.into()),
+            base: Some(p.base),
+            body: Some(p.body),
+            repo: Some(Some(repo)),
+            ..said("pull")
+        },
+        Err(why) => Said { error: Some(why), ..said("pull") },
+    })
+}
+
+/// git {cwd, what, ...}: log, card, diff, page, pulls or pull.
 pub(crate) fn git(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
     use wire::GitWhat as W;
     let Some(what) = g.what else {
-        return Ok(Said { error: Some("git takes log, card, diff, page or pulls".into()), ..Default::default() });
+        return Ok(Said { error: Some("git takes log, card, diff, page, pulls or pull".into()), ..Default::default() });
     };
     let name = serde_json::to_value(what).ok().and_then(|w| w.as_str().map(str::to_owned)).unwrap_or_default();
     if what == W::Pulls {
         return pulls(host, g);
+    }
+    if what == W::Pull {
+        return pull(host, g);
     }
     let cwd = inside(host, g.cwd.as_deref(), what == W::Log)?;
     if let Some(missing) = crate::deps::missing_seen("git") {

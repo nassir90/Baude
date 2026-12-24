@@ -5,6 +5,7 @@
 #       EXTRA="--scene linked --scene voice:click-media --scene wait:80000" rust/scenes/scenes.sh OUT
 #
 # and again with linked-run or sent:PATH in linked's place; each log ends "voice:click-media passed".
+# With voice:click-media:frame, the same in a window of its own.
 # Needs ffmpeg.
 # (scenes.sh's own home, never yours: it writes over what's there)
 if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then

@@ -168,16 +168,22 @@ pub fn touched_pulls(
     out
 }
 
+/// Where a pull request stands, said.
+pub fn pr_state(state: Option<&str>) -> Option<String> {
+    let key = match state? {
+        "open" => "common.open",
+        "draft" => "references.pr_draft",
+        "changes" => "references.pr_changes_requested",
+        "merged" => "references.pr_merged",
+        "closed" => "references.pr_closed_unmerged",
+        _ => return None,
+    };
+    Some(say(key, &[]))
+}
+
 /// A pull request's tooltip: owner/name#12 · where it stands · its name (pr_title).
 pub fn pr_title(p: &Pull, repo: Option<&str>) -> String {
-    let said = match p.state.as_deref() {
-        Some("open") => Some(say("common.open", &[])),
-        Some("draft") => Some(say("references.pr_draft", &[])),
-        Some("changes") => Some(say("references.pr_changes_requested", &[])),
-        Some("merged") => Some(say("references.pr_merged", &[])),
-        Some("closed") => Some(say("references.pr_closed_unmerged", &[])),
-        _ => None,
-    };
+    let said = pr_state(p.state.as_deref());
     [
         Some(format!("{}#{}", repo.unwrap_or(""), p.number)),
         said,

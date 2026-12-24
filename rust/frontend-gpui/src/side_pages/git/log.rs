@@ -1,5 +1,5 @@
-//! The log: a line a commit, its slice of the graph, its marks and title, and at the end how much it changed, who made
-//! it and how long ago.
+//! The log: a commit's slice of the graph, its marks and title (two lines of it at most), and at the end how much it
+//! changed, who made it and how long ago.
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use gpui::{
     PathBuilder, StatefulInteractiveElement, Styled, Window, canvas, div, list, point, prelude::FluentBuilder, px, size,
 };
 
-use super::{GitPage, Look, State, act, avatar, picture, tip_of};
+use super::{GitPage, Look, State, act, avatar, dock::{across, wide}, picture, tip_of};
 use crate::{
     faces::hex,
     side_pages::widgets,
@@ -25,10 +25,10 @@ use crate::{
 
 /// A commit's marks drawn before its title, at most (its tooltip has them all).
 const MARKS: usize = 4;
-/// The bar that says how much a commit changed.
-const BAR: f32 = 28.;
-/// A commit that fills it.
-const BIG: f32 = 1000.;
+/// From this wide a commit's author is named, not only pictured.
+const NAMED: f32 = 860.;
+/// The least a title's left beside its marks: with less they go over it.
+const TITLE: f32 = 220.;
 
 pub fn log(page: &mut GitPage, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let log = page.state.view.log();
@@ -39,9 +39,9 @@ pub fn log(page: &mut GitPage, look: &Look, cx: &mut Context<GitPage>) -> AnyEle
         return around.when(none, |el| el.child(widgets::empty(say("git.no_commits", &[]), &look.theme))).into_any_element();
     }
     let (metrics, skin) = (look.metrics, look.skin.clone());
-    let draw = cx.processor(move |page: &mut GitPage, n, _: &mut Window, cx| {
+    let draw = cx.processor(move |page: &mut GitPage, n, window: &mut Window, cx| {
         let look = Look::new(&skin, metrics, page.width, cx);
-        log_row(page, n, &look, cx)
+        log_row(page, n, &look, window, cx)
     });
     // (the scrollbar's side is clear of every row's end)
     around.pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.)).child(list(rows, draw).size_full()).into_any_element()
@@ -79,7 +79,7 @@ fn lay_rows(state: &mut State, log: Arc<core::Log>) -> ListState {
 }
 
 /// The log's row n (after its last commit: Show more).
-fn log_row(page: &mut GitPage, n: usize, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
+fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
     let theme = &look.theme;
     let log = Arc::clone(&page.state.log);
     let Some(r) = log.rows.get(n) else {
@@ -88,23 +88,25 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, cx: &mut Context<GitPage>)
     };
     let view = &page.state.view;
     let sha = r.commit.sha.clone();
-    let docked = view.card.as_ref().is_some_and(|c| !c.sha.is_empty() && sha.starts_with(&c.sha));
+    let docked = view.pull.is_none() && view.card.as_ref().is_some_and(|c| !c.sha.is_empty() && sha.starts_with(&c.sha));
     let lit = view.hover.as_deref() == Some(sha.as_str());
     let (muted, small) = (theme.muted_foreground, look.metrics.caption);
-    // (narrow, one mark at most: the branch's own before its pull request, whose pill is over the log)
-    let marks: Vec<&Mark> = if look.wide {
-        r.refs.iter().take(MARKS).collect()
-    } else {
-        r.refs.iter().find(|m| matches!(m, Mark::Ref { .. })).or(r.refs.first()).into_iter().collect()
+    // (what's beside the title stays on its first line)
+    let beside = || row().flex_none().h(px(look.line));
+    let marks: Vec<AnyElement> = r.refs.iter().take(MARKS).enumerate().map(|(i, m)| mark(m, n * 16 + i, look, cx)).collect();
+    // (a commit whose marks would squeeze its title has them over it, and the title the row's width to itself)
+    let fits = || {
+        let end = look.metrics.caption * 2.6 + look.line + 90. + if page.width >= NAMED { look.metrics.body * 6.5 } else { 0. };
+        let taken: f32 = r.refs.iter().take(MARKS).map(|m| mark_wide(m, look, window) + 5.).sum();
+        across(page, look) - lanes::width(log.cols) - end - taken >= TITLE
     };
-    let title = row()
-        .flex_1()
-        .min_w_0()
-        .gap(px(5.))
-        .when(r.dim, |el| el.opacity(0.6))
-        .children(marks.into_iter().enumerate().map(|(i, m)| mark(m, n * 16 + i, look)))
-        .children(r.number.clone().map(|n| div().flex_none().text_color(muted).child(n)))
-        .child(div().flex_1().min_w_0().truncate().when(r.own, |el| el.font_weight(FontWeight::MEDIUM)).child(r.title.clone()));
+    let (over, before) = if marks.is_empty() || look.wide && fits() { (None, marks) } else { (Some(marks), Vec::new()) };
+    let dim = |el: gpui::Div| el.when(r.dim, |el| el.opacity(0.6));
+    let title = look.title(r.title.clone(), 2).when(r.own, |el| el.font_weight(FontWeight::MEDIUM));
+    let title = dim(div().flex_1().min_w_0().flex().items_start().gap(px(5.)))
+        .when(!before.is_empty(), |el| el.child(beside().gap(px(5.)).children(before)))
+        .children(r.number.clone().map(|n| beside().text_color(muted).child(n)))
+        .child(title);
     let made = r.made.is_some().then(|| icon("links/spark.svg").size(px(small)).text_color(look.chat));
     let merge = r.merge.then(|| {
         let (path, tip) = if r.opened {
@@ -129,19 +131,32 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, cx: &mut Context<GitPage>)
             })
     });
     let face = (look.line * 0.72).round();
-    let who = match picture(&mut page.state, &r.commit.email) {
-        Some(picture) => avatar(&r.commit.author, Some(picture), face),
-        None => {
-            let initials = text::initials(&r.commit.author);
-            div().text_size(px(small * 0.92)).font_weight(FontWeight::BOLD).text_color(muted).child(initials).into_any_element()
-        }
-    };
+    let who = avatar(&r.commit.author, picture(&mut page.state, &r.commit.email), face);
+    // (its author's name too, where there's room)
+    let named = (page.width >= NAMED).then(|| div().w(px(look.metrics.body * 6.5)).truncate().text_size(px(small)).text_color(muted).child(r.commit.author.clone()));
     let when = div().flex_none().w(px(small * 2.6)).flex().justify_end().text_size(px(small)).text_color(muted).child(r.when.clone());
     let hovered = look.hovered();
     let dock = act(cx, move |view| view.open_card(&sha));
-    look.row(("git-row", n))
-        .pl(px(0.))
+    let end = beside()
         .gap(px(6.))
+        .children(made)
+        .children(merge)
+        .child(look.delta(r.commit.added, r.commit.removed).text_size(px(small)))
+        .child(div().flex_none().size(px(face)).child(who))
+        .children(named)
+        .child(when);
+    let wide = lanes::width(log.cols);
+    div()
+        .id(("git-row", n))
+        .relative()
+        .w_full()
+        .flex()
+        .items_start()
+        .pl(px(wide + 6.))
+        .pr(px(8.))
+        .gap(px(6.))
+        .rounded(px(6.))
+        .whitespace_nowrap()
         .cursor_pointer()
         .map(|el| match () {
             () if docked => el.bg(look.picked()),
@@ -149,21 +164,32 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, cx: &mut Context<GitPage>)
             () => el.hover(move |el| el.bg(hovered)),
         })
         .tooltip(tip_of(r.tip.clone()))
-        .child(lane(&r.lane, log.cols, look, r))
-        .child(title)
-        .children(made)
-        .children(merge)
-        .child(bar(r.commit.added, r.commit.removed, look))
-        .child(div().flex_none().w(px(face + 2.)).flex().justify_center().child(who))
-        .child(when)
+        // (as tall as the row, however many lines its title takes)
+        .child(div().absolute().top_0().bottom_0().left_0().w(px(wide)).child(lane(&r.lane, look, r)))
+        .map(|el| match over {
+            Some(marks) => {
+                let marks = dim(row().flex_1().min_w_0().flex_wrap().gap(px(5.)).py(px(3.)).children(marks));
+                el.flex_col().gap(px(0.)).child(div().w_full().flex().items_start().gap(px(6.)).child(marks).child(end)).child(title.w_full().flex_none())
+            }
+            None => el.child(title).child(end),
+        })
         .on_click(dock)
         .into_any_element()
 }
 
-fn mark(mark: &Mark, id: usize, look: &Look) -> AnyElement {
+/// About how wide a mark's drawn.
+fn mark_wide(mark: &Mark, look: &Look, window: &Window) -> f32 {
+    let small = look.metrics.caption;
+    16. + match mark {
+        Mark::Pull { pull, .. } => wide(&pull.number.to_string(), small, window),
+        Mark::Ref { text, kind } => wide(text, small, window) * 1.05 + if *kind == RefKind::Head { small + 3. } else { 0. },
+    }
+}
+
+fn mark(mark: &Mark, id: usize, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let theme = &look.theme;
     match mark {
-        Mark::Pull { pull, tip } => look.pull(("git-row-pull", id), pull, tip.clone()).into_any_element(),
+        Mark::Pull { pull, tip } => look.pull(("git-row-pull", id), pull, tip.clone(), cx).into_any_element(),
         Mark::Ref { text: name, kind } => {
             let small = look.metrics.caption;
             let branch = (look.roomy && *kind == RefKind::Head).then(|| icon("links/branch.svg").size(px(small)).text_color(look.accent));
@@ -182,31 +208,17 @@ fn mark(mark: &Mark, id: usize, look: &Look) -> AnyElement {
     }
 }
 
-/// How much a commit changed, and how much of that was added: a line's a sliver, a thousand fill it.
-fn bar(added: u64, removed: u64, look: &Look) -> AnyElement {
-    let all = (added + removed) as f32;
-    let filled = BAR * ((1. + all).ln() / (1. + BIG).ln()).min(1.);
-    let part = |n: u64, color| div().h_full().w(px(if all > 0. { filled * n as f32 / all } else { 0. })).bg(color);
-    div()
-        .flex_none()
-        .flex()
-        .w(px(BAR))
-        .h(px(4.))
-        .bg(look.theme.foreground.opacity(0.1))
-        .child(part(added, look.added))
-        .child(part(removed, look.removed))
-        .into_any_element()
-}
-
-/// A row's slice of the graph: its lanes, a dot for its commit, a ring for a merge.
-fn lane(lane: &LaneRow, cols: usize, look: &Look, r: &LogRow) -> AnyElement {
+/// A row's slice of the graph: its lanes, a dot level with its first line for its commit, a ring for a merge; faint for
+/// a commit the branch hasn't.
+fn lane(lane: &LaneRow, look: &Look, r: &LogRow) -> AnyElement {
     const DOT: f32 = 4.;
     let (lane, ring) = (lane.clone(), r.commit.parents.len() > 1);
-    let dot = hex(if r.made.is_some() { lanes::chat() } else { lanes::color(lane.id) });
+    let (level, alpha) = (look.line / 2., if r.dim { 0.45 } else { 1. });
+    let dot = hex(if r.made.is_some() { lanes::chat() } else { lanes::color(lane.id) }).opacity(alpha);
     let paint = move |bounds: Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut gpui::App| {
         let o = bounds.origin;
         let h = f32::from(bounds.size.height);
-        let (mid, at) = (h / 2., lanes::x(lane.col));
+        let (mid, at) = (level, lanes::x(lane.col));
         let p = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
         let line = |window: &mut Window, from: (f32, f32), to: (f32, f32), id: usize| {
             let mut b = PathBuilder::stroke(px(1.6));
@@ -218,7 +230,7 @@ fn lane(lane: &LaneRow, cols: usize, look: &Look, r: &LogRow) -> AnyElement {
                 b.cubic_bezier_to(p(to.0, to.1), p(from.0, m), p(to.0, m));
             }
             if let Ok(path) = b.build() {
-                window.paint_path(path, hex(lanes::color(id)));
+                window.paint_path(path, hex(lanes::color(id)).opacity(alpha));
             }
         };
         // (a ring's open: the lines stop at it)
@@ -239,5 +251,5 @@ fn lane(lane: &LaneRow, cols: usize, look: &Look, r: &LogRow) -> AnyElement {
             gpui::fill(around, dot).corner_radii(px(DOT))
         });
     };
-    canvas(|_, _, _| (), paint).w(px(lanes::width(cols))).h(px(look.line)).flex_none().into_any_element()
+    canvas(|_, _, _| (), paint).size_full().into_any_element()
 }

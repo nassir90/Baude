@@ -31,7 +31,7 @@
   "parts": [
     {
       "name": "header",
-      "shows": "One line: the branch picker (not from 720 px, where the branches have a column), where the branch stands, Auto-fix, a toggle (list icon, shaded while on) and a refresh button. Under 560 px where it stands and Auto-fix go on a line of their own (where it stands before the pull requests' pills if there's no Auto-fix). Under it, only when it isn't the chat's own, the repository's folder (dim, ellipsised, with ~).",
+      "shows": "One line: the branch picker (not from 720 px, where the branches have a column), where the branch stands, Auto-fix, a toggle (list icon, shaded while on) and a refresh button. Under 560 px where it stands and Auto-fix go on a line of their own. Under it, only when it isn't the chat's own, the repository's folder (dim, ellipsised, with ~).",
       "copy": [
         "git.show_every_branch",
         "git.fetch_tip"
@@ -59,11 +59,21 @@
         },
         {
           "said": "C: Workbench",
-          "rule": "Every desktop app's Git page is a workbench: the log's commits a line each, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and pills over it. This takes the place of the commit card and code tabs, and of titles and pull requests' names on two lines",
+          "rule": "Every desktop app's Git page is a workbench: the log's commits, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and the pull requests over it. This takes the place of the commit card and code tabs",
           "decided": "2026-12-24",
           "source": [
             {
               "session": "78a442ad-58f9-44c9-8dda-5249e34611a1"
+            }
+          ]
+        },
+        {
+          "said": "we seriously need a way of viewing the PR body and text formatted… we do actually care a lot about the PR titles",
+          "rule": "Every desktop app's Git page has its pull requests' titles in the list, in a panel of any width, and shows what one says as formatted text in the page itself",
+          "decided": "2026-12-24",
+          "source": [
+            {
+              "issue": "BaudeInternal#735"
             }
           ]
         }
@@ -222,11 +232,11 @@
     },
     {
       "name": "pull requests",
-      "shows": "Only when there are any, no gap otherwise: the pull requests this chat touches (those from its branches, those it opened with gh pr create, and those its replies name by link or by bare #12), each a pill (git merge logo and the number, coloured by state: green open, grey draft or closed, red changes requested, purple merged). From 720 px, under the branches: \"Pull requests\" over a row each, its pill then its title (one line, ellipsised), at most 8 rows tall then scrolling. Narrower, a line of pills over the log, wrapping onto a second line, then scrolling. Needs GitHub data (gh); shows nothing when gh is absent or signed out unless the information has been read already.",
+      "shows": "Only when there are any, no gap otherwise: the pull requests this chat touches (those from its branches, those it opened with gh pr create, and those its replies name by link or by bare #12), a row each: a pill (git merge logo and the number, coloured by state: green open, grey draft or closed, red changes requested, purple merged), then its title (up to three lines, then ellipsised), the titles starting level. The one in the dock is shaded. From 720 px, under the branches, headed \"Pull requests\", up to half the page's height; narrower, over the log, up to 30% of it; past that it scrolls. Needs GitHub data (gh); shows nothing when gh is absent or signed out unless the information has been read already.",
       "actions": [
         {
           "by": "click a pill or a row",
-          "does": "opens the pull request in the browser"
+          "does": "shows the pull request in the dock"
         },
         {
           "by": "hover one (tooltip)",
@@ -277,7 +287,7 @@
           ]
         }
       ],
-      "shows": "The commits, newest first, 50 at a time, a line each and all as tall, so the graph's dots are evenly spaced. Each row: a graph slice (coloured lanes with a dot, a ring for a merge; up to 10 lanes; a violet dot for a commit this chat made; dimmed lanes for commits not on the branch itself); what names it (a pull request's pill before its branch's chip; HEAD's branch filled and bold, another local branch filled, a remote branch outlined, a tag in the tags' colour; \"origin\" alone where the remote copy is at the same commit), up to 4, or in a panel under 720 px one, its name cut in the middle with … under 560 px; a merge's pull request number, dimmed; the subject (one line, ellipsised). At the row's end: a violet ✦ for a commit this chat made, the merge's ▸, a small bar of how much it changed (green added, red removed, longer for more), the author's round picture (GitHub avatar, else their initials) and how long ago (\"15m\", \"1d\"). When one branch is shown and it has a parent branch, the commits only on this branch have slightly heavier text and those it inherited are dimmed. The commit in the dock is shaded. What's read stays in place as new commits arrive above it.",
+      "shows": "The commits, newest first, 50 at a time, each a line, or two where its title is long. Each row: a graph slice (coloured lanes with a dot, a ring for a merge; up to 10 lanes; a violet dot for a commit this chat made; dimmed lanes for commits not on the branch itself); what names it (a pull request's pill before its branch's chip; HEAD's branch filled and bold, another local branch filled, a remote branch outlined, a tag in the tags' colour; \"origin\" alone where the remote copy is at the same commit), up to 4, in a panel under 720 px on a line of their own over the title, a name cut in the middle with … under 560 px; a merge's pull request number, dimmed; the subject (up to two lines, then ellipsised). At the row's end: a violet ✦ for a commit this chat made, the merge's ▸, +12 −3 (green added, red removed), the author's round picture (GitHub avatar, else their initials on a colour), from 860 px their name, and how long ago (\"15m\", \"1d\"). When one branch is shown and it has a parent branch, the commits only on this branch have slightly heavier text and those it inherited are dimmed. The commit in the dock is shaded. What's read stays in place as new commits arrive above it.",
       "copy": [
         "git.added",
         "git.removed",
@@ -324,11 +334,17 @@
     },
     {
       "name": "dock",
-      "shows": "Under the log, level with its rows, 42% of the page's height (20 to 80% once its edge is dragged): the commit picked, the branch's latest until one is. (1) Its title (a pull request's name for its merge), \"<author> · 15m ago\" dimmed, its sha7 from 720 px, a button to its page on GitHub if pushed, ×. (2) Tabs: each changed file's name with +a −r (a side with none left out; \"binary\"), its folder too where two have the same name, as many as there's room for, \"+N\" for the rest; at the end \"Commit\". The first file's shown first. (3) The tab's page.",
+      "shows": "Under the log, level with its rows, 42% of the page's height (20 to 80% once its edge is dragged): the commit picked, the branch's latest until one is. (1) Its title (a pull request's name for its merge), \"<author> · 15m ago\" dimmed, its sha7 from 720 px, a button to its page on GitHub if pushed, ×. (2) Tabs: each changed file's name with +a −r (a side with none left out; \"binary\"), its folder too where two have the same name, as many as there's room for, \"+N\" for the rest; at the end \"Commit\", shown first. (3) The tab's page. Or a pull request picked in its place: its pill, its whole title, a button to its page on GitHub, ×; \"<where it stands> · <author's login> · 3d ago · <branch> into <branch>\" dimmed (\"into <branch>\" for a fork's); under a rule its description, scrolling, as a chat's replies are drawn (Markdown), its pictures only those GitHub keeps and any other a link, or \"Reading the pull request…\", \"It has no description\", \"Couldn't read the pull request: <why>\".",
       "copy": [
         "git.reading_commit",
         "git.binary",
         "git.github_link",
+        "git.reading_pull",
+        "git.pull_unread",
+        "git.pull_no_body",
+        "git.pull_into",
+        "git.pull_into_base",
+        "git.host_too_old",
         "lookup.commit",
         "common.close"
       ],
@@ -345,7 +361,7 @@
         },
         {
           "name": "Commit",
-          "shows": "Scrolling: its title whole if the dock's own line cuts it; the rest of its message; \"<author> · <full date>\", the author linked to their GitHub profile once known, the date to the commit if pushed; \"Committed by <committer> · <when>\" when that's someone else; for a commit this chat made, a button \"Made by this chat: show the command\"; \"N files\" in bold then +added −removed, and for a merge \"against first parent <sha7>\"; \"On <branches and remote branches>\" (first 8, then \"and N more\"; \"On …\" while read; \"On no branch (rewritten, or only in the reflog)\"); with gh signed in, its pull requests, a pill and title each; its whole sha.",
+          "shows": "Scrolling: its title whole if the dock's own line cuts it; the rest of its message, as a chat's replies are drawn (Markdown); \"<author> · <full date>\", the author linked to their GitHub profile once known, the date to the commit if pushed; \"Committed by <committer> · <when>\" when that's someone else; for a commit this chat made, a button \"Made by this chat: show the command\"; \"N files\" in bold then +added −removed, and for a merge \"against first parent <sha7>\"; \"On <branches and remote branches>\" (first 8, then \"and N more\"; \"On …\" while read; \"On no branch (rewritten, or only in the reflog)\"); with gh signed in, its pull requests, a pill and title each; its whole sha.",
           "copy": [
             "git.made_by_chat_show",
             "git.files",
@@ -391,7 +407,7 @@
       "decisions": [
         {
           "said": "C: Workbench",
-          "rule": "Every desktop app's Git page is a workbench: the log's commits a line each, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and pills over it. This takes the place of the commit card and code tabs, and of titles and pull requests' names on two lines",
+          "rule": "Every desktop app's Git page is a workbench: the log's commits, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and the pull requests over it. This takes the place of the commit card and code tabs",
           "decided": "2026-12-24",
           "source": [
             {
@@ -474,7 +490,7 @@
     },
     {
       "name": "another chat",
-      "shows": "Switching chats brings back that chat's branches, merges opened, the commit in the dock (or the dock closed) and log scroll; a new chat starts on the branches it touched at the top of the log",
+      "shows": "Switching chats brings back that chat's branches, merges opened, the commit or pull request in the dock (or the dock closed) and log scroll; a new chat starts on the branches it touched at the top of the log",
       "decisions": [
         {
           "said": "In Git the default selection should be the branches the current chat touched, those above the rule (paraphrased)",

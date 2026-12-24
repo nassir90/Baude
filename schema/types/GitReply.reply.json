@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "git's answer: log {top, branch, commits, skip, more}; card {sha, parents, author, email, at, ct, committer, message, files, more_files, on, remotes, url, login}, or with github {sha, login, prs}; diff {sha, path, text, truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo, every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}.",
+  "description": "git's answer: log {top, branch, commits, skip, more}; card {sha, parents, author, email, at, ct, committer, message, files, more_files, on, remotes, url, login}, or with github {sha, login, prs}; diff {sha, path, text, truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo, every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}; pull {repo, pr, author, at, base, body}.",
   "properties": {
     "op": {
       "const": "git",
@@ -58,7 +58,7 @@
     },
     "author": {
       "type": "string",
-      "description": "card: its author."
+      "description": "card, pull: its author (a pull request's by their GitHub login)."
     },
     "email": {
       "type": "string",
@@ -66,7 +66,7 @@
     },
     "at": {
       "type": "integer",
-      "description": "card: when, epoch seconds."
+      "description": "card, pull: when, epoch seconds."
     },
     "committer": {
       "type": "string",
@@ -176,7 +176,7 @@
         "string",
         "null"
       ],
-      "description": "page, pulls: the GitHub repository, owner/name."
+      "description": "page, pulls, pull: the GitHub repository, owner/name."
     },
     "every": {
       "type": "boolean",
@@ -259,7 +259,15 @@
           "type": "null"
         }
       ],
-      "description": "pulls: the pull request of the branch asked."
+      "description": "pulls: the pull request of the branch asked. pull: the one asked."
+    },
+    "base": {
+      "type": "string",
+      "description": "pull: the branch it's to be merged into."
+    },
+    "body": {
+      "type": "string",
+      "description": "pull: what it says, in Markdown."
     },
     "avatars": {
       "type": "object",

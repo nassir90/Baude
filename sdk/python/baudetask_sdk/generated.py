@@ -2852,7 +2852,8 @@ class GitReply(Obj):
     """git's answer: log {top, branch, commits, skip, more}; card {sha, parents, author, email, at, ct, committer,
     message, files, more_files, on, remotes, url, login}, or with github {sha, login, prs}; diff {sha, path, text,
     truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo,
-    every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}.
+    every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}; pull {repo,
+    pr, author, at, base, body}.
 
         what (string): What was read.
         error (string): What's wrong.
@@ -2863,9 +2864,9 @@ class GitReply(Obj):
         more (boolean): log, page: there are more.
         sha (string): card, diff: the commit.
         parents (array of string): card: its parents.
-        author (string): card: its author.
+        author (string): card, pull: its author (a pull request's by their GitHub login).
         email (string): card: their email.
-        at (integer): card: when, epoch seconds.
+        at (integer): card, pull: when, epoch seconds.
         committer (string): card: its committer.
         message (string): card: its message.
         files (array of array of any): card: [path, lines added, removed] (null for a binary file's).
@@ -2883,7 +2884,7 @@ class GitReply(Obj):
         own (array of string): page: the shown branch's own commits.
         theirs (array of string): page: the commits its parent has that it hasn't.
         revs (array of string): page: what the log was read from.
-        repo (string or None): page, pulls: the GitHub repository, owner/name.
+        repo (string or None): page, pulls, pull: the GitHub repository, owner/name.
         every (boolean): page: every branch is shown.
         made (array of GitMade): page: the commits this chat made.
         heads (array of string): page: the branches this chat touched.
@@ -2894,7 +2895,9 @@ class GitReply(Obj):
         found (GitFound or None): page: where the commit asked for is.
         gh (boolean): pulls: gh is there and not signed out.
         signed_in (boolean): pulls: gh is signed in.
-        pr (PullInfo or None): pulls: the pull request of the branch asked.
+        pr (PullInfo or None): pulls: the pull request of the branch asked. pull: the one asked.
+        base (string): pull: the branch it's to be merged into.
+        body (string): pull: what it says, in Markdown.
         avatars (object): pulls: {email: picture URL}.
         remotes (array of string): card: the remote branches it's on.
         url (string or None): card: its page on GitHub.
@@ -4819,13 +4822,13 @@ class Ops(Area):
 
     def git(self, *, cwd=None, what=None, rev=None, limit=None, skip=None, sha=None, path=None, session=None,
             revs=None, follow=None, every=None, first_parent=None, fetch=None, then=None, repo=None, head=None,
-            people=None, fresh=None, github=None, host=None):
+            people=None, fresh=None, github=None, number=None, host=None):
         """git (Git): A session's folder's git: log (the host's own checkout's too, for a changelog), card (sha), diff
         (sha, path?), page (the Git page's whole read, fetching first and asking gh if asked), pulls (GitHub's pull
-        requests, asked of gh).
+        requests, asked of gh), pull (one of them, what it says).
 
             cwd (string): The folder.
-            what ('log' | 'card' | 'diff' | 'page' | 'pulls'): What to read.
+            what ('log' | 'card' | 'diff' | 'page' | 'pulls' | 'pull'): What to read.
             rev (string): log: from where (default HEAD).
             limit (integer): log: how many. page: at least how many commits.
             skip (integer): log: after how many.
@@ -4838,16 +4841,18 @@ class Ops(Area):
             first_parent (boolean): log: only the commits made on the branches themselves.
             fetch (boolean): page: git fetch first, GitHub read afresh.
             then (string): page: a commit to find, from a link.
-            repo (string): pulls: owner/name, else the folder's own.
+            repo (string): pulls, pull: owner/name, else the folder's own.
             head (string): pulls: a branch whose pull request is wanted.
             people (boolean): pulls: GitHub's pictures of the repository's authors.
             fresh (boolean): pulls: read afresh.
             github (boolean): card: GitHub's part only (the author's login, its pull requests).
+            number (integer): pull: which.
         """
         return self._call("git", {"cwd": cwd, "what": what, "rev": rev, "limit": limit, "skip": skip, "sha": sha,
                                   "path": path, "session": session, "revs": revs, "follow": follow, "every": every,
                                   "first_parent": first_parent, "fetch": fetch, "then": then, "repo": repo,
-                                  "head": head, "people": people, "fresh": fresh, "github": github}, host, GitReply)
+                                  "head": head, "people": people, "fresh": fresh, "github": github, "number": number}, host,
+                          GitReply)
 
     def health_seen(self, *, kind=None, host=None):
         """health_seen (HealthSeen): A head has shown a host's health item (an OOM kill's report): it goes. Answered

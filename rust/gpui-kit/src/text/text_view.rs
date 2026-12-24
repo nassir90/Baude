@@ -40,6 +40,7 @@ pub(crate) fn init(cx: &mut App) {
 #[derive(IntoElement, Clone)]
 struct TextViewElement {
     table_click: Option<TableClick>,
+    red_words: Option<super::hooks::WordFinder>,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
 }
@@ -50,13 +51,16 @@ impl RenderOnce for TextViewElement {
             v_flex()
                 .size_full()
                 .map(|this| match &mut state.parsed_result {
-                    Some(Ok(content)) => this.child(content.root_node.render_root(
-                        self.list_state.clone(),
-                        self.table_click.clone(),
-                        &content.node_cx,
-                        window,
-                        cx,
-                    )),
+                    Some(Ok(content)) => {
+                        content.node_cx.red_words = self.red_words.clone();
+                        this.child(content.root_node.render_root(
+                            self.list_state.clone(),
+                            self.table_click.clone(),
+                            &content.node_cx,
+                            window,
+                            cx,
+                        ))
+                    }
                     Some(Err(err)) => this.child(
                         v_flex()
                             .gap_1()
@@ -102,6 +106,7 @@ pub struct TextView {
     shared: bool,
     selection_height: Option<Pixels>,
     passages: Option<super::PassageMarks>,
+    red_words: Option<super::hooks::WordFinder>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     look: Box<TextViewStyle>,
@@ -453,6 +458,7 @@ impl TextView {
             shared: false,
             selection_height: None,
             passages: None,
+            red_words: None,
             table_click: None,
             scrollable: false,
             code_block_actions: None,
@@ -489,6 +495,7 @@ impl TextView {
             shared: false,
             selection_height: None,
             passages: None,
+            red_words: None,
             table_click: None,
             scrollable: false,
             code_block_actions: None,
@@ -539,6 +546,13 @@ impl TextView {
     /// Display retained passage ranges without taking over live selection.
     pub fn passage_marks(mut self, marks: Option<super::PassageMarks>) -> Self {
         self.passages = marks;
+        self
+    }
+
+    /// Words of its prose in red (not code, not a link's), where they are found in each paragraph's text. Only their colour
+    /// changes: the text, its selection and what's copied stay as they were.
+    pub fn red_words(mut self, find: Option<super::hooks::WordFinder>) -> Self {
+        self.red_words = find;
         self
     }
 
@@ -707,6 +721,7 @@ impl Element for TextView {
             })
             .child(TextViewElement {
                 table_click: self.table_click.clone(),
+                red_words: self.red_words.clone(),
                 list_state: if self.scrollable {
                     Some(list_state.clone())
                 } else {

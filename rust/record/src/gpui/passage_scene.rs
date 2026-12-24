@@ -42,7 +42,7 @@ impl Record {
             records.items.push(Said::Start { text, id: Some(format!("day-{i}")) });
         }
         let chat = OpenChat { path: "studio-session.jsonl".into(), title: "Project journal".into(), cwd: String::new() };
-        self.tabs.push(Tab::Chat(Chat { chat, records }));
+        self.tabs.push(Tab::Chat(Chat { chat, records, unexplained: Default::default() }));
         self.selected = self.tabs.len() - 1;
         let scroll = self.chat_scroll.clone();
         cx.notify();

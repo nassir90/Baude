@@ -638,11 +638,13 @@ fn reply_links(text: &str) -> Rc<Vec<Link>> {
 
 /// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
 /// paragraphs, headings, list items and quotes as interactive text, the rest (code, tables) by the markdown view.
+/// red_words: words of its prose drawn in red, as TextView::red_words has them.
 pub fn reply<H: SignalHost>(
     text: &str,
     index: usize,
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
+    red_words: Option<&gpui_kit::text::WordFinder>,
     markdown: &dyn Fn(SharedString, &str, &mut Window, &mut App) -> AnyElement,
     window: &mut Window,
     cx: &mut App,
@@ -685,9 +687,18 @@ pub fn reply<H: SignalHost>(
                  prev_depth: &mut Option<usize>,
                  window: &mut Window,
                  cx: &mut App| {
-        if let Some((plain, runs, linked, level, depth)) = block.take() {
+        if let Some((plain, mut runs, linked, level, depth)) = block.take() {
             if plain.trim().is_empty() {
                 return;
+            }
+            // (not over code or a link; found here, before a link's logo or count goes into the text)
+            for r in red_words.map(|find| find(&plain)).unwrap_or_default() {
+                let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+                let taken = linked.iter().any(|(l, _)| over(l))
+                    || runs.iter().any(|(c, style)| matches!(style, Style::Code | Style::Artifact(_)) && over(c));
+                if !taken {
+                    runs.push((r, Style::Red));
+                }
             }
             *n += 1;
             let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
@@ -847,6 +858,8 @@ enum Style {
     Italic,
     Strike,
     Code,
+    /// A word marked in red (reply's red_words).
+    Red,
 }
 
 /// One block of a reply as interactive text: its styles (code in the code's letters), its Signal links styled by how
@@ -962,7 +975,7 @@ fn paragraph<H: SignalHost>(
         let mut run = gpui::TextRun {
             len: b - a,
             font,
-            color: base.color,
+            color: if has(Style::Red) { theme.danger } else { base.color },
             background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
             underline: None,
             strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle {

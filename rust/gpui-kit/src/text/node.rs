@@ -476,6 +476,8 @@ pub(crate) struct NodeContext {
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: TextViewStyle,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    /// (Baude) TextView::red_words of the view drawing it now: not part of what was parsed.
+    pub(crate) red_words: Option<super::hooks::WordFinder>,
 }
 
 impl NodeContext {
@@ -735,6 +737,7 @@ impl Paragraph {
                     continue;
                 };
                 if text.len() > 0 {
+                    highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
                     inline_node
                         .state
                         .lock()
@@ -886,6 +889,7 @@ impl Paragraph {
 
         // Add the last text node
         if text.len() > 0 {
+            highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
                 .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
@@ -895,6 +899,26 @@ impl Paragraph {
         flush_empty_probes(&mut child_nodes, &mut probes);
         div().id(span.unwrap_or_default()).when(empty, |d| d.min_h(px(1.)).min_w(px(1.))).children(child_nodes)
     }
+}
+
+/// (Baude) A paragraph's highlights with the view's red words in them (TextView::red_words): not over code or a link.
+fn red_words(
+    text: &str,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    code: &[Range<usize>],
+    links: &[(Range<usize>, LinkMark)],
+    node_cx: &NodeContext,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(find) = &node_cx.red_words else { return highlights };
+    let over = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+    let red = HighlightStyle { color: Some(cx.theme().danger), ..Default::default() };
+    let found: Vec<_> = find(text)
+        .into_iter()
+        .filter(|r| !code.iter().chain(links.iter().map(|(l, _)| l)).any(|taken| over(taken, r)))
+        .map(|r| (r, red))
+        .collect();
+    if found.is_empty() { highlights } else { gpui::combine_highlights(highlights, found).collect() }
 }
 
 // Empty alternatives have no glyph. Keep their place before the next block,

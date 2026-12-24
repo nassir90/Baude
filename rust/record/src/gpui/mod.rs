@@ -58,6 +58,7 @@ use crate::Launch;
 
 mod edits;
 mod proofing;
+mod unexplained;
 mod meta_panel;
 mod pending;
 #[cfg(feature = "snapshot")]
@@ -180,6 +181,7 @@ fn bots_runtime() -> &'static tokio::runtime::Runtime {
 struct Chat {
     chat: OpenChat,
     records: Records,
+    unexplained: unexplained::Marks,
 }
 
 enum SignalView {
@@ -1620,6 +1622,8 @@ impl Record {
             } else {
                 self.remember_reading(cx);
             }
+            // (the chats open read on, by what this notebook knows)
+            self.mark_all_unexplained_soon(cx);
         }
         cx.notify();
     }
@@ -2263,7 +2267,9 @@ impl Record {
         self.tabs.push(Tab::Chat(Chat {
             chat,
             records,
+            unexplained: Default::default(),
         }));
+        self.mark_unexplained_soon(&path, cx);
         if select {
             self.selected = self.tabs.len() - 1;
             self.remember_reading(cx);
@@ -2282,6 +2288,7 @@ impl Record {
                         return false;
                     };
                     if c.records.read_on(Path::new(&watched)) {
+                        this.mark_unexplained_soon(&watched, cx);
                         cx.notify();
                     }
                     true
@@ -3642,6 +3649,11 @@ impl Record {
     /// A tab clicked: shown, the line being written in the one left taken in and let go of.
     fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at;
+        // (the notes may have been written in since: what they mention is known)
+        if let Some(Tab::Chat(c)) = self.tabs.get(at) {
+            let path = c.chat.path.clone();
+            self.mark_unexplained_soon(&path, cx);
+        }
         self.remember_reading(cx);
         self.keep_open(cx);
     }
@@ -3952,13 +3964,14 @@ impl Record {
                         // none, or Signal off, Markdown as ever)
                         Said::Assistant { text, .. } => {
                             let message = said_id(c, i);
+                            let red = c.unexplained.of(i, text);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .selectable(true).passage_marks(marks.clone())
+                                    .selectable(true).passage_marks(marks.clone()).red_words(red.clone())
                                     .into_any_element()
                             };
-                            let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
+                            let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, red.as_ref(), &draw, window, cx).unwrap_or_else(|| {
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).red_words(red.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }

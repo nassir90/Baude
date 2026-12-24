@@ -67,6 +67,7 @@ mod meta_page;
 mod meta_forms;
 mod frames;
 mod model_palette;
+mod permission_mode;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;
@@ -655,6 +656,8 @@ struct Shell {
     scene_digest_models: bool,
     scene_provider: bool,
     provider_moves: BTreeMap<HostItem, (String, String)>,
+    /// Only the latest mode choice in a chat can report back to its picker.
+    mode_changes: permission_mode::Changes,
     _counters_now: (),
     /// The settings-end scene: Settings' page scrolled to its end.
     scene_settings_end: bool,
@@ -1193,6 +1196,7 @@ impl Shell {
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
             scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
             provider_moves: Default::default(),
+            mode_changes: Default::default(),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -1808,6 +1812,10 @@ impl Shell {
             };
             frame
         });
+        if let (Some(chat), Some(listed)) = (self.view.selected_chat.as_ref(), frame.current.as_ref()) {
+            self.mode_changes.listed(chat, listed.mode.as_ref().and_then(Option::as_deref).unwrap_or("default"),
+                listed.next_permission_mode.as_deref());
+        }
         self.frame = frame;
         self.check_sidebar_dirs(cx);
         // (a subscription's exhaustion resetting: looked at again then, at most an hour on)
@@ -4167,27 +4175,27 @@ impl Shell {
     }
 
     fn send_setting(&mut self, chat: HostItem, setting: ChatSetting, cx: &mut Context<Self>) {
+        if let ChatSetting::Mode(mode) = setting {
+            return self.change_mode(chat, mode, cx);
+        }
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
         let sent = (chat.clone(), setting.clone());
-        let task = self
-            .runtime
-            .spawn(async move { client.control_chat(&chat.id, &setting).await });
+        let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &setting).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
-                let failure = match result {
+                let error = match result {
                     Ok(Ok(_)) => {
                         this.child_drafts.setting(&sent.0, sent.1);
-                        None
+                        cx.notify();
+                        return;
                     }
-                    Ok(Err(error)) => Some(error.to_string()),
-                    Err(error) => Some(error.to_string()),
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
                 };
-                if let Some(error) = failure {
-                    this.with_chat_well(&sent.0, |pane| pane.failure = Some(error));
-                }
+                this.with_chat_well(&sent.0, |pane| pane.failure = Some(error));
                 cx.notify();
             });
         })

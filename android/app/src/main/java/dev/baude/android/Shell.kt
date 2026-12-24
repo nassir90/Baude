@@ -222,7 +222,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     }
     val chatControls = @Composable { inBar: Boolean -> // (its model, effort and mode: the chat's own, as Baude's
         if (takes(at, "control"))                     // header has them, not its side panel's pages)
-            ChatControls(at, sid, said = { chat.said.value = it }, open = open, modelSet = modelSet, inBar = inBar)
+            ChatControls(at, sid, said = { chat.said.value = it }, open = open, modelSet = modelSet, inBar = inBar, chrome = chat.chrome)
     }
     @Composable
     fun Page(key: String, here: Boolean, beside: Boolean) {

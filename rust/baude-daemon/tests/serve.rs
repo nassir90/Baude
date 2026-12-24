@@ -40,7 +40,9 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
     #[cfg(unix)]
     cmd.env("PATH", "/usr/bin:/bin");
     if home.path().join("claude").exists() {
-        cmd.env("BAUDE_CLAUDE", home.path().join("claude"));
+        cmd.env("BAUDE_CLAUDE", home.path().join("claude"))
+            .env("FAKE_ANSWERS", r#"{"hello":"ok","again":"ok"}"#)
+            .env("FAKE_CLAUDE_LOG", home.path().join("agent.log"));
     }
     let mut child = cmd.spawn().unwrap();
     let mut banner = String::new();
@@ -257,3 +259,7 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
         assert_eq!(request["request"]["subtype"], "initialize");
     }
 }
+
+#[cfg(unix)]
+#[path = "serve/permission_mode.rs"]
+mod permission_mode;

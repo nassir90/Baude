@@ -218,6 +218,7 @@ impl Remote {
         self.client = None;
         self.state.link = LinkState::Disconnected(reason);
         self.state.attached.clear();
+        self.state.mode_requests = Default::default();
         for transcript in self.state.transcripts.values_mut() {
             transcript.clear_live();
         }

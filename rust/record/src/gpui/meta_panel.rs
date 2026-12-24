@@ -84,6 +84,8 @@ impl MetaPanel {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(1, 8)
+                // (Markdown as it's typed, as Baude's boxes have it)
+                .styled(frontend_gpui::markdown_style::styler())
                 // (its first line, as Baude's Meta box: the rest is the tooltip's)
                 .placeholder(
                     say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])

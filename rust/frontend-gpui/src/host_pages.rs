@@ -1535,7 +1535,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn subs_page(
         &mut self,
         look: Look,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = self.settings_now();
@@ -1662,6 +1662,17 @@ pub trait HostPagesOps: HostPagesHost {
             }
             col = col.child(kit::boxed(rows, look));
             body = body.child(col);
+        }
+        for section in &self.hp().subs {
+            let rows: Vec<_> = section.missing_tools()
+                .map(|dep| dep_row(dep, None, look, window, cx))
+                .collect();
+            if !rows.is_empty() {
+                let title = if shown > 1 { section.name() } else { say("deps.title", &[]) };
+                let key = section.host.as_ref().map(|h| h.key.as_str()).unwrap_or_default();
+                body = body.child(div().id(SharedString::from(format!("missing-tools-{key}")))
+                    .child(kit::group(Some(title.into()), None, rows, look)));
+            }
         }
         out.push(body.into_any_element());
         out
@@ -3005,6 +3016,7 @@ pub fn dep_row<T: HostPagesHost>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
+    use gpui_kit::ActiveTheme as _;
     let name = title.unwrap_or_else(|| dep.name.clone());
     let suffix: Vec<AnyElement> = match deps_page::dep_end(dep) {
         DepEnd::Said(t) => vec![kit::dim(t, look).into_any_element()],
@@ -3015,7 +3027,7 @@ pub fn dep_row<T: HostPagesHost>(
                 div()
                     .max_w(px(320.))
                     .truncate()
-                    .font_family("monospace")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(fix)
                     .into_any_element(),
                 kit::icon_button(SharedString::from(format!("copy-{}", dep.dep)), "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]))

@@ -629,6 +629,12 @@ impl HostSubs {
         self.keep();
     }
 
+    /// Installation guidance belongs only to a successful listing from this host.
+    pub fn missing_tools(&self) -> impl Iterator<Item = &Dep> {
+        PROVIDERS.iter().filter_map(|(id, ..)| self.missing.get(*id))
+            .filter(|dep| self.error.is_none() && !dep.present)
+    }
+
     /// Whether a provider's CLI default has a card.
     pub fn cli_card(&self, provider: &str) -> bool {
         match provider {
@@ -2011,6 +2017,22 @@ mod tests {
         assert!(claude.checking);
         claude.ended(Err("cancelled"));
         assert!(claude.again && !claude.code_box && !claude.cancel);
+    }
+
+    #[test]
+    fn missing_provider_uses_the_hosts_install_guidance_until_refreshed() {
+        let mut host = section();
+        host.missing.get_mut("codex").unwrap().fix = Some(Some("install sample".into()));
+        let dep = host.missing_tools().next().unwrap();
+        assert_eq!(dep.dep, "codex");
+        assert!(matches!(crate::deps_page::dep_end(dep), crate::deps_page::DepEnd::Fix(cmd) if cmd == "install sample"));
+        assert!(!host.cli_card("codex"));
+        host.took(Err("offline"));
+        assert_eq!(host.missing_tools().count(), 0);
+        let mut reply = empty_reply();
+        reply.accounts = Some(vec![]);
+        host.took(Ok(&reply));
+        assert_eq!(host.missing_tools().count(), 0);
     }
 
     #[test]

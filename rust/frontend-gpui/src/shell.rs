@@ -4011,13 +4011,15 @@ impl Shell {
                 // if the sending pane has closed or now shows a different chat.
                 if matches!(result, Ok(Ok(()))) {
                     this.child_drafts.sent(&chat);
-                    this.carried_children.remove(&chat);
                     if this.pending_chat.as_ref() == Some(&chat) {
                         this.pending_parent = None;
                         this.pending_chat = None;
                     }
                     this.attachments_sent(&source, &sent_with);
                     this.drafts.sent(&chat, &text);
+                    if this.drafts.get(&chat).is_none() {
+                        this.carried_children.remove(&chat);
+                    }
                 }
                 this.with_well(origin, |this| {
                     this.pending = false;

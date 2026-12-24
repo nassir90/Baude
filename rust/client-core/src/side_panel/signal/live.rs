@@ -127,14 +127,14 @@ impl Discovery {
     async fn scan<F, Fut>(&mut self, budget: Duration, ask: F) -> Scan
     where
         F: Fn(Databases) -> Fut,
-        Fut: std::future::Future<Output = Option<DatabasesReply>>,
+        Fut: std::future::Future<Output = Result<DatabasesReply, String>>,
     {
         use futures_util::{stream, StreamExt};
         use tokio::time::timeout_at;
         let deadline = tokio::time::Instant::now() + budget;
         if !self.servers.as_ref().is_some_and(fresh) {
-            let reply = timeout_at(deadline, ask(crate::db_view::servers())).await.ok().flatten()
-                .ok_or_else(|| crate::copy::say("references.no_server_list", &[]))
+            let reply = timeout_at(deadline, ask(crate::db_view::servers())).await
+                .unwrap_or_else(|_| Err(crate::copy::say("references.no_server_list", &[])))
                 .and_then(database_order);
             self.servers = Some((Instant::now(), reply));
         }
@@ -143,7 +143,8 @@ impl Discovery {
             Err(reason) => return Scan { problem: Some(reason.clone()), ..result },
             Ok(dbs) => result.dbs = dbs.clone(),
         }
-        self.schemas.retain(|key, entry| fresh(entry) && result.dbs.contains(key));
+        let present: std::collections::BTreeSet<_> = result.dbs.iter().collect();
+        self.schemas.retain(|key, entry| fresh(entry) && present.contains(key));
         {
             let needed: Vec<_> = result.dbs.iter().filter(|key| !self.schemas.contains_key(*key)).collect();
             let requests = stream::iter(needed).map(|key| {
@@ -152,7 +153,7 @@ impl Discovery {
             }).buffer_unordered(3);
             futures_util::pin_mut!(requests);
             while let Ok(Some((key, reply))) = timeout_at(deadline, requests.next()).await {
-                let value = reply.ok_or_else(|| no_schema(key)).and_then(|schema| {
+                let value = reply.map_err(|e| format!("{}/{}: {e}", key.0, key.2)).and_then(|schema| {
                     if let Some(reason) = schema.error.filter(|e| !e.is_empty()) {
                         return Err(format!("{}/{}: {reason}", key.0, key.2));
                     }
@@ -186,16 +187,15 @@ fn no_schema(key: &Database) -> String {
 fn database_order(reply: DatabasesReply) -> Result<Vec<Database>, String> {
     if let Some(reason) = reply.error.filter(|e| !e.is_empty()) { return Err(reason) }
     let servers = reply.servers.unwrap_or_default();
+    let order: BTreeMap<_, _> = servers.iter().enumerate().map(|(i,s)| (&s.container, i)).collect();
     let mut dbs = Vec::new();
-    for (container, mut names) in reply.databases.unwrap_or_default() {
-        let engine = servers.iter().find(|s| s.container == container)
-            .and_then(|s| s.engine.as_deref()).unwrap_or("postgres");
-        names.sort();
+    for (container, names) in reply.databases.unwrap_or_default() {
+        let engine = order.get(&container).and_then(|i| servers[*i].engine.as_deref()).unwrap_or("postgres");
         for database in names {
             dbs.push((container.clone(), engine.to_owned(), database));
         }
     }
-    dbs.sort_by_cached_key(|key| (servers.iter().position(|s| s.container == key.0).unwrap_or(usize::MAX), key.0.clone(), key.2.clone()));
+    dbs.sort_by_cached_key(|key| (order.get(&key.0).copied().unwrap_or(usize::MAX), key.0.clone(), key.2.clone()));
     Ok(dbs)
 }
 impl Signal {
@@ -244,19 +244,23 @@ impl Signal {
                 return Scan { tables: tables.clone(), dbs: dbs.clone(), problem: state.problem.clone() };
             }
         }
+        if let Some(entry @ (_, Err(reason))) = discovery.servers.as_ref() && fresh(entry) {
+            return Scan { problem: Some(reason.clone()), ..Default::default() };
+        }
         let Some(host) = self.host.lock().unwrap().clone() else { return Scan::default() };
         let discovery = &mut *discovery;
         let found = std::thread::scope(|s| {
             s.spawn(|| {
                 let client = &host.client;
                 host.runtime.block_on(discovery.scan(Duration::from_secs(10), |req| async move {
-                    client.call::<_, DatabasesReply>(&req).await.ok()
+                    client.call::<_, DatabasesReply>(&req).await.map_err(|e| e.to_string())
                 }))
-            }).join().expect("database discovery worker")
+            }).join().unwrap_or_else(|_| Scan { problem: Some(crate::copy::say("references.no_server_list", &[])), ..Default::default() })
         });
         let mut state = self.live.lock().unwrap();
         state.problem = found.problem.clone();
-        state.databases = Some((Instant::now(), found.tables.clone(), found.dbs.clone()));
+        state.databases = (found.problem.is_none() || !found.dbs.is_empty())
+            .then(|| (Instant::now(), found.tables.clone(), found.dbs.clone()));
         found
     }
 
@@ -614,13 +618,13 @@ mod scan_tests {
         let schema = |req: Databases| {
             let count = &calls;
             async move {
-                let Some(db) = req.database else { return Some(servers()) };
+                let Some(db) = req.database else { return Ok(servers()) };
                 count.set(count.get()+1);
                 if db == "a" { tokio::time::sleep(Duration::from_millis(5)).await; }
                 if db == "e" {
-                    return serde_json::from_str(r#"{"op":"databases","error":"permission denied"}"#).ok();
+                    return serde_json::from_str(r#"{"op":"databases","error":"permission denied"}"#).map_err(|e| e.to_string());
                 }
-                serde_json::from_str(r#"{"op":"databases","tables":[{"name":"user","schema":"sales"}]}"#).ok()
+                serde_json::from_str(r#"{"op":"databases","tables":[{"name":"user","schema":"sales"}]}"#).map_err(|e| e.to_string())
             }
         };
         for _ in 0..2 {
@@ -641,7 +645,7 @@ mod scan_tests {
         let mut cache = Discovery::default();
         for _ in 0..2 {
             let failure = cache.scan(Duration::from_secs(1), |_| async {
-                serde_json::from_str(r#"{"op":"databases","error":"no running databases"}"#).ok()
+                serde_json::from_str(r#"{"op":"databases","error":"no running databases"}"#).map_err(|e| e.to_string())
             }).await;
             assert_eq!(failure.problem.as_deref(), Some("no running databases"));
             cache.scan(Duration::from_secs(1), |_| async { panic!("retried while failure fresh") }).await;
@@ -651,7 +655,7 @@ mod scan_tests {
         let timeout = cache.scan(Duration::from_millis(25), |req| {
             let issued = &count;
             async move {
-                if req.database.is_none() { return Some(servers()) }
+                if req.database.is_none() { return Ok(servers()) }
                 issued.set(issued.get()+1);
                 std::future::pending().await
             }

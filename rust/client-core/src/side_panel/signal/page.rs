@@ -969,7 +969,7 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
 }
 
 fn table_choice(target: crate::db_view::Target, tables: &[super::live::Table]) -> Destination {
-    let mut choices = Vec::new();
+    let mut choices: Vec<crate::db_view::Target> = Vec::new();
     for t in tables {
         if (!target.container.is_empty() && target.container != t.container)
             || (!target.database.is_empty() && target.database != t.database)
@@ -983,7 +983,6 @@ fn table_choice(target: crate::db_view::Target, tables: &[super::live::Table]) -
         // Discovery supplies server order, then database name. Only ties
         // inside that database need a decision.
         if let Some(first) = choices.first() {
-            let first: &crate::db_view::Target = first;
             if first.container != choice.container || first.database != choice.database { break; }
         }
         if !choices.contains(&choice) { choices.push(choice); }

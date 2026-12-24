@@ -445,27 +445,32 @@ pub fn jpeg_of(
     ph: u32,
     quality: u8,
 ) -> Result<String, String> {
-    let src = image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba.clone())
+    use image::GenericImageView;
+    let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(pic.width, pic.height, &pic.rgba)
         .ok_or("a picture of no size")?;
-    let crop = image::imageops::crop_imm(
+    let part = image::imageops::crop_imm(
         &src,
         x.max(0.0) as u32,
         y.max(0.0) as u32,
         (w as u32).max(1).min(pic.width),
         (h as u32).max(1).min(pic.height),
-    )
-    .to_image();
-    let scaled = image::imageops::resize(
-        &crop,
-        pw.max(1),
-        ph.max(1),
-        image::imageops::FilterType::Triangle,
     );
-    let mut flat = image::RgbImage::new(scaled.width(), scaled.height());
-    for (p, q) in scaled.pixels().zip(flat.pixels_mut()) {
-        let a = f32::from(p[3]) / 255.0;
-        let mix = |c: u8| (f32::from(c) * a + 255.0 * (1.0 - a)).round() as u8;
-        *q = image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]);
+    let on_white = |p: image::Rgba<u8>| {
+        let a = u32::from(p[3]);
+        let mix = |c: u8| if a == 255 { c } else { ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8 };
+        image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])])
+    };
+    let (pw, ph) = (pw.max(1), ph.max(1));
+    let mut flat = image::RgbImage::new(pw, ph);
+    if part.dimensions() == (pw, ph) {
+        for ((_, _, p), q) in part.pixels().zip(flat.pixels_mut()) {
+            *q = on_white(p);
+        }
+    } else {
+        let scaled = image::imageops::resize(&*part, pw, ph, image::imageops::FilterType::Triangle);
+        for (p, q) in scaled.pixels().zip(flat.pixels_mut()) {
+            *q = on_white(*p);
+        }
     }
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
@@ -1033,6 +1038,10 @@ impl<B: Browser + 'static> Control<B> {
                     .js::<ViewportWh>(&t, "return {w: innerWidth, h: innerHeight}", None, false)
                     .await?;
                 self.win.resize(w, h, (now.w as i64, now.h as i64));
+                if msg.from_pane {
+                    // (what's done in the page next isn't held for it: its frames show its size)
+                    return Ok(ControlReply::Tab(Box::new(self.tab_reply(&id, &t))));
+                }
                 self.win.sleep(Duration::from_millis(500)).await;
                 let (size, _) = self
                     .js::<SizeReply>(

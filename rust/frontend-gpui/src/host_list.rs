@@ -26,6 +26,25 @@ pub fn opened(search: &Entity<InputState>, placeholder: &str, window: &mut Windo
     window.focus(&focus, cx);
 }
 
+/// Why the host picked can't be reached, over its chats (Baude) or its notebooks (Record): a small outlined island, its
+/// words selectable (chatparts.HostState, P256-1).
+pub fn away_note(said: String, size: f32, theme: &gpui_kit::Theme) -> Div {
+    let dim = theme.muted_foreground;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(size))
+        .text_color(dim)
+        .child(crate::ui::tinted("baude/baude-no-connection-symbolic.svg", dim))
+        .child(div().min_w_0().flex_1().child(crate::words::words("host-away", said)))
+}
+
 /// One host (or a filter's item): its key, its name, its icon's path.
 #[derive(Clone)]
 pub struct Item {

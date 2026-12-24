@@ -505,6 +505,22 @@ impl Client {
             .ok_or_else(|| Error::Protocol("host started no session".into()))
     }
 
+    /// A conversation this machine keeps, taken up by its host again (it lost it), as it was: its model, effort, mode,
+    /// folder, title and group.
+    pub async fn take_up(&self, was: &Session) -> Result<Session, Error> {
+        let reply: Started = self.call(&Start {
+            adopt: Some(was.id.clone()),
+            cwd: was.cwd.clone().flatten(),
+            model: was.model.clone(),
+            effort: was.effort.clone(),
+            mode: was.mode.clone(),
+            title: Some(was.title.clone().flatten()),
+            group: Some(was.group.clone().flatten()),
+            ..Default::default()
+        }).await?;
+        reply.session.ok_or_else(|| Error::Protocol("host took up no session".into()))
+    }
+
     /// The chat attached (its live messages come) and its transcript read. answers: this window answers what the
     /// chat asks (permissions, questions); false, the host leaves those to a window that does.
     pub async fn attach_chat(&self, session: &str, answers: bool) -> Result<(), Error> {

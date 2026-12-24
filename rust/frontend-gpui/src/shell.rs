@@ -45,6 +45,7 @@ mod area;
 mod attachments;
 mod resources_host;
 mod bookmarks;
+mod chat_line;
 mod chat_login;
 mod composer_corner;
 mod chat_select;
@@ -664,6 +665,8 @@ struct Shell {
     /// The subscription-exhausted:SECS scene: the chat shown runs on a subscription exhausted on its host, its limit
     /// resetting SECS from now (P765's shots).
     scene_sub_exhausted: Option<f64>,
+    /// The chat-line:KIND scene: the line over the box saying a state that can't be made for a picture (chat_line.rs).
+    scene_chat_line: Option<chat_line::Scene>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
     scene_provider: bool,
@@ -953,11 +956,17 @@ struct Shell {
     /// The working dots over time (client_core::dots), and whether a redraw's asked for their next step.
     dots: std::cell::RefCell<client_core::dots::DotsClock>,
     dots_ticking: std::cell::Cell<bool>,
+    /// The line over the box's own dots: a step waited for, and which they're at.
+    line_ticking: std::cell::Cell<bool>,
+    line_step: std::cell::Cell<usize>,
     /// Find in the chat, while its bar's open.
     find: Option<find::Find>,
     /// What's typed into the Inbox's asks.
     inbox_inputs: inbox::InboxInputs,
 }
+
+/// How long a host's there without listing the open chat before it's asked for it.
+const UNLISTED: Duration = Duration::from_secs(2);
 
 impl Shell {
     fn new(
@@ -1226,6 +1235,7 @@ impl Shell {
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
+            scene_chat_line: launch.scene.iter().find_map(|s| chat_line::Scene::named(s.strip_prefix("chat-line:")?)),
             scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
             provider_moves: Default::default(),
             mode_changes: Default::default(),
@@ -1432,6 +1442,8 @@ impl Shell {
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
             dots_ticking: Default::default(),
+            line_ticking: Default::default(),
+            line_step: Default::default(),
             find: None,
             inbox_inputs: Default::default(),
             view: ViewState::default(),
@@ -1951,6 +1963,8 @@ impl Shell {
         self.forget_reply();
         self.open_asked_runs();
         self.keep_attached(cx);
+        self.follow_lost(cx);
+        self.follow_apart(cx);
         self.keep_draft(cx);
         self.tell_desktop(cx);
         self.tell_usage_alerts(cx);
@@ -2235,10 +2249,6 @@ impl Shell {
             .open_error.as_ref()
     }
 
-    fn attach_failed(&self) -> bool {
-        self.chat_open_error().is_some_and(client_core::chat::ChatOpenError::blocks_send)
-    }
-
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
         // A blank draft or an unavailable destination must release the
         // old pane too. Other panes and voice calls keep their own holds.
@@ -2275,6 +2285,7 @@ impl Shell {
         if !alive {
             if let Some(showing) = &mut self.showing {
                 showing.attaching = None;
+                showing.listed();
             }
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
@@ -2298,9 +2309,26 @@ impl Shell {
             self.attached = None;
             held_attach(&chat, -1);
         }
-        // (only a chat its host lists, or has attached)
-        if !self.listed(&chat) {
-            return;
+        // (one its host doesn't list: asked for a moment on, its list still coming in; the host having no such chat, said
+        // once (chat_line), not asked again till it lists it or is connected to again)
+        let listed = self.listed(&chat);
+        {
+            let Some(showing) = &mut self.showing else { return };
+            let gone = showing.open_error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
+            if gone && showing.connection == connection && (!listed || showing.asked_listed) {
+                return;
+            }
+            if listed {
+                showing.listed();
+            } else if let Err(left) = showing.unlisted_for(UNLISTED) {
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(left + Duration::from_millis(50)).await;
+                    let _ = weak.update(cx, |this, cx| this.refresh(cx));
+                })
+                .detach();
+                return;
+            }
+            showing.asked_listed = listed;
         }
         let Some(client) = self.network.client(&chat.host) else {
             return;
@@ -2363,9 +2391,17 @@ impl Shell {
                         pane.attached = None;
                         held_attach(&asked, -1);
                     }
+                    if error.is_none() && pane.frame.current.as_ref().is_some_and(|c| c.taken_up != Some(false)) {
+                        showing.retaken = false;
+                        showing.not_taken = None;
+                    }
+                    let lost = error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
                     if error.is_some() || showing.open_error.is_some() {
                         showing.open_error = error;
                         cx.notify();
+                    }
+                    if lost {
+                        pane.chat_lost(cx);
                     }
                 });
             });
@@ -3643,7 +3679,7 @@ impl Shell {
     /// Continue on a chat a restart cut short: cut_short.message sent to it; Continuing… till it's carried on, the line
     /// back if it couldn't be sent.
     pub(super) fn continue_cut(&mut self, item: HostItem, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
+        if self.no_send() { return; }
         let Some(client) = self.network.client(&item.host) else { return };
         if self.continuing.as_ref() == Some(&item) {
             return;
@@ -3717,7 +3753,7 @@ impl Shell {
     /// Whether ⌘↵ would queue what's in the box (the chat at a turn, or asleep), or there's something queued to send
     /// now with the box empty: a hold to jump the queue. Something attached is sent now anyway.
     fn would_queue(&self, cx: &mut Context<Self>) -> bool {
-        if self.attach_failed() { return false; }
+        if self.no_send() { return false; }
         let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return false };
         if self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty()) || self.replying.is_some() {
             return false;
@@ -3810,7 +3846,7 @@ impl Shell {
     /// way (a turn going, what keeps anything from being sent here: said as it is); hidden meanwhile, back with why
     /// if its host says no.
     pub(super) fn held_send(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
+        if self.no_send() { return; }
         let why = if self.chat_busy() {
             Some("held_send.after_turn")
         } else if self.context_exhausted() {

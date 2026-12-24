@@ -59,6 +59,8 @@ pub mod code_view;
 pub mod page_editor;
 /// Settings' and the dialogs' pieces, as libadwaita draws them: Baude's Settings and Record's.
 pub mod prefs_kit;
+
+pub mod words;
 /// A window grabbed as a PNG (a feedback note's capture).
 pub mod capture;
 /// Send Feedback…: Baude's dialog, captures and Mark Regions, for Baude's window and Record's.

@@ -554,7 +554,7 @@ impl Shell {
             col = col.child(block);
         }
         if let Some(empty) = &inbox.empty {
-            col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(empty.clone()));
+            col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty.clone())));
         }
         div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
             .track_focus(&focus)
@@ -2599,7 +2599,7 @@ impl Shell {
         if days.is_empty() {
             let filtered = !self.view.inbox_query.trim().is_empty() || !self.view.inbox_bots.is_empty() || !self.view.inbox_hosts.is_empty();
             let empty = say(if filtered { "find.no_matches" } else { "inbox.no_pictures" }, &[]);
-            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(empty).into_any_element();
+            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty)).into_any_element();
         }
         // (as wide as it's laid out, measured as it's drawn)
         let wide = self.inbox_inputs.gallery_width.get();

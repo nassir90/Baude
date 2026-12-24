@@ -2,7 +2,7 @@
 
 use client_core::side_panel::BackTo;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, IntoElement, ParentElement, Styled, Window, div,
+    AnyElement, App, ClickEvent, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_kit::Theme;
@@ -53,10 +53,10 @@ pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
 pub fn empty(text: String, theme: &Theme) -> impl IntoElement {
     div()
         .py(px(20.))
-        .flex()
-        .justify_center()
+        .w_full()
+        .text_center()
         .text_color(theme.muted_foreground)
-        .child(text)
+        .child(crate::words::words(SharedString::from(format!("empty-{text}")), text))
 }
 
 /// A page's detail header (list to detail): a row's (status, the title over its line, back at the end where the row's

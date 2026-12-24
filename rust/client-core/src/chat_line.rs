@@ -62,10 +62,10 @@ impl ChatLine {
 pub struct Around<'a> {
     /// As its host lists it.
     pub chat: Option<&'a Session>,
-    /// Its host is there and doesn't list it.
-    pub unlisted: bool,
     /// Why it couldn't be opened there.
     pub open_error: Option<&'a ChatOpenError>,
+    /// Its host has no such chat, and wouldn't take it up again: why.
+    pub not_taken: Option<&'a str>,
     /// ChatHistory's.
     pub retrying: Option<&'a str>,
     /// code_apart's: what's older, the words, the button's.
@@ -73,7 +73,7 @@ pub struct Around<'a> {
 }
 
 /// The host has no such chat (its "no session …").
-fn no_such_chat(error: &ChatOpenError) -> bool {
+pub fn no_such_chat(error: &ChatOpenError) -> bool {
     matches!(error, ChatOpenError::Attach(Error::Refused { error, .. }) if error.starts_with("no session"))
 }
 
@@ -101,8 +101,11 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
         };
         return Some(ChatLine::new(Kind::HostAway, said));
     }
-    if there && (around.unlisted || around.open_error.is_some_and(no_such_chat)) {
-        let mut line = ChatLine::new(Kind::Missing, say("chat_banner.missing", &[("name", start.into())]));
+    if there && around.open_error.is_some_and(no_such_chat) {
+        let mut line = ChatLine::new(Kind::Missing, match around.not_taken {
+            Some(why) => say("chat_banner.missing_because", &[("name", start.into()), ("reason", why.into())]),
+            None => say("chat_banner.missing", &[("name", start.into())]),
+        });
         line.button = Some((say("chat_banner.new_chat", &[]), Act::NewChat));
         return Some(line);
     }
@@ -210,13 +213,13 @@ mod tests {
     fn one_line_at_a_time_the_first_that_applies() {
         let (mut app, item) = app(WhereVia::Local, LinkState::Connected);
         let chat: Session = serde_json::from_str(
-            r#"{"id":"c","desktop":true,"elsewhere":true,"account_exhausted":true,"account":{"id":"w","name":"Work","provider":"claude"}}"#,
+            r#"{"id":"c","desktop":true,"elsewhere":true,"account_exhausted":true,"account":{"id":"w","name":"Work","provider":"claude","kind":"login"}}"#,
         ).unwrap();
         let refused = ChatOpenError::Attach(Error::Refused { error: "not yours to open".into(), code: None, detail: None });
         let none = ChatOpenError::Attach(Error::Refused { error: "no session c".into(), code: None, detail: None });
         let line = |app: &AppState, chat: Option<&Session>, open_error, retrying| {
             let apart = Some((Older::Daemon, "older".to_owned(), "Restart Daemon".to_owned()));
-            chat_line(app, &item, Around { chat, unlisted: false, open_error, retrying, apart }).unwrap()
+            chat_line(app, &item, Around { chat, open_error, not_taken: None, retrying, apart }).unwrap()
         };
         let retry = Some("The API didn't answer: retrying");
         assert_eq!(line(&app, None, None, None).kind, Kind::Apart);
@@ -239,6 +242,8 @@ mod tests {
         assert_eq!(shut.text, "Daemon wouldn't open this chat: not yours to open");
         let gone = line(&app, Some(&chat), Some(&none), retry);
         assert_eq!((gone.text.as_str(), gone.button), ("Daemon no longer has this chat", Some(("New chat".into(), Act::NewChat))));
+        let around = Around { open_error: Some(&none), not_taken: Some("no room"), ..Default::default() };
+        assert_eq!(chat_line(&app, &item, around).unwrap().text, "Daemon couldn't take this chat up again: no room");
     }
 
     #[test]

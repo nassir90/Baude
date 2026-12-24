@@ -465,10 +465,10 @@ pub fn finished_header(id: &'static str, open: bool, theme: &Theme) -> gpui::Sta
 pub fn empty(text: String, theme: &Theme) -> AnyElement {
     div()
         .py(px(24.))
-        .flex()
-        .justify_center()
+        .w_full()
+        .text_center()
         .text_color(theme.muted_foreground)
-        .child(text)
+        .child(frontend_gpui::words::words(SharedString::from(format!("empty-{text}")), text))
         .into_any_element()
 }
 

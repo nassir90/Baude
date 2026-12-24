@@ -93,7 +93,7 @@ impl Shell {
 
     /// send, `how`. Nothing's taken from the box unless it goes: a chat that takes nothing now leaves it as it is.
     pub(super) fn send_box(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
-        if self.attach_failed() || self.read_only().0 { return; }
+        if self.no_send() || self.read_only().0 { return; }
         let owner = self.box_key();
         let raw = self.composer.read(cx).value().to_string();
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)

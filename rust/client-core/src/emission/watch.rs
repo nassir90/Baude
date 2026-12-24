@@ -3,6 +3,7 @@
 //! `frame` lines asynchronously, with JPEG encoding off the UI thread and no single shared lock.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -16,7 +17,7 @@ use super::{
     control::{Picture, jpeg_of},
     protocol::{WatchClientMsg, WatchMessage, WatchRequest, WatchState},
 };
-use crate::wire::constants::SHOT_QUALITY;
+use crate::wire::constants::FRAME_QUALITY;
 
 /// Adaptive frame pacing (milliseconds): fast while the page changes, mid while still for a bit, slow at rest.
 pub const FAST_MS: u64 = if cfg!(target_os = "macos") { 16 } else { 33 };
@@ -31,6 +32,69 @@ struct RawFrame {
     pic: Picture,
     view: Option<[u32; 2]>,
     crc: u32,
+}
+
+/// The most frames on their way to a watcher at once.
+const ROOM: usize = 4;
+/// How long a watcher that had a frame held up behind another is sent one at a time.
+const HELD_UP: Duration = Duration::from_secs(2);
+
+/// The frames on their way to a watcher, not acked yet, and how many there may be. A watcher far off is sent the next
+/// before the last one's acked, or it'd see one a round trip; one whose link is full gets one at a time, or each would
+/// wait in line behind the last and be seen that much later. Which it is: whether a frame sent behind another takes
+/// longer to be acked than one sent alone.
+struct Flight {
+    sent: VecDeque<Sent>,
+    room: usize,
+    /// How long a frame sent alone takes to be acked, about.
+    alone: Option<Duration>,
+    held_up: Option<Instant>,
+}
+
+struct Sent {
+    seq: u64,
+    at: Instant,
+    behind: bool,
+}
+
+impl Flight {
+    fn new() -> Self {
+        Self { sent: VecDeque::new(), room: 1, alone: None, held_up: None }
+    }
+
+    fn has_room(&self) -> bool {
+        self.sent.len() < self.room
+    }
+
+    fn sent(&mut self, seq: u64, at: Instant) {
+        self.sent.push_back(Sent { seq, at, behind: !self.sent.is_empty() });
+    }
+
+    /// Frame seq is on the watcher's screen (and any before it).
+    fn acked(&mut self, seq: u64, now: Instant) {
+        let full = !self.has_room();
+        let mut last = None;
+        while self.sent.front().is_some_and(|f| f.seq <= seq) {
+            last = self.sent.pop_front();
+        }
+        let Some(frame) = last else { return };
+        let took = now.saturating_duration_since(frame.at);
+        if !frame.behind {
+            self.alone = Some(self.alone.map_or(took, |was| (was * 3 + took) / 4));
+        } else if self.alone.is_some_and(|alone| took > alone + alone / 4 + Duration::from_millis(10)) {
+            self.room = (self.room - 1).max(1);
+            self.held_up = Some(now);
+            return;
+        }
+        if full && self.held_up.is_none_or(|at| now.saturating_duration_since(at) > HELD_UP) {
+            self.room = (self.room + 1).min(ROOM);
+        }
+    }
+
+    /// When the oldest is taken for lost, and streaming goes on.
+    fn lost_at(&self) -> Option<Instant> {
+        self.sent.front().map(|f| f.at + ACK_TIMEOUT)
+    }
 }
 
 /// The newest frame a watcher hasn't taken yet, the one before it let go of: a frame's a whole window's pixels (18 MB
@@ -49,6 +113,10 @@ impl Newest {
         self.come.notify_one();
     }
 
+    fn is_empty(&self) -> bool {
+        self.frame.lock().is_ok_and(|held| held.is_none())
+    }
+
     async fn take(&self) -> Arc<RawFrame> {
         loop {
             if let Some(frame) = self.frame.lock().ok().and_then(|mut held| held.take()) {
@@ -64,6 +132,8 @@ struct WatcherHandle {
     newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
+    /// It has room for a frame.
+    ready: Arc<AtomicBool>,
 }
 
 /// Manages all active Browser-pane watchers for an Emission window.
@@ -74,6 +144,7 @@ pub struct WatchHub {
     last_crc: Option<u32>,
     capturing: Option<Instant>,
     kicked: Arc<AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Default for WatchHub {
@@ -91,6 +162,7 @@ impl WatchHub {
             last_crc: None,
             capturing: None,
             kicked: Arc::new(AtomicBool::new(false)),
+            wake: Arc::default(),
         }
     }
 
@@ -111,6 +183,7 @@ impl WatchHub {
         let (tx, rx) = mpsc::unbounded_channel();
         let bounds = Arc::new(Mutex::new((max_w, max_h)));
         let alive = Arc::new(AtomicBool::new(true));
+        let ready = Arc::new(AtomicBool::new(true));
         let kicked = Arc::clone(&self.kicked);
         let newest = Arc::new(Newest::default());
         let handle = WatcherHandle {
@@ -118,10 +191,11 @@ impl WatchHub {
             newest: Arc::clone(&newest),
             bounds: Arc::clone(&bounds),
             alive: Arc::clone(&alive),
+            ready: Arc::clone(&ready),
         };
         self.watchers.push(handle);
         self.kick();
-        crate::lines::runtime().spawn(run_watcher(stream, leftover, rx, newest, bounds, alive, kicked));
+        crate::lines::runtime().spawn(run_watcher(stream, leftover, rx, newest, bounds, alive, ready, kicked));
     }
 
     /// Remove closed watchers. Returns `true` when the last watcher just left.
@@ -136,6 +210,12 @@ impl WatchHub {
     pub fn kick(&mut self) {
         self.fast_until = Instant::now() + Duration::from_secs(3);
         self.same_frames = 0;
+        self.wake.notify_one();
+    }
+
+    /// Told as the next frame's wanted at once, not after what's left of the pace's wait.
+    pub fn kicked(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.wake)
     }
 
     /// Broadcast the latest `WatchState` to all live watchers (each watcher dedups against its own last sent state).
@@ -146,10 +226,10 @@ impl WatchHub {
         }
     }
 
-    /// If live watchers exist and no capture is currently in flight, returns the largest requested `(max_w, max_h)`
-    /// and marks capture in flight.
+    /// If a watcher has room for a frame (none taken that no one could be sent: it'd be old by the time it was) and no
+    /// capture is in flight, returns the largest requested `(max_w, max_h)` and marks capture in flight.
     pub fn want_capture(&mut self) -> Option<(u32, u32)> {
-        if self.watchers.is_empty() {
+        if !self.watchers.iter().any(|w| w.ready.load(Ordering::Relaxed) && w.newest.is_empty()) {
             return None;
         }
         if let Some(at) = self.capturing
@@ -192,7 +272,8 @@ impl WatchHub {
     /// Current adaptive tick interval in milliseconds.
     pub fn pace_ms(&mut self) -> u64 {
         if self.kicked.swap(false, Ordering::Relaxed) {
-            self.kick();
+            self.fast_until = Instant::now() + Duration::from_secs(3);
+            self.same_frames = 0;
         }
         if Instant::now() >= self.fast_until {
             SLOW_MS
@@ -218,6 +299,7 @@ async fn run_watcher(
     newest: Arc<Newest>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
     kicked: Arc<AtomicBool>,
 ) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -225,33 +307,27 @@ async fn run_watcher(
     let (read, mut write) = stream.into_split();
     // (what came with the request read first, then the stream)
     let mut reader = BufReader::new(tokio::io::AsyncReadExt::chain(std::io::Cursor::new(leftover), read));
-    let mut line = String::new();
+    let mut line = Vec::new();
 
     let mut seq: u64 = 0;
-    let mut waiting_since: Option<Instant> = None;
+    let mut flight = Flight::new();
     let mut sent_crc: Option<u32> = None;
     let mut sent_state: Option<Arc<WatchState>> = None;
-    let mut pending: Option<Arc<RawFrame>> = None;
     let (mut max_w, mut max_h) = bounds.lock().map(|b| *b).unwrap_or((1280, 900));
 
     loop {
+        let room = flight.has_room();
+        ready.store(room, Ordering::Relaxed);
+        let lost_at = flight.lost_at();
         tokio::select! {
-            got = reader.read_line(&mut line) => {
+            // (what's read of a line kept if another branch comes first: read_until's, not read_line's)
+            got = reader.read_until(b'\n', &mut line) => {
                 match got {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
-                        if let Ok(msg) = serde_json::from_str::<WatchClientMsg>(&line) {
-                            if msg.ack == Some(seq) && seq > 0 {
-                                waiting_since = None;
-                                if let Some(frame) = pending.take()
-                                    && Some(frame.crc) != sent_crc
-                                {
-                                    if !send_frame(&mut write, &frame, max_w, max_h, &mut seq).await {
-                                        break;
-                                    }
-                                    sent_crc = Some(frame.crc);
-                                    waiting_since = Some(Instant::now());
-                                }
+                        if let Ok(msg) = serde_json::from_slice::<WatchClientMsg>(&line) {
+                            if let Some(ack) = msg.ack {
+                                flight.acked(ack, Instant::now());
                             }
                             if let Some(w) = msg.max_w {
                                 max_w = w.clamp(100, 3840);
@@ -279,24 +355,22 @@ async fn run_watcher(
                     sent_state = Some(state);
                 }
             }
-            frame = newest.take() => {
+            () = async { tokio::time::sleep_until(lost_at.unwrap_or_else(Instant::now).into()).await }, if lost_at.is_some() => {
+                flight.sent.clear();
+            }
+            // (with no room it waits, a newer one taking its place)
+            frame = newest.take(), if room => {
                 if Some(frame.crc) == sent_crc {
-                    pending = None;
                     continue;
                 }
-                if waiting_since.is_some_and(|since| since.elapsed() > ACK_TIMEOUT) {
-                    waiting_since = None;
-                }
-                if waiting_since.is_some() {
-                    pending = Some(frame);
-                    continue;
-                }
-                pending = None;
+                // (said before it's made and written: a picture taken meanwhile for one there's no room for would be
+                // old by the time it's sent)
+                ready.store(flight.sent.len() + 1 < flight.room, Ordering::Relaxed);
                 if !send_frame(&mut write, &frame, max_w, max_h, &mut seq).await {
                     break;
                 }
                 sent_crc = Some(frame.crc);
-                waiting_since = Some(Instant::now());
+                flight.sent(seq, Instant::now());
             }
         }
     }
@@ -341,7 +415,7 @@ async fn send_frame(
             f64::from(h),
             ow,
             oh,
-            SHOT_QUALITY as u8,
+            FRAME_QUALITY as u8,
         )
         .ok()?;
         Some((ow, oh, jpeg, f.view))
@@ -379,6 +453,36 @@ mod tests {
         assert!(gone.upgrade().is_none());
         assert_eq!(crate::lines::runtime().block_on(newest.take()).crc, 2);
         assert!(newest.frame.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_far_watcher_is_sent_frames_ahead_and_one_on_a_full_link_isnt() {
+        let start = Instant::now();
+        // (each frame acked rtt after it's got through a link that takes each for so long, one after another; one's
+        // sent every 16 ms there's room: how many there may be at once at the end)
+        let room = |rtt: u64, each: u64| {
+            let (mut flight, mut free, mut acks) = (Flight::new(), 0, VecDeque::new());
+            let mut seq = 0;
+            for now in 0..6000 {
+                let at = start + Duration::from_millis(now);
+                while acks.front().is_some_and(|(due, _)| *due <= now) {
+                    flight.acked(acks.pop_front().unwrap().1, at);
+                }
+                if now % 16 == 0 && flight.has_room() {
+                    seq += 1;
+                    flight.sent(seq, at);
+                    free = now.max(free) + each;
+                    acks.push_back((free + rtt, seq));
+                }
+            }
+            flight.room
+        };
+        assert_eq!(room(80, 2), ROOM);
+        assert!(room(20, 300) <= 2);
+        // (an ack of one not sent, or acked already, says nothing)
+        let mut flight = Flight::new();
+        flight.acked(3, start);
+        assert!(flight.has_room() && flight.alone.is_none());
     }
 
     #[test]

@@ -250,6 +250,16 @@ impl Dictation {
             "hold-dictate" => 400,
             "hold-call" => 1100,
             "hold-settings" => 1800,
+            // (listening with nothing to hear: the floating card's own window, to check over other applications)
+            "listening" => {
+                let mut gesture = Self::hands_free("");
+                let (words, events) = mpsc::unbounded_channel();
+                std::mem::forget(words);
+                gesture.events = Some(events);
+                gesture.release = Some(channel::channel().0);
+                gesture.released = Some(Tier::Dictate);
+                return Some(gesture);
+            }
             _ => return None,
         };
         let mut gesture = Self::press(picker::Input::Streaming);

@@ -31,6 +31,10 @@
       "type": ["string", "null"],
       "description": "Its permission mode."
     },
+    "delivery_hold": {
+      "type": "string",
+      "description": "Why pending messages or Auto-fix are waiting for access. Absent when none are held."
+    },
     "next_permission_mode": {
       "type": "string",
       "description": "A permission mode saved for the next launch. Absent when there is no pending change. The active mode remains in mode."

@@ -41,6 +41,11 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         .stderr(Stdio::null());
     #[cfg(unix)]
     cmd.env("PATH", "/usr/bin:/bin");
+    #[cfg(unix)]
+    if home.path().join("tools/gh").exists() {
+        cmd.env("BAUDE_GH", home.path().join("tools/gh"))
+            .env("PATH", format!("{}/tools:/usr/bin:/bin", home.path().display()));
+    }
     if home.path().join("claude").exists() {
         cmd.env("BAUDE_CLAUDE", home.path().join("claude"))
             .env("FAKE_ANSWERS", r#"{"hello":"ok","again":"ok"}"#)

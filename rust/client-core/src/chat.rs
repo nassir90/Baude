@@ -1077,6 +1077,26 @@ mod status_tests {
     }
 
     #[test]
+    fn smaller_windows_only_block_idle_chats_over_the_limit() {
+        let usage = |limit: u64| -> ContextUsage {
+            serde_json::from_value(serde_json::json!({
+                "totalTokens": 50000, "maxTokens": limit,
+            }))
+            .unwrap()
+        };
+        let model = Some("claude-opus-5-5");
+        let small = usage(40000);
+        assert!(context_exhausted(Some(&small), model, false));
+        assert_eq!(context_count(&small).unwrap(), ("50k / 40k".into(), 1.0));
+        assert!(!context_exhausted(Some(&small), model, true));
+        assert!(!context_exhausted(Some(&small), Some("codex/gpt-5"), false));
+        for limit in [0, 50000, 200000] {
+            assert!(!context_exhausted(Some(&usage(limit)), model, false));
+        }
+        assert!(!context_exhausted(None, model, false));
+    }
+
+    #[test]
     fn the_context_bar_says_its_share_and_its_models_window_before_it_s_said() {
         let usage: ContextUsage = serde_json::from_value(serde_json::json!({
             "totalTokens": 50000, "maxTokens": 200000,

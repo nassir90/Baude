@@ -943,7 +943,10 @@ impl Shell{
                 .children(forms.into_iter().map(|form| div().flex_shrink_0().child(form)))))
             .children(echo)
             .child(row().w_full().gap(px(8.))
-                .child(div().flex_shrink_0().text_color(theme.primary).child(say("meta_settings.title", &[])))
+                // The composer has its own wrench. A pending prompt replaces it.
+                .when(show_prompt, |row| row.child(
+                    div().flex_shrink_0().text_color(theme.primary).child(say("meta_settings.title", &[]))
+                ))
                 .child(div().flex_1().min_w_0().child(line)))
             .into_any_element()
     }

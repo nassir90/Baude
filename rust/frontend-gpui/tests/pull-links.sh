@@ -1,12 +1,12 @@
 # Pull requests' links in a chat as their pills, in each app that draws replies. Run from rust/ on macOS with the
-# snapshot-enabled app, the daemon and baude-testkit built: bash frontend-gpui/tests/pull-links.sh TARGET/debug PICTURES [case…]
+# snapshot-enabled apps, the daemon and baude-testkit built: bash frontend-gpui/tests/pull-links.sh TARGET/debug PICTURES [case…]
 # Everything runs in a sandbox of its own, with a stand-in for gh that lists made-up pull requests.
 set -eu
 bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${PULLS_CASE:-}"; then
-    test $# -gt 0 || set -- light dark signal signal-dark menu narrow
+    test $# -gt 0 || set -- light dark signal signal-dark menu narrow record record-dark
     printf '%s\n' "$@" | xargs -P3 -I{} env PULLS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -21,9 +21,9 @@ export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
 export BAUDE_SSH=false BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1
 export BAUDE_CLAUDE=$PWD/$bin/fake-claude FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
-export BAUDE_GH=$sandbox/gh GIT_CONFIG_GLOBAL=/dev/null
+export RECORD_DATA=$sandbox/records BAUDE_GH=$sandbox/gh GIT_CONFIG_GLOBAL=/dev/null
 test "$HOME" = "$sandbox/home" || exit 1
-mkdir -p "$HOME/projects" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude/run" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
+mkdir -p "$HOME/projects" "$RECORD_DATA" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude/run" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 echo "{}" > "$XDG_CONFIG_HOME/baude/settings.json"
 python3 - "$case" "$sandbox/fixture.json" <<'PY'
 from pathlib import Path
@@ -54,7 +54,7 @@ else:
     sys.exit(1)
 """)
 os.chmod(os.environ["BAUDE_GH"], 0o755)
-signal = "\n\nThe reader is in `stations.py`; PR #12 and acme/trail#9 changed it." if case.startswith("signal") else ""
+signal = "\n\nThe reader is in `stations.py`; PR #12 and acme/trail#9 changed it." if case.startswith(("signal", "record")) else ""
 reply = f"""## Where the weekly totals stand (#12)
 
 The totals are in {page % ("acme/trail", 12)}, and the map tiles in [PR #14]({page % ("acme/trail", 14)}) are still a draft. Station names in [#15]({page % ("acme/trail", 15)}) need a change first.
@@ -83,6 +83,12 @@ if signal:
     db.commit()
 asked = "Where do the weekly totals stand?"
 chat = dict(key="totals", folder="trail", title="Weekly totals", prompts=[asked])
+def said(role, text, n):
+    content = text if role == "user" else [{"type": "text", "text": text}]
+    return json.dumps(dict(type=role, uuid=f"m{n}", cwd=str(project), message=dict(role=role, id=f"m{n}", content=content))) + "\n"
+(project / "chat.jsonl").write_text(said("user", asked, 1) + said("assistant", reply, 2))
+record = dict(id="log", name="Field notes", pages=dict(Home="# Notes\n"), page="Home", open=["Home"])
+Path(os.environ["RECORD_DATA"], "records.json").write_text(json.dumps(dict(records=[record], notes="markdown", open="log")))
 Path(fixture).write_text(json.dumps(dict(folders=dict(trail="projects/trail"), chats=[chat], answers={asked: reply})))
 PY
 seed=$bin/seed-scenes socket=$BAUDE_RUNTIME_DIR/host.sock
@@ -92,6 +98,21 @@ export FAKE_ANSWERS
     >"$sandbox/host.log" 2>&1 </dev/null &
 host=$!
 for _ in $(seq 100); do test -S "$socket" && break; sleep 0.1; done
+draw() {
+    "$@" >"$sandbox/check.log" 2>&1 || { tail -20 "$sandbox/check.log" "$sandbox/host.log"; exit 1; }
+    cp "$sandbox/check.png" "$out/$case.png"
+    cp "$sandbox/check.log" "$out/$case.log"
+    echo "$case: drawn"
+}
+case $case in
+    record*)
+        theme=light
+        case $case in *dark) theme=dark ;; esac
+        draw "$bin/record-gpui" --chat "$HOME/projects/trail/chat.jsonl" --snapshot "$sandbox/check.png" --size 1100x860 \
+            --scene "$theme" --scene right-shut --scene wait:6000
+        exit
+        ;;
+esac
 id=$("$seed" "$socket" "$sandbox/fixture.json" | sed -E 's/.*"totals":"([^"]+)".*/\1/')
 set -- --session "$id" --snapshot "$sandbox/check.png"
 case $case in *dark) set -- "$@" --dark ;; *) set -- "$@" --light ;; esac
@@ -100,7 +121,4 @@ case $case in
     menu) set -- "$@" --scene "linked-menu:https://github.com/acme/trail/pull/12" ;;
 esac
 case $case in narrow) set -- "$@" --size 620x900 ;; *) set -- "$@" --size 1100x800 ;; esac
-"$bin/frontend-gpui" "$@" --scene wait:6000 >"$sandbox/check.log" 2>&1 || { tail -20 "$sandbox/check.log" "$sandbox/host.log"; exit 1; }
-cp "$sandbox/check.png" "$out/$case.png"
-cp "$sandbox/check.log" "$out/$case.log"
-echo "$case: drawn"
+draw "$bin/frontend-gpui" "$@" --scene wait:6000

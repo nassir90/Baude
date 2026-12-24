@@ -356,7 +356,7 @@ mod tests {
         crate::text::set_shared_selection(window, Some((point(px(0.), px(2.)), point(px(600.), px(12.)))));
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         let pieces = crate::text::shared_pieces(window);
         assert_eq!(pieces.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["https://example.org/12 is in"]);

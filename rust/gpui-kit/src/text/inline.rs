@@ -163,7 +163,17 @@ impl Inline {
             let (text, moves, placed) = place_pills(&self.text, std::mem::take(&mut self.pills), style, self.font, window);
             self.text = text.into();
             self.links = Rc::new(self.links.iter().map(|(r, link)| (moves.range(r), link.clone())).collect());
-            self.highlights = std::mem::take(&mut self.highlights).into_iter().map(|(r, h)| (moves.range(&r), h)).collect();
+            // (two styles in what's shortened to one number: the first has it)
+            let mut to = 0;
+            self.highlights = std::mem::take(&mut self.highlights)
+                .into_iter()
+                .filter_map(|(r, h)| {
+                    let r = moves.range(&r);
+                    let r = r.start.max(to)..r.end;
+                    to = to.max(r.end);
+                    (!r.is_empty()).then_some((r, h))
+                })
+                .collect();
             self.mono.iter_mut().for_each(|r| *r = moves.range(r));
             self.probes.iter_mut().for_each(|p| p.range = moves.range(&p.range));
             self.placed = placed;

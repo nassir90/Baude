@@ -105,7 +105,8 @@ pub(super) trait Act: 'static {
 pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>>) -> gpui::Div {
     let ink = theme.popover_foreground;
     let button = |id: &'static str, tip: &'static str, color: gpui::Hsla, hover: gpui::Hsla| {
-        view::row().id(id).size(px(28.)).justify_center().rounded(px(7.))
+        view::row().id(id).role(gpui::Role::Button).aria_label(tip)
+            .size(px(28.)).justify_center().rounded(px(7.))
             .cursor_pointer().bg(color)
             .hover(move |el| el.bg(hover))
             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
@@ -139,8 +140,6 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
         })
         .when(look.can_send && look.status.is_none(), |row| {
             let send = button("voice-send", "Finish dictation and send", theme.primary, theme.primary_hover)
-                .w_auto().px(px(8.)).gap(px(4.)).text_color(theme.primary_foreground)
-                .child(say("common.send", &[]))
                 .child(prefs_kit::icon("baude/baude-return-symbolic.svg", 16.).text_color(theme.primary_foreground))
                 .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.send(cx)));
             row.child(div().flex_1()).child(send)

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use client_core::side_panel::git::text;
 use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, RenderImage, StyledImage, Styled, div, img, px};
 
-fn hex(c: &str) -> Hsla {
+pub fn hex(c: &str) -> Hsla {
     gpui::Rgba::try_from(c).map(Into::into).unwrap_or(gpui::black())
 }
 

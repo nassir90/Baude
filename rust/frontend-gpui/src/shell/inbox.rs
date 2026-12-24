@@ -1535,7 +1535,7 @@ impl Shell {
                     InputState::new(window, cx)
                         .auto_grow(1, 10)
                         .placeholder(say("inbox.reply_tip", &[]))
-                        .styled(super::markdown_input::styler())
+                        .styled(frontend_gpui::markdown_style::styler())
                 });
                 // (Enter's sending is the box's: reply_box)
                 cx.subscribe_in(&w, window, move |_, _, event, _, cx| {

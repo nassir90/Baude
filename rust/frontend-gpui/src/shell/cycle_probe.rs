@@ -63,7 +63,7 @@ impl Shell {
                     let chat = this.listed_chats().into_iter().next()?;
                     let launch = super::Launch { scene: vec![OTHER.into()], ..Default::default() };
                     let bounds = gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1250.), px(760.))));
-                    let package = super::load_theme(None).ok()?;
+                    let package = frontend_gpui::theme::load(None).ok()?;
                     Some((super::open_shell(launch, package, this.runtime.clone(), this.network.clone(), bounds, cx), chat))
                 }) else { return };
                 let Ok(other) = opening.await else { return };

@@ -5,6 +5,22 @@ use std::collections::BTreeMap;
 use gpui::{App, Global, Hsla, Rgba, Window};
 use gpui_kit::{Theme, ThemeMode, ThemeSet};
 
+/// A theme's package read, a folder or a file; none given, the look without one.
+pub fn load(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, baude_theme::Error> {
+    let version = client_core::wire::constants::VERSION as i64;
+    match path {
+        Some(path) if path.is_dir() => baude_theme::Theme::load_directory(path, version),
+        Some(path) => baude_theme::Theme::load(path, version),
+        None => baude_theme::Theme::from_files("Default", None, None),
+    }
+}
+
+/// A length the tokens give in px (gap.inside), whatever the theme's; 0 if it's none.
+pub fn px(path: &str) -> f32 {
+    let css = baude_theme::css_template(&format!("{{{path}}}")).ok();
+    css.and_then(|v| v.strip_suffix("px")?.parse().ok()).unwrap_or(0.)
+}
+
 /// Install the package fonts and both palettes so system appearance can switch between them.
 /// Call after gpui-component initialization, whenever the selected package changes.
 pub fn apply(
@@ -327,6 +343,11 @@ fn add_each<F>(fonts: Vec<F>, mut add: impl FnMut(F) -> Result<(), String>) -> V
 #[cfg(test)]
 mod tests {
     use super::add_each;
+
+    #[test]
+    fn a_length_is_read_from_the_tokens() {
+        assert_eq!((super::px("gap.inside"), super::px("no.such")), (6., 0.));
+    }
 
     #[test]
     fn a_font_that_cant_be_read_leaves_the_others_in() {

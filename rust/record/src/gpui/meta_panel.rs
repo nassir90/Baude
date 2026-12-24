@@ -665,6 +665,7 @@ impl Record {
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
         let theme = cx.theme().clone();
+        let quote_rule = theme.muted_foreground.opacity(0.7);
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         let shown: Vec<ChatBlock> = match &self.meta.first_said {
             Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
@@ -677,7 +678,9 @@ impl Record {
                 ChatBlock::User(text) => div().flex().justify_end().child(
                     div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
                         .bg(theme.foreground.opacity(0.06))
-                        .child(TextView::markdown(id, text.clone(), window, cx).selectable(true)),
+                        .child(TextView::markdown(id, text.clone(), window, cx)
+                            .style(gpui_kit::text::TextViewStyle { quote_rule: Some(quote_rule), ..Default::default() })
+                            .selectable(true)),
                 ).into_any_element(),
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
@@ -793,7 +796,7 @@ impl Record {
                 Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
                     .rounded(px(8.)).bg(theme.background)
                     .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().border_l_3().border_color(theme.secondary_active).bg(theme.foreground.opacity(0.06))
+                        .child(div().flex_1().min_w_0().border_l_3().border_color(quote_rule)
                             .pl(px(8.)).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
                         .child(Button::new("remove-meta-passage").ghost().small()
                             .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))

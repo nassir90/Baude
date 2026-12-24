@@ -63,3 +63,23 @@ impl Writer {
         rx.recv_timeout(until.saturating_duration_since(Instant::now())).map_err(|_| io::ErrorKind::TimedOut)?
     }
 }
+
+#[test]
+fn second_writer_sends_without_touching_the_first_writers_file() {
+    let dir = std::env::temp_dir().join(format!("record-lock-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("pending.json");
+    std::fs::write(&path, "[]").unwrap();
+    let (first, loaded) = Writer::open(path.clone());
+    assert!(loaded.is_ok());
+    let (second, blocked) = Writer::open(path.clone());
+    assert!(blocked.is_err());
+    let (tx, rx) = mpsc::channel();
+    second.submit(vec![], move |dispatch| tx.send(dispatch).unwrap());
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
+    drop((first, second));
+    std::fs::remove_file(path.with_extension("lock")).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

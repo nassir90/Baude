@@ -637,6 +637,12 @@ impl Client {
 
     /// A single request/reply pair, checked against the generated protocol types.
     pub async fn call<Q: Message, R: Message>(&self, request: &Q) -> Result<R, Error> {
+        self.call_dispatched(request, || {}).await
+    }
+
+    pub(crate) async fn call_dispatched<Q: Message, R: Message>(
+        &self, request: &Q, dispatched: impl FnOnce(),
+    ) -> Result<R, Error> {
         if Q::KIND != Kind::Request || R::KIND != Kind::Reply {
             return Err(Error::Protocol(
                 "call expects a request type and a reply type".into(),
@@ -644,6 +650,7 @@ impl Client {
         }
         rt::timeout(REQUEST_TIMEOUT, async {
             let mut replies = self.stream(request).await?;
+            dispatched();
             let reply = replies.recv().await?;
             reply.decode::<R>()
         })

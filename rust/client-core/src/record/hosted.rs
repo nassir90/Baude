@@ -218,15 +218,20 @@ impl From<String> for Failure {
     fn from(why: String) -> Self { Self::Connection(why) }
 }
 
-async fn write(client: &Client, change: NotebookChange) -> Result<(), Failure> {
+async fn write(client: &Client, change: NotebookChange, host: &str, back: &std::sync::mpsc::Sender<Progress>) -> Result<(), Failure> {
     let id = change.id.clone();
     let dropping = change.drop.flatten() == Some(true);
     let mut pages: Vec<String> = change.pages.as_ref().and_then(Option::as_ref)
         .map(|p| p.keys().cloned().collect()).unwrap_or_default();
     if change.name.is_some() && change.new.flatten() != Some(true) { pages.push(String::new()); }
-    let reply: NotesReply = crate::host_ask::call(Some(client.clone()), &Notes {
+    let request = Notes {
         op: NotesOp::Value, req: None, trace: None, action: Some("write".into()),
         have: None, changes: Some(vec![change]), moved: None,
+    };
+    let reply: NotesReply = crate::host_ask::call_dispatched(Some(client.clone()), &request, || {
+        if let Some(Some(changes)) = &request.changes.as_ref().unwrap()[0].pages && !changes.is_empty() {
+            let _ = back.send(Progress::Sent(host.to_owned(), id.clone(), changes.clone()));
+        }
     }).await?;
     if let Some(why) = &reply.error && !reply.conflicts.as_ref().is_some_and(|c| c.contains_key(&id)) {
         return Err(Failure::Connection(why.clone()));
@@ -278,12 +283,6 @@ pub enum Progress {
 }
 
 pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::sync::mpsc::Sender<Progress>) -> Receipt {
-    let dispatch = |change: NotebookChange| {
-        if let Some(Some(pages)) = &change.pages {
-            let _ = back.send(Progress::Sent(host.clone(), change.id.clone(), pages.clone()));
-        }
-        write(client, change)
-    };
     let mut accepted = Vec::new();
     let result = async {
         if let Some(previous) = &out.previous {
@@ -297,7 +296,7 @@ pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::
             for (page, text) in pages.unwrap() {
                 let was = base.and_then(|m| m.get(page)).map(|t| (page.clone(), t.clone())).into_iter().collect();
                 let change = pages_change(out.id.clone(), BTreeMap::from([(page.clone(), text.clone())]), was);
-                match dispatch(change).await {
+                match write(client, change, &host, back).await {
                     Ok(()) => accepted.push(page.clone()),
                     Err(Failure::Refused(why, pages)) => {
                         first.get_or_insert(why);
@@ -308,7 +307,7 @@ pub async fn send(client: &Client, host: String, mut out: Outgoing, back: &std::
             }
             return first.map_or(Ok(()), |why| Err(Failure::Refused(why, refused)));
         }
-        dispatch(out.change).await
+        write(client, out.change, &host, back).await
     }.await;
     (host, out.id, out.now, result, accepted)
 }

@@ -32,12 +32,18 @@ pub async fn call<Q: Message + Sync, R: Message>(
     client: Option<Client>,
     request: &Q,
 ) -> Result<R, String> {
+    call_dispatched(client, request, || {}).await
+}
+
+pub(crate) async fn call_dispatched<Q: Message + Sync, R: Message>(
+    client: Option<Client>, request: &Q, dispatched: impl FnOnce(),
+) -> Result<R, String> {
     let Some(client) = client else {
         return Err(say("host_status.no_answer", &[]));
     };
     // (each op asked counted, its answer's wait its time: Settings → Telemetry's Slowest, P557-1)
     let asked = rt::now();
-    let answer = match rt::timeout(ASK_TIMEOUT, client.call::<Q, R>(request)).await {
+    let answer = match rt::timeout(ASK_TIMEOUT, client.call_dispatched::<Q, R>(request, dispatched)).await {
         Ok(Ok(reply)) => Ok(reply),
         Ok(Err(error)) => Err(conn_error(error)),
         Err(_) => Err(say("host_status.no_answer", &[])),

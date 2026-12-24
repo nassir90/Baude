@@ -1070,7 +1070,7 @@ fn paragraph<H: SignalHost>(
     // (their tooltips are the interactive text's, over it)
     let seen_pills = pills.into_iter().map(|mut p| { p.pill.tip = SharedString::default(); p }).collect();
     let menu = {
-        let (ranges, surfaces, urls, weak, layout_of) = (ranges.clone(), surfaces.clone(), extra_urls.clone(), shell.clone(), std::rc::Rc::new(std::cell::OnceCell::<gpui::TextLayout>::new()));
+        let (ranges, surfaces, urls, weak, layout_of) = (ranges.clone(), s3.clone(), extra_urls.clone(), shell.clone(), std::rc::Rc::new(std::cell::OnceCell::<gpui::TextLayout>::new()));
         (layout_of.clone(), move |ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
             let Some(at) = layout_of.get().and_then(|l| l.index_for_position(ev.position).ok()) else { return };
             let Some(i) = ranges.iter().position(|r| r.contains(&at)) else { return };

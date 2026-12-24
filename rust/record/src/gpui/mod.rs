@@ -5586,14 +5586,16 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         found_links(text)
     }
 
-    fn signal_open_url(_this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
-        cx.open_url(url);
+    fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
+        if !open_feedback_issue(this, url, cx) {
+            cx.open_url(url);
+        }
     }
 
-    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, _: &mut Window, cx: &mut App) {
+    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, _: &mut Window, cx: &mut App) {
         let copied = match link {
-            signal_ui::LinkAt::Url(url) => client_core::links::Copied::Link(url),
-            signal_ui::LinkAt::Name(copied) => copied,
+            frontend_gpui::signal_ui::LinkAt::Url(url) => client_core::links::Copied::Link(url),
+            frontend_gpui::signal_ui::LinkAt::Name(copied) => copied,
         };
         let _ = this.update(cx, |this, cx| {
             this.link_menu = Some((copied, at));
@@ -5611,6 +5613,8 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
         move |host, cx| Some((reached.upgrade()?.read(cx).network.client(host)?, bots_runtime().handle().clone())),
         cx,
     );
+    let opened = me.clone();
+    gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
     gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         in_window.window_handle().window_id() == window
             && me
@@ -5620,6 +5624,17 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
                 })
                 .is_ok()
     });
+}
+
+/// A link to an issue of Baude's own feedback, on Ongoing Feedback; false for any other.
+fn open_feedback_issue(me: &gpui::WeakEntity<Record>, url: &str, cx: &mut App) -> bool {
+    client_core::feedback::is_feedback_issue(url)
+        && me
+            .update(cx, |this, cx| {
+                this.open_fixes(cx);
+                frontend_gpui::fixes_ui::open_issue(this, url, cx);
+            })
+            .is_ok()
 }
 
 /// The web addresses in a chat's text, and the bare #12s that are its repository's pull requests.

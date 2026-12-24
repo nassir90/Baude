@@ -436,6 +436,13 @@ pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut A
 /// a Markdown link to a file of the open chat's folder ([text](src/a.rs:12)) is one; a file here only opened if it's
 /// there. An HTML page here opens in the person's browser; a host's, served through it, in Emission.
 fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&mut Window>, cx: &mut App) -> bool {
+    if client_core::feedback::is_feedback_issue(url) {
+        let _ = shell.update(cx, |this, cx| {
+            this.open_fixes(cx);
+            frontend_gpui::fixes_ui::open_issue(this, url, cx);
+        });
+        return true;
+    }
     let target = match Linked::of(url) {
         Some(Linked::Here { path, line }) => Some((path, line)),
         Some(remote @ Linked::Remote { .. }) if client_core::html_links::is_html(remote.path()) => {

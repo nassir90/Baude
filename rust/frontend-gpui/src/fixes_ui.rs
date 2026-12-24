@@ -58,6 +58,8 @@ pub struct FixesPage {
     notes: Vec<fp::LocalNote>,
     notes_epoch: u64,
     again: bool,
+    /// The link of an issue to select once it's read (open_issue).
+    wanted: Option<String>,
 }
 
 impl FixesPage {
@@ -97,6 +99,32 @@ fn merge_notes(f: &mut FixesPage) {
             f.reply_clear = true;
         }
         f.selected = first;
+    }
+}
+
+/// An issue of the feedback's, by its link, selected on the page (its window shows that first); one that isn't on it
+/// once it's read opens on GitHub.
+pub fn open_issue<H: FixesHost>(this: &mut H, url: &str, cx: &mut Context<H>) {
+    this.fixes().wanted = Some(url.to_owned());
+    find_wanted(this, cx);
+}
+
+fn find_wanted<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
+    let f = this.fixes();
+    let Some(url) = f.wanted.as_deref() else { return };
+    let issue = |url: &str| client_core::pull_links::issue_url(url).map(|(repo, n)| (repo.to_lowercase(), n));
+    let found = f.items.iter().find(|i| issue(&i.url).is_some_and(|at| Some(at) == issue(url))).map(|i| (i.key.clone(), i.ongoing()));
+    match found {
+        Some((key, ongoing)) => {
+            f.wanted = None;
+            f.show_all |= !ongoing;
+            fixes_select(this, key, cx);
+        }
+        None if !f.loading => {
+            cx.open_url(url);
+            f.wanted = None;
+        }
+        None => {}
     }
 }
 
@@ -190,6 +218,7 @@ fn fixes_refresh<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
         let Ok((listed, notes)) = task.await else {
             let _ = weak.update(cx, |this, cx| {
                 this.fixes().loading = false;
+                find_wanted(this, cx);
                 cx.notify();
             });
             return;
@@ -213,6 +242,7 @@ fn fixes_refresh<H: FixesHost>(this: &mut H, cx: &mut Context<H>) {
                 f.notes = notes;
             }
             merge_notes(f);
+            find_wanted(this, cx);
             cx.notify();
         });
     })

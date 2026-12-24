@@ -446,6 +446,12 @@ pub fn gh(args: &[&str], body: Option<&str>) -> (bool, String) {
     }
 }
 
+/// Whether a link is to an issue where Baude's own feedback is kept (fixview.open_github): Ongoing Feedback shows it.
+pub fn is_feedback_issue(url: &str) -> bool {
+    crate::pull_links::issue_url(url)
+        .is_some_and(|(repo, _)| PRIVATE_FEEDBACK.iter().any(|(code, private)| [code, private].iter().any(|r| r.eq_ignore_ascii_case(repo))))
+}
+
 /// owner/name of the GitHub repository the checkout came from.
 pub fn code_repo() -> Option<String> {
     let out = Command::new("git")

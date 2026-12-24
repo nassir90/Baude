@@ -298,10 +298,10 @@ pub struct Record {
     /// Hosts left with what was written in them not yet sent: sent on with each save till it's all taken.
     parked: Vec<hosted::Books>,
     pending_writer: pending::Writer,
-    pending_warning: bool,
     reviewed_draft: Option<(String, String, String, Option<String>)>,
     flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
+    wake_writer: tokio::sync::mpsc::UnboundedSender<()>,
     wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
     wrote_rx: std::sync::mpsc::Receiver<hosted::Progress>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
@@ -406,11 +406,10 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let (pending_writer, restored) = pending::Writer::open(Self::pending_path());
-        let pending_warning = restored.is_err();
+        let (mut pending_writer, restored) = pending::Writer::open(Self::pending_path());
         let (mut parked, unreadable) = match restored {
             Ok((books, aside)) => (books, aside.map(|p| say("hosts.pending_bad", &[("file", p.display().to_string().into())]))),
-            Err(error) => (vec![], Some(say("hosts.pending_failed", &[("why", error.to_string().into())]))),
+            Err(error) => (vec![], pending_writer.warn_once(Some(error.to_string())).map(|why| say("hosts.pending_failed", &[("why", why.into())]))),
         };
         let recovering = !parked.is_empty();
         let hosted = parked.iter().position(|b| b.key == store.host)
@@ -420,6 +419,12 @@ impl Record {
         let icons: Vec<gpui::SharedString> = std::iter::once(meta_panel::tab().icon)
             .chain(RIGHT_PAGES.iter().map(|p| right_panel::tab(*p).icon))
             .collect();
+        let (wake_writer, mut wake) = tokio::sync::mpsc::unbounded_channel();
+        cx.spawn(async move |this, cx| {
+            while wake.recv().await.is_some() {
+                if this.update(cx, |this, cx| this.writes_back(cx)).is_err() { break; }
+            }
+        }).detach();
         let (wrote_tx, wrote_rx) = std::sync::mpsc::channel();
         let mut me = Self {
             store,
@@ -495,9 +500,9 @@ impl Record {
             hosted,
             parked,
             pending_writer,
-            pending_warning,
             reviewed_draft: None,
             flushed: false,
+            wake_writer,
             wrote_tx,
             wrote_rx,
             bot_rows: Vec::new(),
@@ -570,13 +575,9 @@ impl Record {
         if recovering {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
                 let name = me.host_name(&b.key);
-                let why = b.pending_ids().find_map(|id| b.review_pages(id).into_iter()
-                    .find_map(|page| b.refusal(id, &page).map(str::to_owned)));
-                let text = if let Some(why) = why {
-                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
-                } else {
-                    say("hosts.pending_notes", &[("host", name.into())])
-                };
+                // Already-refused pages have a persistent row mark and review menu.
+                if b.pending_ids().any(|id| b.review_pages(id).iter().any(|p| b.refusal(id,p).is_some())) { continue; }
+                let text = say("hosts.pending_notes", &[("host", name.into())]);
                 window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
             }
         }
@@ -1169,6 +1170,7 @@ impl Record {
                 }
             }
         }
+        let wake = self.wake_writer.clone();
         let back = self.wrote_tx.clone();
         let pending = self.pending_snapshot();
         self.pending_writer.submit(pending, move |saved| {
@@ -1177,9 +1179,10 @@ impl Record {
                     let _ = back.send(hosted::Progress::Finished((key, o.id, o.now, Err(hosted::Failure::Local), vec![])));
                     continue;
                 }
+                let wake = wake.clone();
                 let back = back.clone();
                 bots_runtime().spawn(async move {
-                    let _ = back.send(hosted::Progress::Finished(hosted::send(&client, key, o, &back).await));
+                    let _ = back.send(hosted::Progress::Finished(hosted::send(&client, key, o, &back, &wake).await));
                 });
             }
         });
@@ -1189,8 +1192,11 @@ impl Record {
     /// nothing more to send let go of.
     fn receipt(&mut self, event: hosted::Progress) -> Option<hosted::Receipt> {
         match event {
-            hosted::Progress::Sent(key, id, changes) => {
-                if let Some(b) = self.books_of(&key) { b.dispatched(&id, &changes); }
+            hosted::Progress::Prepare(key, id, changes, ack) => {
+                if ack.is_closed() { return None; }
+                let b = self.books_of(&key)?;
+                b.prepare(&id, &changes);
+                self.pending_writer.submit(self.pending_snapshot(), move |saved| { let _ = ack.send(saved); });
                 None
             }
             hosted::Progress::Finished(result) => Some(result),
@@ -1199,8 +1205,7 @@ impl Record {
 
     fn writes_back(&mut self, cx: &mut App) {
         let mut said = Vec::new();
-        if let Some(error) = self.pending_writer.failure() && !self.pending_warning {
-            self.pending_warning = true;
+        if let Some(error) = self.pending_writer.warn_once(None) {
             said.push(say("hosts.pending_failed", &[("why", error.into())]));
         }
         let mut changed = false;
@@ -1245,6 +1250,7 @@ impl Record {
         }
         self.parked.retain(|b| b.unsent());
         if changed {
+            cx.notify();
             self.keep_pending();
         }
     }
@@ -3118,6 +3124,14 @@ impl Record {
             let geometry = tree::Geometry::pages(&depths, i);
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
+            let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
+            let inner = inner.when_some(refusal, |el, reason| {
+                let reason = reason.to_owned();
+                el.child(div().id(("unsent", i)).tooltip(move |window, cx| {
+                    gpui_kit::tooltip::Tooltip::new(reason.clone()).build(window, cx)
+                }).child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
+                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground)))
+            });
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.primary.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
@@ -4495,10 +4509,7 @@ impl Record {
                 for page in b.review_pages(id) {
                     let key = b.key.clone();
                     let Some(n) = b.find(id) else { continue };
-                    let discard = self.current.as_ref() == Some(id) && self.hosted.key == key
-                        && b.refusal(id, &page).is_some()
-                        && self.reviewed_draft.as_ref().is_some_and(|(k, i, p, text)|
-                            k == &key && i == id && p == &page && b.can_discard(id, &page, text));
+                    let discard = b.menu_discard(id, &page, (&self.hosted.key, self.current.as_ref()), self.reviewed_draft.as_ref());
                     let item = if page.is_empty() { say("hosts.rename_item",&[]) } else if !n.pages.contains_key(&page) {
                         say("hosts.delete_item",&[("page",page.as_str().into())])
                     } else { page.clone() };

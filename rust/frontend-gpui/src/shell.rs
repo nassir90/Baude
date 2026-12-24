@@ -2817,14 +2817,7 @@ impl Shell {
         } else {
             self.scene_asks.clone()
         };
-        // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
-        let here = self.view.selected_chat.as_ref();
-        let answered = self
-            .answered_asks
-            .iter()
-            .filter(|(chat, id)| Some(chat) == here && list.iter().any(|a| &a.request_id == id))
-            .map(|(_, id)| id.clone())
-            .collect();
+        let answered = self.answered_of(self.view.selected_chat.as_ref(), &list);
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
         // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
         // Inbox once for all the cards, and only if there are any)
@@ -2841,6 +2834,21 @@ impl Shell {
             Rc::new(tool_cards::InChat { live, listed, by_call, views: self.ask_views.clone() })
         };
         tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+    }
+
+    /// Meta's chat's permission asks: what it'd run that Claude Code's Auto mode holds back.
+    fn meta_asks(&self) -> tool_cards::Asks {
+        let chat = self.meta.chat();
+        let list = chat.as_ref().and_then(|c| self.network.read(|app| app.session(c).and_then(|s| s.asks.clone()))).unwrap_or_default();
+        let answered = self.answered_of(chat.as_ref(), &list);
+        tool_cards::Asks { chat, list, answered, trusted: self.trusted.clone(), ..Default::default() }
+    }
+
+    /// The asks of chat's (list) answered here: an answer counts only while its ask's still there (gone, from here or
+    /// the Inbox, it's let go of).
+    fn answered_of(&self, chat: Option<&HostItem>, list: &[client_core::wire::types::Ask]) -> BTreeSet<String> {
+        let mine = self.answered_asks.iter().filter(|(c, id)| Some(c) == chat && list.iter().any(|a| &a.request_id == id));
+        mine.map(|(_, id)| id.clone()).collect()
     }
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
@@ -2955,15 +2963,20 @@ impl Shell {
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
     fn open_asked_runs(&mut self) {
+        self.open_asked(self.chat_asks(), Rc::new(self.shown.clone()), self.list.clone());
+        self.open_asked(self.meta_asks(), Rc::clone(&self.meta.blocks), self.meta.list().clone());
+    }
+
+    /// open_asked_runs for a chat's asks: the blocks it shows, and the list they're in.
+    fn open_asked(&mut self, asks: tool_cards::Asks, shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>, list: gpui::ListState) {
         use client_core::tool_view;
-        let asks = self.chat_asks();
         if asks.list.is_empty() && self.opened_to_ask.is_empty() {
             return;
         }
         let mut asking = std::collections::HashSet::new();
         // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
         let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (ix, block) in self.shown.iter().enumerate() {
+        for (ix, block) in shown.iter().enumerate() {
             // (a run's calls, its own fold opened for one that asks; or a call on its own)
             let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
                 client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
@@ -2991,7 +3004,7 @@ impl Shell {
                 }
             }
             if changed {
-                self.list.remeasure_items(ix..ix + 1);
+                list.remeasure_items(ix..ix + 1);
             }
         }
         // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
@@ -2999,7 +3012,7 @@ impl Shell {
             self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
         for (id, ix) in answered {
             if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
-                self.list.remeasure_items(ix..ix + 1);
+                list.remeasure_items(ix..ix + 1);
             }
         }
     }

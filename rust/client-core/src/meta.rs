@@ -109,6 +109,22 @@ pub fn system_prompt(app: &str, commands: bool) -> String {
     out
 }
 
+/// Claude Code's own tools Meta acts with (Run commands).
+const COMMAND_TOOLS: [&str; 5] = ["Bash", "Edit", "Write", "WebFetch", "WebSearch"];
+/// Those Meta never has: a question's asked in its reply, its plan is its answer, and it starts agents with the app's
+/// own tools, where the user sees them.
+const NOT_METAS: [&str; 16] = [
+    "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "NotebookEdit", "Agent", "Task", "Skill", "EnterWorktree", "ExitWorktree",
+    "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "SendMessage", "Workflow", "Monitor",
+];
+
+/// The tools a Meta on model isn't given (start's disallowed_tools): Claude Code's, but those that read and, with
+/// commands, COMMAND_TOOLS. None on other programs: theirs only read (the host's to see to).
+pub fn withheld(model: &str, commands: bool) -> Option<Vec<String>> {
+    let acts: &[&str] = if commands { &[] } else { &COMMAND_TOOLS };
+    (crate::models::runs_on(model) == "claude").then(|| NOT_METAS.iter().chain(acts).map(|t| (*t).to_owned()).collect())
+}
+
 /// What Meta's chat is started with: its model and effort (Settings → Meta), the app's tools relayed back to this
 /// head, its prompt and the app's index with the user's first message. (Not as_meta: that marks a message Meta sends
 /// another chat, said to it as from Meta, not from its user.)
@@ -117,10 +133,11 @@ pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -
     if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
         return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
     }
-    let commands = crate::meta_settings::commands_on(settings);
+    let commands = crate::meta_settings::runs_commands(settings);
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),
+        disallowed_tools: withheld(&model, commands),
         model: Some(Some(model)),
         effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
         // A Realtime call needs a destination before the first utterance.
@@ -1367,18 +1384,42 @@ mod tests {
     }
 
     #[test]
+    fn meta_on_claude_acts_only_with_run_commands_on() {
+        let app = AppState::default();
+        let of = |on: Option<bool>| Settings { meta_commands: on, ..Default::default() };
+        let acts = start(&of(None), &app, "/", "hello").unwrap();
+        assert_eq!(acts.mode.flatten().as_deref(), Some("auto"));
+        let held = acts.disallowed_tools.unwrap();
+        assert!(held.contains(&"AskUserQuestion".to_owned()) && !held.contains(&"Bash".to_owned()));
+        let reads = start(&of(Some(false)), &app, "/", "hello").unwrap();
+        assert_eq!(reads.mode.clone().flatten().as_deref(), Some("default"));
+        assert!(COMMAND_TOOLS.iter().all(|t| reads.disallowed_tools.as_ref().unwrap().iter().any(|d| d == t)));
+        // (the switch changed: a new chat, whichever way)
+        let session = |mode: &str| wire::Session { model: Some(Some("haiku".into())), mode: Some(Some(mode.into())), ..Default::default() };
+        let compatible = crate::meta_settings::compatible;
+        assert!(compatible(&of(None), Some(&session("auto")), Some(true)));
+        assert!(!compatible(&of(Some(false)), Some(&session("auto")), None));
+        assert!(!compatible(&of(None), Some(&session("default")), Some(false)));
+        assert!(compatible(&of(None), Some(&session("default")), None));
+    }
+
+    #[test]
     fn codex_meta_uses_the_app_relay() {
         for (picked, value) in [("codex", "codex/default"), ("gpt-5.5","codex/gpt-5.5"), ("codex/gpt-5.5","codex/gpt-5.5")] {
             let settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
             assert!(crate::meta_settings::uses_codex(&settings));
-            assert!(!crate::meta_settings::compatible(&settings,Some("opus")));
+            let on = |model: &str| wire::Session { model: Some(Some(model.into())), ..Default::default() };
+            assert!(!crate::meta_settings::compatible(&settings, Some(&on("opus")), None));
+            assert!(crate::meta_settings::compatible(&settings, Some(&on(value)), None));
             let empty = start(&settings,&AppState::default(),"/","").unwrap();
             assert!(empty.prompt.is_none());
             assert_eq!(empty.app_tools, Some(vec![SERVER.to_owned()]));
             let start = start(&settings,&AppState::default(),"/","hello").unwrap();
             assert_eq!(start.model.flatten().as_deref(),Some(value));
             assert_eq!(start.app_tools, Some(vec![SERVER.to_owned()]));
-            assert!(start.system.is_some());
+            // (it only reads: nothing said of commands, no Auto mode)
+            assert_eq!(start.system, Some(system_prompt("Baude", false)));
+            assert_eq!((start.mode.flatten().as_deref(), start.disallowed_tools), (Some("default"), None));
         }
         assert!(!crate::meta_settings::uses_codex(&Settings::default()));
     }

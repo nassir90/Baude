@@ -363,7 +363,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
         look,
         cx,
     ));
-    let takes = meta_settings::takes_commands(&s, &offered);
+    let takes = meta_settings::takes_commands(&s);
     rows.push(switch_row(host,
         "meta-commands",
         say("meta_settings.run_commands", &[]),

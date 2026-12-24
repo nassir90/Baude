@@ -3364,7 +3364,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty() && !saying;
-        let unplaced = self.unplaced_ask_cards(metrics, cx);
+        let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
             .children(self.find_bar(cx))

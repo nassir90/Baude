@@ -2482,6 +2482,8 @@ pub(crate) struct Start {
     pub effort: Option<String>,
     pub fast: bool,
     pub ephemeral: bool,
+    /// It only reads, whatever its mode: an app's Meta.
+    pub reads: bool,
     /// Its account's catalog (catalog()'s).
     pub catalog: Vec<Choice>,
     pub mode: String,
@@ -2573,7 +2575,7 @@ pub(crate) fn spawn(
 
 /// A chat's Codex thread's Wire, as it starts.
 fn wire(start: Start) -> CodexWire {
-    let read_only = start.ephemeral;
+    let read_only = start.ephemeral || start.reads;
     let mode = if read_only {
         "default".to_owned()
     } else {
@@ -3953,6 +3955,7 @@ mod tests {
             effort: Some("high".into()),
             fast: false,
             ephemeral: false,
+            reads: false,
             catalog: catalog_of(&listed(&[
                 json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}),

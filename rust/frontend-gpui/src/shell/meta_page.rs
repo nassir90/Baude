@@ -68,6 +68,8 @@ pub(super) struct MetaPage {
     pub(super) starting: bool,
     /// Rotated: a new conversation begun with the next message, the last one kept (not taken up again).
     fresh: bool,
+    /// Whether its chat runs commands, as Settings had it when it was started or taken up.
+    commands: Option<bool>,
     /// The shell's echo of the last reply: which reply, and whether it's shown whole (Show more).
     echo: (String, bool),
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
@@ -140,6 +142,7 @@ impl MetaPage {
             resuming: false,
             starting: false,
             fresh: false,
+            commands: None,
             echo: (String::new(), false),
             note: None,
             shown: Shown::None,
@@ -394,9 +397,7 @@ impl Shell {
         self.meta.journal.next_turn();
         self.meta.shown = Shown::None;
         let chat = self.meta.chat().filter(|item| {
-            self.network.read(|app| client_core::meta_settings::compatible(
-                &self.area.settings, app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
-            ))
+            self.network.read(|app| client_core::meta_settings::compatible(&self.area.settings, app.session(item), self.meta.commands))
         });
         if text.is_empty() && chat.is_some() { return; }
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
@@ -436,6 +437,7 @@ impl Shell {
         .detach();
         self.meta.starting = start.is_some();
         if start.is_some() {
+            self.meta.commands = Some(client_core::meta_settings::runs_commands(&self.area.settings));
             self.meta.first_said = Some(text.clone());
             self.meta.drawn = u64::MAX;
         }
@@ -503,7 +505,10 @@ impl Shell {
                 match attached {
                     // (a send meanwhile started one of its own: that's the one)
                     // (rotated meanwhile: the new conversation's, not the last one's)
-                    Ok(Ok(())) if this.meta.chat().is_none() && !this.meta.fresh => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
+                    Ok(Ok(())) if this.meta.chat().is_none() && !this.meta.fresh => {
+                        *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last });
+                        this.meta.commands = Some(client_core::meta_settings::runs_commands(&this.area.settings));
+                    }
                     Ok(Ok(())) => {}
                     // (gone, or not this host's: let go of, so the next message starts a new conversation)
                     _ => this.save_setting(|s| s.meta_chats.get_or_insert_with(Vec::new).retain(|c| *c != last)),
@@ -695,7 +700,9 @@ impl Shell {
         let entity = cx.entity().downgrade();
         // (the window's opened cards: tool_cards::toggle measures Meta's list again while its page is shown)
         let disclosed = self.disclosed.clone();
-        let asks = Rc::new(super::tool_cards::Asks::default());
+        let asks = Rc::new(self.meta_asks());
+        // (what no call of its shown asks for, on its own at the end)
+        let unplaced = self.unplaced_ask_cards(&asks, &self.meta.blocks, metrics, cx);
         let dark = theme.mode.is_dark();
         // (its selection, as window points for its views to shade this frame)
         self.share_selection(window);
@@ -864,7 +871,7 @@ impl Shell {
         let (said, last) = (self.outgoing_meta_blocks(), self.meta.blocks.len());
         let going = {
             let (skin, disclosed) = (Rc::clone(&self.skin), self.disclosed.clone());
-            let (asks, entity) = (Rc::new(super::tool_cards::Asks::default()), cx.entity().downgrade());
+            let (asks, entity) = (Rc::new(self.meta_asks()), cx.entity().downgrade());
             column().w_full().flex_shrink_0().children(said.into_iter().enumerate().map(|(i, block)| {
                 super::view::transcript_item(&skin, &block, last, super::view::SAID_KEYS + KEYS + i, &disclosed, &asks, &entity, metrics, dark, window, cx)
             }).collect::<Vec<_>>())
@@ -888,6 +895,7 @@ impl Shell {
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                     .child(conversation),
             )
+            .children(unplaced)
             .child(going)
             .child(column()
                 .flex_shrink_0().w_full().px(px(10.)).pt(px(4.))
@@ -962,7 +970,9 @@ impl Shell{
             self.meta_composer(window, cx)
         };
         let next = (show_prompt && on).then(|| self.meta_composer(window, cx));
-        let forms = self.meta_forms_pinned(cx);
+        // (its conversation isn't in sight here: whatever it asks to run, over the forms)
+        let mut forms = self.unplaced_ask_cards(&self.meta_asks(), &[], Metrics::of(&self.package), cx);
+        forms.extend(self.meta_forms_pinned(cx));
         let echo = if !working && forms.is_empty() {
             reply.map(|text| self.meta_echo(text, window, cx))
         } else {

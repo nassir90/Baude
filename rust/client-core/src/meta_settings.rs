@@ -177,9 +177,16 @@ pub fn uses_codex(settings: &Settings) -> bool {
     crate::models::program(&model(settings)) == "codex"
 }
 
-/// Existing chats keep their provider. A changed provider needs a new Meta chat.
-pub fn compatible(settings: &Settings, current: Option<&str>) -> bool {
-    current.is_none_or(|value| crate::models::runs_on(value) == crate::models::runs_on(&model(settings)))
+/// Existing chats keep their provider and whether they run commands (started: as this chat was, if it's known). Either
+/// changed, Meta needs a new one.
+pub fn compatible(settings: &Settings, current: Option<&crate::wire::types::Session>, started: Option<bool>) -> bool {
+    let Some(session) = current else { return true };
+    let runs = runs_commands(settings);
+    // (only a chat that runs commands is in Auto mode)
+    let auto = session.mode.as_ref().and_then(Option::as_deref) == Some("auto");
+    session.model.as_ref().and_then(Option::as_deref).is_none_or(|value| crate::models::runs_on(value) == crate::models::runs_on(&model(settings)))
+        && started.unwrap_or(runs || auto) == runs
+        && (runs || !auto)
 }
 
 /// The entry for a model value: its own, else the claude model an alias names (haiku → claude-haiku-4-5).
@@ -236,8 +243,13 @@ pub fn commands_on(settings: &Settings) -> bool {
 }
 
 /// Whether Meta's model runs commands: Claude's, run by claude (others only read).
-pub fn takes_commands(settings: &Settings, offered: &[MetaModel]) -> bool {
-    entry(&model(settings), offered).is_none_or(|m| m.provider.is_none())
+pub fn takes_commands(settings: &Settings) -> bool {
+    crate::models::runs_on(&model(settings)) == "claude"
+}
+
+/// Whether Meta runs commands: its model does, and Run commands is on.
+pub fn runs_commands(settings: &Settings) -> bool {
+    commands_on(settings) && takes_commands(settings)
 }
 
 /// Meta's model's name as Model lists it.
@@ -258,7 +270,7 @@ pub fn effort_note(settings: &Settings, offered: &[MetaModel]) -> Option<String>
 
 /// Run commands' subtitle: why it's greyed, where it is.
 pub fn commands_note(settings: &Settings, offered: &[MetaModel]) -> Option<String> {
-    (!takes_commands(settings, offered)).then(|| {
+    (!takes_commands(settings)).then(|| {
         say(
             "meta_settings.only_reads",
             &[("model", model_name(settings, offered).into())],

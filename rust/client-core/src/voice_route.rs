@@ -47,11 +47,7 @@ pub fn meta_target(
     })?;
     network
         .read(|app| {
-            crate::meta_settings::compatible(
-                settings,
-                app.session(&item)
-                    .and_then(|c| c.model.as_ref()?.as_deref()),
-            )
+            crate::meta_settings::compatible(settings, app.session(&item), None)
         })
         .then_some(item)
 }

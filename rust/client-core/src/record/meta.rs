@@ -41,6 +41,8 @@ pub fn start(settings: &Settings, cwd: &str, first: String) -> Result<wire::Star
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),
+        // (Record's Meta changes only its pages, with its own tools)
+        disallowed_tools: crate::meta::withheld(&model, false),
         model: Some(Some(model)),
         effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
         prompt: (!first.is_empty()).then_some(first),

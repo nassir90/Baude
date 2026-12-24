@@ -1098,7 +1098,13 @@ impl Shell {
                     true
                 }
             } else if let Some(path) = ask.strip_prefix("linked-menu:") {
-                md_links::Linked::of(path).map(|l| self.link_menu(l, gpui::point(px(620.), px(420.)), window, cx)).is_some()
+                let menu = md_links::Menu::of(path);
+                // (a file's once the chat's folder is known)
+                let ready = matches!(menu, md_links::Menu::File(_)) || path.contains("://");
+                if ready {
+                    self.link_menu(menu, gpui::point(px(620.), px(420.)), window, cx);
+                }
+                ready
             } else {
                 true
             };

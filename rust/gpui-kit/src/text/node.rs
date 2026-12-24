@@ -1415,7 +1415,7 @@ impl Node {
                         .w_full()
                         .text_color(cx.theme().muted_foreground)
                         .border_l_3()
-                        .border_color(cx.theme().secondary_active)
+                        .border_color(node_cx.style.quote_rule.unwrap_or(cx.theme().secondary_active))
                         .px_4()
                         .children({
                             let children_len = children.len();

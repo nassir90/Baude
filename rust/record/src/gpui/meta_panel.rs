@@ -52,13 +52,17 @@ pub(super) struct MetaPanel {
     link: Rc<Link>,
     input: Entity<InputState>,
     pub(super) passages: record_meta::Passages,
-    pub(super) reading: bool,
-    failed: Vec<(Option<String>, record_meta::Passages, String)>,
+    pub(super) reading: Option<gpui::Point<gpui::Pixels>>,
+    pub(super) marks: gpui_kit::text::PassageMarks,
+    pub(super) source_chat: String,
+    pub(super) adding: bool,
+    pub(super) restored: bool,
+    failed: Vec<(Option<String>, record_meta::Passages, String, gpui_kit::text::PassageMarks, String)>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
     /// What was said first, shown till the transcript has it.
-    first_said: Option<String>,
+    pub(super) first_said: Option<String>,
     /// Why the last start or send failed.
     note: Option<String>,
     starting: bool,
@@ -99,7 +103,11 @@ impl MetaPanel {
             link: Rc::new(Link::of_tools(record_meta::tools(), "Record")),
             input,
             passages: Default::default(),
-            reading: false,
+            reading: None,
+            marks: Default::default(),
+            source_chat: String::new(),
+            adding: false,
+            restored: false,
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
@@ -430,6 +438,7 @@ impl Record {
                 self.network.read(|app| client_core::meta::remember_limit(app, &chat));
             }
             input.update(cx, |i, cx| i.set_value("", window, cx));
+            self.meta.marks.clear();
             self.meta.passages = Default::default();
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
@@ -486,6 +495,10 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
+        self.meta.restored = false;
+        let marks = std::mem::take(&mut self.meta.marks);
+        marks.begin_frame();
+        let source_chat = std::mem::take(&mut self.meta.source_chat);
         let passages = std::mem::take(&mut self.meta.passages);
         let source = self.current.clone();
         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -521,10 +534,13 @@ impl Record {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
                     if (passages.page.is_none() || source == this.current) && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
+                        this.meta.restored = true;
+                        this.meta.marks = marks;
+                        this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| i.set_value(question, window, cx));
                     } else {
-                        this.meta.failed.push((source, passages, question));
+                        this.meta.failed.push((source, passages, question, marks, source_chat));
                     }
                     this.meta.notebook = previous_notebook;
                 }
@@ -653,6 +669,7 @@ impl Record {
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
         let theme = cx.theme().clone();
+        let quote_rule = theme.muted_foreground.opacity(0.7);
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         let shown: Vec<ChatBlock> = match &self.meta.first_said {
             Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
@@ -665,7 +682,9 @@ impl Record {
                 ChatBlock::User(text) => div().flex().justify_end().child(
                     div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
                         .bg(theme.foreground.opacity(0.06))
-                        .child(TextView::markdown(id, text.clone(), window, cx).selectable(true)),
+                        .child(TextView::markdown(id, text.clone(), window, cx)
+                            .style(gpui_kit::text::TextViewStyle { quote_rule: Some(quote_rule), ..Default::default() })
+                            .selectable(true)),
                 ).into_any_element(),
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
@@ -757,17 +776,20 @@ impl Record {
             .child(conversation)
             .children(changes)
             .children(note)
-            .when_some(self.meta.failed.iter().rposition(|(id, p, _)| p.page.is_none() || *id == self.current), |el, ix| {
+            .when_some(self.meta.failed.iter().rposition(|(id, p, ..)| p.page.is_none() || *id == self.current), |el, ix| {
                 el.child(Button::new("recover-question").ghost().small()
                     .label(say("record_meta.restore_question", &[]))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if ix >= this.meta.failed.len() { return; }
-                        let (_, passages, question) = this.meta.failed.remove(ix);
+                        let (_, passages, question, marks, source_chat) = this.meta.failed.remove(ix);
                         let input = this.meta.input.clone();
                         let draft = input.read(cx).value().to_string();
                         if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
-                            this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft));
+                            this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft, std::mem::take(&mut this.meta.marks), std::mem::take(&mut this.meta.source_chat)));
                         }
+                        this.meta.restored = true;
+                        this.meta.marks = marks;
+                        this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
                         cx.notify();
@@ -779,12 +801,13 @@ impl Record {
                 Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
                     .rounded(px(8.)).bg(theme.background)
                     .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().border_l_2().border_color(theme.primary)
+                        .child(div().flex_1().min_w_0().border_l_3().border_color(quote_rule)
                             .pl(px(8.)).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
                         .child(Button::new("remove-meta-passage").ghost().small()
                             .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
                             .tooltip(say("record_meta.drop_quote", &[]))
                             .on_click(cx.listener(|this, _, window, cx| {
+                                this.meta.marks.clear();
                                 this.meta.passages = Default::default();
                                 this.meta.input.update(cx, |i, cx| i.focus(window, cx));
                                 cx.notify();

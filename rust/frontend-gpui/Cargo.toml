@@ -47,7 +47,7 @@ fontdb = { version = "0.23", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
+objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL", "NSProcessInfo"] }
 objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
 objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSPasteboard", "NSView", "NSWindow", "NSResponder", "objc2-core-graphics"] }
 # (an ask's video read frame by frame by the system's own decoder: looping_video)

@@ -444,6 +444,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                 let kicked = hub.borrow().kicked();
                                 cx.spawn(async move |cx| {
                                     use client_core::emission::protocol::{WatchState,PageNow};
+                                    #[cfg(target_os = "macos")]
+                                    let _awake = unseen::Awake::new("its browser is being watched");
                                     // (a Bot's browser hosted in Baude, out of sight while it's watched: since when)
                                     let mut unseen: Option<Instant> = None;
                                     loop {
@@ -495,10 +497,6 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                         }
                                     }
                                     if let Some(m) = owner.upgrade().filter(|m| m.agent && !m.hosted) {
-                                        #[cfg(target_os = "macos")]
-                                        if let Some(win) = m.with_window(|window, _| unseen::native(window)).flatten() {
-                                            unseen::take_out(&win);
-                                        }
                                         m.unfit();
                                     }
                                 }).detach();

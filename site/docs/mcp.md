@@ -1465,6 +1465,7 @@ A session's subagents' files (in the folder beside its transcript).
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `name` | string |  | Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one subagent. None: all of them. A host that doesn't know it sends all of them. |
+| `metas` | boolean |  | Only the files that say what each subagent is (agent-….meta.json), and of them only those that have changed, for a page listing them. A host that doesn't know it sends all of them. |
 | `have` | object |  | Where the client's copy of each is: {name: [size, mtime]}. |
 | `limit` | integer |  | All of them together, at most. |
 

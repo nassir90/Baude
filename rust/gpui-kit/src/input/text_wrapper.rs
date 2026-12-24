@@ -4,7 +4,7 @@ use gpui::{App, Font, LineFragment, Pixels, Point, ShapedLine, Size, Window, poi
 use ropey::Rope;
 use smallvec::SmallVec;
 
-use crate::input::RopeExt;
+use crate::input::{PageLine, RopeExt};
 
 /// A line with soft wrapped lines info.
 #[derive(Debug, Clone)]
@@ -48,6 +48,8 @@ pub(super) struct LongestRow {
 ///
 /// After use lines to calculate the scroll size of the Editor.
 pub(super) struct TextWrapper {
+    pub(super) page_layout: Option<fn(&str) -> Vec<PageLine>>,
+    pub(super) blocks: Vec<PageLine>,
     text: Rope,
     /// Total wrapped lines (Inlucde the first line), value is start and end index of the line.
     soft_lines: usize,
@@ -72,6 +74,8 @@ pub(super) struct TextWrapper {
 impl TextWrapper {
     pub(super) fn new(font: Font, font_size: Pixels, wrap_width: Option<Pixels>) -> Self {
         Self {
+            page_layout: None,
+            blocks: Vec::new(),
             text: Rope::new(),
             font,
             font_size,
@@ -207,6 +211,25 @@ impl TextWrapper {
         new_text: &Rope,
         cx: &mut App,
     ) {
+        if let Some(layout) = self.page_layout {
+            let blocks = layout(&changed_text.to_string());
+            // A changed fence may restyle lines beyond the edited range.
+            let first = changed_text.offset_to_point(range.start).row;
+            let old_end = self.text.offset_to_point(range.end.min(self.text.len())).row + 1;
+            let new_end = changed_text.offset_to_point(range.start + new_text.len()).row + 1;
+            let unchanged = self.blocks.get(old_end..).zip(blocks.get(new_end..)).is_some_and(|(a, b)| {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.scale() == b.scale() && a.inset() == b.inset())
+            });
+            self.blocks = blocks;
+            if !unchanged && (first > 0 || range.end < self.text.len()) {
+                let whole = 0..self.text.len();
+                return self.update_wrapped(changed_text, &whole, changed_text, cx);
+            }
+        }
+        self.update_wrapped(changed_text, range, new_text, cx);
+    }
+
+    fn update_wrapped(&mut self, changed_text: &Rope, range: &Range<usize>, new_text: &Rope, cx: &mut App) {
         let mut line_wrapper = cx
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
@@ -275,7 +298,9 @@ impl TextWrapper {
             // If wrap_width is Pixels::MAX, skip wrapping to disable word wrap
             if let Some(wrap_width) = wrap_width {
                 // Here only have wrapped line, if there is no wrap meet, the `line_wraps` result will empty.
-                for boundary in wrap_line(&line_str, wrap_width) {
+                let style = self.blocks.get(new_start_row + ix).copied().unwrap_or_default();
+                let width = ((wrap_width - style.inset()) / style.scale()).max(px(1.));
+                for boundary in wrap_line(&line_str, width) {
                     wrapped_lines.push(prev_boundary_ix..boundary.ix);
                     prev_boundary_ix = boundary.ix;
                 }
@@ -408,6 +433,7 @@ impl DisplayPoint {
 
 /// The layout info of a line with soft wrapped lines.
 pub(crate) struct LineLayout {
+    pub(super) inset: Pixels,
     /// Total bytes length of this line.
     len: usize,
     /// The soft wrapped lines of this line (Include the first line).
@@ -418,6 +444,7 @@ pub(crate) struct LineLayout {
 impl LineLayout {
     pub(crate) fn new() -> Self {
         Self {
+            inset: px(0.),
             len: 0,
             longest_width: px(0.),
             wrapped_lines: SmallVec::new(),
@@ -464,7 +491,7 @@ impl LineLayout {
             let range = acc_len..(acc_len + line_len);
             if range.contains(&offset) {
                 let x = line.x_for_index(offset.saturating_sub(acc_len));
-                return Some(point(x, offset_y));
+                return Some(point(self.inset + x, offset_y));
             }
             acc_len += line_len;
             offset_y += line_height;
@@ -509,7 +536,7 @@ impl LineLayout {
             let is_last = i + 1 == self.wrapped_lines.len();
             let line_bottom = line_top + line_height;
             if pos.y >= line_top && pos.y < line_bottom {
-                let mut ix = line.closest_index_for_x(pos.x);
+                let mut ix = line.closest_index_for_x(pos.x - self.inset);
                 if !is_last && ix == line.text.len() {
                     // For soft wrap line, we can't put the cursor at the end of the line.
                     let c_len = line.text.chars().last().map(|c| c.len_utf8()).unwrap_or(0);
@@ -535,7 +562,7 @@ impl LineLayout {
         for line in self.wrapped_lines.iter() {
             let line_bottom = line_top + line_height;
             if pos.y >= line_top && pos.y < line_bottom {
-                let ix = line.index_for_x(pos.x)?;
+                let ix = line.index_for_x(pos.x - self.inset)?;
                 return Some(offset + ix);
             }
 
@@ -560,7 +587,7 @@ impl LineLayout {
         for (ix, line) in self.wrapped_lines.iter().enumerate() {
             // (its runs' backgrounds first: a styled input's shaded code)
             _ = line.paint_background(
-                pos + point(px(0.), ix * line_height),
+                pos + point(self.inset, ix * line_height),
                 line_height,
                 gpui::TextAlign::Left,
                 None,
@@ -568,7 +595,7 @@ impl LineLayout {
                 cx,
             );
             _ = line.paint(
-                pos + point(px(0.), ix * line_height),
+                pos + point(self.inset, ix * line_height),
                 line_height,
                 gpui::TextAlign::Left,
                 None,

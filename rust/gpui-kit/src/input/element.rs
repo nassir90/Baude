@@ -83,6 +83,7 @@ impl TextElement {
         let is_selected_all = selected_range.len() == state.text.len();
 
         let mut cursor = state.cursor();
+        if state.text_wrapper.page_layout.is_some() { return None; }
         if state.masked {
             // Because masked use `*`, 1 char with 1 byte.
             selected_range.start = state.text.offset_to_char_index(selected_range.start);
@@ -455,6 +456,7 @@ impl TextElement {
             return None;
         }
 
+        if state.text_wrapper.page_layout.is_some() { return None; }
         if state.masked {
             // Because masked use `*`, 1 char with 1 byte.
             selected_range.start = state.text.offset_to_char_index(selected_range.start);
@@ -700,7 +702,10 @@ impl TextElement {
 
             debug_assert_eq!(line_item.len(), line.len());
 
+            let block = text_wrapper.blocks.get(visible_range.start + ix).copied().unwrap_or_default();
             let mut line_layout = LineLayout::new();
+            line_layout.inset = block.inset();
+            let font_size = font_size * block.scale();
             let mut wrapped_lines = SmallVec::with_capacity(1);
 
             for range in &line_item.wrapped_lines {
@@ -715,7 +720,12 @@ impl TextElement {
                     )
                 };
 
-                let sub_line: SharedString = line[range.clone()].to_string().into();
+                let mut sub_line = line[range.clone()].to_string();
+                if range.start == 0 && line_layout.inset > px(0.) && sub_line.starts_with('>') {
+                    // Preserve source byte indices while drawing the marker as a rule.
+                    sub_line.replace_range(..1, " ");
+                }
+                let sub_line: SharedString = sub_line.into();
                 let shaped_line = window
                     .text_system()
                     .shape_line(sub_line, font_size, &line_runs, None);
@@ -1396,6 +1406,11 @@ impl Element for TextElement {
             window.paint_path(path.clone(), *color);
         }
 
+        let page_selection = (state.text_wrapper.page_layout.is_some() && state.has_selection()
+            && state.ime_marked_range.is_none()).then(|| state.selection_range());
+        let mut byte = prepaint.last_layout.visible_range_offset.start;
+        let rule = cx.theme().muted_foreground.opacity(0.7);
+        let shade = cx.theme().selection;
         // Paint text with inline completion ghost line support
         let mut offset_y = mask_offset_y + invisible_top_padding;
         let ghost_lines = &prepaint.ghost_lines;
@@ -1408,8 +1423,30 @@ impl Element for TextElement {
                 origin.y + offset_y,
             );
 
-            // Paint the actual line
+            if line.inset > px(0.) {
+                window.paint_quad(fill(Bounds::new(p, size(px(3.), line.size(line_height).height)), rule));
+            }
             _ = line.paint(p, line_height, window, cx);
+            if let Some(selection) = &page_selection {
+                // Shade the actual ink span of each display row, including a small
+                // extension only when the hard newline itself was selected.
+                for (i, run) in line.wrapped_lines.iter().enumerate() {
+                    let end = byte + run.len;
+                    let newline = i + 1 == line.wrapped_lines.len() && selection.end > end;
+                    if selection.start <= end && selection.end > byte && (selection.start < end || newline) {
+                        let x = run.x_for_index(selection.start.saturating_sub(byte));
+                        let mut right = run.x_for_index((selection.end - byte).min(run.len));
+                        let h = (run.font_size * 1.15).min(line_height);
+                        if newline { right += h * 0.35; }
+                        if right > x {
+                            let at = p + point(line.inset + x, i * line_height + (line_height - h) * 0.5);
+                            window.paint_quad(fill(Bounds::new(at, size(right - x, h)), shade));
+                        }
+                    }
+                    byte = end;
+                }
+                byte += 1;
+            }
             offset_y += line.size(line_height).height;
 
             // After the cursor row, paint ghost lines (which shifts subsequent content down)

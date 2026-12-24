@@ -14,6 +14,16 @@ use gpui_kit::input::{Enter, Input, InputState};
 
 /// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
 /// lists' bullets real ones (as a message box's; text_of gives Markdown back).
+fn page_layout(text: &str) -> Vec<gpui_kit::input::PageLine> {
+    use client_core::markdown_box::{block_looks, LineLook};
+    use gpui_kit::input::PageLine;
+    block_looks(text).into_iter().map(|look| match look {
+        Some(LineLook::Heading(level)) => PageLine::Heading(match level { 1 => 1.3, 2 => 1.2, _ => 1.1 }),
+        Some(LineLook::Quote) => PageLine::Quote,
+        _ => PageLine::Body,
+    }).collect()
+}
+
 /// scroll: what scrolls the page it's in (its caret and find's matches brought into sight there).
 pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
     let shown = client_core::markdown_box::with_bullets(text);
@@ -23,6 +33,7 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
             // (⌘F / Ctrl+F in it: its find, matches lit, ↑ ↓ through them (diaryfind's bar on Record's pages))
             .searchable(true)
             .outer_scroll(scroll)
+            .page_layout(page_layout)
             .styled(crate::markdown_style::page_styler())
             .default_value(shown)
     })
@@ -65,6 +76,7 @@ pub fn new_input_marked<T>(
             .auto_grow(1, 1_000_000)
             .searchable(true)
             .outer_scroll(scroll)
+            .page_layout(page_layout)
             .styled(styler)
             .default_value(shown)
     })
@@ -289,7 +301,7 @@ pub fn view(
                 follow(to, window, cx);
             }
         })
-        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)))
+        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)).line_height(px(size * 1.55)))
         .into_any_element()
 }
 

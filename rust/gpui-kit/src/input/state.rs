@@ -349,6 +349,25 @@ pub struct InputState {
 /// drawn plain.
 pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
 
+#[derive(Clone, Copy, Default)]
+pub enum PageLine {
+    #[default]
+    Body,
+    Heading(f32),
+    Quote,
+}
+
+impl PageLine {
+    pub(super) fn scale(self) -> f32 {
+        if let Self::Heading(scale) = self { scale } else { 1. }
+    }
+
+    pub(super) fn inset(self) -> Pixels {
+        if matches!(self, Self::Quote) { px(13.) } else { px(0.) }
+    }
+}
+
+
 impl EventEmitter<InputEvent> for InputState {}
 
 impl InputState {
@@ -438,6 +457,12 @@ impl InputState {
     /// editor's (its highlighter does).
     pub fn styled(mut self, styler: Styler) -> Self {
         self.styler = Some(styler);
+        self
+    }
+
+    /// Optional per-paragraph geometry shared by wrapping, shaping and hit testing.
+    pub fn page_layout(mut self, layout: fn(&str) -> Vec<PageLine>) -> Self {
+        self.text_wrapper.page_layout = Some(layout);
         self
     }
 

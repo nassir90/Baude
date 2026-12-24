@@ -311,7 +311,7 @@ impl Record {
         let text = state.value();
         let mut spans = Vec::new();
         let mut controls = Vec::new();
-        let bg = cx.theme().success.opacity(0.24);
+        let added = frontend_gpui::page_editor::added(cx);
         let mut order: Vec<_> = edits.map(|e| (placed(&text, e), e)).collect();
         order.sort_by_key(|(at, _)| at.as_ref().map_or(text.len(), |r| r.end));
         for (at, edit) in order {
@@ -337,7 +337,7 @@ impl Record {
             let first = spans.len();
             if !replacement.is_empty() {
                 spans.push((pos.row, Insert { at: pos.column, text: replacement.to_owned().into(),
-                    style: gpui::HighlightStyle { background_color: Some(bg), ..Default::default() } }));
+                    style: added }));
             }
             // Non-breaking spaces reserve room for the controls in the same shaped line.
             let slot = spans.len();

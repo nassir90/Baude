@@ -1045,8 +1045,14 @@ fn replacing_an_owners_wait_survives_its_deadline_and_checks_the_member() {
     wait_report(Registration::OwnerThenMember);
 }
 
+#[test]
+fn replacing_a_notify_wait_with_a_synchronous_wait_stops_the_follower() {
+    wait_report(Registration::Synchronous);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Registration {
+    Synchronous,
     Member,
     MemberThenOwner,
     OwnerThenMember,
@@ -1100,6 +1106,22 @@ fn wait_report(registration: Registration) {
         disk()["waits_on"][0]["writer"]["Member"]["id"],
         "22222222-2222-4222-8222-222222222222"
     );
+    if registration == Registration::Synchronous {
+        wait["on"]["notify"] = json!(false);
+        allowed(&mut owner, wait.clone());
+        fs::write(release, "").unwrap();
+        owner.until(|v| v["session"] == source && v["msg"]["type"] == "result");
+        // A synchronous wait belongs to the caller until it says done.
+        std::thread::sleep(Duration::from_millis(350));
+        let saved = disk();
+        assert_eq!(saved["waits_on"][0]["session"], source, "{saved}");
+        assert!(saved["reports"][0].is_null() && saved["held"][0].is_null());
+        assert!(!fs::read_to_string(log).unwrap().contains("wait-result"));
+        wait["done"] = json!(true);
+        allowed(&mut owner, wait);
+        assert!(disk()["waits_on"][0].is_null());
+        return;
+    }
     if registration == Registration::MemberThenOwner {
         wait["on"]["title"] = json!("Latest registration");
         allowed(&mut owner, wait);

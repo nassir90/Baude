@@ -47,6 +47,7 @@ const LOAD_S: f64 = 30.0;
 /// A script's end waited for this long at most.
 const JS_S: u64 = 120;
 const PDF_S: u64 = 60;
+const SNAPSHOT_S: u64 = 10;
 /// read_page: what's shown, and this many screens above and below it.
 const NEAR: i64 = 1;
 const CAME_LINES: i64 = 30;
@@ -91,6 +92,16 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// A webview can disappear without completing its native capture callback.
+/// Stop waiting for that request without affecting later captures on this tab.
+async fn wait_for_snapshot(shot: Fut<Result<Picture, String>>, deadline: Fut<()>) -> Result<Picture, String> {
+    use futures_util::future::{Either, select};
+    match select(shot, deadline).await {
+        Either::Left((result, _)) => result.map_err(|why| format!("no screenshot: {why}")),
+        Either::Right(_) => Err(format!("no screenshot after {SNAPSHOT_S} s")),
+    }
 }
 
 /// A tab's page, as the engine has it.
@@ -1157,10 +1168,7 @@ impl<B: Browser + 'static> Control<B> {
             .js::<ViewportWh>(t, "return {w: innerWidth, h: innerHeight}", None, false)
             .await?;
         self.win.sleep(Duration::from_millis(120)).await;
-        let pic = t
-            .snapshot()
-            .await
-            .map_err(|why| format!("no screenshot: {why}"))?;
+        let pic = wait_for_snapshot(t.snapshot(), self.win.sleep(Duration::from_secs(SNAPSHOT_S))).await?;
         Ok((pic, (view.w.max(1.0), view.h.max(1.0))))
     }
 
@@ -1756,6 +1764,26 @@ fn decoded<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::InputQueue;
+
+    #[test]
+    fn missing_snapshot_callback_does_not_hold_up_the_next_capture() {
+        use futures_util::FutureExt;
+        use std::future::{pending, ready};
+
+        let (reply, receive) = tokio::sync::oneshot::channel::<Picture>();
+        let stalled = Box::pin(async move { receive.await.map_err(|err| err.to_string()) });
+        let result = wait_for_snapshot(stalled, Box::pin(ready(()))).now_or_never().unwrap();
+        assert_eq!(result.err().as_deref(), Some("no screenshot after 10 s"));
+        assert!(reply.is_closed());
+
+        let failed = Box::pin(ready(Err("tab closed".to_string())));
+        let result = wait_for_snapshot(failed, Box::pin(pending())).now_or_never().unwrap();
+        assert_eq!(result.err().as_deref(), Some("no screenshot: tab closed"));
+
+        let shot = Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })));
+        let picture = wait_for_snapshot(shot, Box::pin(pending())).now_or_never().unwrap().unwrap();
+        assert_eq!(picture.rgba, [1, 2, 3, 255]);
+    }
 
     #[test]
     fn cancelled_input_releases_its_turn_and_closed_tabs_release_state() {

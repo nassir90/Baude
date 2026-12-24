@@ -7,6 +7,10 @@
     "queue": "Queued message on hold. {$why}",
     "inbox": "Inbox reply on hold. {$why}",
     "inbox_member": "Inbox reply from {$member} on hold. {$why}",
+    "departed": "a member no longer in the mesh ({$id})",
+    "unknown_member": "an unidentified member",
+    "inbox_pair": "Inbox replies from {$first} and {$second} on hold. {$why}",
+    "inbox_group": "Inbox replies from {$member} and {$count} others on hold. {$why}",
     "report": "Chat report on hold. {$why}",
     "autofix": "Auto-fix on hold. {$why}"
   }

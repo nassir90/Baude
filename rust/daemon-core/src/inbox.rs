@@ -698,10 +698,22 @@ impl Inbox {
         }
     }
 
-    pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Option<(&Writer, &'static str)> {
-        self.pending.get(session.session_id())?.iter().find_map(|id| {
-            self.asks.get(id)?.denied_part(server, session)
-        })
+    pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Vec<(&Writer, &'static str)> {
+        let mut held = BTreeMap::new();
+        for id in self.pending.get(session.session_id()).into_iter().flatten() {
+            let Some(ask) = self.asks.get(id) else { continue };
+            for writer in ask.writers.values() {
+                let key = match writer {
+                    Writer::Member(member) => Some(member.id.as_str()),
+                    Writer::Unknown => None,
+                    Writer::Host => continue,
+                };
+                if !held.contains_key(&key) && let Err(cap) = writer.check(server, session, false) {
+                    held.insert(key, (writer, cap));
+                }
+            }
+        }
+        held.into_values().collect()
     }
 
     fn save(&mut self) {

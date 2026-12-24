@@ -1070,6 +1070,30 @@ impl Mesh {
             .unwrap_or_else(|| shorten(member, 8))
     }
 
+    /// A peer supplies its own display name. Compare what will actually
+    /// be shown, including after shortening and removing direction controls.
+    pub(crate) fn member_label(&self, own: &str, name: &str, id: &str) -> Option<(String, bool)> {
+        fn clean(name: &str) -> String {
+            let plain: String = name.chars().filter(|c| {
+                !c.is_control() && !matches!(*c, '\u{061c}' | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            }).map(|c| if matches!(c, '“' | '”') { '"' } else { c }).collect();
+            crate::state::tidy(&plain, 80)
+        }
+        let members = self.records.keys().map(String::as_str)
+            .chain(self.found.iter().map(|m| m.id.as_str()))
+            .chain(self.links.values().map(|l| l.peer.id.as_str()))
+            .chain(std::iter::once(own));
+        if !members.clone().any(|other| other == id) {
+            return None;
+        }
+        let label = clean(&self.name(own, name, id));
+        let folded = label.to_lowercase();
+        let ambiguous = members.filter(|other| *other != id)
+            .any(|other| clean(&self.name(own, name, other)).to_lowercase() == folded);
+        Some((if label.is_empty() { shorten(id, 8) } else { label }, ambiguous))
+    }
+
     pub fn view(&self, server: &Server) -> wire::MeshView {
         let routes = self.routes(server.id());
         let mut newest = server.made.zip(server.commit.clone());

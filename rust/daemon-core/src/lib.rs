@@ -61,6 +61,7 @@ mod mcpcall;
 pub mod shellmcp;
 mod mcprelay;
 mod mesh;
+pub mod menubar;
 mod meshfile;
 mod meshlink;
 mod netchange;

@@ -33,6 +33,7 @@ use gpui::{
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     anchored, deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -896,7 +897,7 @@ impl Render for DocsPane {
                     .hover(|el| el.bg(theme.foreground.opacity(0.08)))
                     .when(open, |el| el.bg(theme.foreground.opacity(0.12)))
                     .child(text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .opens_on_press(open, cx.listener(move |this, _, _, cx| {
                         this.menu = if this.menu.as_deref() == Some(key.as_str()) {
                             None
                         } else {
@@ -911,7 +912,8 @@ impl Render for DocsPane {
                         .rounded(px(10.))
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
-                        .shadow_lg();
+                        .shadow_lg()
+                        .picks_on_release();
                     for (name, file) in entries {
                         let pick = name.clone();
                         list = list.child(

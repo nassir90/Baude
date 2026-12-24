@@ -483,10 +483,10 @@ impl Record {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
             return cx.notify();
         };
-        let Some(client) = self.network.client(&host) else {
+        if self.network.client(&host).is_none() {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             return cx.notify();
-        };
+        }
         let question = text;
         let page = self.meta.passages.page.clone();
         let file = match (page.as_deref(), self.current.clone()) {
@@ -549,7 +549,7 @@ impl Record {
             outgoing = prompt;
         }
         let network = self.network.clone();
-        let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, outgoing));
+        let task = bots_runtime().spawn(client_core::meta::say_to(network, host.clone(), None, start, chat, outgoing));
         cx.spawn_in(window, async move |weak, cx| {
             let done = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {

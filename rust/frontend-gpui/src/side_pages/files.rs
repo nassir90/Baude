@@ -169,6 +169,11 @@ impl FilesPage {
         }
     }
 
+    /// One clicked waits to be opened by the window's next draw (take_lightbox, take_elsewhere).
+    pub fn opening(&self) -> bool {
+        self.state.lightbox.is_some() || self.state.elsewhere.is_some()
+    }
+
     /// A picture clicked, for the window's large view: its folder's pictures and the one clicked.
     pub fn take_lightbox(&mut self) -> Option<(Vec<String>, usize)> {
         self.state.lightbox.take()

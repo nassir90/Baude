@@ -396,6 +396,9 @@ impl Render for Frame {
                         return;
                     };
                     let open = owner.read(cx).voice.drawer_frame == Some(handle);
+                    if key.key == "escape" && (event.is_held || owner.update(cx, |shell, cx| shell.dialog_up(window, cx))) {
+                        return;
+                    }
                     if open && owner.update(cx, |shell, cx| shell.voice_key_down(event, window, cx)) {
                         return;
                     }

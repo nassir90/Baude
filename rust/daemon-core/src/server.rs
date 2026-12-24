@@ -1777,7 +1777,10 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         .or_else(|| git(&["rev-parse", "HEAD"]))
         .or_else(|| crate::install::COMMIT.map(str::to_owned));
     let at = released.as_deref().unwrap_or("HEAD");
-    let made = git(&["show", "-s", "--format=%ct", at]).and_then(|s| s.parse().ok());
+    // (the checkout may not hold a release's commit: then when it was made is what its build said)
+    let made = git(&["show", "-s", "--format=%ct", at])
+        .and_then(|s| s.parse().ok())
+        .or_else(|| released.as_ref().and(crate::install::COMMIT_MADE).and_then(|s| s.parse().ok()));
     crate::claude_models::select(&mut identity, &baude_accounts::selected("claude"));
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();

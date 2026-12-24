@@ -380,14 +380,6 @@ pub(crate) fn profile_socket(pid: &str) -> Result<PathBuf, String> {
     Ok(base.join(name))
 }
 
-fn agent_args<'a>(bot: &'a str, name: Option<&'a str>) -> Vec<&'a str> {
-    let mut args = vec!["--agent", "--bot", bot];
-    if let Some(name) = name.filter(|n| !n.is_empty()) {
-        args.extend(["--name", name]);
-    }
-    args
-}
-
 /// msg to the Emission that has pid's profile: its answer.
 fn call<A: DeserializeOwned>(pid: &str, msg: &impl Serialize, timeout: Duration) -> Result<A, Failed> {
     #[cfg(not(unix))]
@@ -581,6 +573,24 @@ fn idle_browser(bot: &str) -> bool {
     open_urls(&pid).is_empty()
 }
 
+fn agent_args<'a>(bot: &'a str, name: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec!["--agent", "--bot", bot];
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        args.extend(["--name", name]);
+    }
+    args
+}
+
+/// Only a missing socket is retryable. Once a call reaches the browser, never replay it.
+fn startup_reply<A>(reply: Result<A, Failed>, end: Instant, log: &Path) -> Result<Option<A>, String> {
+    match reply {
+        Ok(answer) => Ok(Some(answer)),
+        Err(Failed::Gone(_)) if Instant::now() < end => Ok(None),
+        Err(Failed::Gone(_)) => Err(format!("Emission didn't start for this Bot (its log: {})", log.display())),
+        Err(error) => Err(error.said()),
+    }
+}
+
 /// msg to the Emission that has bot's own profile here, started for it (out of sight) if none has it.
 fn call_bot<A: DeserializeOwned>(
     launch: &Launch,
@@ -606,16 +616,8 @@ fn call_bot<A: DeserializeOwned>(
     let end = Instant::now() + START;
     let mut retry = false;
     loop {
-        match call(&pid, msg, timeout) {
-            Err(Failed::Gone(_)) => {}
-            other => return other.map_err(Failed::said),
-        }
-        if Instant::now() >= end {
-            return Err(format!(
-                "Emission didn't start for this Bot (its log: {}/agent-{}.log)",
-                data_home().display(),
-                &pid[..8]
-            ));
+        if let Some(answer) = startup_reply(call(&pid, msg, timeout), end, &log)? {
+            return Ok(answer);
         }
         // A winning launcher may have opened the socket during the wait.
         // Only retry after checking that socket and the original deadline.
@@ -1063,6 +1065,18 @@ pub(crate) fn task_default(req: Req) -> wire::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_bot_socket_before_the_deadline_retries() {
+        let log = Path::new("example.log");
+        let gone = || Err::<u8, _>(Failed::Gone(io::ErrorKind::ConnectionRefused.into()));
+        let now = Instant::now();
+        assert_eq!(startup_reply(gone(), now + START, log), Ok(None));
+        assert!(startup_reply(gone(), now, log).unwrap_err().contains("example.log"));
+        assert_eq!(startup_reply(Ok(7), now, log), Ok(Some(7)));
+        let failure = Err::<u8, _>(Failed::Value("page error".into()));
+        assert_eq!(startup_reply(failure, now + START, log), Err("page error".into()));
+    }
 
     #[test]
     fn bot_launch_uses_its_own_profile_out_of_sight() {

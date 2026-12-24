@@ -175,6 +175,9 @@ A running host process isn't stopped by installing: its sessions are kept, and t
 the one installed. The state folder (`~/.local/share/baude/server`), socket and lock stay where they were, so chats,
 Bots, tasks and settings carry over.
 
+`baude-daemon uninstall` takes the command and `install.json` away (a `baude-headless` of yours that `install --force`
+wrote over is put back). The released binary and the state folder are left.
+
 Auto-update is off unless it's asked for: `--auto-update`, or Settings → Auto restart on update in this machine's
 Baude. `BAUDE_UPDATE=0` turns it off. A head's Update (☰ → Mesh) asks for one look now.
 

@@ -257,7 +257,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "select-edge:frame" || s == "voice:click-media:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -1455,6 +1455,10 @@ impl Shell {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
                 shell.scene_attached(window, cx);
+            } else if scene == "select-edge" {
+                shell.scene_select_edge(window, cx);
+            } else if scene == "select-edge:frame" {
+                shell.scene_in_frame(Self::scene_select_edge, window, cx);
             } else if scene == "voice:files-picture" {
                 shell.scene_files_picture(window, cx);
             } else if scene == "voice:enter-sends" {

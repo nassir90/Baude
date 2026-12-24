@@ -1127,6 +1127,7 @@ dependencies = [
 name = "baude-nouns"
 version = "0.1.0"
 dependencies = [
+ "baude-plaintext",
  "harper-brill",
  "markdown",
 ]

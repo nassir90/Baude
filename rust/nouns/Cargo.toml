@@ -7,6 +7,7 @@ publish.workspace = true
 description = "The nouns a chat's replies take as known that nothing introduced (Record marks them in red)"
 
 [dependencies]
+baude-plaintext.workspace = true
 # (which words are nouns: Harper's trained tagger, its data compiled in; Harper also checks Record's notes on Linux. The last
 # release before 0.55, which brings a neural-network framework (burn, over a hundred packages) for a chunker not used here)
 harper-brill = "=0.54.0"

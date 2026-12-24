@@ -1,13 +1,16 @@
 //! A reply's prose, a block at a time.
 
-use markdown::{Constructs, ParseOptions, mdast::Node};
+use markdown::{ParseOptions, mdast::Node};
 
 /// The prose of a Markdown text: each paragraph, list item, heading and table cell by itself, so no noun phrase runs from
 /// one into the next. Code blocks, HTML, pictures and bare addresses left out; a link or a code span is what it says.
 pub fn blocks(md: &str) -> Vec<String> {
-    // (HTML's constructs stay on: it's then a node of its own, dropped below, not text)
-    let options = ParseOptions { constructs: Constructs::gfm(), ..ParseOptions::gfm() };
     let mut out = Vec::new();
+    if baude_plaintext::too_nested(md) {
+        return out;
+    }
+    // (read as the transcript is; one tilde is "about", not struck through)
+    let options = ParseOptions { gfm_strikethrough_single_tilde: false, ..ParseOptions::gfm() };
     if let Ok(root) = markdown::to_mdast(md, &options) {
         walk(&root, &mut out);
     }
@@ -61,5 +64,10 @@ mod tests {
     #[test]
     fn addresses_pictures_and_html_say_nothing() {
         assert_eq!(blocks("See https://x.y/the-thing\nnow. ![the map](m.png) <b>the end</b>"), ["See now. the end"]);
+    }
+
+    #[test]
+    fn marks_nested_past_reading_say_nothing() {
+        assert!(blocks(&(">".repeat(100_000) + " the platform")).is_empty());
     }
 }

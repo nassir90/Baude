@@ -14,11 +14,26 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
     if std::env::var_os("BAUDE_TEST_TAKEOVER").is_none() {
         let temp = tempfile::tempdir().unwrap();
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        for name in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "BAUDE_RUNTIME_DIR"] {
+        for name in [
+            "HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+            "BAUDE_RUNTIME_DIR",
+        ] {
             cmd.env(name, temp.path());
         }
-        assert!(cmd.env("BAUDE_TEST_TAKEOVER", "1")
-            .args(["takeover_and_interrupted_commands", "--nocapture"]).status().unwrap().success());
+        cmd.env("BAUDE_TEST_TAKEOVER", "1")
+            .args(["takeover_and_interrupted_commands", "--nocapture"]);
+        assert!(
+            cmd.env_remove("BAUDE_TEST_QUIT")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(cmd.env("BAUDE_TEST_QUIT", "1").status().unwrap().success());
         return;
     }
     cx.update(gpui_kit::init);
@@ -39,38 +54,55 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
             let (mut client, _) = server.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&client).read_line(&mut line).unwrap();
-            let req: client_core::emission::protocol::RequestHead = serde_json::from_str(&line).unwrap();
+            let req: client_core::emission::protocol::RequestHead =
+                serde_json::from_str(&line).unwrap();
             assert_eq!(req.op, op);
             let answer = if op == "info" {
                 r#"{"agent":true,"hosted":false,"profile":"Test","pid":0,"tabs":1,"idle_s":60}"#
-            } else { r#"{"ok":true}"# };
+            } else {
+                r#"{"ok":true}"#
+            };
             writeln!(client, "{answer}").unwrap();
         }
     });
     CLOSE_AFTER_PROBE.set(Some(first));
-    cx.spawn(move |mut app| async move { host(bot, None, &mut app).await.unwrap() }).detach();
+    cx.spawn(move |mut app| async move { host(bot, None, &mut app).await.unwrap() })
+        .detach();
     cx.run_until_parked();
     let hosted = here(bot, None).unwrap();
     assert_eq!(hosted.window, last.window_id());
     standalone.join().unwrap();
     let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
     writeln!(client, "{}", r#"{"op":"wait","seconds":15}"#).unwrap();
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(5));
         cx.run_until_parked();
-        if cx.update(|app| hosted.view.read(app).model.command_running.get()) { break; }
+        if cx.update(|app| hosted.view.read(app).model.command_running.get()) {
+            break;
+        }
     }
     assert!(cx.update(|app| hosted.view.read(app).model.command_running.get()));
     if std::env::var_os("BAUDE_TEST_QUIT").is_some() {
         cx.quit();
     } else {
-        cx.update(|app| last.update(app, |_, window, _| window.remove_window()).unwrap());
+        cx.update(|app| {
+            last.update(app, |_, window, _| window.remove_window())
+                .unwrap()
+        });
         cx.run_until_parked();
     }
     let mut answer = String::new();
     BufReader::new(client).read_line(&mut answer).unwrap();
     eprintln!("Interrupted command: {answer}");
     assert!(answer.contains("Check the page before repeating it"));
-    assert!(answer.contains(if std::env::var_os("BAUDE_TEST_QUIT").is_some() { "Baude quit" } else { "hosting window closed" }));
+    assert!(
+        answer.contains(if std::env::var_os("BAUDE_TEST_QUIT").is_some() {
+            "Baude quit"
+        } else {
+            "hosting window closed"
+        })
+    );
 }

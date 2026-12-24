@@ -1,6 +1,6 @@
 package dev.baude.android
 
-/** Does a host take op, as its hello says (wire.takes): every op, unless it lists the ops it takes (a phone's, which
+/** Does a host take op, as its hello says: every op, unless it lists the ops it takes (a phone's, which
  * takes part of the wire) and op isn't one of them. "control" is a control request to a session's agent (set_model,
  * stop_task…); "ephemeral" is start's. One that doesn't take an op it's asked answers unsupported_operation. */
 fun takes(info: Msg.Info?, op: String): Boolean = info?.ops?.let { op in it } ?: true

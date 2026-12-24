@@ -1,4 +1,4 @@
-//! Docker on this host, for every app's Docker view (baudelib/hostdocker.py): docker's contexts and Colima's and
+//! Docker on this host, for every app's Docker view: docker's contexts and Colima's and
 //! Podman's sockets found besides (contexts); a category's objects as the view's table has them (list); an object
 //! inspected as JSON or YAML (inspect); a log as it is (logs); a command run in a container (exec); a container or a
 //! Compose project started, stopped, restarted or removed, an image, volume or network removed; and a log followed on
@@ -107,7 +107,7 @@ fn argv_of(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// docker's output for args, or a Fault with what it said (hostdocker._run: text=True, so strict UTF-8).
+/// docker's output for args, or a Fault with what it said (strict UTF-8).
 fn run(args: &[String], timeout: u64) -> Result<String, Fault> {
     let argv = argv_of(args);
     let out = procs::run(

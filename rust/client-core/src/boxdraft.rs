@@ -1,4 +1,4 @@
-//! A text box's draft kept by its host (boxdraft.py's BoxDraft, the phone's HostDraft): a chat's box (draft_save's
+//! A text box's draft kept by its host (the phone's HostDraft): a chat's box (draft_save's
 //! session) or an Inbox ask's (its ask), the same on every head that shows it, on any machine.
 //!
 //! What's written here and its host hasn't taken yet is dirty: typed, pasted or put back in the box by hand, till

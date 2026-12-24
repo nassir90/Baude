@@ -1,4 +1,4 @@
-//! Authors' pictures on the Git page (gitview.GitAvatars): a GitHub noreply email names its account (no sign-in
+//! Authors' pictures on the Git page: a GitHub noreply email names its account (no sign-in
 //! needed); any other is looked up in what the repository's recent commits say of who's who (the host's pulls
 //! answer, gh signed in). A picture is read once, from GitHub only (redirects too), a sane size and a real picture,
 //! and kept in the cache folder, so a restart doesn't read it again. BAUDE_GH empty, as the tests have it: nothing's

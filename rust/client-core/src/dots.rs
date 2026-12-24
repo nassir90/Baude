@@ -1,4 +1,4 @@
-//! The working dots at the bottom left (widgets.WorkingDots, windowproc.sync_dots, BaudeInternal#353): moving only
+//! The working dots at the bottom left (BaudeInternal#353): moving only
 //! while a turn's agent is really at it, one amber dot while it waits on you, three grey ones while the turn's open
 //! and nothing's coming, none between turns.
 

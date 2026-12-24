@@ -1,4 +1,4 @@
-//! A file's code, read-only (codeview.CodeView, P224-2): its lines numbered, coloured as its language is (off the
+//! A file's code, read-only (P224-2): its lines numbered, coloured as its language is (off the
 //! thread that draws), selectable and copied as the chat's code is (gpui-kit's shared selection), a marked line and a
 //! shaded range of lines (the class around it), long lines scrolled sideways or wrapped (code_wrap), Find over it
 //! (FindInText: Ctrl/⌘+F, every match shaded and the current one more, "3 of 12", Enter and Shift+Enter, Esc), and its
@@ -40,7 +40,7 @@ pub struct PageActions<H: 'static> {
     pub editor: fn(&H) -> Option<String>,
 }
 
-/// A code tab's page (codeview.CodePage), Baude's and Record's: its bar (the folder it's in; Find, Wrap, Show in Files,
+/// A code tab's page, Baude's and Record's: its bar (the folder it's in; Find, Wrap, Show in Files,
 /// Open in your editor) over its code.
 pub fn page<H: 'static>(path: String, view: Entity<CodeView>, home: Option<&str>, actions: PageActions<H>, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
     use crate::ui::bar_button;
@@ -50,7 +50,7 @@ pub fn page<H: 'static>(path: String, view: Entity<CodeView>, home: Option<&str>
     let wrapped = view.read(cx).wrap;
     let PageActions { wrap, reveal, editor } = actions;
     let (find_v, edit_v, edit_path) = (view.clone(), view.clone(), path.clone());
-    // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
+    // (on the window bars' grey, a rule under it, P137-1)
     let bar = div()
         .flex()
         .items_center()
@@ -105,8 +105,8 @@ pub struct CodeView {
     wrapped: ListState,
     measured_size: Option<f32>,
     focus: FocusHandle,
-    /// A Python file's: the classes and functions around the marked line, and its class (code_context; Python's
-    /// CodePage crumbs and class expander), and whether that's open.
+    /// A Python file's: the classes and functions around the marked line, and its class (code_context),
+    /// and whether that's open.
     context: (Vec<client_core::code_context::Crumb>, Option<client_core::code_context::Class>),
     class_open: bool,
     /// A Python file's tree, read once as it's loaded (each line marked after asks it: no reading it again).
@@ -475,7 +475,7 @@ impl Render for CodeView {
             self.wrapped.remeasure();
         }
         let line_h = (size * 1.45).round();
-        // (the marked line and the shaded range: codeview's paragraph backgrounds)
+        // (the marked line and the shaded range)
         let (marked_bg, shade_bg): (Hsla, Hsla) = if dark {
             (gpui::rgba(0xffd66633).into(), gpui::rgba(0x78a0ff14).into())
         } else {

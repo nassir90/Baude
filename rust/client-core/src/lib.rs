@@ -121,6 +121,7 @@ pub mod panes;
 pub mod queue;
 pub mod held;
 pub mod reach;
+pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record_launch;
 pub mod resources;

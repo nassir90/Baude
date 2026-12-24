@@ -1,4 +1,4 @@
-//! A box's draft kept by its host (boxdraft.py's BoxDraft), for the web's boxes: client-core's BoxDraft given the
+//! A box's draft kept by its host, for the web's boxes: client-core's BoxDraft given the
 //! box's text, the host's connection and the browser's timers. What's typed is saved to the host a moment after
 //! typing stops; another device's typing comes in; the draft is back in the box after a reload, on any device.
 

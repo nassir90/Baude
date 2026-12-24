@@ -67,7 +67,7 @@ const val GIT_MERGE_LIMIT = 200
 class LaneRow(val col: Int, val id: Int, val into: List<Pair<Int, Int>>, val through: List<Pair<Int, Int>>,
               val out: List<Pair<Int, Int>>)
 
-/** gitview.git_lanes: each commit's column, newest first, and the lines that pass it. */
+/** Each commit's column, newest first, and the lines that pass it. */
 fun gitLanes(commits: List<Msg.Commit>): List<LaneRow> {
     val lanes = ArrayList<String?>()
     val ids = ArrayList<Int?>()
@@ -221,7 +221,7 @@ fun caption(c: Msg.Commit): AnnotatedString = buildAnnotatedString {
 
 // ----------------------------------------------------------------------------------------------- the rows --
 
-/** How far down a text its first line's ink is, px (gitview.first_line_top): the higher of its glyphs' tops and the
+/** How far down a text its first line's ink is, px: the higher of its glyphs' tops and the
  * drawn tops of its chips' and pills' patches (their places' tops) and its logos (0.78 of their places, centred), else the
  * line's top. */
 fun inkTop(l: TextLayoutResult): Float {

@@ -1,4 +1,4 @@
-//! An agent run here for a caller on another host of the mesh, as baudelib/agentproxy.py's Run does it: a model the
+//! An agent run here for a caller on another host of the mesh: a model the
 //! caller can't reach as an API (Apple's, MLX's), run by its program (apple-claude, pi-claude) in an empty folder of
 //! its own, with no tools of its own: its MCP servers are relays (mcp-relay) that connect to this host and are
 //! carried to the caller. What it says goes back as out/err lines, then exit.
@@ -38,7 +38,7 @@ pub(crate) struct Run {
     tx: Sender,
     token: String,
     pid: i32,
-    /// Lines for its program's stdin, written by a thread of the run's own (as Python writes from the run's thread), so
+    /// Lines for its program's stdin, written by a thread of the run's own, so
     /// a program that isn't reading never holds the server. Dropped: its stdin closed once what's queued is written.
     stdin: Option<mpsc::Sender<String>>,
     folder: PathBuf,
@@ -64,7 +64,7 @@ pub(crate) fn split(model: Option<&str>) -> Option<(String, String)> {
         .then(|| (member.to_owned(), inner.to_owned()))
 }
 
-/// Can this machine run a model of Apple's or pi's (server.py's can_run, for what's run as an agent).
+/// Can this machine run a model of Apple's or pi's (for what's run as an agent).
 pub(crate) fn can_run_here(model: &str) -> bool {
     if models::SERVED.iter().any(|p| model.starts_with(p)) {
         return models::pi_installed();
@@ -186,7 +186,7 @@ pub(crate) fn start(
         let _ = std::fs::remove_dir_all(&folder);
         return error(crate::wording::say("agent_proxy.pi_not_written", &[]));
     }
-    // (this binary's own mcp-relay: no Python)
+    // (this binary's own mcp-relay)
     let me = crate::state::own_exe();
     let servers: serde_json::Map<String, Value> = names
         .iter()

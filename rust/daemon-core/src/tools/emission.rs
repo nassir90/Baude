@@ -1,4 +1,4 @@
-//! A chat's browser tools (baudelib/emissiontools.py): each call drives a Bot's own Emission profile (a Bot's chat
+//! A chat's browser tools: each call drives a Bot's own Emission profile (a Bot's chat
 //! that Bot's, one started with a named profile that, any other chat the chats' shared one: BAUDE_BROWSER_AS) on a host
 //! of the mesh, through that host's process (the emission op). Each is called as mcp__emission__<tool>.
 

@@ -1,4 +1,4 @@
-//! Claude Code's chats as Record reads them (recordstore's): only their prose, a background task's ending as one
+//! Claude Code's chats as Record reads them: only their prose, a background task's ending as one
 //! quiet line, where a conversation was compacted; their titles and folders; the last ones used (Open a Chat…); a
 //! link to a passage of one (a citation, found again by its words as a browser's link to a highlight is).
 
@@ -225,7 +225,7 @@ fn tag<'a>(body: &'a str, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// A background task's ending as one quiet line, as Baude's chat says it (chatparts.task_note_line): (its words,
+/// A background task's ending as one quiet line, as Baude's chat says it: (its words,
 /// whether it failed).
 pub fn task_note(text: &str) -> Option<(String, bool)> {
     let body = TASK.captures(text)?.get(1)?.as_str();
@@ -362,7 +362,7 @@ impl Reader {
         before != self.items
     }
 
-    /// Transcript lines taken in (recordstore.parse_records).
+    /// Transcript lines taken in.
     pub fn take<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         let mut last: Option<String> = None;
         for line in lines {
@@ -466,7 +466,7 @@ pub fn read_chat(path: &Path) -> Vec<Said> {
     r.items
 }
 
-/// A chat as Markdown (recordui.chat_text): its title and folder, then who said what (a task's ending said by neither).
+/// A chat as Markdown: its title and folder, then who said what (a task's ending said by neither).
 pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
     let title = if title.is_empty() {
         "Untitled chat"
@@ -577,7 +577,7 @@ pub fn session_facts_named(path: &Path, bot: Option<&str>) -> (String, String, O
     (title, cwd.unwrap_or_default(), when)
 }
 
-/// When a record is something the person typed, its ISO time (transcripts.typed_at).
+/// When a record is something the person typed, its ISO time.
 fn typed_at(rec: &TranscriptRecord) -> Option<String> {
     if rec.kind.as_deref() == Some("attachment") {
         let a = rec.attachment.as_ref()?;
@@ -699,8 +699,7 @@ fn replaced_transcripts() -> HashSet<String> {
     out
 }
 
-/// A chat's transcript on this computer, by its session's id (a citation's): None if it isn't here
-/// (recordwindow's session_path).
+/// A chat's transcript on this computer, by its session's id (a citation's): None if it isn't here.
 pub fn session_path(session: &str) -> Option<PathBuf> {
     chat_transcripts()
         .into_iter()
@@ -712,7 +711,7 @@ pub fn recent_sessions(limit: usize) -> Vec<Recent> {
     recent_sessions_named(limit, &std::collections::HashMap::new())
 }
 
-/// Each Bot's transcript (its file's stem) and its Bot's name, of every Bot the network lists (recordstore.bot_names): a
+/// Each Bot's transcript (its file's stem) and its Bot's name, of every Bot the network lists: a
 /// Bot of this machine's by its CLI's session id where it has one (its transcript here is the CLI's), another host's
 /// by its session id (the mirror's name).
 pub fn bot_transcript_names(app: &crate::state::AppState) -> std::collections::HashMap<String, String> {
@@ -783,7 +782,7 @@ pub fn rename_chat(path: &Path, title: &str) -> std::io::Result<()> {
 pub const CITE_SCHEME: &str = "baude-chat:";
 const CITE_WORDS: usize = 8;
 const CITE_BEFORE: usize = 4;
-/// What Python's urllib.parse.quote(safe="") leaves as it is, but "-" (a text fragment's own mark).
+/// What percent-encoding leaves as it is, but "-" (a text fragment's own mark).
 const QUOTE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'~');
 
 fn quote(text: &str) -> String {

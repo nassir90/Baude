@@ -1,4 +1,4 @@
-//! Meta in Record's right panel (recordchat.RecordChat): your conversation with it, whichever notebook's open. Its
+//! Meta in Record's right panel: your conversation with it, whichever notebook's open. Its
 //! chat runs on this machine's host with Record's tools relayed back here (client_core::meta's Link, answering
 //! client_core::record::meta's tools); what it changes of the pages is changed at once and undone a turn at a time,
 //! and a page's text it would change goes to the notebook's host as an edit for you to accept or reject.
@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::{HERE_HOST, Record, bots_runtime};
 
-/// The right panel's page for Meta (recordwindow's right_stack's first: "meta", Baude's icon).
+/// The right panel's page for Meta (the first: "meta", Baude's icon).
 pub(super) fn tab() -> frontend_gpui::side_pages::Tab {
     frontend_gpui::side_pages::Tab {
         key: "meta",

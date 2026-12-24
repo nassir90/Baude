@@ -1,4 +1,4 @@
-//! Settings → Telemetry as both desktop frontends draw it (telemetryview.Page): for the host picked beside New
+//! Settings → Telemetry as both desktop frontends draw it: for the host picked beside New
 //! session, Collect Telemetry and Sample the Machine, then what it keeps as telemetry_read answers: Tokens by Day (a
 //! year's grid), Models, Machine (asked again every 5 s), Local Models, Processes (a sortable table with sparklines
 //! and a Total), Memory, Most Used, Slowest, Errors, Connections and Line Profiling with its Top Lines. Each group is
@@ -820,7 +820,7 @@ impl Telemetry {
         for part in &disk.parts {
             let title = part.path.clone().flatten().unwrap_or_else(|| say("telemetry.disk_transcripts", &[]));
             let files = part.files.as_i64().unwrap_or(0);
-            // (its size and files in one, as the phone has them: telemetry.disk_files)
+            // (its size and files in one, as the phone has them)
             let said = say(
                 "telemetry.disk_files",
                 &[("size", said_size(bytes(&part.bytes), false).into()), ("n", files.into())],

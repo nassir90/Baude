@@ -15,10 +15,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import org.json.JSONObject
 
-/** What the Shared notebook's docs are asked for by, in place of a Bot's session (baudelib/shared.py SESSION). */
+/** What the Shared notebook's docs are asked for by, in place of a Bot's session. */
 const val SHARED_SESSION = "shared"
 
-/** Has a Shared notebook anything in it (shared.has_pages): a page besides Home, or Home with words in it. */
+/** Has a Shared notebook anything in it: a page besides Home, or Home with words in it. */
 private fun hasPages(list: JSONObject, home: JSONObject): Boolean {
     val entries = list.optJSONArray("entries")
     val others = (0 until (entries?.length() ?: 0)).map { entries!!.getJSONObject(it) }
@@ -26,7 +26,7 @@ private fun hasPages(list: JSONObject, home: JSONObject): Boolean {
     return others || home.optString("text").isNotBlank()
 }
 
-/** The Shared docs (shareddocs.SharedPage, BaudeInternal#448): opened from home's Shared row under Meta, the Shared
+/** The Shared docs (BaudeInternal#448): opened from home's Shared row under Meta, the Shared
  * notebook (no chat's or Bot's) on the page a Bot's Memory uses, from the host that keeps it: the host picked on home
  * if its own has pages, else the first up host's that has; none has: the host picked, where what's written starts it. */
 @Composable

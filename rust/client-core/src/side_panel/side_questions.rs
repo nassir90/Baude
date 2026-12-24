@@ -1,4 +1,4 @@
-//! The Side questions page (schema/ui/SideQuestions.panel.json, sidequestion.SideQuestion): /btw questions asked on
+//! The Side questions page (schema/ui/SideQuestions.panel.json): /btw questions asked on
 //! the side of a chat, mid-turn, saving nothing. Each is its own session of the chat's host (start's ephemeral),
 //! forked from the chat (it sees the whole conversation so far), in plan mode (it can't edit anything), kept nowhere
 //! and listed nowhere, gone when it's closed. Any number run at once; follow-ups go to the same one.
@@ -16,7 +16,7 @@ use crate::{
     state::{HostItem, LiveMessage, Transcript},
 };
 
-/// What a side question's first message is put after (sidequestion.PREFACE): so it answers from what it knows.
+/// What a side question's first message is put after: so it answers from what it knows.
 pub const PREFACE: &str = "(This is a side question, asked while you work on the conversation above. Answer it \
 briefly from what you already know; don't continue the task or use tools.)\n\n";
 
@@ -341,7 +341,7 @@ pub async fn close(client: &Client, session: &str) -> Result<(), Error> {
     client.detach_chat(session).await
 }
 
-/// What a message typed in the chat's own box asks on the side: "/btw <question>" (windowproc's send: even mid-turn,
+/// What a message typed in the chat's own box asks on the side: "/btw <question>" (even mid-turn,
 /// saving nothing). Some(None): "/btw" alone, taken and nothing asked; None: not one.
 pub fn btw(typed: &str) -> Option<Option<String>> {
     let typed = typed.trim();

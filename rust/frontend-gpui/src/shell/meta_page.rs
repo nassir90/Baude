@@ -1,4 +1,4 @@
-//! Meta's page (metachat.py's column, GTK's meta_page), in the main area as the left bar's Meta opens it: its
+//! Meta's page (GTK's meta_page), in the main area as the left bar's Meta opens it: its
 //! conversation (Meta's chat on this machine's host, drawn as any chat is), the actions its tools made under it with
 //! Undo and Redo, what a tool showed (a setting's row, chats to open), its box and its status bar. Meta's tools are
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
@@ -358,7 +358,7 @@ impl Shell {
         .detach();
     }
 
-    /// Rotate (metachat's _clear(keep)): a new conversation begun with the next message; this one kept (listed in
+    /// Rotate: a new conversation begun with the next message; this one kept (listed in
     /// Meta's past conversations, never taken up again unasked), what's shown for it let go of.
     pub(super) fn meta_rotate(&mut self, cx: &mut Context<Self>) {
         if self.meta.starting {
@@ -421,11 +421,11 @@ impl Shell {
             return cx.notify();
         };
         let network = self.network.clone();
-        let Some(client) = network.client(&host) else {
+        if network.client(&host).is_none() {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             self.meta_not_said(id.as_deref(), text, cx);
             return cx.notify();
-        };
+        }
         let start = match chat.is_none().then(|| {
             let cwd = std::env::var("HOME").unwrap_or_default();
             network.read(|app| meta::start(&self.area.settings, app, &cwd, &text))
@@ -457,7 +457,7 @@ impl Shell {
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
-        let task = self.runtime.spawn(client_core::meta::say_to(client, network, start, chat, text));
+        let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -641,8 +641,8 @@ impl Shell {
         .detach();
     }
 
-    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together
-    /// (metacards.batch_controls); none for a call that changed nothing.
+    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together.
+    /// None for a call that changed nothing.
     fn meta_batch_controls(&self, key: &str, card: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let batch = self.meta.journal.batch(key);
         if batch.is_empty() {
@@ -868,7 +868,7 @@ impl Shell {
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
-            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left: metachat's foot)
+            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left)
             .child(
                 div()
                     .id("meta-rotate")
@@ -1148,7 +1148,7 @@ impl Shell{
     }
 }
 
-/// A Meta call's Keep and Undo on its card (metacards.batch_controls): a view of its own, drawn as the window lays out.
+/// A Meta call's Keep and Undo on its card: a view of its own, drawn as the window lays out.
 pub(super) struct BatchSlot {
     shell: gpui::WeakEntity<Shell>,
     key: String,
@@ -1190,7 +1190,7 @@ pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::We
 }
 
 impl Shell {
-    /// Ctrl+M from anywhere in the window (windowdrafts.toggle_meta, P167-1): Meta shown, the keys in its box; or, when
+    /// Ctrl+M from anywhere in the window (P167-1): Meta shown, the keys in its box; or, when
     /// it's showing with nothing over it, closed (close_meta), back to what was shown before it (the chat's tabs or the
     /// Inbox), the keys, if they were in Meta, back where they were.
     pub(super) fn toggle_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {

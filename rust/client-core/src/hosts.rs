@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::types::{Info, Member, OutLink, ServerHost, Session, Where, WhereVia};
+use baude_wire::types::{Info, Member, OutLink, OutLinkState, ServerHost, Session, Where, WhereVia};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny, ser::SerializeMap};
 
 use crate::{
@@ -207,6 +207,16 @@ impl Remote {
                 .and_then(Option::as_deref),
             _ => None,
         }
+    }
+
+    /// Of this machine's host process: has it a link to address, wanted and not made now?
+    pub fn link_down(&self, address: &Where) -> bool {
+        let links = self.info.as_ref().and_then(|info| info.mesh.as_ref()?.links.as_ref());
+        links.into_iter().flatten().any(|link| {
+            link.r#where.as_ref() == Some(address)
+                && link.active != Some(false)
+                && link.state != Some(OutLinkState::Linked)
+        })
     }
 
     pub fn alive(&self) -> bool {
@@ -904,9 +914,11 @@ impl HostBook {
             };
             let back = remote.mesh.is_none();
             remote.mesh = Some(member);
-            if remote.address.via == WhereVia::Mesh
-                && !remote.alive()
-                && (back || remote.tried.is_none_or(|at| at.elapsed() > MESH_RETRY))
+            // (listed again: it's reached from this machine, however this app goes to it)
+            let mesh = remote.address.via == WhereVia::Mesh;
+            if !remote.alive()
+                && !remote.deactivated
+                && (back || mesh && remote.tried.is_none_or(|at| at.elapsed() > MESH_RETRY))
             {
                 out.wake.push(remote.key.clone());
             }
@@ -1072,5 +1084,59 @@ mod stopping_tests {
         assert_eq!(stopping_line("lab", true, Some(1), Some(1)), "lab restarting — 1 of 1 process to stop");
         assert_eq!(stopping_line("Daemon", false, Some(0), Some(5)), "Daemon stopping — every process stopped");
         assert_eq!(stopping_line("Daemon", true, None, None), "Daemon restarting…");
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    const HERE: &str = "11111111-1111-4111-8111-111111111111";
+    const THERE: &str = "22222222-2222-4222-8222-222222222222";
+
+    /// A host this app goes to by ssh, down: tried again as this machine's host process lists it once more, not each
+    /// time it's listed after (a try under way is left to finish), nor while it's deactivated.
+    #[test]
+    fn a_host_back_in_the_mesh_is_tried_however_its_reached() {
+        let info = |members: serde_json::Value| -> Option<Info> {
+            Some(serde_json::from_value(serde_json::json!({"id": HERE, "mesh": {"members": members}})).unwrap())
+        };
+        let listed = || info(serde_json::json!([{"id": THERE, "name": "there", "hops": 1}]));
+        let mut book = HostBook::default();
+        let local = Where { via: WhereVia::Local, ..Where::default() };
+        book.remotes.insert(HERE.into(), Remote::new(1, HERE.into(), local, FoundBy::Local));
+        let mut there = Remote::new(2, THERE.into(), ssh_where("me@there").unwrap(), FoundBy::Mesh);
+        there.state.info = Some(serde_json::from_value(serde_json::json!({"id": THERE})).unwrap());
+        there.lost("timed out".into());
+        book.remotes.insert(THERE.into(), there);
+        let mut wakes = |info: Option<Info>| {
+            book.remotes.get_mut(HERE).unwrap().state.info = info;
+            book.meshed(HERE).wake
+        };
+        assert!(wakes(info(serde_json::json!([]))).is_empty());
+        assert_eq!(wakes(listed()), [THERE], "back");
+        assert!(wakes(listed()).is_empty(), "still listed");
+        assert!(wakes(info(serde_json::json!([]))).is_empty(), "gone again");
+        assert_eq!(wakes(listed()), [THERE], "and back again");
+        assert!(wakes(info(serde_json::json!([]))).is_empty());
+        book.remotes.get_mut(THERE).unwrap().deactivated = true;
+        book.remotes.get_mut(THERE).unwrap().toggled = Some(crate::rt::Instant::now());
+        book.remotes.get_mut(HERE).unwrap().state.info = listed();
+        assert!(book.meshed(HERE).wake.is_empty(), "deactivated");
+    }
+
+    /// Only a link this machine's host process has, wants and hasn't made is one to have it try.
+    #[test]
+    fn a_link_down_is_one_it_has_and_wants() {
+        let there = ssh_where("me@there").unwrap();
+        let down = |links: serde_json::Value| {
+            let mut here = Remote::new(1, HERE.into(), Where { via: WhereVia::Local, ..Where::default() }, FoundBy::Local);
+            here.state.info = Some(serde_json::from_value(serde_json::json!({"id": HERE, "mesh": {"links": links}})).unwrap());
+            here.link_down(&there)
+        };
+        let link = |state: &str, active: bool| serde_json::json!([{"where": there, "state": state, "active": active}]);
+        assert!(down(link("dropped", true)));
+        assert!(!down(link("linked", true)) && !down(link("inactive", false)));
+        assert!(!down(serde_json::json!([])), "unlinked there");
     }
 }

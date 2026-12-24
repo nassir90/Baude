@@ -437,6 +437,7 @@ impl DocsView {
                 review: Some(true),
                 seen: None,
                 revision: None,
+                was: None,
                 decision: None,
             }),
             Kind::List {
@@ -701,6 +702,7 @@ impl DocsView {
                                 review: None,
                                 seen: None,
                                 revision: None,
+                                was: None,
                                 decision: None,
                             }),
                             Kind::List {
@@ -750,6 +752,7 @@ impl DocsView {
                                 review: None,
                                 seen: None,
                                 revision: None,
+                                was: None,
                                 decision: None,
                             }),
                             Kind::ReadDoc {
@@ -964,6 +967,7 @@ impl DocsView {
                 review: review.then_some(true),
                 seen: None,
                 revision: None,
+                was: None,
                 decision: None,
             }),
             Kind::ReadDoc {
@@ -1022,6 +1026,7 @@ impl DocsView {
                 review: None,
                 seen: Some(seen),
                 revision: Some(revision),
+                was: None,
                 decision,
             })
         } else {
@@ -1036,6 +1041,7 @@ impl DocsView {
                 review: None,
                 seen: None,
                 revision: None,
+                was: None,
                 decision: None,
             })
         };
@@ -1240,6 +1246,7 @@ pub async fn shared_has_pages(client: &Client) -> bool {
             review: None,
             seen: None,
             revision: None,
+            was: None,
             decision: None,
         })
     };

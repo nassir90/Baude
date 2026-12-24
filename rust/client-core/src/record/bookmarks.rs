@@ -100,6 +100,7 @@ impl Client {
             review: (action == BotDocsAction::Read).then_some(true),
             seen,
             revision,
+            was: None,
             decision: None,
         };
         let now = self.call::<_, BotDocsReply>(&docs(BotDocsAction::Read, None, None, None)).await?;

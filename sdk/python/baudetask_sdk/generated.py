@@ -4457,20 +4457,22 @@ class Ops(Area):
         """
         return self._call("bot", {"session": session, "bot": bot}, host, Obj)
 
-    def bot_docs(self, *, session=None, action=None, path=None, text=None, review=None, seen=None, revision=None,
-                 decision=None, host=None):
+    def bot_docs(self, *, session=None, action=None, path=None, text=None, was=None, review=None, seen=None,
+                 revision=None, decision=None, host=None):
         """bot_docs (BotDocs): List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
 
             session (string): The Bot's session id.
             action ('list' | 'read' | 'write' | 'review'):
             path (string): A relative path within docs/.
             text (string): The document's new text for write or review.
+            was (string): Original document text before a plain write. Merge independent lines and refuse
+                competing edits.
             review (boolean): Include the pending changes (list) or accepted text and revision (read).
             seen (string): The accepted text after reviewing a document.
             revision (string): The document revision being reviewed.
             decision (boolean): Accept (true) or reject (false) a page addition, removal or move.
         """
-        return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text,
+        return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text, "was": was,
                                        "review": review, "seen": seen, "revision": revision,
                                        "decision": decision}, host, BotDocsReply)
 

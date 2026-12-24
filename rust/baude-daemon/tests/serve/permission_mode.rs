@@ -1213,13 +1213,16 @@ done
 }
 
 #[test]
-fn failed_launch_after_a_partial_queue_does_not_repeat_on_the_idle_watch() {
+fn failed_launch_after_a_partial_queue_retries_only_when_access_returns() {
     let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let log = home.path().join("received");
+    let missing = home.path().join("missing");
     let socket = home.path().join("run/host.sock");
     let sid = "33333333-3333-4333-8333-333333333333";
     let file = home.path().join(format!("state/sessions/{sid}.json"));
     fs::write(&file,json!({
-        "id":sid,"mode":"bypassPermissions","cwd":home.path().join("missing"),
+        "id":sid,"mode":"bypassPermissions","cwd":missing,
         "queue":{"rev":1,"turns":[{"id":TURN,"text":"held-first","content":"held-first"}]},
         "queue_writers":{(TURN):{"Member":{"id":"22222222-2222-4222-8222-222222222222","verified":true}}}
     }).to_string()).unwrap();
@@ -1261,4 +1264,15 @@ fn failed_launch_after_a_partial_queue_does_not_repeat_on_the_idle_watch() {
     });
     assert_eq!(later["queue"], reply["queue"]);
     assert_eq!(changes.get(), 3);
+    assert!(!log.exists());
+    fs::create_dir(&missing).unwrap();
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    let delivered = received(&log, &["held-first", "owner-second"]);
+    assert_eq!(delivered.matches("held-first").count(), 1);
+    assert_eq!(delivered.matches("owner-second").count(), 1);
+    assert!(delivered.find("held-first") < delivered.find("owner-second"));
+    let attached = allowed(&mut owner, json!({"op":"attach","session":sid,"live":true}));
+    assert_eq!(attached["queue"]["turns"], json!([]), "{attached}");
+    assert!(owner.listing(sid)["delivery_hold"].is_null());
 }

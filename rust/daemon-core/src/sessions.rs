@@ -3407,13 +3407,17 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
 /// The idle watch also notices mode and access changes. Recheck only
 /// queues previously held for access, leaving deliberately stopped turns alone.
 fn waits_paused(server: &Server, s: &Session) -> bool {
-    if !(s.meta.queue_paused || s.queue_access_held) || s.busy || s.deleting.is_some()
+    if (!s.meta.queue_paused && s.queue_access_held.is_empty()) || s.busy || s.deleting.is_some()
         || s.queue_left || s.queue_held || s.meta.archived
     {
         return false;
     }
-    s.meta.queue.as_ref().is_some_and(|q| q.turns.iter()
-        .any(|t| agent_access::queue_access(server, s, &t.id).is_ok()))
+    // A permitted message restored after a failed launch is not a reason
+    // to retry. Wait for a previously held writer to regain access.
+    s.meta.queue.as_ref().is_some_and(|q| q.turns.iter().any(|t| {
+        (s.meta.queue_paused || s.queue_access_held.contains(&t.id))
+            && agent_access::queue_access(server, s, &t.id).is_ok()
+    }))
 }
 
 /// The chats whose queues wait for their subscription, with it and their model (under the lock), and the host's
@@ -3491,14 +3495,17 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         .map_or(turns.len(), |index| index + 1);
     let mut going = Vec::new();
     let mut rest = Vec::new();
+    session.queue_access_held.clear();
     for (index, turn) in turns.iter().enumerate() {
-        if index < count && agent_access::queue_access(server, session, &turn.id).is_ok() {
-            going.push(turn);
-        } else {
-            rest.push(turn.clone());
+        if index < count {
+            if agent_access::queue_access(server, session, &turn.id).is_ok() {
+                going.push(turn);
+                continue;
+            }
+            session.queue_access_held.insert(turn.id.clone());
         }
+        rest.push(turn.clone());
     }
-    session.queue_access_held = going.len() < count;
     if going.is_empty() {
         // A stale Send now boundary must not keep later appends behind it.
         if upto.is_some() {
@@ -3559,9 +3566,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             false,
         );
         if result.is_err() {
-            // A launch failure is not an access change. Restore the original
-            // queue, then wait for a deliberate retry instead of every host look.
-            session.queue_access_held = false;
+            // Restore unsent work without losing which turns await access.
             session.meta.queue_writers = writers;
             let taken: BTreeSet<_> = going[..offset].iter().map(|t| t.id.as_str()).collect();
             let remaining: Vec<_> = turns.iter().filter(|t| !taken.contains(t.id.as_str())).cloned().collect();

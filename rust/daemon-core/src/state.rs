@@ -412,7 +412,7 @@ pub(crate) struct Session {
     pub track: crate::track::Track,
     pub queue_held: bool,
     /// Reconsider these messages on the idle watch when their writers regain access.
-    pub queue_access_held: bool,
+    pub queue_access_held: BTreeSet<String>,
     /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.

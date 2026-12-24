@@ -200,7 +200,7 @@ unless its context length is raised), which is too small for pi's instructions a
 ## Running it
 
 Download a release (GitHub's `rust-v0.1.N` pre-releases: the desktop for your system, and the daemon for a host with no
-desktop), or build it from `rust/` ([rust/BUILDING.md](rust/BUILDING.md)): Rust 1.99+ and the `claude` CLI, signed in.
+desktop), or build it from `rust/` ([rust/BUILDING.md](rust/BUILDING.md)): Rust 1.100+ and the `claude` CLI, signed in.
 
 Installed, the desktop writes `~/.local/bin/baude`, `record`, `emission`, `multiplex`, `baude-oneshot` and `baude-mcp`,
 and `baude-daemon install` writes `~/.local/bin/baude-headless`, the host process. Another machine (Baude, the phone,

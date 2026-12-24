@@ -122,12 +122,19 @@ pub(super) fn places() -> Vec<(String, Bounds<Pixels>)> {
     all
 }
 
+fn toolbar_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    row().id(id).h(px(34.)).px(px(12.)).rounded(px(6.)).cursor_pointer()
+        .bg(gpui::white().opacity(0.1))
+        .hover(|s| s.bg(gpui::white().opacity(0.18)))
+}
+
 /// The large view's state.
 pub struct Lightbox {
     /// The window it's over (the Baude window, or a frame's with a chat in it): drawn in it alone, its keys that one's.
     window: gpui::AnyWindowHandle,
     /// Opened from a dialog (a Markdown file's): drawn over it. Else under any that opens later.
     over_dialog: bool,
+    pub(super) voice_panel: Option<super::voice::ViewerCard>,
     items: Vec<Shown>,
     /// Each picture's size, read once.
     sizes: Vec<(f32, f32)>,
@@ -468,6 +475,7 @@ impl Shell {
         };
         let lightbox = Lightbox {
             window: here,
+            voice_panel: None,
             over_dialog: gpui_kit::WindowExt::has_active_dialog(window, cx),
             from,
             sizes: items.iter().map(Shown::size).collect(),
@@ -819,18 +827,9 @@ impl Shell {
         let here = shown.media.as_ref().is_none_or(|f| f.from.is_none());
         let shell = cx.entity().downgrade();
         let focus = l.focus.clone();
+        let zoomed = l.zoom > 1.;
         let button = |id: &'static str, label: String, tip: String| {
-            // (as tall as Close beside them, 34, as Adwaita's buttons are: in line (BaudeInternal#683))
-            div()
-                .id(id)
-                .h(px(34.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .bg(gpui::white().opacity(0.1))
-                .hover(|s| s.bg(gpui::white().opacity(0.18)))
+            toolbar_button(id)
                 .child(label)
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         };
@@ -939,8 +938,7 @@ impl Shell {
         } else {
             picture.into_any_element()
         };
-        Some(
-            div()
+        let viewer = div()
                 .id("chat-lightbox")
                 .absolute()
                 .top_0()
@@ -966,7 +964,7 @@ impl Shell {
                     match key {
                         "escape" => {
                             this.escape_spent = true;
-                            this.lightbox_close(window, cx);
+                            if !ev.is_held { this.escape_viewer(window, cx); }
                         }
                         "left" if zoom <= 1. => this.lightbox_step(-1, cx),
                         "right" if zoom <= 1. => this.lightbox_step(1, cx),
@@ -1078,8 +1076,18 @@ impl Shell {
                     el.child(arrow("lightbox-prev", "adwaita/go-previous-symbolic.svg", -1).left(px(10.)))
                         .child(arrow("lightbox-next", "adwaita/go-next-symbolic.svg", 1).right(px(10.)))
                 })
-                .into_any_element(),
-        )
+                .into_any_element();
+        // Keep the controls outside the viewer's click, pan and playback handlers.
+        let bottom = if matches!(kind, Kind::Audio | Kind::Video) { 48. } else { 10. };
+        let mic_button = || {
+            // Stay inside SIDE alongside a page or movie. A zoomed picture
+            // can extend under the white glyphs, so darken their backing.
+            toolbar_button("viewer-mic").gap(px(8.))
+                .when(matches!(kind, Kind::Pdf | Kind::Video), |b| b.px(px(4.)).gap(px(4.)))
+                .when(zoomed, |b| b.bg(gpui::black().opacity(0.8)))
+        };
+        let Some(mic) = self.viewer_voice(mic_button, bottom, window, cx) else { return Some(viewer) };
+        Some(div().absolute().inset_0().child(viewer).child(mic).into_any_element())
     }
 
     /// The linked file shown, as far as it's opened (over the picture it's shown by, to), and what's under it: a video's

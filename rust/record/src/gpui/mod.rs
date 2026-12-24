@@ -592,7 +592,7 @@ impl Record {
             review_at: None,
             decided: Default::default(),
         };
-        me.meta_connect(cx);
+        me.meta_connect(window, cx);
         // (settings.json followed, Baude's: the accent applied as it's picked (cross-faded, as Baude's), the theme
         // Record started with kept, for Theme's row to say a new one's from the next start)
         me.started_theme = me.res_settings.theme().map(str::to_owned);
@@ -790,6 +790,17 @@ impl Record {
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }
+        // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
+        #[cfg(feature = "snapshot")]
+        for (i, call) in launch.scene.iter().filter_map(|s| s.strip_prefix("meta-tool:")).enumerate() {
+            let (tool, args) = call.split_once(':').unwrap_or((call, "{}"));
+            let (tool, args) = (tool.to_owned(), args.to_owned());
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500 + 300 * i as u64)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.meta_tool_scene(&tool, &args, window, cx));
+            })
+            .detach();
+        }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {
             let text = text.replace("\\n", "\n");
@@ -922,7 +933,7 @@ impl Record {
                         cx.spawn_in(window, async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(2)).await;
                             let _ = this.update_in(cx, |this, window, cx| {
-                                if let Some(host) = this.host_pages.access.first().map(|a| a.host.clone()) {
+                                if let Some(host) = this.host_pages.access_listed.first().cloned() {
                                     this.edit_group(&host, None, window, cx);
                                 }
                             });

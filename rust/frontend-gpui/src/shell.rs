@@ -328,8 +328,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// --snapshot: the window drawn into path once it's settled (its ready file written: its chat shown, a scene's
-/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back (gpui's
-/// render_to_image, the snapshot feature).
+/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back
+/// (snapshot::image).
 fn snapshot_once_settled(
     opening: gpui::Task<gpui::Result<gpui::WindowHandle<Root>>>,
     path: PathBuf,
@@ -407,7 +407,9 @@ fn snapshot_once_settled(
         }
         #[cfg(feature = "snapshot")]
         disclosure_probe::measure(any, &path, cx).await;
-        let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
+        #[cfg(feature = "snapshot")]
+        frontend_gpui::snapshot::presented(cx.background_executor()).await;
+        let drawn = cx.update_window(any, |_, window, _| frontend_gpui::snapshot::image(window));
         match drawn {
             Ok(Ok(image)) => {
                 if let Err(error) = image.save(&path) {
@@ -447,16 +449,6 @@ fn time_frames((count, at): (usize, gpui::Point<gpui::Pixels>), window: &mut Win
     took.sort_by(f64::total_cmp);
     let part = |p: f64| took[((took.len() - 1) as f64 * p) as usize];
     println!("frames: {} drawn, p50 {:.2} ms, p95 {:.2} ms, worst {:.2} ms", took.len(), part(0.5), part(0.95), part(1.));
-}
-
-#[cfg(feature = "snapshot")]
-fn snapshot_image(window: &mut Window) -> gpui::Result<image::RgbaImage> {
-    window.render_to_image()
-}
-
-#[cfg(not(feature = "snapshot"))]
-fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
-    gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
 /// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's on the main
@@ -884,7 +876,7 @@ struct Shell {
     /// The chat's sign-in card's state (chat_login.rs).
     login: chat_login::Login,
     /// Meta's forms (open_form), open and done (meta_forms.rs).
-    meta_forms: Vec<meta_forms::MetaForm>,
+    meta_forms: Vec<frontend_gpui::meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
     /// The databases scene's ask (select, rows, find:TEXT), done once its cards are in.
@@ -1489,7 +1481,9 @@ impl Shell {
         shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
         #[cfg(feature = "snapshot")]
         for scene in &launch.scene {
-            if scene == "voice:escape-image" {
+            if let Some(path) = scene.strip_prefix("voice:viewer-mic:") {
+                shell.scene_viewer_mic(path, window, cx);
+            } else if scene == "voice:escape-image" {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
@@ -1575,7 +1569,7 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;
-            let _ = shell.meta_form_open("scene", "new_group", &Default::default(), window, cx);
+            let _ = frontend_gpui::meta_forms::MetaFormsOps::meta_form_open(&mut shell, "scene", "new_group", &Default::default(), window, cx);
         }
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;
@@ -2988,14 +2982,7 @@ impl Shell {
         } else {
             self.scene_asks.clone()
         };
-        // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
-        let here = self.view.selected_chat.as_ref();
-        let answered = self
-            .answered_asks
-            .iter()
-            .filter(|(chat, id)| Some(chat) == here && list.iter().any(|a| &a.request_id == id))
-            .map(|(_, id)| id.clone())
-            .collect();
+        let answered = self.answered_of(self.view.selected_chat.as_ref(), &list);
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
         // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
         // Inbox once for all the cards, and only if there are any)
@@ -3012,6 +2999,21 @@ impl Shell {
             Rc::new(tool_cards::InChat { live, listed, by_call, views: self.ask_views.clone() })
         };
         tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+    }
+
+    /// Meta's chat's permission asks: what it'd run that Claude Code's Auto mode holds back.
+    fn meta_asks(&self) -> tool_cards::Asks {
+        let chat = self.meta.chat();
+        let list = chat.as_ref().and_then(|c| self.network.read(|app| app.session(c).and_then(|s| s.asks.clone()))).unwrap_or_default();
+        let answered = self.answered_of(chat.as_ref(), &list);
+        tool_cards::Asks { chat, list, answered, trusted: self.trusted.clone(), ..Default::default() }
+    }
+
+    /// The asks of chat's (list) answered here: an answer counts only while its ask's still there (gone, from here or
+    /// the Inbox, it's let go of).
+    fn answered_of(&self, chat: Option<&HostItem>, list: &[client_core::wire::types::Ask]) -> BTreeSet<String> {
+        let mine = self.answered_asks.iter().filter(|(c, id)| Some(c) == chat && list.iter().any(|a| &a.request_id == id));
+        mine.map(|(_, id)| id.clone()).collect()
     }
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
@@ -3126,15 +3128,20 @@ impl Shell {
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
     fn open_asked_runs(&mut self) {
+        self.open_asked(self.chat_asks(), Rc::clone(&self.shown), self.list.clone());
+        self.open_asked(self.meta_asks(), Rc::clone(&self.meta.blocks), self.meta.list().clone());
+    }
+
+    /// open_asked_runs for a chat's asks: the blocks it shows, and the list they're in.
+    fn open_asked(&mut self, asks: tool_cards::Asks, shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>, list: gpui::ListState) {
         use client_core::tool_view;
-        let asks = self.chat_asks();
         if asks.list.is_empty() && self.opened_to_ask.is_empty() {
             return;
         }
         let mut asking = std::collections::HashSet::new();
         // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
         let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (ix, block) in self.shown.iter().enumerate() {
+        for (ix, block) in shown.iter().enumerate() {
             // (a run's calls, its own fold opened for one that asks; or a call on its own)
             let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
                 client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
@@ -3162,7 +3169,7 @@ impl Shell {
                 }
             }
             if changed {
-                self.list.remeasure_items(ix..ix + 1);
+                list.remeasure_items(ix..ix + 1);
             }
         }
         // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
@@ -3170,7 +3177,7 @@ impl Shell {
             self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
         for (id, ix) in answered {
             if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
-                self.list.remeasure_items(ix..ix + 1);
+                list.remeasure_items(ix..ix + 1);
             }
         }
     }

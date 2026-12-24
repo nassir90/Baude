@@ -810,6 +810,13 @@ pub fn control_reply<T: DeserializeOwned>(
         })
 }
 
+#[derive(Debug, PartialEq)]
+pub enum ModeReply {
+    Applied,
+    NextLaunch,
+    Refused(Option<String>),
+}
+
 /// Follow only newly arrived replies, including a replacement transcript
 /// whose live messages happen to have the same length as the previous one.
 #[derive(Default)]
@@ -823,7 +830,7 @@ impl SettingReplies {
         Self { revision: transcript.revision.clone(), seen: transcript.live.len() }
     }
 
-    pub fn read(&mut self, transcript: &crate::state::Transcript, request: &str) -> Option<Result<(), Error>> {
+    pub fn read(&mut self, transcript: &crate::state::Transcript, request: &str) -> Option<ModeReply> {
         let start = if std::sync::Arc::ptr_eq(&self.revision, &transcript.revision) {
             self.seen.min(transcript.live.len())
         } else {
@@ -836,7 +843,7 @@ impl SettingReplies {
 
 /// A host accepting the control request is distinct from the running
 /// agent accepting the change. The latter can refuse without a payload.
-fn setting_response(live: &[crate::state::LiveMessage], request_id: &str) -> Option<Result<(), Error>> {
+fn setting_response(live: &[crate::state::LiveMessage], request_id: &str) -> Option<ModeReply> {
     #[derive(Deserialize)]
     struct Envelope {
         response: Answer,
@@ -846,15 +853,17 @@ fn setting_response(live: &[crate::state::LiveMessage], request_id: &str) -> Opt
         request_id: String,
         subtype: String,
         error: Option<String>,
+        next_permission_mode: Option<String>,
     }
     live.iter().rev().filter(|message| message.kind == LiveKind::Answer).find_map(|message| {
         let reply = message.read::<Envelope>()?.response;
         (reply.request_id == request_id).then(|| {
             if reply.subtype == "success" {
-                Ok(())
+                ModeReply::Applied
+            } else if reply.next_permission_mode.as_deref() == Some("bypassPermissions") {
+                ModeReply::NextLaunch
             } else {
-                Err(Error::Protocol(reply.error.filter(|why| !why.is_empty())
-                    .unwrap_or_else(|| say("chat_header.claude_said_no", &[]))))
+                ModeReply::Refused(reply.error.filter(|why| !why.trim().is_empty()))
             }
         })
     })
@@ -869,8 +878,8 @@ fn setting_reply_matches_the_agent_request_even_without_a_payload() {
     transcript.push_live(serde_json::json!({"type":"control_response","response":{
         "request_id":"two","subtype":"success","response":{}
     }}));
-    assert_eq!(setting_response(&transcript.live, "one").unwrap().unwrap_err().to_string(), "not available");
-    assert!(setting_response(&transcript.live, "two").unwrap().is_ok());
+    assert_eq!(setting_response(&transcript.live, "one"), Some(ModeReply::Refused(Some("not available".into()))));
+    assert_eq!(setting_response(&transcript.live, "two"), Some(ModeReply::Applied));
     assert!(setting_response(&transcript.live, "other").is_none());
     let mut replies = SettingReplies::from_end(&transcript);
     assert!(replies.read(&transcript, "two").is_none());
@@ -881,7 +890,7 @@ fn setting_reply_matches_the_agent_request_even_without_a_payload() {
     transcript.push_live(serde_json::json!({"type":"control_response","response":{
         "request_id":"other","subtype":"success"
     }}));
-    assert!(replies.read(&transcript, "new").unwrap().is_err());
+    assert_eq!(replies.read(&transcript, "new"), Some(ModeReply::Refused(Some("not permitted".into()))));
     assert!(replies.read(&transcript, "new").is_none());
 }
 

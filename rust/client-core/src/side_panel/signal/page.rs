@@ -437,9 +437,7 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
                 .unwrap_or_default(),
             tt(&r.canonical)
         ),
-        status_line: if r.data.db.is_some() && !r.reason.is_empty() {
-            Some(r.reason.clone())
-        } else { (!quiet).then(|| r.status_text()) },
+        status_line: (!quiet).then(|| r.status_text()),
         stale: r.status == "stale",
         facts: facts(r),
         known: None,
@@ -845,14 +843,20 @@ pub enum Destination {
     Link(Click),
 }
 
-pub fn destination(folder: &str, surface: &str) -> Destination {
-    destination_on(folder, surface, None)
+#[cfg(test)]
+fn destination(folder: &str, surface: &str) -> Destination {
+    destination_on(folder, surface, None).1
 }
 
 /// Resolve on a worker. A saved table definition may be picked before
 /// the first catalogue load, even with both reader switches off.
-pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Host>) -> Destination {
+pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Host>) -> (super::glossary::Place, Destination) {
     let place = super::glossary::place(folder);
+    let result = resolve_at(folder, surface, host, place.clone());
+    (place, result)
+}
+
+fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, place: super::glossary::Place) -> Destination {
     let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
     let signal = Signal::cached(&place);
     let mut context = None;
@@ -894,6 +898,11 @@ pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Hos
         return Destination::Link(Click::Nothing);
     };
     if r.kind == "k8s" && r.status == "resolved" {
+        // Only a catalogue result inherits its context and cluster aliases.
+        if r.data.catalogue != Some(true) {
+            context = None;
+            cluster_only = false;
+        }
         if cluster_only || r.data.cluster_only == Some(true) {
             let mut r = r;
             r.data.cluster_only = Some(true);
@@ -1339,6 +1348,46 @@ mod tests {
             .map(|at| ("Deployment running".into(), at.into())).into(), ..Default::default() };
         signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("payments".into(), entry)].into()));
         assert!(matches!(destination(folder, "payments"), Destination::Kubernetes { context: None, namespace: None, .. }));
+    }
+
+    #[test]
+    fn palette_definition_in_a_subfolder_uses_checkout_paths() {
+        use super::super::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).status().unwrap().success());
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let folder = sub.to_str().unwrap();
+        let file = dir.path().join("schema.sql");
+        std::fs::write(&file, "create table alerts (id int);").unwrap();
+        let mut r = Ref::new("alerts", "symbol", "resolved");
+        r.locations.push(refs::Loc::new("table", "schema.sql", Some(1)));
+        r.data.db = Some(refs::RefDb { table: Some("alerts".into()), database: "shop".into(),
+            container: "store".into(), ..Default::default() });
+        Glossary::new(place(folder)).save(&r, true, None);
+        let reader = Signal::for_folder(folder, true);
+        reader.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![],
+            vec![("store".into(), "postgres".into(), "shop".into())]));
+        let (place, Destination::Link(Click::Explain(card))) = destination_on(folder, "alerts", None)
+            else { panic!("expected a definition") };
+        let (path, _, how) = super::super::locate(place.top.as_deref().unwrap(), &card.locations[0]);
+        assert_ne!(how, "lost");
+        assert_eq!(std::path::Path::new(&path), file.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn context_alias_does_not_replace_a_saved_manifest() {
+        use super::super::{glossary::{Glossary, place}, live::Entry};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("lab.yaml"), "kind: Deployment").unwrap();
+        let mut r = Ref::new("lab", "k8s", "resolved");
+        r.locations.push(refs::Loc::new("manifest", "lab.yaml", Some(1)));
+        Glossary::new(place(folder)).save(&r, true, None);
+        let signal = Signal::for_folder(folder, true);
+        let entry = Entry { kind: "k8s".into(), hint: Some("context".into()), ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("lab".into(),entry)].into()));
+        assert!(matches!(destination(folder, "lab"), Destination::Link(Click::Open { path, .. }) if path.ends_with("lab.yaml")));
     }
 
     #[test]

@@ -198,6 +198,26 @@ pub fn context_issue(
     unavailable_context(contexts, asked, place, rows).map(ContextIssue::Unavailable)
 }
 
+/// A failed explicit pick names the missing context. The previously
+/// displayed context may still have live terminals in the dock.
+pub fn detach_context(current: &mut Option<String>, missing: Option<String>) -> Option<String> {
+    let previous = current.take();
+    missing.or(previous)
+}
+
+pub fn page_key(page: &KubePage) -> String {
+    page.crd.clone().flatten().filter(|c| !c.is_empty()).unwrap_or_else(|| page.resource.clone())
+}
+
+/// Keep the last served resource across context loss and reconnection.
+pub fn connected_page(all: &[KubePage], asked: Option<String>, previous: Option<&KubePage>) -> Option<KubePage> {
+    let served = |key: String| all.iter().find(|q| q.served != Some(false) && page_key(q) == key);
+    asked.and_then(served)
+        .or_else(|| previous.and_then(|p| served(page_key(p))))
+        .or_else(|| all.iter().find(|q| q.source.as_deref() == Some("summary")))
+        .or_else(|| all.iter().find(|q| q.resource == "pods")).cloned()
+}
+
 /// The ordinary empty view only has a status line. Explicit requests
 /// for inexistent contexts also explain what happened in the body.
 pub fn context_heading(empty: bool, asked: bool, status: &str) -> Option<String> {
@@ -404,6 +424,22 @@ mod tests {
 
     fn ctx(name: &str, server: &str, current: bool) -> KubeContext {
         KubeContext { name: name.into(), server: Some(server.into()), current: Some(current), local: None }
+    }
+
+    #[test]
+    fn missing_pick_detaches_only_its_own_dock_and_keeps_deployments() {
+        let page = |name: &str| KubePage {
+            title: name.into(), resource: name.into(), served: Some(true), source: None,
+            namespaced: None, optional: None, crd: None,
+        };
+        let pages = [page("pods"), page("deployments")];
+        let mut current = Some("A".to_owned());
+        assert_eq!(detach_context(&mut current, Some("B".into())).as_deref(), Some("B"));
+        assert!(current.is_none());
+        let mut current = Some("A".to_owned());
+        assert_eq!(detach_context(&mut current, None).as_deref(), Some("A"));
+        assert_eq!(connected_page(&pages, None, Some(&pages[1])).unwrap().resource, "deployments");
+        assert_eq!(connected_page(&pages, Some("pods".into()), Some(&pages[1])).unwrap().resource, "pods");
     }
 
     #[test]

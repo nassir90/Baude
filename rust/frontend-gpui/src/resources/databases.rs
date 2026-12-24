@@ -306,7 +306,7 @@ pub trait DatabasesOps: ResCore {
                 d.links_all = r.links.unwrap_or_default();
                 let ns = if let Some(target) = &d.target {
                     let Some(table) = d.tables.iter().find(|t| target.matches(t)) else {
-                        let error = if let Some(name) = &target.column {
+                        let error = if let (None, Some(name)) = (&target.table, &target.column) {
                             say("databases.no_column_here", &[("column", name.as_str().into())])
                         } else {
                             say("databases.no_table_here", &[("table", target.table.as_deref().unwrap_or(&database).into())])

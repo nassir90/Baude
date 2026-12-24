@@ -104,9 +104,7 @@ pub struct KubeView {
     pub home: super::kube_home::HomeState,
 }
 
-fn page_key(page: &KubePage) -> String {
-    page.crd.clone().flatten().filter(|c| !c.is_empty()).unwrap_or_else(|| page.resource.clone())
-}
+use kube_view::page_key;
 
 fn is_home(page: &KubePage) -> bool {
     page.source.as_deref() == Some("summary")
@@ -401,14 +399,14 @@ pub trait KubeOps: ResCore {
     fn kube_clear_context(&mut self, name: Option<String>, reason: String, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
         k.stop_watch();
-        k.page = None;
+        // Keep k.page so connecting to a replacement context can restore it.
         k.custom.clear();
         k.namespaces.clear();
         let had_context = k.context.is_some();
-        let previous = k.context.take().or_else(|| name.clone());
+        let gone = kube_view::detach_context(&mut k.context, name.clone());
         let missing_config = k.none_yet && name.is_some() && !had_context;
         let heading = kube_view::context_heading(missing_config, name.is_some(), &reason);
-        k.removed = if missing_config { None } else { name.or_else(|| previous.clone()) };
+        k.removed = if missing_config { None } else { gone.clone() };
         k.server.clear();
         k.sections.clear();
         k.generation += 1;
@@ -417,7 +415,7 @@ pub trait KubeOps: ResCore {
         k.frame.hide_details();
         k.frame.clear();
         // (its logs' and shells' tabs: what they ran is stopped, and they say so)
-        let terms = previous.map(|old| k.frame.dock.gone(&old, &say("kube.removed_state", &[]))).unwrap_or_default();
+        let terms = gone.map(|old| k.frame.dock.gone(&old, &say("kube.removed_state", &[]))).unwrap_or_default();
         k.frame.read();
         k.frame.body = match heading {
             None => Body::Empty,
@@ -501,13 +499,9 @@ pub trait KubeOps: ResCore {
         k.namespaces = namespaces.into_iter().filter(|n| !n.is_empty()).collect();
         k.node_count = nodes;
         // (the page shown, if this cluster serves it, or a scene's; else Home, else its pods)
-        let served = |p: &KubePage| p.served != Some(false);
         let all: Vec<KubePage> = k.sections.iter().flat_map(|x| x.pages.iter().flatten().cloned()).collect();
         let asked = k.scene.as_mut().and_then(|s| s.page.take());
-        let keep = asked
-            .and_then(|a| all.iter().find(|q| page_key(q) == a && served(q)).cloned())
-            .or_else(|| k.page.as_ref().and_then(|p| all.iter().find(|q| page_key(q) == page_key(p) && served(q)).cloned()));
-        k.page = keep.or_else(|| all.iter().find(|q| is_home(q)).cloned()).or_else(|| all.iter().find(|q| q.resource == "pods").cloned());
+        k.page = kube_view::connected_page(&all, asked, k.page.as_ref());
         k.fill_side();
         k.sync_namespaces();
         k.update_nodes();

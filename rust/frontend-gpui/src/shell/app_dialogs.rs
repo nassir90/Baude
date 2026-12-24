@@ -1799,7 +1799,7 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Shell {
         note: &gpui::Entity<gpui_kit::input::InputState>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        Some(self.draft_action(note, |this, _, cx| this.save_feedback(cx), cx))
+        Some(self.draft_action(note, |this, _, cx| this.save_feedback(cx), cx).row(cx).into_any_element())
     }
 }
 

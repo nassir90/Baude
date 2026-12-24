@@ -45,6 +45,7 @@ mod attachments;
 mod resources_host;
 mod bookmarks;
 mod chat_login;
+mod composer_corner;
 mod chat_select;
 mod revert;
 mod desktop_tell;
@@ -1436,6 +1437,10 @@ impl Shell {
             }
         }
         #[cfg(feature = "snapshot")]
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:wrap-")) {
+            shell.wrap_scene(state, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {
             shell.composer.update(cx, |input, cx| {
                 let text = (1..=16).map(|i| format!("Line {i}. Please keep the notes in their original order."))
@@ -1452,7 +1457,7 @@ impl Shell {
             shell.voice.menu = true;
             shell.scene_busy = true;
         }
-        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
+        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed") || s.starts_with("voice:wrap-meta-"));
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();

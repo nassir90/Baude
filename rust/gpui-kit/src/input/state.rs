@@ -522,6 +522,12 @@ impl InputState {
         self
     }
 
+    /// Only for showing text: Tab passes over it.
+    pub fn shown_only(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_stop(false);
+        self
+    }
+
     /// Keep a rendered table from covering tracked changes in its source.
     pub fn page_changes(mut self, ranges: impl Fn(&InputState) -> Vec<Range<usize>> + 'static) -> Self {
         self.page_changes = Some(Rc::new(ranges));

@@ -2183,7 +2183,11 @@ impl Shell {
         };
         let strip = self.attach_strip_of(&tray, frontend_gpui::theme::number_or("radius.card", 12., cx), cx);
         let (drop_tray, paste_tray) = (tray.clone(), tray);
-        let row = super::view::row().w_full().px(px(8.)).py(px(4.))
+        let corner = {
+            let (input, item) = (input.clone(), item.clone());
+            self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx)
+        };
+        let row = super::view::row().relative().w_full().px(px(8.)).py(px(4.))
             .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
             .border_1()
             .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
@@ -2213,8 +2217,8 @@ impl Shell {
                         cx.stop_propagation();
                     })
                 })
-                .child(Input::new(write).appearance(false)))
-            .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx));
+                .child(corner.wrap(Input::new(write).appearance(false), gpui_kit::Size::default().input_px(), cx)))
+            .child(corner.over(cx));
         div().flex().flex_col().gap(px(6.)).w_full()
             .children(strip.map(|s| div().px(px(12.)).child(s)))
             .child(row)

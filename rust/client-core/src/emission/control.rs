@@ -47,6 +47,7 @@ const LOAD_S: f64 = 30.0;
 /// A script's end waited for this long at most.
 const JS_S: u64 = 120;
 const PDF_S: u64 = 60;
+const SNAPSHOT_S: u64 = 10;
 /// read_page: what's shown, and this many screens above and below it.
 const NEAR: i64 = 1;
 const CAME_LINES: i64 = 30;
@@ -91,6 +92,16 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// A webview can disappear without completing its native capture callback.
+/// Stop waiting for that request without affecting later captures on this tab.
+async fn wait_for_snapshot(shot: Fut<Result<Picture, String>>, deadline: Fut<()>) -> Result<Picture, String> {
+    use futures_util::future::{Either, select};
+    match select(shot, deadline).await {
+        Either::Left((result, _)) => result.map_err(|why| format!("no screenshot: {why}")),
+        Either::Right(_) => Err(format!("no screenshot after {SNAPSHOT_S} s")),
+    }
 }
 
 /// A tab's page, as the engine has it.
@@ -1157,10 +1168,7 @@ impl<B: Browser + 'static> Control<B> {
             .js::<ViewportWh>(t, "return {w: innerWidth, h: innerHeight}", None, false)
             .await?;
         self.win.sleep(Duration::from_millis(120)).await;
-        let pic = t
-            .snapshot()
-            .await
-            .map_err(|why| format!("no screenshot: {why}"))?;
+        let pic = wait_for_snapshot(t.snapshot(), self.win.sleep(Duration::from_secs(SNAPSHOT_S))).await?;
         Ok((pic, (view.w.max(1.0), view.h.max(1.0))))
     }
 
@@ -1756,6 +1764,87 @@ fn decoded<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::InputQueue;
+
+    #[test]
+    fn picture_recovers_on_the_same_tab_after_a_missing_reply() {
+        use futures_util::FutureExt;
+        use std::future::{pending, ready};
+
+        #[derive(Default)]
+        struct Tab(std::cell::Cell<bool>);
+        struct Window;
+
+        impl Web for Tab {
+            fn run_js(&self, code: String, _: bool) -> Fut<Result<String, String>> {
+                assert!(code.contains("innerWidth"));
+                Box::pin(ready(Ok(r#"{"w":320,"h":200}"#.into())))
+            }
+            fn snapshot(&self) -> Fut<Result<Picture, String>> {
+                if !self.0.replace(true) {
+                    return Box::pin(pending());
+                }
+                Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })))
+            }
+            fn alive(&self) -> bool { true }
+            fn state(&self) -> PageState { unreachable!() }
+            fn load(&self, _: &str) { unreachable!() }
+            fn back(&self) { unreachable!() }
+            fn forward(&self) { unreachable!() }
+            fn reload(&self) { unreachable!() }
+            fn pdf(&self, _: PathBuf) -> Fut<Result<(), String>> { unreachable!() }
+            fn move_to(&self, _: f64, _: f64) { unreachable!() }
+            fn click(&self, _: f64, _: f64, _: &str, _: u32, _: &[String], _: Option<u64>) { unreachable!() }
+            fn drag(&self, _: &[(f64, f64)]) { unreachable!() }
+            fn key(&self, _: &str, _: &[String]) -> Result<(), String> { unreachable!() }
+            fn type_char(&self, _: char) -> bool { unreachable!() }
+            fn wheel(&self, _: f64, _: f64, _: i64, _: i64) -> Result<(), String> { unreachable!() }
+        }
+        impl Browser for Window {
+            type Web = Tab;
+            fn sleep(&self, d: Duration) -> Fut<()> {
+                // Advance the settle timer and the capture deadline without sleeping.
+                match d.as_millis() {
+                    120 | 10_000 => Box::pin(ready(())),
+                    120_000 => Box::pin(pending()),
+                    _ => panic!("unexpected timer {d:?}"),
+                }
+            }
+            fn tabs(&self) -> Vec<(String, Rc<Self::Web>)> { unreachable!() }
+            fn selected(&self) -> Option<String> { unreachable!() }
+            fn select(&self, _: &str) { unreachable!() }
+            fn open(&self, _: &str) -> (String, Rc<Self::Web>) { unreachable!() }
+            fn close(&self, _: &str) { unreachable!() }
+            fn profile(&self) -> String { unreachable!() }
+        }
+
+        let control = Control::new(Rc::new(Window));
+        let tab = Rc::new(Tab::default());
+        let first = control.picture(&tab).now_or_never().expect("capture must time out");
+        assert_eq!(first.err().as_deref(), Some("no screenshot after 10 s"));
+        let (image, size) = control.picture(&tab).now_or_never().unwrap().unwrap();
+        assert_eq!(size, (320., 200.));
+        assert_eq!(image.rgba, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn missing_snapshot_callback_does_not_hold_up_the_next_capture() {
+        use futures_util::FutureExt;
+        use std::future::{pending, ready};
+
+        let (reply, receive) = tokio::sync::oneshot::channel::<Picture>();
+        let stalled = Box::pin(async move { receive.await.map_err(|err| err.to_string()) });
+        let result = wait_for_snapshot(stalled, Box::pin(ready(()))).now_or_never().unwrap();
+        assert_eq!(result.err().as_deref(), Some("no screenshot after 10 s"));
+        assert!(reply.is_closed());
+
+        let failed = Box::pin(ready(Err("tab closed".to_string())));
+        let result = wait_for_snapshot(failed, Box::pin(pending())).now_or_never().unwrap();
+        assert_eq!(result.err().as_deref(), Some("no screenshot: tab closed"));
+
+        let shot = Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })));
+        let picture = wait_for_snapshot(shot, Box::pin(pending())).now_or_never().unwrap().unwrap();
+        assert_eq!(picture.rgba, [1, 2, 3, 255]);
+    }
 
     #[test]
     fn cancelled_input_releases_its_turn_and_closed_tabs_release_state() {

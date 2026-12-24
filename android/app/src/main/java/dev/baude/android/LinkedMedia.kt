@@ -12,7 +12,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -273,6 +274,21 @@ fun WithLinked(files: List<LinkedFile>, block: @Composable () -> Unit) {
     }
 }
 
+/** LazyRow may precompose a neighbour. Measure its slot, but don't request its bytes
+ * until the row actually places it in the viewport. */
+@Composable
+internal fun PictureStrip(count: Int, gap: Dp, tile: @Composable (Int, Boolean) -> Unit) {
+    val state = rememberLazyListState()
+    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(gap)) {
+        items(count) { index ->
+            val visible by remember(state, index) {
+                derivedStateOf { state.layoutInfo.visibleItemsInfo.any { it.index == index } }
+            }
+            tile(index, visible)
+        }
+    }
+}
+
 /** A reply's files: its pictures, videos and PDFs in a row (scrolled along if they're more than its width; a lone one
  * larger), its sounds each a card under them. */
 @Composable
@@ -282,9 +298,9 @@ fun LinkedStrip(files: List<LinkedFile>) {
         if (seen.isNotEmpty()) BoxWithConstraints {
             val most = maxWidth
             val tall = if (seen.size == 1) Tokens.Media.one else Tokens.Media.many
-            Row(if (seen.size == 1) Modifier else Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(Tokens.Media.gap)) {
-                for (f in seen) LinkedTile(f, tall, most, named = seen.size > 1 || f.kind == MediaKind.PDF)
+            PictureStrip(seen.size, Tokens.Media.gap) { index, visible ->
+                val f = seen[index]
+                LinkedTile(f, tall, most, named = seen.size > 1 || f.kind == MediaKind.PDF, visible = visible)
             }
         }
         for (f in files) if (f.kind == MediaKind.AUDIO) SoundCard(f)
@@ -294,24 +310,30 @@ fun LinkedStrip(files: List<LinkedFile>) {
 /** A picture, a video's first frame (▶ and how long it is on it) or a PDF's first page; a tap opens it large, a long
  * press its menu. named: its name on it (where which is which isn't plain). */
 @Composable
-private fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean) {
+private fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, visible: Boolean) {
     val c = LocalBaude.current
     val density = LocalDensity.current
-    val got = previewOf(f, with(density) { tall.roundToPx() })
+    val got = if (visible) previewOf(f, with(density) { tall.roundToPx() }) else null
     val picture = got?.picture
-    val shape = when {
-        picture != null -> (picture.width.toFloat() / picture.height).coerceIn(Tokens.Media.narrowest.toFloat(), Tokens.Media.widest.toFloat())
-        f.kind == MediaKind.VIDEO -> 16f / 9
-        f.kind == MediaKind.PDF -> 0.77f
-        else -> 4f / 3
+    // Keep the first measured size while a tile loads. Use known dimensions on a later visit.
+    val shape = remember(f.key) {
+        val known = facts[f.key]
+        when {
+            known != null && known.w > 0 && known.h > 0 ->
+                (known.w.toFloat() / known.h).coerceIn(Tokens.Media.narrowest.toFloat(), Tokens.Media.widest.toFloat())
+            f.kind == MediaKind.VIDEO -> 16f / 9
+            f.kind == MediaKind.PDF -> 0.77f
+            else -> 4f / 3
+        }
     }
     val high = minOf(tall, most / shape)
     ImageTouch(f.key, Modifier.semantics { contentDescription = said(f) }) {
         Box(Modifier.size(high * shape, high).clip(RoundedCornerShape(Tokens.Media.radius)).background(c.fg.copy(alpha = 0.06f))
             .border(1.dp, c.fg.copy(alpha = 0.10f), RoundedCornerShape(Tokens.Media.radius)), contentAlignment = Alignment.Center) {
             if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else if (got != null) Icon(iconOf(f.kind), null, tint = c.dim, modifier = Modifier.size(32.dp.icon))
-            if (f.kind == MediaKind.VIDEO) PlayBadge(if (tall >= Tokens.Media.one) 48 else 36)
+            else if (got == null) Text("…", color = c.dim)
+            else Icon(iconOf(f.kind), Wording.Inbox.noPicture, tint = c.dim, modifier = Modifier.size(32.dp.icon))
+            if (f.kind == MediaKind.VIDEO && picture != null) PlayBadge(if (tall >= Tokens.Media.one) 48 else 36)
             val facts = got?.facts
             val more = when {
                 f.kind == MediaKind.VIDEO && facts != null && facts.length > 0 -> clock(facts.length)

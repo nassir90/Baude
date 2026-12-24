@@ -154,22 +154,34 @@ private fun RevertButton(revert: RevertOffer?, modifier: Modifier) {
 private fun Attachments(files: List<Sent>, uuid: String?) {
     val c = LocalBaude.current
     val density = LocalDensity.current
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((index, f) in files.withIndex()) {
-            if (f.kind == "image") {
-                val bitmap = f.picture?.let { drawnPicture(thumbnails, it.key, (Tokens.Markdown.thumb.value * density.density).toInt(), ::minOf, it::bytes) }?.picture
-                if (bitmap != null) ImageTouch("you:$uuid:$index") {
-                    Image(bitmap, f.name, contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)))
+    PictureStrip(files.size, 6.dp) { index, visible ->
+        val f = files[index]
+        if (f.kind == "image") {
+            val result = if (visible) f.picture?.let {
+                drawnPicture(thumbnails, it.key, with(density) { Tokens.Markdown.thumb.roundToPx() }, ::minOf, it::bytes)
+            } else null
+            ImageTouch("you:$uuid:$index") {
+                Box(Modifier.size(Tokens.Markdown.thumb).clip(RoundedCornerShape(6.dp)).background(c.raised),
+                    contentAlignment = Alignment.Center) {
+                    val bitmap = result?.picture
+                    when {
+                        bitmap != null -> Image(bitmap, f.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                        result == null && f.picture != null -> Text("…", color = c.dim)
+                        else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Adwaita.ImageXGeneric, Wording.Inbox.noPicture, tint = c.dim, modifier = Modifier.size(24.dp))
+                            Text(f.name, style = Type.caption, color = c.dim, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.MiddleEllipsis)
+                        }
+                    }
                 }
-            } else Row(Modifier.clip(RoundedCornerShape(Gap.cardRadius)).background(c.raised)
-                .padding(start = 4.dp, top = 2.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(if (f.mime == "application/pdf") Adwaita.XOfficeDocument else Adwaita.TextXGeneric, null, tint = c.fg,
-                    modifier = Modifier.size(16.dp.icon))
-                Text(if (f.name.length > 22) f.name.take(10) + "…" + f.name.takeLast(11) else f.name, style = Type.body, color = c.fg,
-                    maxLines = 1)
             }
+        } else Row(Modifier.clip(RoundedCornerShape(Gap.cardRadius)).background(c.raised)
+            .padding(start = 4.dp, top = 2.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(if (f.mime == "application/pdf") Adwaita.XOfficeDocument else Adwaita.TextXGeneric, null, tint = c.fg,
+                modifier = Modifier.size(16.dp.icon))
+            Text(if (f.name.length > 22) f.name.take(10) + "…" + f.name.takeLast(11) else f.name, style = Type.body, color = c.fg,
+                maxLines = 1)
         }
     }
 }

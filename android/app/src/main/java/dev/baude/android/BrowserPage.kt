@@ -133,10 +133,11 @@ class Watch(
     private val retry = CaptureRetry()
     // The writer queue exists before hello completes. Only the up callback
     // starts a watch on a new connection, even if a retry timer fires first.
-    private var ready = false
+    private var ready: Long? = null
+    private fun ready(c: Connection) = conn === c && c.state == "up" && ready == c.handshake
     private val retryWatch = Runnable {
         if (retry.pending) conn?.let {
-            if (!ready || it.state != "up") return@Runnable
+            if (!ready(it)) return@Runnable
             retry.resume()
             ask(it)
         }
@@ -168,21 +169,24 @@ class Watch(
     fun wake() {
         if (woken) return
         woken = true
-        if (status.value == "idle") conn?.let { c -> later.postDelayed({ if (conn === c) ask(c) }, 500) }
+        if (status.value == "idle") conn?.let { c ->
+            val current = ready
+            later.postDelayed({ if (ready(c) && ready == current && status.value == "idle") ask(c) }, 500)
+        }
     }
 
     fun start() {
         conn = connect(hostId, ::heard) { c ->
             if (conn !== c) return@connect
             if (c.state == "up") {
-                if (ready) return@connect
-                ready = true
+                if (ready(c)) return@connect
+                ready = c.handshake
                 later.removeCallbacks(retryWatch)
                 retry.resume()
                 if (retry.reason == null) status.value = "connecting"
                 ask(c)
             } else {
-                ready = false
+                ready = null
                 if (c.state != "down" || status.value != "watching") return@connect
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
@@ -191,7 +195,7 @@ class Watch(
     }
 
     fun stop() {
-        ready = false
+        ready = null
         resetRetry()
         conn?.stop()
         conn = null
@@ -228,7 +232,8 @@ class Watch(
                 status.value = "idle"                                                // looked at again in a while)
                 frame.value = null
                 shape.value = null
-                later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
+                val current = ready
+                later.postDelayed({ if (ready(c) && ready == current && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
             } else Mesh.post {
                 if (conn === c && !retryCapture() && status.value != "failed") status.value = "stopped"
             }

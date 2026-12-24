@@ -773,14 +773,17 @@ impl Pane {
 
     fn ended(&mut self, why: Ended) {
         self.watch = None;
-        if why == Ended::Idle {
-            self.capture_delay = 0;
-            self.after_pdf = None;
-            self.timers[Timer::PdfResult as usize] += 1;
-            self.timers[Timer::Retry as usize] += 1;
-            return self.show_idle();
-        }
-        let capture = matches!(why, Ended::Capture(_));
+        let (capture, why) = match why {
+            Ended::Idle => {
+                self.capture_delay = 0;
+                self.after_pdf = None;
+                self.timers[Timer::PdfResult as usize] += 1;
+                self.timers[Timer::Retry as usize] += 1;
+                return self.show_idle();
+            }
+            Ended::Capture(reason) => (true, Some(reason)),
+            Ended::Stopped(why) => (false, why),
+        };
         // A watch can end quietly or fail to open during recovery. Until a
         // picture arrives, preserve the first error and continue backing off.
         if self.capture_delay != 0 {
@@ -791,11 +794,6 @@ impl Pane {
         if capture {
             self.capture_delay = RETRY_S;
         }
-        let why = match why {
-            Ended::Capture(reason) => Some(reason),
-            Ended::Idle => return self.show_idle(),
-            Ended::Stopped(why) => why,
-        };
         // (a window tries again soon; so does the panel when its host let the watch go without a word: the browser
         // moved (a hosted Bot browser handed back to the Bot's own Emission), and asked again it's found where it is
         // now; one that's gone answers idle (or, once it's been used, closes again: asked once only till a frame comes))
@@ -893,7 +891,7 @@ impl Pane {
                 then,
                 got,
             } => {
-                if generation != self.generation && !matches!(then, Then::Copied(_)) {
+                if generation != self.generation && !matches!(then, Then::Copied(_) | Then::SavePdf(_)) {
                     return false;
                 }
                 self.answered(op, then, got);
@@ -1775,8 +1773,17 @@ mod tests {
             pane.answered("click", Then::Nothing, Ok(CallResult::default()));
             assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
         }
-        let pdf = Then::SavePdf(home.path().join("missing/failed.pdf"));
-        pane.answered("save_pdf", pdf, Ok(CallResult { data: Some("YQ==".into()), ..Default::default() }));
+        let generation = pane.generation;
+        pane.generation += 1; // a retry started before the export replied
+        let export = |path| Event::Answered {
+            generation, op: "save_pdf", then: Then::SavePdf(path),
+            got: Ok(CallResult { data: Some("YQ==".into()), ..Default::default() }),
+        };
+        let saved = home.path().join("saved.pdf");
+        assert!(pane.handle(export(saved.clone())));
+        assert_eq!(std::fs::read(saved).unwrap(), b"a");
+        assert!(pane.said.as_ref().unwrap().text.contains("saved.pdf"));
+        assert!(pane.handle(export(home.path().join("missing/failed.pdf"))));
         assert!(pane.said.as_ref().unwrap().text.contains("failed.pdf"));
         pane.timer(Timer::PdfResult);
         assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
@@ -1785,6 +1792,12 @@ mod tests {
         assert!(pane.said.is_none());
         pane.ended(Ended::Capture("Again".into()));
         assert_eq!(pane.capture_delay, 3);
+        pane.ended(Ended::Idle);
+        assert!(pane.idle && pane.said.is_none() && pane.frame.is_none());
+        assert_eq!(pane.capture_delay, 0);
+        pane.got_frame(frame());
+        pane.ended(Ended::Capture("Old profile".into()));
+        assert!(pane.said.is_some());
         pane.show_profile(ProfileTarget::Default("other".into()));
         assert!(pane.said.is_none());
     }

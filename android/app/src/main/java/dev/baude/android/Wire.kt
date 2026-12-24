@@ -211,7 +211,14 @@ open class Connection(
 ) {
     val id: String get() = place.id
     val host: Host? get() = (place as? Place.Direct)?.host
+    // A queued callback can observe a later handshake on the same Connection.
+    @Volatile internal var handshake = 0L
+        private set
     @Volatile var state = "connecting" // (connecting, up, down, key: the host's key waits to be trusted)
+        set(value) {
+            if (value == "up" && field != "up") handshake++
+            field = value
+        }
     @Volatile var why: String? = null
     @Volatile var info: Msg.Info? = null
     @Volatile private var lastTrace: String? = null // (the trace id of the last request sent: a drop's row has it)

@@ -66,10 +66,31 @@ class CaptureRetryTest {
         changed(link)
         advance(3000)
         assertEquals(7, asks)
+        // The UI thread missed the entire down/connecting/up cycle.
+        link.state = "down"
+        link.state = "connecting"
+        link.state = "up"
+        repeat(3) { changed(link) }
+        assertEquals(8, asks)
+        event("emission_watch_end", idle = true)
+        link.state = "connecting"
+        advance(5000)
+        assertEquals(8, asks)
+        link.state = "up"
+        changed(link)
+        assertEquals(9, asks)
+        event("emission_watch_end", idle = true)
+        link.state = "connecting"
+        watch.wake()
+        advance(500)
+        assertEquals(9, asks)
+        link.state = "up"
+        changed(link)
+        assertEquals(10, asks)
         event("emission_frame")
         watch.stop()
         advance(60000)
-        assertEquals(7, asks)
+        assertEquals(10, asks)
     }
 
     @Test fun oneRetryAtATimeUntilAFrameArrives() {

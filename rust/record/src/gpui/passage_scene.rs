@@ -140,3 +140,44 @@ impl Record {
         }).detach();
     }
 }
+
+impl Record {
+    pub(super) fn page_check(&mut self, mode: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Tab::Note(note)) = self.tabs.get(self.selected) else { panic!("no note") };
+        let input = note.text.clone();
+        let raw = input.read(cx).value();
+        let start = raw.find("| Station |").unwrap();
+        cx.spawn_in(window, async move |weak, cx| {
+            let at = cx.update(|_, cx| input.read(cx).bounds_for_offset(start).unwrap()).unwrap();
+            let pos = at.origin + gpui::point(px(10.), at.size.height * 2.);
+            if mode == "selection" {
+                let end = raw.find("bridge").unwrap() + 6;
+                input.update(cx, |i,c| i.restore_selection(2..end, false, c)).unwrap();
+                frame(cx).await;
+                assert_eq!(cx.update(|_,c| input.read(c).selection_range()).unwrap(), 2..end);
+            } else {
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent { position: pos, ..Default::default() }),
+                    E::MouseDown(gpui::MouseDownEvent { position: pos, button: B::Left, click_count: 1, ..Default::default() }),
+                    E::MouseUp(gpui::MouseUpEvent { position: pos, button: B::Left, click_count: 1, ..Default::default() }),
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                let caret = cx.update(|_,c| input.read(c).cursor()).unwrap();
+                eprintln!("page click at {pos:?}, cursor {caret}");
+                assert_eq!(caret, raw.find("| North |").unwrap());
+                if mode == "zoom" {
+                    for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)] {
+                        let keystroke = gpui::Keystroke::parse(&format!("{}-{key}", if cfg!(target_os="macos") {"cmd"} else {"ctrl"})).unwrap();
+                        cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,..Default::default()}),c)).unwrap();
+                        frame(cx).await;
+                        weak.update(cx,|this,_|assert_eq!(this.reading_zoom(),expected)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
+            eprintln!("Page check passed {mode}");
+        }).detach();
+    }
+}

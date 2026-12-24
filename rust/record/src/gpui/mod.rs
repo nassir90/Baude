@@ -1203,7 +1203,7 @@ impl Record {
         }
     }
 
-    fn writes_back(&mut self, cx: &mut App) {
+    fn writes_back(&mut self, cx: &mut Context<Self>) {
         let mut said = Vec::new();
         if let Some(error) = self.pending_writer.warn_once(None) {
             said.push(say("hosts.pending_failed", &[("why", error.into())]));

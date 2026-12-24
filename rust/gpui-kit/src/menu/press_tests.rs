@@ -89,7 +89,7 @@ fn down(cx: &mut VisualTestContext, at: Point<Pixels>, button: MouseButton) {
 
 /// The button held long enough to be more than a click, moved to `to` and let go of.
 fn drag_to(cx: &mut VisualTestContext, to: Point<Pixels>, button: MouseButton) {
-    std::thread::sleep(press::HOLD);
+    press::hold_over();
     up(cx, to, button);
 }
 

@@ -68,6 +68,16 @@ fn now(window: &Window) -> Option<Press> {
     PRESS.with_borrow(|p| *p).filter(|p| !p.over && p.window == window.window_handle().window_id())
 }
 
+/// As if the button had been down for HOLD already.
+#[cfg(test)]
+pub(crate) fn hold_over() {
+    PRESS.with_borrow_mut(|p| {
+        if let Some(p) = p {
+            p.began -= HOLD;
+        }
+    });
+}
+
 /// The press that began at `began`, if it's still the last one, changed.
 fn mark(began: Instant, change: impl FnOnce(&mut Press)) {
     PRESS.with_borrow_mut(|p| {

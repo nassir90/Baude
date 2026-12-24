@@ -7,7 +7,7 @@ use client_core::{
     state::HostItem,
 };
 use frontend_gpui::meta_forms::{MetaForm, MetaFormsHost, MetaFormsOps as _};
-use frontend_gpui::resources::ResCore as _;
+use frontend_gpui::resources::docker::DockerOps as _;
 use gpui::{AppContext, Context, Entity, IntoElement, Window, div};
 
 use super::Shell;

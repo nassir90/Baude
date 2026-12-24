@@ -1943,6 +1943,29 @@ mod tests {
     }
 
     #[test]
+    fn profiling_combines_repeated_lines_without_merging_different_apps() {
+        let TelemetryRequest::Set(req) = set_msg("line_profiling", true) else { panic!() };
+        assert_eq!(req.line_profiling, Some(Some(true)));
+        assert!(req.functions.is_none() && req.app.is_none());
+        let profile = |app: &str, seconds: f64| -> TelemetryProfile {
+            serde_json::from_value(serde_json::json!({
+                "at": 50, "from": 20, "app": app,
+                "lines": [{"file":"sample.rs","line":5,"function":"render","hits":2,"seconds":seconds}]
+            })).unwrap()
+        };
+        let mut t = Telemetry::new();
+        t.profiles = vec![profile("baude", 0.3), profile("record", 0.5), profile("baude", 0.4)];
+        t.show_lines();
+        let (_, _, rows) = t.shown().into_iter().find(|(k, ..)| *k == "lines").unwrap();
+        assert_eq!(rows.len(), 2);
+        for (row, app) in rows.iter().zip(["baude", "record"]) {
+            let Row::Plain { logo: icon, title, .. } = row else { panic!() };
+            assert_eq!(icon.as_ref(), Some(&logo(app)));
+            assert_eq!(title, "sample.rs:5  render");
+        }
+    }
+
+    #[test]
     fn machine_rows_and_procs() {
         let mut t = Telemetry::new();
         let state = TelemetryState {
@@ -2049,6 +2072,33 @@ mod tests {
         assert_eq!(sorted.lines[0].cpu_points.len(), 2);
         assert_eq!(sorted.lines[0].rss_points.len(), 2);
         assert_eq!(sorted.total_rss, said_size(Some(600_000_000.0), false));
+        next.state.on = false;
+        next.state.machine = Some(true);
+        sample.procs = None;
+        sample.disk_total = Some(Some(800_000_000_000_i64.into()));
+        sample.disk_used = Some(Some(600_000_000_000_i64.into()));
+        sample.disk_read = Some(Some(4_000_i64.into()));
+        sample.disk_write = Some(Some(2_000_i64.into()));
+        sample.battery = Some(Some(70_i64.into()));
+        sample.battery_charging = Some(Some(true));
+        next.metrics = Some(vec![sample]);
+        t.took_state(&next.state);
+        t.took_metrics(&next);
+        assert!(machine_has(&t, "telemetry.disk"));
+        assert!(machine_has(&t, "telemetry.disk_activity"));
+        assert!(machine_has(&t, "telemetry.battery"));
+        assert!(!t.shown().iter().any(|(key, ..)| *key == "processes"));
+        let reads = t.tick_reads();
+        assert_eq!(reads.len(), 2);
+        for request in reads {
+            let TelemetryRequest::Read(req) = request else { panic!() };
+            assert!(matches!(req.what.as_deref(),
+                Some([TelemetryReadWhatItem::Metrics]) | Some([TelemetryReadWhatItem::LocalModels])));
+        }
+        next.state.machine = Some(false);
+        t.took_state(&next.state);
+        assert!(t.tick_reads().is_empty());
+        assert!(!machine_has(&t, "telemetry.disk"));
         assert_eq!(level(0.0, 10.0), 0);
         assert_eq!(level(10.0, 10.0), 4);
     }

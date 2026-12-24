@@ -124,6 +124,8 @@ pub(super) fn places() -> Vec<(String, Bounds<Pixels>)> {
 
 /// The large view's state.
 pub struct Lightbox {
+    /// The window it's over (the Baude window, or a frame's with a chat in it): drawn in it alone, its keys that one's.
+    window: gpui::AnyWindowHandle,
     items: Vec<Shown>,
     /// Each picture's size, read once.
     sizes: Vec<(f32, f32)>,
@@ -248,6 +250,11 @@ pub fn scope<R>(well: u32, f: impl FnOnce() -> R) -> R {
     done
 }
 
+/// The well being drawn: kept by what's made later in the frame (a preview, as it comes in sight), to be made as its own.
+pub fn well() -> u32 {
+    SCOPE.with(std::cell::Cell::get)
+}
+
 /// A chat picture's element made one to click (to view large) and right-click (its menu), as make_image_interactive
 /// did: its place kept for a flight out of it; hidden while one flies out of or into it.
 pub fn interactive(
@@ -268,7 +275,7 @@ pub fn interactive_among(
     shell: gpui::WeakEntity<Shell>,
 ) -> AnyElement {
     // (the well's own: scope)
-    let key = format!("{}:{key}", SCOPE.with(std::cell::Cell::get));
+    let key = format!("{}:{key}", well());
     let tip = say("images.click_tip", &[("name", me.path.clone().unwrap_or_else(|| me.name.clone()).as_str().into())]);
     let flying = FLYING.with_borrow(|f| f.as_deref() == Some(key.as_str()));
     let (k, m, s, a) = (key.clone(), me.clone(), shell.clone(), among.clone());
@@ -415,8 +422,19 @@ impl Shell {
     ) {
         // (the click this open came from, if it did: taken now, whatever happens, so a later open never reads it)
         let clicked = CLICKED.with_borrow_mut(Option::take);
-        if self.lightbox.as_ref().is_some_and(|l| l.closing.is_none()) {
-            return;
+        let here = window.window_handle();
+        if let Some(l) = self.lightbox.as_mut().filter(|l| l.closing.is_none()) {
+            if l.window == here {
+                return;
+            }
+            // (one open in another window: this one instead, that window's keys back where they were)
+            let (there, before) = (l.window, l.before.take());
+            cx.defer(move |cx| {
+                let _ = there.update(cx, |_, window, cx| match before {
+                    Some(before) => window.focus(&before, cx),
+                    None => window.blur(cx),
+                });
+            });
         }
         let all = among.unwrap_or_else(|| self.pictures());
         let (items, at) = match all.iter().position(|s| s.same(me)) {
@@ -438,6 +456,7 @@ impl Shell {
             (drawn, None) => drawn,
         };
         let lightbox = Lightbox {
+            window: here,
             from,
             sizes: items.iter().map(Shown::size).collect(),
             before,
@@ -576,8 +595,29 @@ impl Shell {
 
     /// A palette or dialog dismissed over a viewer returns its keys to that
     /// viewer. A closing viewer has already restored the previous focus.
-    pub(super) fn lightbox_focus(&self) -> Option<&FocusHandle> {
-        self.lightbox.as_ref().filter(|l| l.closing.is_none()).map(|l| &l.focus)
+    pub(super) fn lightbox_focus(&self, window: &Window) -> Option<&FocusHandle> {
+        self.lightbox.as_ref().filter(|l| l.closing.is_none() && l.window == window.window_handle()).map(|l| &l.focus)
+    }
+
+    /// Whether it's over window, open or on its way back.
+    pub(super) fn lightbox_over(&self, window: &Window) -> bool {
+        self.lightbox.as_ref().is_some_and(|l| l.window == window.window_handle())
+    }
+
+    /// Gone from the window of frame (None: the Baude window) with the chat it was over; one over another window stays.
+    pub(super) fn lightbox_left(&mut self, frame: Option<u64>) {
+        let id = frame.unwrap_or(self.window.window_id().as_u64());
+        self.lightbox.take_if(|l| l.window.window_id().as_u64() == id);
+    }
+
+    /// A press begins in window: what has its focus, before what's pressed takes it (focus_before).
+    pub(super) fn press_began(&mut self, window: &Window, cx: &gpui::App) {
+        self.pressed_from = window.focused(cx).map(|f| f.downgrade());
+    }
+
+    /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
+    pub(super) fn press_ended(&mut self, window: &Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, _, _| this.pressed_from = None);
     }
 
     /// What's shown and how far it's got (the voice:click-media scene).
@@ -669,21 +709,23 @@ impl Shell {
     /// The large view, while it's open (or flying back into its picture).
     pub(super) fn lightbox_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // (a picture clicked in Files: opened among its folder's, out of the middle)
-        if let Some((paths, at)) = self.side.files.update(cx, |files, _| files.take_lightbox()) {
+        let main = window.window_handle() == self.window;
+        if main && let Some((paths, at)) = self.side.files.update(cx, |files, _| files.take_lightbox()) {
             let items = files(&paths);
             if let Some(me) = items.get(at).cloned() {
                 self.open_picture_among(&me, Some(items), None, window, cx);
             }
         }
         // (a host's file clicked there: opened among its folder's, or brought here to be read)
-        if let Some((path, beside)) = self.side.files.update(cx, |files, _| files.take_elsewhere())
+        if main
+            && let Some((path, beside)) = self.side.files.update(cx, |files, _| files.take_elsewhere())
             && let Some(chat) = self.view.selected_chat.clone()
         {
             let from = (chat.host, chat.id);
             let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
             self.open_there(from, path.into(), beside, cx);
         }
-        let l = self.lightbox.as_ref()?;
+        let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle())?;
         let shown = l.items.get(l.at)?.clone();
         let n = l.items.len();
         // (how far it's flown: 0 in the picture clicked, 1 open)

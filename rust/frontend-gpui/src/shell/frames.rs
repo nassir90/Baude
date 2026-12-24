@@ -226,6 +226,8 @@ impl Render for Frame {
             }
             Some(owner.update(cx, |shell, cx| shell.meta_drawer(window, cx)))
         });
+        // (a picture of a chat here, opened large)
+        let viewer = self.owner.upgrade().and_then(|owner| owner.update(cx, |shell, cx| shell.lightbox_view(window, cx)));
         let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
         for (kind, label) in [
             ("terminal", "+ Terminal"),
@@ -382,7 +384,13 @@ impl Render for Frame {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             // (a click on GPUI's own: its keys back from a browser pane's native page that had them)
-            .capture_any_mouse_down(|_, window, _| frontend_gpui::keys_to_gpui(window))
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                frontend_gpui::keys_to_gpui(window);
+                let _ = this.owner.update(cx, |shell, cx| shell.press_began(window, cx));
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
+                let _ = this.owner.update(cx, |shell, cx| shell.press_ended(window, cx));
+            }))
             .track_focus(&self.focus)
             .capture_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
                 if let Some(owner) = this.owner.upgrade() && owner.read(cx).voice.drawer_frame == Some(handle) {
@@ -395,8 +403,10 @@ impl Render for Frame {
                     let Some(owner) = this.owner.upgrade() else {
                         return;
                     };
+                    owner.update(cx, |shell, _| shell.pressed_from = None);
                     let open = owner.read(cx).voice.drawer_frame == Some(handle);
-                    if key.key == "escape" && (event.is_held || owner.update(cx, |shell, cx| shell.dialog_up(window, cx))) {
+                    // (a picture open over it all: its own Escape first)
+                    if key.key == "escape" && (event.is_held || owner.read(cx).lightbox_focus(window).is_some() || owner.update(cx, |shell, cx| shell.dialog_up(window, cx))) {
                         return;
                     }
                     if open && owner.update(cx, |shell, cx| shell.voice_key_down(event, window, cx)) {
@@ -469,6 +479,7 @@ impl Render for Frame {
                     ),
             )
             .children(drawer)
+            .children(viewer)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
     }
 }
@@ -501,10 +512,12 @@ impl Shell {
             .any(|scene| scene == "voice:frame-meta");
         let kind = kind.to_owned();
         let bounds = Bounds::centered(None, size(px(940.), px(640.)), cx);
+        // (a shot's stays off the screen, as the Baude window's does)
+        let hidden = frontend_gpui::snapshot::hidden(true);
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .open_window(
-                    frontend_gpui::app_window::options(bounds, None),
+                    gpui::WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, None) },
                     move |w, cx| {
                         let id = w.window_handle().window_id().as_u64();
                         w.set_window_title(&format!("Baude · {kind} · {host}"));
@@ -544,6 +557,7 @@ impl Shell {
                                         for well in shell.wells_in(Some(id)) {
                                             shell.drop_well(well, cx);
                                         }
+                                        shell.lightbox_left(Some(id));
                                         if shell.voice.drawer_frame == Some(handle) {
                                             shell.voice.drawer_frame = None;
                                             shell.voice.drawer = false;
@@ -1449,6 +1463,30 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+/// A chat pane added to the newest frame, its well the active one (the voice:click-media:frame scene): the frame's window.
+#[cfg(feature = "snapshot")]
+pub(super) fn scene_chat(cx: &mut gpui::App) -> Option<gpui::AnyWindowHandle> {
+    let handle = snapshot_frame(cx)?;
+    let frame = FRAMES.with_borrow(|frames| frames.last().and_then(|(_, f)| f.upgrade()))?;
+    handle
+        .update(cx, |_, window, cx| {
+            let made = frame.update(cx, |frame, cx| {
+                frame.add("chat", window, cx).ok()?;
+                let well = frame.panes.iter().find_map(|p| if let Pane::Chat(n) = p { Some(*n) } else { None })?;
+                Some((frame.owner.upgrade()?, well))
+            });
+            let (owner, well) = made?;
+            // (tall enough for all a linked scene draws)
+            if std::env::args().any(|a| a.starts_with("linked")) {
+                window.resize(size(px(940.), px(1500.)));
+            }
+            owner.update(cx, |shell, cx| shell.activate_well(well, true, window, cx));
+            Some(())
+        })
+        .ok()??;
+    Some(handle)
 }
 
 pub(super) fn snapshot_frame(cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {

@@ -17,6 +17,7 @@ use baude_wire::{
     Integer,
     types::{
         Autofix, AutofixOp, AutofixReply, Branch as WireBranch, Commit as WireCommit, Dep,
+        ErrorCode,
         Git as WireGit, GitFound, GitMade, GitOp, GitParent, GitReply as WireGitReply, GitWhat,
         PullInfo, PullLink as WirePullLink,
     },
@@ -101,6 +102,19 @@ pub struct Pull {
     #[serde(deserialize_with = "nullable")]
     pub url: String,
     pub head: Option<String>,
+}
+
+/// What a pull request says (git pull).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullPage {
+    /// Its author's GitHub login.
+    pub author: String,
+    /// When it was opened, epoch seconds.
+    pub at: i64,
+    /// The branch it's to be merged into.
+    pub base: String,
+    /// Markdown.
+    pub body: String,
 }
 
 /// A commit this chat's own commands made.
@@ -430,6 +444,8 @@ pub struct ChatGit {
     pub opened_for: Option<(Vec<String>, bool)>,
     /// The commit picked (None: the branch's latest, whichever it comes to be).
     pub commit: Option<String>,
+    /// The pull request in the dock, over the commit, and its repository.
+    pub pull: Option<(Option<String>, Pull)>,
     /// The commit's dock closed.
     pub closed: bool,
     pub count: usize,
@@ -489,6 +505,10 @@ impl GitRequest {
                 .await
             {
                 Ok(Ok(reply)) => GitReply::Git(Box::new(reply)),
+                // (a host from before pull requests could be read here)
+                Ok(Err(err)) if req.what == Some(GitWhat::Pull) && err.code == Some(ErrorCode::InvalidDataType) => {
+                    GitReply::Error(say("git.host_too_old", &[]))
+                }
                 Ok(Err(err)) => GitReply::Error(err.error),
                 Err(e) => GitReply::Error(e.to_string()),
             },
@@ -507,6 +527,7 @@ fn git_req(what: GitWhat) -> WireGit {
         req: None,
         trace: None,
         cwd: None,
+        number: None,
         what: Some(what),
         rev: None,
         limit: None,
@@ -553,6 +574,8 @@ enum Doing {
     Pulls,
     Card(String),
     CardGithub(String),
+    /// What a pull request says: its repository, its number.
+    Pull(Option<String>, u64),
     More,
     Merge(String),
     /// A commit's diff, or a file's in it (its path).
@@ -566,6 +589,34 @@ pub enum Shown {
     #[default]
     List,
     Missing,
+}
+
+/// The pull request in the dock: what it says once it's read (else why it couldn't be).
+#[derive(Clone, Debug, Default)]
+pub struct PullView {
+    /// The repository it's one of (owner/name): a number's another pull request in another.
+    pub repo: Option<String>,
+    pub pull: Pull,
+    pub page: Option<Result<Arc<PullPage>, String>>,
+    /// When its host was last asked: a page read again at each of a chat's steps doesn't ask again each time.
+    asked: Option<Instant>,
+}
+
+impl PullView {
+    /// Under its title: where it stands, who opened it and how long ago, the branch it's from and the one it's to go
+    /// into.
+    pub fn about(&self) -> String {
+        let page = self.page.as_ref().and_then(|p| p.as_ref().ok());
+        let by = page.map(|p| p.author.clone());
+        let opened = page.filter(|p| p.at > 0).map(|p| text::time_ago(p.at, text::now()));
+        // (a fork's has no branch of this repository's to name)
+        let into = page.filter(|p| !p.base.is_empty()).map(|p| match self.pull.head.as_deref() {
+            Some(head) => say("git.pull_into", &[("head", head.into()), ("base", p.base.as_str().into())]),
+            None => say("git.pull_into_base", &[("base", p.base.as_str().into())]),
+        });
+        let all = [text::pr_state(self.pull.state.as_deref()), by, opened, into];
+        all.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// What the dock shows of its commit: a file's diff, or what the commit says and where it is.
@@ -582,7 +633,7 @@ pub struct CardView {
     pub sha: String,
     pub card: Option<Card>,
     pub error: Option<String>,
-    /// The tab picked (None: its first file).
+    /// The tab picked (None: what the commit says).
     pub tab: Option<Tab>,
     /// Its whole diff (its own words if it couldn't be read).
     pub diff: Option<Result<Arc<Diff>, String>>,
@@ -614,8 +665,7 @@ pub enum Pane {
 impl CardView {
     /// The tab shown.
     pub fn tab(&self) -> Tab {
-        let first = || self.card.as_ref().and_then(|c| c.files.first()).map(|f| Tab::File(f.path.clone()));
-        self.tab.clone().or_else(first).unwrap_or(Tab::Commit)
+        self.tab.clone().unwrap_or(Tab::Commit)
     }
 
     /// The whole diff's part for a file, if it has all of it.
@@ -761,6 +811,10 @@ pub struct GitView {
     pub shown: Shown,
     /// The commit in the dock.
     pub card: Option<CardView>,
+    /// A pull request picked: in the dock, in the commit's place.
+    pub pull: Option<PullView>,
+    /// By host, repository and number: what each said and where it stood, when.
+    pull_pages: HashMap<(String, Option<String>, u64), (Arc<PullPage>, Pull, Instant)>,
     /// The commit picked for it (None: the branch's latest).
     picked: Option<String>,
     /// The dock closed, till a commit's picked.
@@ -918,6 +972,7 @@ impl GitView {
                 .collect(),
             opened_for: self.opened_for.clone(),
             commit: self.picked.clone(),
+            pull: self.pull.as_ref().map(|p| (p.repo.clone(), p.pull.clone())),
             closed: self.closed,
             count,
             scrolled,
@@ -950,6 +1005,7 @@ impl GitView {
         self.pulls = None;
         self.pr = None;
         self.card = None;
+        self.pull = kept.pull.map(|(repo, pull)| PullView { repo, pull, ..PullView::default() });
         self.hover = None;
         self.shown = Shown::List;
         self.went = None;
@@ -1041,6 +1097,7 @@ impl GitView {
         self.revs = Some(revs);
         self.follow = false;
         self.picked = None;
+        self.pull = None;
         self.view_wanted = Some((0, ScrolledTo::default()));
         self.load(false, None)
     }
@@ -1056,6 +1113,7 @@ impl GitView {
     ) -> Vec<Ask> {
         self.follow = false;
         self.pinned = folder;
+        self.pull = None;
         self.view_wanted = Some((0, ScrolledTo::default()));
         self.scroll_wanted = None;
         if rev.is_some() || sha.is_some() {
@@ -1140,8 +1198,51 @@ impl GitView {
             .collect()
     }
 
-    /// A commit picked: in the dock, at its first file.
+    /// A pull request picked: what it says in the dock.
+    pub fn open_pull(&mut self, pull: &Pull) -> Vec<Ask> {
+        self.closed = false;
+        let repo = self.page.as_ref().and_then(|p| p.repo.clone());
+        self.pull = Some(PullView { repo, pull: pull.clone(), ..PullView::default() });
+        self.changed();
+        self.read_pull(false)
+    }
+
+    /// What the dock's pull request says, read if it's due (fresh: whether or not); till it's in, what it last said.
+    fn read_pull(&mut self, fresh: bool) -> Vec<Ask> {
+        let (Some((host, _)), Some(view)) = (self.place(), &mut self.pull) else { return Vec::new() };
+        let (repo, number) = (view.repo.clone(), view.pull.number);
+        let mut last = view.asked;
+        if let Some((page, pull, at)) = self.pull_pages.get(&(host, repo.clone(), number)) {
+            view.page = Some(Ok(Arc::clone(page)));
+            view.pull = pull.clone();
+            last = last.max(Some(*at));
+        }
+        if !fresh && last.is_some_and(|at| at.elapsed() < CARD_FRESH) {
+            return Vec::new();
+        }
+        view.asked = Some(Instant::now());
+        let mut request = git_req(GitWhat::Pull);
+        request.number = Some(Integer::from(number as i64));
+        request.repo = repo.clone();
+        self.ask_git(request, Doing::Pull(repo, number)).into_iter().collect()
+    }
+
+    /// Pull requests as GitHub has them now: the dock's, and those whose pages are kept.
+    fn pulls_now(&mut self, host: &str, prs: &[Pull]) {
+        let Some(repo) = self.page.as_ref().map(|p| p.repo.clone()) else { return };
+        for pr in prs {
+            if let Some(view) = self.pull.as_mut().filter(|v| v.repo == repo && v.pull.number == pr.number) {
+                view.pull.clone_from(pr);
+            }
+            if let Some((_, kept, _)) = self.pull_pages.get_mut(&(host.to_owned(), repo.clone(), pr.number)) {
+                kept.clone_from(pr);
+            }
+        }
+    }
+
+    /// A commit picked: in the dock, what it says.
     pub fn open_card(&mut self, sha: &str) -> Vec<Ask> {
+        self.pull = None;
         self.picked = Some(sha.to_owned());
         self.closed = false;
         self.dock(sha)
@@ -1151,6 +1252,7 @@ impl GitView {
     pub fn close_dock(&mut self) {
         self.closed = true;
         self.card = None;
+        self.pull = None;
         self.changed();
     }
 
@@ -1244,6 +1346,7 @@ impl GitView {
         let stale = match token.doing {
             Doing::Autofix(_) => false,
             // (a commit's the same however often the page around it is read again)
+            Doing::Pull(..) => Some(&token.place.0) != self.place().as_ref().map(|p| &p.0),
             Doing::Card(_) | Doing::CardGithub(_) | Doing::Diff(..) => Some(&token.place) != self.place().as_ref(),
             _ => token.round != self.round,
         };
@@ -1271,10 +1374,14 @@ impl GitView {
             Doing::Pulls => {
                 if let GitReply::Git(r) = reply {
                     if let Some(Some(prs)) = r.prs {
-                        self.pulls = Some(prs.iter().map(Pull::from_wire).collect());
+                        let prs: Vec<Pull> = prs.iter().map(Pull::from_wire).collect();
+                        self.pulls_now(&token.place.0, &prs);
+                        self.pulls = Some(prs);
                     }
                     if let Some(Some(pr)) = r.pr {
-                        self.pr = Some(Pull::from_wire(&pr));
+                        let pr = Pull::from_wire(&pr);
+                        self.pulls_now(&token.place.0, std::slice::from_ref(&pr));
+                        self.pr = Some(pr);
                     }
                     if let Some(people) = r.avatars {
                         self.people
@@ -1341,6 +1448,46 @@ impl GitView {
                     {
                         update(card);
                     }
+                }
+                Vec::new()
+            }
+            Doing::Pull(repo, number) => {
+                let theirs = |v: &&mut PullView| v.repo == repo && v.pull.number == number;
+                let read = match reply {
+                    GitReply::Git(r) if r.error.is_none() => {
+                        let page = Arc::new(PullPage {
+                            author: r.author.unwrap_or_default(),
+                            at: int_i64(r.at.as_ref()),
+                            base: r.base.unwrap_or_default(),
+                            body: r.body.unwrap_or_default(),
+                        });
+                        let now = r.pr.flatten().map(|p| Pull::from_wire(&p));
+                        // (its row says where it stands now too)
+                        if let Some(now) = now.as_ref().filter(|_| self.page.as_ref().is_some_and(|p| p.repo == repo)) {
+                            let listed = self.pulls.iter_mut().flatten().chain(&mut self.pr);
+                            listed.filter(|p| p.number == number).for_each(|p| p.clone_from(now));
+                        }
+                        let now = now.or_else(|| self.pull.as_mut().filter(theirs).map(|v| v.pull.clone()));
+                        let now = now.unwrap_or_else(|| Pull { number, ..Pull::default() });
+                        let key = (token.place.0, repo.clone(), number);
+                        self.pull_pages.insert(key, (Arc::clone(&page), now.clone(), Instant::now()));
+                        Ok((page, now))
+                    }
+                    GitReply::Git(r) => Err(r.error.unwrap_or_default()),
+                    GitReply::Error(e) => Err(e),
+                    GitReply::Autofix(_) => Err(String::new()),
+                };
+                let Some(view) = self.pull.as_mut().filter(theirs) else { return Vec::new() };
+                match read {
+                    Ok((page, pull)) => {
+                        view.page = Some(Ok(page));
+                        view.pull = pull;
+                    }
+                    // (what it said before stays, if it's been read)
+                    Err(why) if !matches!(view.page, Some(Ok(_))) => {
+                        view.page = Some(Err(say("git.pull_unread", &[("why", why.into())])));
+                    }
+                    Err(_) => {}
                 }
                 Vec::new()
             }
@@ -1470,6 +1617,10 @@ impl GitView {
             pulls.head = Some(name);
         }
         let has_repo = page.repo.is_some();
+        // (another repository's here now: its #12 isn't the one that was picked)
+        if self.pull.as_ref().is_some_and(|p| p.repo != page.repo) {
+            self.pull = None;
+        }
         self.pr = None;
         self.page = Some(page);
         if has_repo {
@@ -1493,6 +1644,7 @@ impl GitView {
         } else {
             self.scroll_wanted = self.view_wanted.take().map(|(_, scrolled)| scrolled).or(self.scroll_wanted);
             asks.extend(self.dock_latest());
+            asks.extend(self.read_pull(fresh));
         }
         asks
     }
@@ -2006,7 +2158,7 @@ mod tests {
         assert_eq!(v.card.as_ref().unwrap().sha, "b2");
         let diff = format!(r#"{{"op": "git", "text": "{}{}"}}"#, patch("x.rs"), patch("y.rs"));
         answer(&mut v, asks, &[CARD, &diff]);
-        assert_eq!(shown_file(&v).as_deref(), Some("x.rs"));
+        assert!(matches!(v.card.as_ref().unwrap().pane(), Pane::Commit), "what it says, till a file's picked");
         assert!(v.open_tab(Tab::File("y.rs".into())).is_empty(), "one read has every file's");
         assert_eq!(shown_file(&v).as_deref(), Some("y.rs"));
         // (read again as the chat goes on: the tab stays)
@@ -2020,6 +2172,7 @@ mod tests {
         // (what was being read of it comes in, though the page was read again meanwhile)
         let diff = format!(r#"{{"op": "git", "text": "{}"}}"#, patch("a.rs"));
         answer(&mut v, reading, &[r#"{"op": "git", "sha": "a1", "files": [["a.rs", 1, 0]]}"#, &diff]);
+        v.open_tab(Tab::File("a.rs".into()));
         assert_eq!(shown_file(&v).as_deref(), Some("a.rs"));
         assert!(v.open_card("b2").is_empty(), "read already");
         v.close_dock();
@@ -2034,12 +2187,91 @@ mod tests {
         // (cut short within y.rs)
         let diff = format!(r#"{{"op": "git", "truncated": true, "text": "{}{}"}}"#, patch("x.rs"), patch("y.rs"));
         assert!(answer(&mut v, asks, &[CARD, &diff]).is_empty());
+        assert!(v.open_tab(Tab::File("x.rs".into())).is_empty());
         assert_eq!(shown_file(&v).as_deref(), Some("x.rs"));
         let asks = v.open_tab(Tab::File("y.rs".into()));
         assert!(matches!(v.card.as_ref().unwrap().pane(), Pane::Reading));
         answer(&mut v, asks, &[&format!(r#"{{"op": "git", "text": "{}"}}"#, patch("y.rs"))]);
         assert_eq!(shown_file(&v).as_deref(), Some("y.rs"));
         assert!(v.open_tab(Tab::File("y.rs".into())).is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_in_the_dock() {
+        let mut v = view();
+        v.page = Some(PageRead { top: Some("/r".into()), repo: Some("example/shop".into()), ..PageRead::default() });
+        let pull = Pull { number: 12, title: "Totals".into(), state: Some("open".into()), head: Some("totals".into()), ..Pull::default() };
+        let asks = v.open_pull(&pull);
+        let GitRequest::Git(req) = &asks[0].request else { panic!() };
+        assert_eq!((asks.len(), req.what, req.repo.as_deref()), (1, Some(GitWhat::Pull), Some("example/shop")));
+        assert_eq!(req.number, Some(Integer::from(12)));
+        assert!(v.pull.as_ref().unwrap().page.is_none());
+        v.took(
+            asks[0].token.clone(),
+            wire_reply(r#"{"op": "git", "author": "ada", "at": 1, "base": "main", "body": "**Why**",
+                "pr": {"number": 12, "title": "Totals", "state": "merged", "head": "totals"}}"#),
+        );
+        let shown = v.pull.clone().unwrap();
+        assert_eq!(shown.page.as_ref().unwrap().as_ref().unwrap().body, "**Why**");
+        assert_eq!(shown.pull.state.as_deref(), Some("merged"), "as GitHub has it now");
+        let about = shown.about();
+        assert!(about.starts_with("Merged · ada · ") && about.ends_with(" · totals into main"), "{about}");
+        // (kept for a while: opened again, nothing's asked)
+        v.open_card("m");
+        assert!(v.pull.is_none());
+        assert!(v.open_pull(&pull).is_empty());
+        assert!(v.pull.as_ref().unwrap().page.is_some());
+        // (a read that fails leaves what was read)
+        let asks = v.read_pull(true);
+        v.took(asks[0].token.clone(), GitReply::Error("offline".into()));
+        assert!(matches!(v.pull.as_ref().unwrap().page, Some(Ok(_))));
+        // (one never read says why; the page read again soon after doesn't ask again, a click does)
+        let thirteen = Pull { number: 13, ..Pull::default() };
+        let asks = v.open_pull(&thirteen);
+        assert!(v.read_pull(false).is_empty(), "being read");
+        v.took(asks[0].token.clone(), GitReply::Error("offline".into()));
+        assert!(v.read_pull(false).is_empty(), "asked just now");
+        let asks = v.open_pull(&thirteen);
+        v.took(asks[0].token.clone(), GitReply::Error("offline".into()));
+        assert!(matches!(&v.pull.as_ref().unwrap().page, Some(Err(why)) if why.contains("offline")));
+        // (each chat's own)
+        let first = v.target().cloned();
+        v.show(Some(Target { host: "h".into(), session: Some("s2".into()), folder: Some("/r".into()) }));
+        assert!(v.pull.is_none());
+        v.show(first);
+        assert_eq!(v.pull.as_ref().unwrap().pull.number, 13);
+        v.close_dock();
+        assert!(v.pull.is_none());
+    }
+
+    #[test]
+    fn a_docked_pull_request_is_its_repositorys() {
+        let of = |repo: &str| PageRead { top: Some("/r".into()), repo: Some(repo.into()), ..PageRead::default() };
+        let twelve = Pull { number: 12, title: "Totals".into(), state: Some("open".into()), ..Pull::default() };
+        let mut v = view();
+        v.page_read(of("example/shop"), false);
+        let asks = v.open_pull(&twelve);
+        // (the same repository's page read again: still there, and where it stands follows the list)
+        let again = v.page_read(of("example/shop"), false);
+        assert_eq!(v.pull.as_ref().unwrap().pull, twelve);
+        let pulls = again.iter().find(|a| matches!(a.token.doing, Doing::Pulls)).unwrap().token.clone();
+        v.took(pulls, wire_reply(r#"{"op": "git", "prs": [{"number": 12, "title": "Totals", "state": "merged"}]}"#));
+        assert_eq!(v.pull.as_ref().unwrap().pull.state.as_deref(), Some("merged"));
+        // (another's: gone, and what was being read of it isn't taken for the other's #12)
+        v.page_read(of("example/till"), false);
+        assert!(v.pull.is_none());
+        let other = v.open_pull(&twelve);
+        assert_eq!(other.len(), 1);
+        let said = |body: &str| wire_reply(&format!(r#"{{"op": "git", "author": "ada", "base": "main", "body": "{body}"}}"#));
+        v.took(asks[0].token.clone(), said("the shop's"));
+        assert!(v.pull.as_ref().unwrap().page.is_none());
+        v.took(other[0].token.clone(), said("the till's"));
+        let view = v.pull.clone().unwrap();
+        assert_eq!(view.page.as_ref().unwrap().as_ref().unwrap().body, "the till's");
+        assert!(view.about().ends_with(" · into main"), "a fork's: {}", view.about());
+        // (a link followed from the chat shows its commit)
+        v.focus(None, Some("a1".into()), None);
+        assert!(v.pull.is_none());
     }
 
     #[test]

@@ -136,7 +136,7 @@ impl Shell {
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
         // its keys (Esc, ⌘/, ⌘K) reached again)
-        let (to, which) = if let Some(focus) = self.lightbox_focus().filter(|_| self.area.overlays.is_empty()) {
+        let (to, which) = if let Some(focus) = self.lightbox_focus(window).filter(|_| self.area.overlays.is_empty()) {
             (focus.clone(), "the media viewer")
         } else if meta_here {
             (gpui::Focusable::focus_handle(self.meta.input.read(cx), cx), "Meta's box")
@@ -171,7 +171,7 @@ impl Shell {
         {
             return true;
         }
-        if self.lightbox.is_some() {
+        if self.lightbox_over(window) {
             self.lightbox_close(window, cx);
             return true;
         }
@@ -266,7 +266,7 @@ impl Render for Shell {
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
-            if let Some(focus) = self.lightbox_focus() {
+            if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
             } else if !self.view.inbox_open && self.aside.is_none() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
@@ -707,12 +707,9 @@ impl Render for Shell {
             // (a mouse press or a key in this window: its own page state read by what it does)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 super::side_panel::signal::enter(cx.entity_id());
-                this.pressed_from = window.focused(cx).map(|f| f.downgrade());
+                this.press_began(window, cx);
             }))
-            // (after what the click opens has read it: never left for one a key, or a file come later, opens)
-            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
-                cx.defer_in(window, |this, _, _| this.pressed_from = None);
-            }))
+            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.press_ended(window, cx)))
             .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,_,cx|{
                 this.voice_key_up(ev, cx);
             }))

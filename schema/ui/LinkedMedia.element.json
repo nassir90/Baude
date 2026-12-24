@@ -94,7 +94,7 @@
     },
     {
       "name": "audio",
-      "shows": "A card at most 320px wide and 52px high: a round play button, the name, a line to seek along, the time.",
+      "shows": "A card at most 320px wide and 52px high: a round play button, the name, its waveform to seek along, the time.",
       "copy": [
         "linked_media.play_file",
         "linked_media.pause"

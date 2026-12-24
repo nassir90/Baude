@@ -159,7 +159,7 @@
     },
     {
       "name": "video and audio",
-      "shows": "On the stage: the video fitted (audio: its icon and name), with a bar under it: play / pause, the time, a line to seek along, the length, mute. A video starts playing as it opens; closing the view or stepping on stops it.",
+      "shows": "On the stage: the video fitted (audio: its icon and name), with a bar under it: play / pause, a line to seek along (audio: its waveform), the time and length, mute (a video). A video starts playing as it opens; closing the view or stepping on stops it.",
       "copy": [
         "linked_media.play",
         "linked_media.pause",

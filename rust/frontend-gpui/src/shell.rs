@@ -383,6 +383,7 @@ fn snapshot_once_settled(
         }
         #[cfg(feature = "snapshot")]
         let _ = cx.update_window(any, |_, window, cx| row_menu::snapshot_drag(window, cx));
+        frontend_gpui::snapshot::pointer(any, cx).await;
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
@@ -846,25 +847,19 @@ struct Shell {
     /// inbox-peek: Running's working chats shown with a sample of what their tools look at (a browser page, a
     /// terminal's last lines), as peek would say them, for a shot without a browser at work.
     scene_inbox_peek: bool,
-    /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
-    group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
-    /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
-    link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>, gpui::AnyWindowHandle)>,
-    /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
-    sel_menu: Option<(gpui::Point<gpui::Pixels>, gpui::AnyWindowHandle)>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled.
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     sidebar_dirs: row_menu::FolderChecks,
     chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
-    /// A row's right-click menu, open where it was asked for (row_menu.rs).
-    row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
+    /// A right-click's menu, open where it was asked for: a chat's row's, a group's, a file link's, the selection's
+    /// (show_popup).
+    row_menu_open: Option<gpui_kit::menu::MenuAt>,
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
     scene_row_menu: Option<usize>,
     host_press: Option<gpui::Task<()>>,
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    host_held: bool,
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
@@ -1358,9 +1353,6 @@ impl Shell {
             scene_ask_history: launch.scene.iter().any(|s| s == "ask-history"),
             scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
             scene_inbox_peek: launch.scene.iter().any(|s| s == "inbox-peek"),
-            group_menu: None,
-            link_menu: None,
-            sel_menu: None,
             scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
@@ -1393,7 +1385,6 @@ impl Shell {
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
-            host_held: false,
             scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())

@@ -23,6 +23,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, input::{Input, InputState}};
 
 use crate::{
@@ -562,7 +563,7 @@ pub trait HostPagesOps: HostPagesHost {
         });
         let host_name = picked.as_ref().map(|h| h.name.clone()).unwrap_or_default();
         let open = self.settings_drop().as_deref() == Some("add-host");
-        let face = kit::drop_face("add-host-face", host_name, None, look).cursor_pointer().on_click(cx.listener(
+        let face = kit::drop_face("add-host-face", host_name, None, look).opens_on_press(open, cx.listener(
             |this, _, _, cx| {
                 *this.settings_drop() = if this.settings_drop().as_deref() == Some("add-host") {
                     None
@@ -1443,7 +1444,7 @@ pub trait HostPagesOps: HostPagesHost {
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
             .min_h(px(34.))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.hosts", &[])).build(window, cx))
-            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+            .opens_on_press(open, cx.listener(move |this, _, window, cx| {
                 *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
                     // (closed: what's typed goes back where it was, not to the search no longer shown)
                     this.res_list_closed(window, cx);
@@ -1765,7 +1766,7 @@ pub trait HostPagesOps: HostPagesHost {
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.more_tip", &[])).build(window, cx))
             .child(kit::icon("adwaita/view-more-symbolic.svg", 16.).text_color(look.fg))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .opens_on_press(open, cx.listener(move |this, _, _, cx| {
                 *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
                     None
                 } else {

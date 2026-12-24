@@ -10,6 +10,7 @@ use gpui_kit::{
     button::Button,
     input::{Input, InputState},
     popover::{Popover, PopoverState},
+    press::OpensOnRightClick as _,
 };
 
 /// Its text, wherever it's opened (GTK's .host-list: 0.82rem).
@@ -57,7 +58,7 @@ pub struct Item {
 
 pub type Pick<T> = Rc<dyn Fn(&mut T, String, bool, &mut Window, &mut Context<T>)>;
 /// An item right-clicked: its key, where the pointer is (its menu shown there).
-pub type Menu<T> = Rc<dyn Fn(&mut T, String, gpui::Point<gpui::Pixels>, &mut Window, &mut Context<T>)>;
+pub type Menu<T> = Rc<dyn Fn(&mut T, String, gpui::Point<gpui::Pixels>, Option<gpui::Bounds<gpui::Pixels>>, &mut Window, &mut Context<T>)>;
 
 pub fn list<T: 'static>(
     search: &Entity<InputState>,
@@ -180,10 +181,11 @@ fn render_list<T: 'static>(
                     pick(this, key.clone(), additive, window, cx);
                 }))
                 .when_some(menu, |el, (menu, key)| {
-                    el.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    let list = cx.entity();
+                    el.opens_on_right_click(move |at, on, window, cx| {
                         cx.stop_propagation();
-                        menu(this, key.clone(), ev.position, window, cx);
-                    }))
+                        list.update(cx, |this, cx| menu(this, key.clone(), at, on, window, cx));
+                    })
                 }),
         );
     }

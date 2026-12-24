@@ -9,6 +9,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     svg,
 };
+use gpui_kit::press::PicksOnRelease as _;
 use gpui_kit::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -260,6 +261,7 @@ pub fn drop_list(options: Vec<AnyElement>, look: Look, width: f32) -> Div {
         .rounded(px(10.))
         .bg(look.card)
         .shadow_lg()
+        .picks_on_release()
         .children(options)
 }
 

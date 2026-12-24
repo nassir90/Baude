@@ -45,7 +45,7 @@ impl Shell {
             if active && ((chat_shown && open.as_ref() == Some(&tell.item)) || in_pane.contains(&tell.item)) {
                 continue;
             }
-            let body = notify::body_line(&tell.body);
+            let body = notify::one_line(&tell.body);
             let title = if is_meta { "Meta".to_owned() } else if tell.title.is_empty() { say("common.untitled", &[]) } else { tell.title.clone() };
             self.post_notification(title, body, tell.item, cx);
         }

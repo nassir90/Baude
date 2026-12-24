@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_kit::{
     ActiveTheme,
@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 /// Its text, wherever it's opened (GTK's .host-list: 0.82rem).
-const TEXT: f32 = 13.;
+pub const TEXT: f32 = 13.;
 
 /// A list opened: its search emptied, saying placeholder, and typed into.
 pub fn opened(search: &Entity<InputState>, placeholder: &str, window: &mut Window, cx: &mut App) {
@@ -80,6 +80,29 @@ pub fn filter_list<T: 'static>(
     render_list(search, id, items, picked, true, on_pick, None, true, face, cx)
 }
 
+/// An option's row, wherever one of these lists is drawn.
+pub fn option(id: impl Into<gpui::ElementId>, on: bool, theme: &gpui_kit::Theme) -> Stateful<Div> {
+    let hovered = theme.foreground.opacity(0.08);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .min_h(px(34.))
+        .flex_shrink_0()
+        .py(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(theme.primary.opacity(0.18)))
+        .when(!on, |d| d.hover(move |s| s.bg(hovered)))
+}
+
+/// The line between what's picked and the rest.
+pub fn rule(theme: &gpui_kit::Theme) -> Div {
+    div().h(px(1.)).my(px(3.)).w_full().flex_none().bg(theme.border)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_list<T: 'static>(
     search: &Entity<InputState>,
@@ -112,26 +135,14 @@ fn render_list<T: 'static>(
     {
         let on = picked.contains(&item.key);
         if picked_first && previous_on && !on {
-            list = list.child(div().h(px(1.)).my(px(3.)).w_full().bg(theme.border));
+            list = list.child(rule(&theme));
         }
         previous_on = on;
         let (pick, key) = (on_pick.clone(), item.key.clone());
         let menu = on_menu.clone().map(|m| (m, item.key.clone()));
+        let row = option(SharedString::from(format!("{id}-{}", item.key)), on, &theme);
         list = list.child(
-            div()
-                .id(SharedString::from(format!("{id}-{}", item.key)))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .min_h(px(34.))
-                .flex_shrink_0()
-                .py(px(6.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(theme.primary.opacity(0.18)))
-                .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.08))))
-                .children(face(&item.key))
+            row.children(face(&item.key))
                 .children(item.icon.map(|icon| {
                     svg()
                         .path(icon)

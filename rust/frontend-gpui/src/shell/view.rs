@@ -649,7 +649,7 @@ impl Render for Shell {
             .children(docker)
             .children(kube)
             .children(databases)
-            .children(self.lightbox_view(window, cx))
+            .children(self.lightbox_view(false, window, cx))
             .children(self.row_menu_view(cx))
             .children(self.link_menu_view(cx))
             .children(self.sel_menu_view(cx))
@@ -710,7 +710,13 @@ impl Render for Shell {
                 this.press_began(window, cx);
             }))
             .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.press_ended(window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::actions::Cancel, _, cx| {
+                if this.escape_spent {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,_,cx|{
+                this.escape_spent = false;
                 this.voice_key_up(ev, cx);
             }))
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
@@ -772,6 +778,8 @@ impl Render for Shell {
             }))
             // (gpui-kit's dialogs over it: a Markdown file shown rendered (markdown_file), drawn with the rest)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
+            // (a picture opened from one of them: over it)
+            .children(self.lightbox_view(true, window, cx))
     }
 }
 

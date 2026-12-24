@@ -8,26 +8,45 @@ use client_core::{
     side_panel::git::{BranchRow, Lists},
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
+    AnyElement, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
     div, point, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
-use super::{GitPage, Look, Menu, State, popover, send, tip_of};
-use crate::ui::{column, icon, row};
+use gpui_kit::input::{Input, InputState};
 
-/// The column's width, in a wide panel.
+use super::{GitPage, Look, Menu, State, popover, send, split::{self, Split}, tip_of};
+use crate::{
+    host_list,
+    ui::{column, icon, row},
+};
+
+/// The column's width in a wide panel, till it's dragged.
 pub const SIDE: f32 = 232.;
+/// A branch's row, and the gap under it.
+const ROW: f32 = 36.;
 
-/// The picker's width, and its list's: all the line's but its two buttons', or in a roomier panel enough for a name.
+/// The picker's width: all the line's but its two buttons', or in a roomier panel enough for a name.
 fn picker_width(width: f32, look: &Look) -> f32 {
     if look.roomy { 240. } else { (width - look.end - 108.).max(120.) }
 }
 
+/// The branch list's search, made when it's first wanted.
+fn search(page: &mut GitPage, window: &mut Window, cx: &mut Context<GitPage>) -> Entity<InputState> {
+    if let Some(search) = &page.state.search {
+        return search.clone();
+    }
+    let search = host_list::search(window, cx);
+    search.update(cx, |s, cx| s.set_placeholder(say("git.search_branches", &[]), window, cx));
+    page.state.search = Some(search.clone());
+    search
+}
+
 /// The branch shown, over its list: a click shows another alone, Shift or ⌘ and a click adds it or takes it off.
-pub fn picker(state: &mut State, width: f32, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
     let theme = &look.theme;
-    let (name, more, tip) = state.view.picker();
-    let across = picker_width(width, look);
+    let (name, more, tip) = page.state.view.picker();
+    let across = picker_width(page.width, look);
+    let search = search(page, window, cx);
     let button = row()
         .id("git-picker")
         .w_full()
@@ -44,111 +63,81 @@ pub fn picker(state: &mut State, width: f32, look: &Look, window: &mut Window, c
         .when(more > 0, |el| el.child(div().flex_none().text_color(theme.muted_foreground).child(format!("+{more}"))))
         .child(div().flex_1())
         .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground))
-        .on_click(cx.listener(|page, _, _, cx| {
-            page.state.menu = Some(Menu::Branches);
-            cx.notify();
+        .on_click(cx.listener({
+            let search = search.clone();
+            move |page, _, window, cx| {
+                page.state.menu = Some(Menu::Branches);
+                host_list::opened(&search, &say("git.search_branches", &[]), window, cx);
+                cx.notify();
+            }
         }));
-    let list = (state.menu == Some(Menu::Branches)).then(|| {
-        let lists = state.view.lists();
-        let tall = (Rows::of(&lists).count() as f32 * look.line).min(420.);
-        // (as wide as the picker, with what's around it)
-        let list = div().w(px(across - 14.)).h(px(tall)).child(list(lists, look, cx));
-        popover(point(px(0.), px(4.)), gpui::Anchor::TopLeft, list, look, window, cx)
+    let list = (page.state.menu == Some(Menu::Branches)).then(|| {
+        let lists = page.state.view.lists();
+        // (its search, its rows and the rule, as much as there's room for)
+        let tall = 52. + lists.branches.len() as f32 * ROW;
+        let list = div().w_full().h(px(tall.min(400.))).child(list(page, &lists, look, window, cx));
+        let list = host_list::dropdown("git-branches", list, crate::prefs_kit::Look::of(cx), across);
+        popover(None, point(px(0.), px(4.)), gpui::Anchor::TopLeft, list, window, cx)
     });
     div().relative().flex_none().w(px(across)).child(button).children(list.into_iter().flatten()).into_any_element()
 }
 
-/// The branch list's rows: a heading over the branches the chat touched, another over the rest (none if there's only
-/// one kind).
-struct Rows {
-    touched: usize,
-    all: usize,
-}
-
-enum Row {
-    Heading(String),
-    Branch(usize),
-}
-
-impl Rows {
-    fn of(lists: &Lists) -> Self {
-        Self { touched: lists.touched, all: lists.branches.len() }
-    }
-
-    fn headed(&self) -> bool {
-        self.touched > 0
-    }
-
-    fn count(&self) -> usize {
-        self.all + usize::from(self.headed()) + usize::from(self.headed() && self.touched < self.all)
-    }
-
-    fn at(&self, n: usize) -> Row {
-        match n {
-            n if !self.headed() => Row::Branch(n),
-            0 => Row::Heading(say("panes.this_chat", &[])),
-            n if n <= self.touched => Row::Branch(n - 1),
-            n if n == self.touched + 1 => Row::Heading(say("git.other_branches", &[])),
-            n => Row::Branch(n - 2),
+/// A branch clicked: it alone, its list closed; or (add) with those shown already, or no longer.
+fn pick(page: &mut GitPage, rev: &str, add: bool, cx: &mut Context<GitPage>) {
+    if !add {
+        // (the list closed, what was searched for in it is done with)
+        if page.state.menu.take().is_some() {
+            page.state.search = None;
         }
     }
+    let asks = page.state.view.pick_branch(rev, add);
+    send(page, asks, cx);
+    cx.notify();
 }
 
-fn heading(said: String, look: &Look) -> gpui::Div {
-    row()
-        .w_full()
-        .h(px(look.line))
-        .px(px(8.))
-        .text_size(px(look.metrics.caption))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(look.theme.muted_foreground)
-        .child(said)
+/// What a branch's row has after its name: the chat's own marked, how far it is from what it tracks.
+fn dressed(row: Stateful<Div>, b: &BranchRow, look: &Look) -> Stateful<Div> {
+    let count = |arrow: char, n: u64| (n > 0).then(|| format!("{arrow}{n}"));
+    let small = || div().flex_none().text_size(px(look.metrics.caption));
+    row.tooltip(tip_of(b.tip.clone()))
+        .when(b.mine, |el| el.child(icon("links/spark.svg").size(px(look.metrics.caption)).text_color(look.chat)))
+        .children(count('↑', b.ahead).map(|n| small().text_color(look.added).child(n)))
+        .children(count('↓', b.behind).map(|n| small().text_color(look.theme.muted_foreground).child(n)))
 }
 
-fn list(lists: Arc<Lists>, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
-    let rows = Rows::of(&lists);
-    let count = rows.count();
-    let (metrics, skin) = (look.metrics, look.skin.clone());
+/// The branches, in the column and in the picker's list: a search, those shown, a rule, the rest (only those in sight
+/// drawn: there can be hundreds).
+fn list(page: &mut GitPage, lists: &Arc<Lists>, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Div {
+    let search = search(page, window, cx);
+    let wanted = search.read(cx).value().to_lowercase();
+    let found = |n: &usize| wanted.is_empty() || lists.branches[*n].label.to_lowercase().contains(&wanted);
+    let (shown, rest): (Vec<usize>, Vec<usize>) = (0..lists.branches.len()).filter(found).partition(|n| lists.branches[*n].picked);
+    let picked: Vec<_> = shown.iter().map(|n| branch(*n, &lists.branches[*n], look, cx)).collect();
+    let rule = !shown.is_empty() && !rest.is_empty();
+    let (metrics, skin, lists) = (look.metrics, look.skin.clone(), Arc::clone(lists));
+    let count = rest.len();
     let draw = cx.processor(move |page: &mut GitPage, range: std::ops::Range<usize>, _, cx| {
         let look = Look::new(&skin, metrics, page.width, cx);
-        let draw = |n| match rows.at(n) {
-            Row::Heading(said) => {
-                let rule = n > 0;
-                heading(said, &look).when(rule, |el| el.border_t_1().border_color(look.theme.border)).into_any_element()
-            }
-            Row::Branch(n) => branch(n, &lists.branches[n], &look, cx),
-        };
-        range.map(draw).collect::<Vec<_>>()
+        range.map(|at| branch(rest[at], &lists.branches[rest[at]], &look, cx)).collect::<Vec<_>>()
     });
-    uniform_list("git-branch-list", count, draw).size_full().into_any_element()
+    column()
+        .size_full()
+        .text_size(px(host_list::TEXT))
+        .child(div().flex_none().pb(px(4.)).child(crate::fields::search_field(Input::new(&search), cx)))
+        .child(column().id("git-branches-shown").flex_none().max_h(relative(0.5)).overflow_y_scroll().children(picked))
+        .when(rule, |el| el.child(host_list::rule(&look.theme)))
+        .child(div().flex_1().min_h_0().child(uniform_list("git-branch-list", count, draw).size_full()))
 }
 
 fn branch(n: usize, b: &BranchRow, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
-    let theme = &look.theme;
     let rev = b.rev.clone();
-    let count = |arrow: char, n: u64| (n > 0).then(|| format!("{arrow}{n}"));
-    let small = || div().flex_none().text_size(px(look.metrics.caption));
-    let hovered = look.hovered();
-    look.row(("git-branch", n))
-        .cursor_pointer()
-        .map(|el| if b.picked { el.bg(look.picked()) } else { el.hover(move |el| el.bg(hovered)) })
-        .tooltip(tip_of(b.tip.clone()))
-        .child(icon("links/branch.svg").text_color(theme.muted_foreground))
-        .child(div().flex_1().min_w_0().truncate().child(b.label.clone()))
-        .when(b.mine, |el| el.child(icon("links/spark.svg").size(px(look.metrics.caption)).text_color(look.chat)))
-        .children(count('↑', b.ahead).map(|n| small().text_color(look.added).child(n)))
-        .children(count('↓', b.behind).map(|n| small().text_color(theme.muted_foreground).child(n)))
+    let row = host_list::option(("git-branch", n), b.picked, &look.theme).w_full().child(div().flex_1().min_w_0().truncate().child(b.label.clone()));
+    let row = dressed(row, b, look)
         .on_click(cx.listener(move |page, e: &gpui::ClickEvent, _, cx| {
             let m = e.modifiers();
-            let add = m.shift || m.control || m.platform;
-            if !add {
-                page.state.menu = None;
-            }
-            let asks = page.state.view.pick_branch(&rev, add);
-            send(page, asks, cx);
-            cx.notify();
-        }))
-        .into_any_element()
+            pick(page, &rev, m.shift || m.control || m.platform, cx);
+        }));
+    div().w_full().pb(px(2.)).child(row).into_any_element()
 }
 
 /// Another chat's or checkout's pull requests start from the top.
@@ -193,32 +182,33 @@ fn pulls(state: &mut State, lists: &Lists, look: &Look, cx: &mut Context<GitPage
     Some(rows)
 }
 
-/// The pull requests over the log, in a panel without a column for them: up to a third of the page, then they scroll.
-pub fn over(state: &mut State, lists: &Lists, look: &Look, cx: &mut Context<GitPage>) -> Option<AnyElement> {
-    let rows = pulls(state, lists, look, cx)?;
-    Some(rows.flex_none().max_h(relative(0.3)).pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.)).pb(px(6.)).into_any_element())
+/// The pull requests over the log and the divider between them, in a panel without a column for them: up to half their
+/// room till it's dragged, then they scroll.
+pub fn over(page: &mut GitPage, lists: &Lists, look: &Look, cx: &mut Context<GitPage>) -> Option<[AnyElement; 2]> {
+    let share = page.share(Split::Over);
+    let rows = pulls(&mut page.state, lists, look, cx)?;
+    let rows = rows.min_h_0().pl(px(4.)).pr(px((look.end - 10.).max(0.) + 4.)).map(|el| match share {
+        Some(share) => el.h(relative(share)),
+        None => el.flex_none().max_h(relative(0.5)),
+    });
+    Some([rows.into_any_element(), split::grip(Split::Over, look).into_any_element()])
 }
 
 /// The column beside the log: the branches, and under them the pull requests with their names.
-pub fn side(state: &mut State, lists: &Arc<Lists>, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
-    let pulls = pulls(state, lists, look, cx).map(|rows| {
-        column()
-            .flex_none()
-            .max_h(relative(0.5))
-            .pt(px(6.))
-            .border_t_1()
-            .border_color(look.theme.border)
-            .child(heading(say("lookup.pull_requests", &[]), look).flex_none())
-            .child(rows.min_h_0())
+pub fn side(page: &mut GitPage, lists: &Arc<Lists>, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
+    let across = page.side();
+    if across <= 0. {
+        return div().into_any_element();
+    }
+    let share = page.share(Split::Pulls);
+    let pulls = pulls(&mut page.state, lists, look, cx).map(|rows| {
+        let rows = rows.min_h_0().map(|el| match share {
+            Some(share) => el.h(relative(share)),
+            None => el.flex_none().max_h(relative(0.5)),
+        });
+        [split::grip(Split::Pulls, look).into_any_element(), rows.into_any_element()]
     });
-    column()
-        .flex_none()
-        .w(px(SIDE))
-        .h_full()
-        .pl(px(8.))
-        .py(px(8.))
-        .gap(px(6.))
-        .child(div().flex_1().min_h_0().child(list(Arc::clone(lists), look, cx)))
-        .children(pulls)
-        .into_any_element()
+    let branches = div().flex_1().min_h_0().overflow_hidden().child(list(page, lists, look, window, cx));
+    let column = column().flex_none().w(px(across)).h_full().pl(px(8.)).py(px(8.)).child(branches).children(pulls.into_iter().flatten());
+    split::shared(column, Split::Pulls, cx).into_any_element()
 }

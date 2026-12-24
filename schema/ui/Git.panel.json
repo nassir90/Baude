@@ -59,7 +59,7 @@
         },
         {
           "said": "C: Workbench",
-          "rule": "Every desktop app's Git page is a workbench: the log's commits, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and the pull requests over it. This takes the place of the commit card and code tabs",
+          "rule": "Every desktop app's Git page is a workbench: the log's commits, and a dock under it, with the log still in sight, showing the commit picked: what it changed and what it says, a file's diff numbered and coloured in place once it's clicked. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and the pull requests over it. This takes the place of the commit card and code tabs",
           "decided": "2026-12-24",
           "source": [
             {
@@ -89,10 +89,9 @@
       "parts": [
         {
           "name": "branch list (popover, or the column)",
-          "shows": "A scrolling list (up to 420 px tall as a popover, as wide as the picker) of branches, each row a branch icon, its label, a violet ✦ on the chat's own, ↑ and ↓ with how many commits it is ahead of and behind what it tracks; the rows shown are shaded, none while every branch is shown. Order: \"This chat\" over the branches this chat touched (its checkout's branch, then those its commands committed on or pushed to, latest first; each with the branch it came from before the branches made from it, and a branch's own remote copy right after it), then a thin rule, then \"Other branches\": every other worktree checkout, local branch (most recently changed first) and remote branch (up to 300). No headings if the chat touched none. Label: the branch name; a worktree's \"name — folder\"; a detached worktree \"detached at <sha7> — <folder>\". Tooltip: the whole name, what it tracks and where it stands.",
+          "shows": "The app's filter dropdown (its search field, \"Search branches\", its rows' height and text; up to 420 px tall as a popover, exactly as wide as the picker), no headings and no icon on each row: the branches shown first, shaded, then a thin rule with room around it, then the rest. In the column the same, always open. Each row its label, a violet ✦ on the chat's own, ↑ and ↓ with how many commits it is ahead of and behind what it tracks; none shaded while every branch is shown. In each part the order is: the branches this chat touched (its checkout's branch, then those its commands committed on or pushed to, latest first; each with the branch it came from before the branches made from it, and a branch's own remote copy right after it), then every other worktree checkout, local branch (most recently changed first) and remote branch (up to 300). Label: the branch name; a worktree's \"name — folder\"; a detached worktree \"detached at <sha7> — <folder>\". Tooltip: the whole name, what it tracks and where it stands.",
           "copy": [
-            "panes.this_chat",
-            "git.other_branches",
+            "git.search_branches",
             "git.detached_at"
           ],
           "actions": [
@@ -232,7 +231,7 @@
     },
     {
       "name": "pull requests",
-      "shows": "Only when there are any, no gap otherwise: the pull requests this chat touches (those from its branches, those it opened with gh pr create, and those its replies name by link or by bare #12), a row each: a pill (git merge logo and the number, coloured by state: green open, grey draft or closed, red changes requested, purple merged), then its title (up to three lines, then ellipsised), the titles starting level. The one in the dock is shaded. From 720 px, under the branches, headed \"Pull requests\", up to half the page's height; narrower, over the log, up to 30% of it; past that it scrolls. Needs GitHub data (gh); shows nothing when gh is absent or signed out unless the information has been read already.",
+      "shows": "Only when there are any, no gap otherwise: the pull requests this chat touches (those from its branches, those it opened with gh pr create, and those its replies name by link or by bare #12), a row each: a pill (git merge logo and the number, coloured by state: green open, grey draft or closed, red changes requested, purple merged), then its title (up to three lines, then ellipsised), the titles starting level. The one in the dock is shaded. From 720 px, under the branches; narrower, over the log. A divider between them and what they share the room with is dragged either way, down to one of them having it all; till then they have up to half. Past what they have, they scroll. Needs GitHub data (gh); shows nothing when gh is absent or signed out unless the information has been read already.",
       "actions": [
         {
           "by": "click a pill or a row",
@@ -287,7 +286,7 @@
           ]
         }
       ],
-      "shows": "The commits, newest first, 50 at a time, each a line, or two where its title is long. Each row: a graph slice (coloured lanes with a dot, a ring for a merge; up to 10 lanes; a violet dot for a commit this chat made; dimmed lanes for commits not on the branch itself); what names it (a pull request's pill before its branch's chip; HEAD's branch filled and bold, another local branch filled, a remote branch outlined, a tag in the tags' colour; \"origin\" alone where the remote copy is at the same commit), up to 4, in a panel under 720 px on a line of their own over the title, a name cut in the middle with … under 560 px; a merge's pull request number, dimmed; the subject (up to two lines, then ellipsised). At the row's end: a violet ✦ for a commit this chat made, the merge's ▸, +12 −3 (green added, red removed), the author's round picture (GitHub avatar, else their initials on a colour), from 860 px their name, and how long ago (\"15m\", \"1d\"). When one branch is shown and it has a parent branch, the commits only on this branch have slightly heavier text and those it inherited are dimmed. The commit in the dock is shaded. What's read stays in place as new commits arrive above it.",
+      "shows": "The commits, newest first, 50 at a time, each a line, or two where its title is long. Each row: a graph slice (coloured lanes with a dot, a ring for a merge; up to 10 lanes; a violet dot for a commit this chat made; dimmed lanes for commits not on the branch itself); what names it (a pull request's pill before its branch's chip; HEAD's branch filled and bold, another local branch filled, a remote branch outlined, a tag in the tags' colour; \"origin\" alone where the remote copy is at the same commit), up to 4, in a panel under 720 px on a line of their own over the title, a name cut in the middle with … under 560 px; a merge's pull request number, dimmed; the subject (up to two lines, then ellipsised). At the row's end: a violet ✦ for a commit this chat made, the merge's ▸, +12 −3 (green added, red removed), the author's round picture (GitHub avatar, else their initials on a colour), those they made it with (its Co-Authored-By lines, up to two) pictured half behind them (no names beside them: a click on the pictures says who they are, a name with a GitHub account opening their page), and how long ago (\"15m\", \"1d\"). When one branch is shown and it has a parent branch, the commits only on this branch have slightly heavier text and those it inherited are dimmed. The commit in the dock is shaded. What's read stays in place as new commits arrive above it.",
       "copy": [
         "git.added",
         "git.removed",
@@ -334,7 +333,7 @@
     },
     {
       "name": "dock",
-      "shows": "Under the log, level with its rows, 42% of the page's height (20 to 80% once its edge is dragged): the commit picked, the branch's latest until one is. (1) Its title (a pull request's name for its merge), \"<author> · 15m ago\" dimmed, its sha7 from 720 px, a button to its page on GitHub if pushed, ×. (2) Tabs: each changed file's name with +a −r (a side with none left out; \"binary\"), its folder too where two have the same name, as many as there's room for, \"+N\" for the rest; at the end \"Commit\", shown first. (3) The tab's page. Or a pull request picked in its place: its pill, its whole title, a button to its page on GitHub, ×; \"<where it stands> · <author's login> · 3d ago · <branch> into <branch>\" dimmed (\"into <branch>\" for a fork's); under a rule its description, scrolling, as a chat's replies are drawn (Markdown), its pictures only those GitHub keeps and any other a link, or \"Reading the pull request…\", \"It has no description\", \"Couldn't read the pull request: <why>\".",
+      "shows": "Under the log, level with its rows, 42% of the page's height (20 to 80% once its edge is dragged; every divider of the page's is remembered, git_shares in the settings): the commit picked, the branch's latest until one is. (1) Its whole title (a pull request's name for its merge), a button to its page on GitHub if pushed, ×; under it its author and co-authors pictured (their names on a click), \"15m ago\" dimmed, its sha7 from 720 px. (2) What it changed, and what it says; no diff until a file or \"Show the whole diff\" is clicked: then in their place a back button, the file's path (or how many files) with +a −r, ×, and the diff. Or a pull request picked in its place: its pill, its whole title, a button to its page on GitHub, ×; those who worked on it pictured (their names on a click), \"<where it stands> · 3d ago · <branch> into <branch>\" dimmed (\"into <branch>\" for a fork's); under a rule its description, scrolling, as a chat's replies are drawn (Markdown), its pictures only those GitHub keeps and any other a link, or \"Reading the pull request…\", \"It has no description\", \"Couldn't read the pull request: <why>\".",
       "copy": [
         "git.reading_commit",
         "git.binary",
@@ -345,7 +344,9 @@
         "git.pull_into",
         "git.pull_into_base",
         "git.host_too_old",
-        "lookup.commit",
+        "git.with_one",
+        "git.with_several",
+        "git.back_to_commit",
         "common.close"
       ],
       "parts": [
@@ -360,13 +361,22 @@
           ]
         },
         {
-          "name": "Commit",
-          "shows": "Scrolling: its title whole if the dock's own line cuts it; the rest of its message, as a chat's replies are drawn (Markdown); \"<author> · <full date>\", the author linked to their GitHub profile once known, the date to the commit if pushed; \"Committed by <committer> · <when>\" when that's someone else; for a commit this chat made, a button \"Made by this chat: show the command\"; \"N files\" in bold then +added −removed, and for a merge \"against first parent <sha7>\"; \"On <branches and remote branches>\" (first 8, then \"and N more\"; \"On …\" while read; \"On no branch (rewritten, or only in the reflog)\"); with gh signed in, its pull requests, a pill and title each; its whole sha.",
+          "name": "what it changed",
+          "shows": "\"N files\" in bold then +added −removed, for a merge \"against first parent <sha7>\", and with more than one file \"Show the whole diff\" (every file's, one after another, each under its path); then each folder dimmed over its files' names with +a −r (a side with none left out; \"binary\"), the first 12 and \"Show all N files\". Beside what it says where the dock has 560 px, else over it.",
           "copy": [
-            "git.made_by_chat_show",
             "git.files",
             "git.more_files",
             "git.against_parent",
+            "git.whole_diff",
+            "git.every_file",
+            "git.binary"
+          ]
+        },
+        {
+          "name": "what it says",
+          "shows": "The rest of its message, as a chat's replies are drawn (Markdown), without its Co-Authored-By lines; the full date; \"Committed by <committer> · <when>\" when that's someone else; for a commit this chat made, a button \"Made by this chat: show the command\"; \"On <branches and remote branches>\" (first 8, then \"and N more\"; \"On …\" while read; \"On no branch (rewritten, or only in the reflog)\"); with gh signed in, its pull requests, a pill and title each; its whole sha.",
+          "copy": [
+            "git.made_by_chat_show",
             "git.committed_by",
             "git.on_reading",
             "git.on_branches",
@@ -377,12 +387,8 @@
       ],
       "actions": [
         {
-          "by": "click a file's tab",
+          "by": "click a file in the list of what a commit changed",
           "does": "shows its diff (tooltip: its whole path; a renamed one's old name, an arrow and the new)"
-        },
-        {
-          "by": "click +N",
-          "does": "lists every file by its whole path (cut at its start) with +a −r; a click on one shows it"
         },
         {
           "by": "drag the dock's top edge",
@@ -407,7 +413,7 @@
       "decisions": [
         {
           "said": "C: Workbench",
-          "rule": "Every desktop app's Git page is a workbench: the log's commits, and a dock under it, with the log still in sight, showing the commit picked: its files as tabs, each one's diff numbered and coloured in place, and a Commit tab with all else it says. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and the pull requests over it. This takes the place of the commit card and code tabs",
+          "rule": "Every desktop app's Git page is a workbench: the log's commits, and a dock under it, with the log still in sight, showing the commit picked: what it changed and what it says, a file's diff numbered and coloured in place once it's clicked. From 720 px wide the branches and pull requests have a column of their own beside the log; narrower, a picker and the pull requests over it. This takes the place of the commit card and code tabs",
           "decided": "2026-12-24",
           "source": [
             {
@@ -474,7 +480,7 @@
     },
     {
       "name": "gh signed in",
-      "shows": "The branch's pull request in where it stands' tooltip, pull requests with their states, the Commit tab adds the author's GitHub profile link and the pull requests that contain the commit, authors' pictures are looked up"
+      "shows": "The branch's pull request in where it stands' tooltip, pull requests with their states, a click on a commit's pictures links its author's GitHub profile, what it says adds the pull requests that contain the commit, authors' pictures are looked up"
     },
     {
       "name": "gh signed out or missing",

@@ -306,7 +306,9 @@ class Commit(Obj):
         files (integer): How many files it changed.
         added (integer): Lines it put in.
         removed (integer): Lines it took out.
+        co (array of GitWho): Who made it with its author (its Co-Authored-By lines).
     """
+    _refs = {"co": "GitWho"}
 
 
 class ContextCategory(Obj):
@@ -575,6 +577,14 @@ class GitParent(Obj):
         base (string): The commit they share.
         ahead (integer): Commits the branch has on it.
         behind (integer): Commits it has on the branch.
+    """
+
+
+class GitWho(Obj):
+    """Someone who made a commit with its author, or worked on a pull request with whoever opened it.
+
+        name (string): Their name.
+        email (string): Their email (GitHub's noreply one where only their login is known).
     """
 
 
@@ -2850,10 +2860,10 @@ class FixesReply(Obj):
 
 class GitReply(Obj):
     """git's answer: log {top, branch, commits, skip, more}; card {sha, parents, author, email, at, ct, committer,
-    message, files, more_files, on, remotes, url, login}, or with github {sha, login, prs}; diff {sha, path, text,
+    message, files, more_files, on, remotes, url, login, co}, or with github {sha, login, prs}; diff {sha, path, text,
     truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo,
     every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}; pull {repo,
-    pr, author, at, base, body}.
+    pr, author, at, base, body, co}.
 
         what (string): What was read.
         error (string): What's wrong.
@@ -2898,6 +2908,7 @@ class GitReply(Obj):
         pr (PullInfo or None): pulls: the pull request of the branch asked. pull: the one asked.
         base (string): pull: the branch it's to be merged into.
         body (string): pull: what it says, in Markdown.
+        co (array of GitWho): card: who made it with its author. pull: who worked on it with whoever opened it.
         avatars (object): pulls: {email: picture URL}.
         remotes (array of string): card: the remote branches it's on.
         url (string or None): card: its page on GitHub.
@@ -2906,7 +2917,8 @@ class GitReply(Obj):
         missing (Dep): git isn't on the host: the Git page shows this in its place.
     """
     _refs = {"branch": "Branch", "commits": "Commit", "branches": "Branch", "parent": "GitParent",
-             "made": "GitMade", "links": "PullLink", "found": "GitFound", "pr": "PullInfo", "missing": "Dep"}
+             "made": "GitMade", "links": "PullLink", "found": "GitFound", "pr": "PullInfo", "co": "GitWho",
+             "missing": "Dep"}
 
 
 class HeldReply(Obj):

@@ -1388,6 +1388,14 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 
 // ------------------------------------------------------------------------------------------------ popovers --
 
+impl State {
+    pub fn over_browser(&self) -> bool {
+        self.tables.is_some() || self.looking.is_some()
+            || self.toast.as_ref().is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(4))
+            || with(|w| w.pop.is_some())
+    }
+}
+
 /// Dismiss only the topmost of the two popovers drawn by overlay.
 pub fn dismiss_popover<H: SignalHost>(shell: &mut H) -> bool {
     shell.signal_state().tables.take().is_some() || with(|w| w.pop.take().is_some())

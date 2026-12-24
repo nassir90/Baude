@@ -1439,6 +1439,8 @@ impl Shell {
                 shell.scene_escape_media(Some(path), window, cx);
             } else if scene == "voice:click-media" {
                 shell.scene_click_media(window, cx);
+            } else if scene == "voice:attached" {
+                shell.scene_attached(window, cx);
             } else if scene == "voice:web-picture" {
                 shell.scene_web_picture(window, cx);
             } else if scene == "voice:click-media:frame" {

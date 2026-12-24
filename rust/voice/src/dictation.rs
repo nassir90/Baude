@@ -991,11 +991,16 @@ fn transcribe(
 /// A recogniser with no microphone, for tests and scenes: it hears what it's told, and closes, decodes and routes
 /// phrases on `transcribe`'s own terms (a phrase ends after the detector's pause, or at once at a route or a stop,
 /// and its final words come `decode` later). Its captions run a word behind, as a streaming recogniser's do.
-pub struct Speaker(channel::Sender<String>);
+pub struct Speaker(channel::Sender<String>, Arc<std::sync::atomic::AtomicBool>);
 
 impl Speaker {
     pub fn say(&self, words: &str) {
         let _ = self.0.send(words.to_owned());
+    }
+
+    /// The recogniser fails from here on: a phrase it's hearing is never given.
+    pub fn lose(&self) {
+        self.1.store(true, Ordering::Relaxed);
     }
 }
 
@@ -1004,6 +1009,8 @@ impl Dictation {
         let mut gesture = Self::gesture(draft);
         let (words, heard) = channel::channel::<String>();
         let (release, control) = channel::channel();
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let losing = lost.clone();
         let (mut tx, events) = mpsc::unbounded_channel();
         gesture.events = Some(events);
         gesture.release = Some(release);
@@ -1032,7 +1039,10 @@ impl Dictation {
                 };
                 if speaking.as_ref().is_some_and(|(_, at)| command.is_some() || at.elapsed() >= pause()) {
                     std::thread::sleep(decode);
-                    let _ = tx.send(Event::Said(speaking.take().unwrap().0));
+                    let (said, _) = speaking.take().unwrap();
+                    if !losing.load(Ordering::Relaxed) {
+                        let _ = tx.send(Event::Said(said));
+                    }
                 }
                 match command {
                     Some(Capture::Route(next)) => tx = next,
@@ -1041,7 +1051,7 @@ impl Dictation {
                 }
             }
         });
-        (gesture, Speaker(words))
+        (gesture, Speaker(words, lost))
     }
 }
 

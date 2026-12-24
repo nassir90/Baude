@@ -3753,7 +3753,7 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
 }
 
 /// What the views of messages just sent are kept by, apart from the chat's own blocks' (Shell::rekey) and Meta's.
-const SAID_KEYS: usize = 1 << 47;
+pub(super) const SAID_KEYS: usize = 1 << 47;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item(
@@ -4336,6 +4336,8 @@ fn queued_turns(
             )
             .child(button(SharedString::from(format!("queued-edit-{i3}")), say("chat_turns.queued_edit", &[])).child(icon("adwaita/view-refresh-symbolic.svg")).on_click(move |_, window, cx| {
                 let _ = e3.update(cx, |this, cx| {
+                    // (still on its way out of here: back whole, with words of it still to come)
+                    if this.take_back(&i3, cx) { return; }
                     // (put back in the box, after what's typed there)
                     let typed = this.composer.read(cx).value().to_string();
                     let active = this.voice.dictation.as_mut().filter(|_| this.voice.draft_target.is_none() && !this.voice.dictating_meta);

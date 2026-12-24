@@ -78,6 +78,8 @@ impl Engine {
 #[derive(Debug)]
 pub enum Event {
     SpeechStarted,
+    /// (dictation's) What's said from here on is another destination's: no phrase begins in this one any more.
+    Cut,
     Status(String),
     Said(String),
     /// The peer already heard these words. Display them without sending a chat turn.

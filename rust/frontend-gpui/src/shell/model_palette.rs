@@ -125,6 +125,7 @@ impl Shell {
             let _ = cx.update_window(window, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.pending = false;
+                    this.pump(&client_core::outbox::To::New, cx);
                     cx.notify();
                     let session = match result {
                         Ok(Ok(session)) => session,

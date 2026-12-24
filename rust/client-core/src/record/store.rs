@@ -716,6 +716,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incomplete_handover_keeps_the_original_notebook() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::at(dir.path().join("records.json"));
+        let id = store.add("Studio");
+        let before = store.notebooks.clone();
+        let edit = |id| crate::record::hosted::pages_change(id, BTreeMap::from([("Home".into(),Some("new".into()))]), BTreeMap::new());
+        assert!(!store.take_changes(&[edit(id),edit("missing".into())]));
+        assert_eq!(store.notebooks,before);
+    }
+
+    #[test]
     fn first_launch_width_respects_saved_record_preferences() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("records.json");

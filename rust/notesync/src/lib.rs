@@ -127,6 +127,17 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool, strict: bool) -> Opt
     let (b, m, t) = (split(base), split(mine), split(theirs));
     let mut all = hunks(&b, &m, 0);
     all.extend(hunks(&b, &t, 1));
+    if strict {
+        // A replay can include two adjacent replacements as one hunk on
+        // one side and just the already applied second line on the other.
+        all = all.into_iter().flat_map(|(start, end, rows, side)| {
+            if rows.len() == end - start && rows.len() > 1 {
+                rows.into_iter().enumerate().map(|(i, row)| (start+i, start+i+1, vec![row], side)).collect()
+            } else {
+                vec![(start, end, rows, side)]
+            }
+        }).collect();
+    }
     all.sort_by_key(|h| (h.0, h.1));
     struct Cluster {
         start: usize,
@@ -297,6 +308,16 @@ pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_replay_preserves_independent_lines_and_rejects_competing_changes() {
+        let base = "L1\nL2";
+        assert_eq!(clean_merge(base,"A","A").as_deref(), Some("A"));
+        assert_eq!(clean_merge(base,"H1\nL2","L1\nE2").as_deref(), Some("H1\nE2"));
+        assert_eq!(clean_merge(base,"H1\nE2","L1\nE2").as_deref(), Some("H1\nE2"));
+        assert_eq!(clean_merge(base,"L1\n","L1\nE2"), None);
+        assert_eq!(clean_merge(base,"X\nL1\nL2","Y\nL1\nL2"), None);
+    }
 
     #[test]
     fn never_invent_a_time_or_number_from_competing_edits() {

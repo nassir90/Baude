@@ -3098,6 +3098,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let composer = self
             .at_keys(row(), cx)
             .id("composer")
+            .key_context("BaudeComposer")
             .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, window, cx| {
                 if matches!(ev.keystroke.key.as_str(), "enter" | "kp_enter" | "numpad_enter") {
                     this.key_up_jump(window, cx);

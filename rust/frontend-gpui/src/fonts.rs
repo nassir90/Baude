@@ -279,7 +279,8 @@ pub fn register_symbols() {
     unsafe extern "C" {
         fn CTFontManagerRegisterGraphicsFont(font: *const c_void, error: *mut *const c_void) -> bool;
     }
-    let data = CFData::from_buffer(client_core::fonts::NERD_SYMBOLS);
+    // (the program's own bytes, not a copy of their 2.6 MB)
+    let data = CFData::from_arc(std::sync::Arc::new(client_core::fonts::NERD_SYMBOLS));
     // SAFETY: data is a live CFData for the calls; what's created here is released here; CoreText keeps its own
     // reference to a font it registers.
     unsafe {

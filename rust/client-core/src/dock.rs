@@ -1,6 +1,11 @@
 //! The app's logo in the accent on macOS's Dock tile (theming.follow_accent's): set from Baude's logo as the accent
 //! changes, at once. Nothing elsewhere: the window icon and launchers carry it there (app_list).
 
+/// The largest a Dock tile gets, in points: AppKit keeps a bitmap of the icon at its size, twice that a side and 8 bytes
+/// a pixel, for as long as the app runs (8.4 MB at 512).
+#[cfg(target_os = "macos")]
+const TILE: f64 = 128.;
+
 /// The Dock tile drawn from svg (Baude's logo, its tile in the accent). On the main thread.
 #[cfg(target_os = "macos")]
 pub fn set_icon(svg: &str) {
@@ -15,6 +20,7 @@ pub fn set_icon(svg: &str) {
     };
     let data = NSData::with_bytes(&png);
     if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        image.setSize(objc2_foundation::NSSize::new(TILE, TILE));
         // SAFETY: on the main thread (mtm), with an image AppKit keeps its own reference to.
         unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
     }

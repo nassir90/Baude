@@ -220,7 +220,7 @@ impl Shell {
             said.push(at.get(..10).unwrap_or(at).to_owned());
         }
         if let Some(size) = ready.size {
-            said.push(format!("{:.1} MB", size as f64 / 1_000_000.));
+            said.push(client_core::size::said(Some(size as f64), client_core::size::Bytes::Decimal));
         }
         if !said.is_empty() {
             new_version.push(kit::dim(said.join(" · "), look).into_any_element());

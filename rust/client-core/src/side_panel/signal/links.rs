@@ -29,6 +29,8 @@ pub struct Link {
     pub look: Look,
     /// Its logo (REF_ICON_SVG's name), once it's found.
     pub icon: Option<&'static str>,
+    /// A pull request's: drawn as its pill.
+    pub pull: Option<crate::pull_links::Named>,
 }
 
 /// A reply's hash.
@@ -198,6 +200,22 @@ fn look(r: &Ref) -> (Look, String, Option<&'static str>, String) {
     )
 }
 
+/// The pull request a found name is.
+fn pull(state: &State, surface: &str, look: Look) -> Option<crate::pull_links::Named> {
+    let r = state.refs.get(surface).filter(|r| look == Look::Found && r.kind == "pr" && r.status == "resolved")?;
+    let d = &r.data;
+    if d.issue == Some(true) {
+        return None;
+    }
+    let (repo, number) = (d.repo.clone()?, u64::try_from(d.number?).ok()?);
+    let url = d.url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| format!("https://github.com/{repo}/pull/{number}"));
+    let state = d.state.as_ref().map(|s| s.to_lowercase()).filter(|s| !s.is_empty());
+    Some(crate::pull_links::Named {
+        repo,
+        pull: super::super::git::Pull { number, title: d.title.clone().unwrap_or_default(), state, url, head: None },
+    })
+}
+
 /// What a reply's text has by itself, whatever Signal knows: its hash, its code spans and its prose, and in the prose
 /// where names may be. Finding these is most of the work of its links, and is done once for a text.
 pub struct Scan {
@@ -281,6 +299,7 @@ pub fn links_in(state: &State, md: &str, scan: &Scan) -> Vec<Link> {
                     end: part.end,
                     code: true,
                     href: href(&surface, message),
+                    pull: pull(state, &surface, look),
                     surface,
                     title,
                     look,
@@ -308,6 +327,7 @@ pub fn links_in(state: &State, md: &str, scan: &Scan) -> Vec<Link> {
                     end: part.start + e,
                     code: false,
                     href: href(&surface, message),
+                    pull: pull(state, &surface, look),
                     surface,
                     title,
                     look,

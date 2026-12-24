@@ -169,15 +169,6 @@ pub fn zip_sizes(notebooks: &[Notebook]) -> (usize, Option<usize>) {
     (plain, zip_bytes(notebooks, true).ok().map(|b| b.len()))
 }
 
-/// A size as Settings says it: "12 KB".
-pub fn size_text(bytes: usize) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1000.0),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

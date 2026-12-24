@@ -226,6 +226,7 @@ impl Render for Shell {
         }
         // A worker can invalidate several windows between network refreshes.
         super::md_links::set_base(self.link_base());
+        frontend_gpui::link_pills::set_place(self.pull_place());
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
@@ -2930,7 +2931,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 });
             });
         }
-        let link_base = self.link_base();
+        let (link_base, pull_place) = (self.link_base(), self.pull_place());
         // (the reply still being written: the last block, while its agent works)
         let writing = self.current().is_some_and(|c| c.state == Some(SessionState::Working)).then(|| shown.len().saturating_sub(1));
         let place = client_core::linked_media::Place::picked(self.area.settings.rest.get("linked_media").and_then(serde_json::Value::as_str));
@@ -2940,6 +2941,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // Each tiled transcript is laid out after the shell has traded
             // its active well back. Use the folder captured for this list.
             super::md_links::set_base(link_base.clone());
+            frontend_gpui::link_pills::set_place(pull_place.clone());
             super::linked_media::enter(writing, place);
             let last = index + 1 == shown.len();
             let with_tail = |item: AnyElement, window: &mut Window, cx: &mut App| {
@@ -3808,6 +3810,7 @@ pub(super) fn transcript_item_beside(
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
+            .links_from(super::md_links::find_in_chat)
             .style(TextViewStyle::default().code_block(refinement).over(over))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
@@ -4299,7 +4302,7 @@ fn queued_turns(
                         let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
                     }),
             );
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx).links_from(super::md_links::find_in_chat);
         let line_row = row()
             .group(group)
             .w_full()
@@ -4362,7 +4365,7 @@ fn queued_turns(
                     this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
                 });
             }));
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx).links_from(super::md_links::find_in_chat);
         let line_row = row()
             .group(group)
             .w_full()

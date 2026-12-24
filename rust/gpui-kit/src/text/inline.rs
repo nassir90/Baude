@@ -13,6 +13,8 @@ use gpui::{
 
 use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
 
+use super::pills::{Moves, Pill, PlacedPill, place_pills};
+
 /// A soft wrap has two caret positions. A range ending at the break uses
 /// the preceding line end. The first selected glyph belongs to the new line.
 pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Option<Point<Pixels>> {
@@ -28,7 +30,7 @@ fn first_line_end(layout: &TextLayout, text: &str) -> Option<Pixels> {
     layout.position_for_index(*ends.get(on.checked_sub(1)?)?).map(|at| at.x)
 }
 
-fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
+pub(super) fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
     let pos = layout.position_for_index(offset)?;
     let next = layout.position_for_index(offset + ch.len_utf8());
     Some((match next {
@@ -57,6 +59,13 @@ pub(super) struct Inline {
     mono: Vec<Range<usize>>,
     styled_text: StyledText,
     in_table: bool,
+    /// (Baude) its links drawn as pills: as they're given, then as they're laid out.
+    pills: Vec<(Range<usize>, Pill)>,
+    placed: Vec<PlacedPill>,
+    /// Where its text's places went as they were written into it.
+    moves: Option<Rc<Moves>>,
+    tips: Vec<gpui::AnyElement>,
+    font: Pixels,
 
     state: Arc<Mutex<InlineState>>,
     /// Its first line's end kept in its state (a code block's, for its corner).
@@ -72,6 +81,8 @@ pub(crate) struct InlineState {
     pub(super) selection: Option<Selection>,
     /// Where its first line ended across the window, as last laid out (a soft wrap ends it too).
     pub(super) first_line_end: Option<Pixels>,
+    /// Its pills, and what copying each gives.
+    pub(super) pills: Vec<super::pills::Copies>,
 }
 
 impl InlineState {
@@ -84,6 +95,13 @@ impl InlineState {
     /// Save actually rendered text for selected text to use.
     pub(crate) fn set_text(&mut self, text: SharedString) {
         self.text = text;
+    }
+
+    /// What's selected of it, as it's copied.
+    pub(super) fn selected(&self) -> Option<String> {
+        let selection = self.selection.as_ref().filter(|s| s.start < s.end)?;
+        self.text.get(selection.start..selection.end)?;
+        Some(super::pills::copied(&self.text, selection.start..selection.end, &self.pills))
     }
 }
 
@@ -118,6 +136,11 @@ impl Inline {
             highlights,
             mono: Vec::new(),
             in_table: false,
+            pills: Vec::new(),
+            placed: Vec::new(),
+            moves: None,
+            tips: Vec::new(),
+            font: px(0.),
             text: text.clone(),
             styled_text: StyledText::new(text),
             state,
@@ -143,6 +166,74 @@ impl Inline {
     pub(super) fn table_cell(mut self, in_table: bool) -> Self {
         self.in_table = in_table;
         self
+    }
+
+    /// (Baude) These links drawn as pills, in order.
+    pub(super) fn pills(mut self, pills: Vec<(Range<usize>, Pill)>) -> Self {
+        self.pills = pills;
+        self
+    }
+
+    /// (Baude) Pills already written into its text (place_pills).
+    pub(super) fn placed(mut self, placed: Vec<PlacedPill>, moves: Option<Rc<Moves>>) -> Self {
+        self.placed = placed;
+        self.moves = moves;
+        self
+    }
+
+    /// Its pills written into its text, everything else in it moved with their words.
+    fn place(&mut self, style: &gpui::TextStyle, window: &mut Window) {
+        if !self.pills.is_empty() {
+            let (text, moves, placed) = place_pills(&self.text, std::mem::take(&mut self.pills), style, self.font, window);
+            self.text = text.into();
+            self.links = Rc::new(self.links.iter().map(|(r, link)| (moves.range(r), link.clone())).collect());
+            // (two styles in what's shortened to one number: the first has it)
+            let mut to = 0;
+            self.highlights = std::mem::take(&mut self.highlights)
+                .into_iter()
+                .filter_map(|(r, h)| {
+                    let r = moves.range(&r);
+                    let r = r.start.max(to)..r.end;
+                    to = to.max(r.end);
+                    (!r.is_empty()).then_some((r, h))
+                })
+                .collect();
+            self.mono.iter_mut().for_each(|r| *r = moves.range(r));
+            self.probes.iter_mut().for_each(|p| p.range = moves.range(&p.range));
+            self.placed = placed;
+            self.moves = Some(Rc::new(moves));
+        }
+        // (each in its own ink and the text's own letters, whatever its link's in; struck through only where its words are)
+        for pill in &self.placed {
+            let struck = pill.pill.struck.then_some(gpui::StrikethroughStyle { thickness: px(1.), color: None });
+            let (range, words) = (&pill.range, pill.words());
+            let mut looks = Vec::with_capacity(self.highlights.len() + 2);
+            for (r, h) in self.highlights.drain(..) {
+                if r.end <= range.start || range.end <= r.start {
+                    looks.push((r, h));
+                    continue;
+                }
+                let mut from = r.start;
+                for to in [range.start, words.start, words.end, range.end, r.end] {
+                    let to = to.clamp(from, r.end);
+                    if to > from {
+                        let look = if from < range.start || from >= range.end {
+                            h
+                        } else {
+                            let strikethrough = struck.filter(|_| words.contains(&from));
+                            HighlightStyle { color: Some(pill.pill.ink), background_color: None, underline: None, strikethrough, ..h }
+                        };
+                        looks.push((from..to, look));
+                        from = to;
+                    }
+                }
+            }
+            self.highlights = looks;
+            self.mono.retain(|r| r.end <= range.start || range.end <= r.start);
+        }
+        let mut state = self.state.lock().unwrap();
+        state.set_text(self.text.clone());
+        state.pills = self.placed.iter().map(PlacedPill::copies).collect();
     }
 
     /// (Baude) These ranges drawn in the code font (inline `code`: a highlight can't change the font).
@@ -442,6 +533,8 @@ impl Element for Inline {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
+        self.font = text_style.font_size.to_pixels(window.rem_size());
+        self.place(&text_style, window);
 
         let mut runs = text_runs(&self.text, &self.highlights, &text_style);
         // (inline code in the code font: its runs split where a code range starts or ends, those inside it given it)
@@ -525,6 +618,8 @@ impl Element for Inline {
             }
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let layout = self.styled_text.layout().clone();
+        self.tips = self.placed.iter().enumerate().flat_map(|(n, p)| p.tip(n, &self.text, &layout, self.font, window, cx)).collect();
         hitbox
     }
 
@@ -543,6 +638,9 @@ impl Element for Inline {
         let mut state = self.state.lock().unwrap();
 
         let text_layout = self.styled_text.layout().clone();
+        for pill in &self.placed {
+            pill.paint(&self.text, &text_layout, self.font, window, cx);
+        }
         self.styled_text
             .paint(global_id, None, bounds, &mut (), &mut (), window, cx);
 
@@ -556,7 +654,8 @@ impl Element for Inline {
             && let Some(reader) = &view.read(cx).reading
         {
             let selected = state.selection.map(|s| s.start..s.end);
-            reader.line(&self.text, &text_layout, selected.clone(), |bytes| {
+            let copied = state.selected();
+            reader.line(&self.text, self.moves.as_deref(), &text_layout, selected.clone().zip(copied), |bytes| {
                 marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
                     self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
@@ -577,10 +676,8 @@ impl Element for Inline {
             cx.notify(current_view);
         }
         // (under a shared selection: what's selected of it kept, for the copy across views)
-        if let Some(sel) = &state.selection
-            && sel.start < sel.end
-            && GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
-            && let Some(text) = self.text.get(sel.start..sel.end)
+        if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
+            && let Some(text) = state.selected()
         {
             // (its top as it's seen: a box scrolled shows its lines from its own top, not its text's)
             let top = if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).selection_bounds.is_some()) {
@@ -588,7 +685,7 @@ impl Element for Inline {
             } else {
                 bounds.top().max(window.content_mask().bounds.top())
             };
-            super::hooks::add_piece(window.window_handle().window_id(), top, text.to_owned());
+            super::hooks::add_piece(window.window_handle().window_id(), top, text);
         }
 
         if is_selection || is_selectable {
@@ -604,7 +701,10 @@ impl Element for Inline {
         // (the words looked for (find), each match in found's tint, the current one's stronger: hooks::set_find)
         if let Some(marks) = super::hooks::find_marks(window.window_handle().window_id()) {
             let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
-            for (start, end) in occurrences(&self.text, &marks.words) {
+            // (looked for in its links' own words, as they're counted, and marked where those are now)
+            let looked_in = self.moves.as_ref().map_or(&self.text, |m| m.was());
+            for (start, end) in occurrences(looked_in, &marks.words) {
+                let Range { start, end } = self.moves.as_ref().map_or(start..end, |m| m.range(&(start..end)));
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
                 self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }
@@ -679,6 +779,10 @@ impl Element for Inline {
                     }
                 }
             });
+        }
+        drop(state);
+        for tip in &mut self.tips {
+            tip.paint(window, cx);
         }
     }
 }

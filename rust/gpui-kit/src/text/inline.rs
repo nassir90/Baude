@@ -625,9 +625,9 @@ fn word_ends(
         start = text[..start].char_indices().rev().take_while(|(_, c)| wordy(*c)).last().map_or(start, |(i, _)| i);
         end += text[end..].char_indices().take_while(|(_, c)| wordy(*c)).map(|(_, c)| c.len_utf8()).sum::<usize>();
     }
-    let first = layout.position_for_index(start)?;
-    let last_start = text[..end].char_indices().last().map_or(start, |(i, _)| i);
-    let last = layout.position_for_index(last_start)?;
+    let first = glyph_start(layout, start, text[start..].chars().next()?)?;
+    let (last_start, last_char) = text[..end].char_indices().next_back()?;
+    let last = glyph_start(layout, last_start, last_char)?;
     let last_w = layout.position_for_index(end).filter(|n| n.y == last.y).map_or(line_height.half(), |n| n.x - last.x);
     let half = line_height.half();
     Some((Point::new(first.x + px(1.), first.y + half), Point::new(last.x + last_w - px(1.), last.y + half)))

@@ -381,6 +381,31 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_cluster_clears_the_previous_list_and_explains_why() {
+        let row = || serde_json::from_str::<KubeRow>(r#"{"name":"old"}"#).unwrap();
+        let mut rows = std::collections::HashMap::from([("old".into(), row())]);
+        let contexts = [ctx("shop", "localhost", true)];
+        assert!(unavailable_context(&contexts, Some("shop"), "", &mut rows).is_none());
+        assert_eq!(rows.len(), 1);
+        let gone = unavailable_context(&contexts, Some("lab"), "", &mut rows).unwrap();
+        assert!(rows.is_empty());
+        assert!(gone.contains("lab"));
+        rows.insert("old".into(), row());
+        let none = unavailable_context(&[], Some("lab"), "", &mut rows).unwrap();
+        assert!(rows.is_empty());
+        assert!(none.contains(&say("kube.no_kubeconfig", &[])));
+        assert!(!none.contains("removed"));
+    }
+
+    #[test]
+    fn unqualified_manifest_keeps_the_namespace_filter() {
+        let picked = Some(vec!["shop".into(), "staging".into()]);
+        assert_eq!(target_namespaces(None, picked.clone()), picked);
+        assert_eq!(target_namespaces(Some(String::new()), picked.clone()), picked);
+        assert_eq!(target_namespaces(Some("dev".into()), picked), Some(vec!["dev".into()]));
+    }
+
+    #[test]
     fn namespace_picks_sort_and_return_to_all_when_cleared() {
         let mut selected = std::collections::BTreeSet::new();
         let mut choose = |name, additive| {

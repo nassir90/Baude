@@ -123,6 +123,10 @@ impl Signal {
         {
             return (tables.clone(), dbs.clone());
         }
+        // An offline lookup is not evidence that the host has no tables.
+        if self.host.lock().unwrap().is_none() {
+            return (Vec::new(), Vec::new());
+        }
         let mut tables = Vec::new();
         let mut dbs = Vec::new();
         let servers_req = Databases {

@@ -1266,6 +1266,33 @@ mod tests {
     }
 
     #[test]
+    fn palette_preserves_choices_and_explains_known_names_without_links() {
+        use super::super::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        let mut choices = Ref::new("parse", "symbol", "ambiguous");
+        for file in ["left.rs", "right.rs"] {
+            std::fs::write(dir.path().join(file), "fn parse() {}").unwrap();
+            choices.locations.push(refs::Loc::new("definition", file, Some(1)));
+        }
+        glossary.save(&choices, true, None);
+        for kind in ["tool", "skill", "pr"] {
+            glossary.save(&Ref::new(kind, kind, "resolved"), true, None);
+        }
+        drop(glossary);
+        for (name, reason) in [("parse", "several definitions"), ("tool", "details"), ("skill", "details"), ("pr", "web address")] {
+            let Destination::Link(Click::Explain(r)) = destination(folder, name) else { panic!("{name} lost its card") };
+            if name == "parse" {
+                assert_eq!(card_of(&r, folder).places.len(), 2);
+            }
+            assert!(detail_notice(&r).contains(reason));
+            assert!(!detail_notice(&r).contains("not found"));
+        }
+        assert!(matches!(destination(folder, "absent"), Destination::Link(Click::Nothing)));
+    }
+
+    #[test]
     fn cached_table_does_not_replace_a_different_kind() {
         use super::super::live::{Entry, Table, catalogue_ref};
         let tables = [Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
@@ -1300,8 +1327,13 @@ mod tests {
         r.locations.push(refs::Loc::new("table", "schema.sql", Some(1)));
         glossary.save(&r, true, None);
         drop(glossary);
-        let signal = Signal::for_folder(folder, true);
+        assert!(Signal::cached(&place(folder)).is_none());
         assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
+        let signal = Signal::cached(&place(folder)).expect("cold palette lookup starts a halted reader");
+        assert!(signal.halted());
+        std::fs::remove_file(dir.path().join("schema.sql")).unwrap();
+        assert!(matches!(destination(folder, "user"), Destination::Link(Click::Explain(r))
+            if r.locations[0].role == "table"));
         let table = Table { container: "graph".into(), engine: "arango".into(), database: "shop".into(),
             schema: "".into(), name: "e_user".into(), columns: vec![] };
         signal.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
@@ -1317,8 +1349,14 @@ mod tests {
         let signal = Signal::for_folder(folder, true);
         let cluster = Entry { kind: "k8s".into(), hint: Some("context".into()),
             sources: vec![(crate::copy::say("lookup.kubeconfig_cluster", &[]), String::new())], ..Default::default() };
-        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("lab".into(), cluster)].into()));
-        assert!(matches!(destination(folder, "lab"), Destination::Link(_)));
+        let alias = Entry { kind: "k8s".into(), hint: Some("context".into()),
+            sources: vec![("EKS".into(), "lab".into())], ..Default::default() };
+        signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(),
+            [("lab".into(), cluster), ("short".into(), alias)].into()));
+        for name in ["lab", "short"] {
+            assert!(matches!(destination(folder, name), Destination::Link(Click::Explain(r))
+                if r.data.cluster_only == Some(true) && r.data.context.is_none()));
+        }
     }
 
     #[test]

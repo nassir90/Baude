@@ -77,7 +77,15 @@ fn above_x11(window: &Window) -> Option<()> {
     conn.flush().ok()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Status {
+    Finishing,
+    Failed,
+}
+
+#[derive(Clone)]
 pub(super) struct Look {
+    pub status: Option<Status>,
     pub name: String,
     pub face: String,
     pub picture: Option<Arc<gpui::RenderImage>>,
@@ -112,11 +120,24 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             })))
         })
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.pause(cx)));
-    let end = button("voice-cancel", "Cancel transcription", theme.danger.opacity(0.1), theme.danger.opacity(0.2))
+    let tip = match look.status {
+        Some(Status::Finishing) => "Cancel send",
+        Some(Status::Failed) => "Dismiss",
+        None => "Cancel transcription",
+    };
+    let end = button("voice-cancel", tip, theme.danger.opacity(0.1), theme.danger.opacity(0.2))
         .child(prefs_kit::icon("adwaita/window-close-symbolic.svg", 16.).text_color(theme.danger))
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.end(cx)));
-    let controls = view::row().w_full().gap(px(6.)).child(pause).child(end)
-        .when(look.can_send, |row| {
+    let controls = view::row().w_full().gap(px(6.))
+        .map(|row| match look.status {
+            // The Send hit area must not become Cancel on a double click.
+            Some(status) => row.child(end).child(div().flex_1().child(match status {
+                Status::Finishing => "Finishing dictation…",
+                Status::Failed => "Not sent. Check draft.",
+            })),
+            None => row.child(pause).child(end),
+        })
+        .when(look.can_send && look.status.is_none(), |row| {
             let send = button("voice-send", "Finish dictation and send", theme.primary, theme.primary_hover)
                 .w_auto().px(px(8.)).gap(px(4.)).text_color(theme.primary_foreground)
                 .child(say("common.send", &[]))
@@ -125,14 +146,16 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             row.child(div().flex_1()).child(send)
         });
     let switch = |id: &'static str| {
-        view::row().id(id).w_full().cursor_pointer()
-            .hover(|el| el.text_color(theme.primary))
-            .when_some(acts.clone(), |el, a| el.on_click(move |_, window, cx| a.choose(window, cx)))
+        view::row().id(id).w_full().when(look.status.is_none(), |row| {
+            row.cursor_pointer().hover(|el| el.text_color(theme.primary))
+                .when_some(acts.clone(), |el, a| el.on_click(move |_, window, cx| a.choose(window, cx)))
+        })
     };
     let title = switch("voice-title")
         .gap(px(4.)).font_weight(gpui::FontWeight::SEMIBOLD)
         .child(div().min_w_0().flex_1().truncate().child(look.name.clone()))
-        .child(prefs_kit::icon("adwaita/go-down-symbolic.svg", 12.).text_color(theme.muted_foreground));
+        .when(look.status.is_none(), |row| row.child(
+            prefs_kit::icon("adwaita/go-down-symbolic.svg", 12.).text_color(theme.muted_foreground)));
     let line = theme.font_size * 1.25;
     view::column().flex_none().font_family(theme.font_family.clone()).text_base().line_height(line)
         .w(px(WIDTH)).p(px(10.)).gap(px(7.))
@@ -170,6 +193,25 @@ struct Sessions {
     pick: Pick,
 }
 
+pub(super) fn fit(mut panel: gpui::Bounds<gpui::Pixels>, screen: gpui::Bounds<gpui::Pixels>) -> gpui::Bounds<gpui::Pixels> {
+    panel.origin.x = panel.left().min(screen.right() - panel.size.width).max(screen.left());
+    panel.origin.y = panel.top().min(screen.bottom() - panel.size.height).max(screen.top());
+    panel
+}
+
+#[test]
+fn growing_near_the_bottom_stays_on_the_dragged_display() {
+    use gpui::{Bounds, point, size};
+    let screen = Bounds::new(point(px(-1440.), px(24.)), size(px(1440.), px(850.)));
+    let mut panel = Bounds::new(point(px(-300.), px(805.)), size(px(WIDTH), px(69.)));
+    assert_eq!(fit(panel, screen), panel);
+    panel.size.height = px(106.);
+    let grown = fit(panel, screen);
+    assert_eq!(grown.bottom(), screen.bottom());
+    assert_eq!(grown.left(), panel.left());
+    assert_eq!(fit(grown, screen), grown);
+}
+
 pub(super) fn open_sessions(
     owner: gpui::WeakEntity<Shell>, epoch: u64, pick: Pick, window: &mut Window, cx: &mut App,
 ) {
@@ -177,9 +219,7 @@ pub(super) fn open_sessions(
     bounds.size = gpui::size(px(324.), px(470.));
     let display = window.display(cx);
     if let Some(display) = &display {
-        let screen = display.bounds();
-        bounds.origin.x = bounds.left().min(screen.right() - bounds.size.width).max(screen.left());
-        bounds.origin.y = bounds.top().min(screen.bottom() - bounds.size.height).max(screen.top());
+        bounds = fit(bounds, display.visible_bounds());
     }
     cx.open_window(gpui::WindowOptions {
         kind: KIND,
@@ -300,11 +340,16 @@ pub(super) fn scene_card(which: &str, shell: &Shell, cx: &App) -> AnyElement {
     }
     let look = Look {
         name: "Backstudy Optimisation".into(), face: "Backstudy Optimisation".into(), picture: None, radius,
+        status: match which {
+            "finishing" => Some(Status::Finishing),
+            "failed" => Some(Status::Failed),
+            _ => None,
+        },
         paused: which == "muted",
         can_send: which != "call",
         caption: match which {
             "dictating" => "Please mark the pause and keep the last sentence.".into(),
-            "short" => "Keep the last sentence.".into(),
+            "short" | "finishing" => "Keep the last sentence.".into(),
             _ => String::new(),
         },
     };

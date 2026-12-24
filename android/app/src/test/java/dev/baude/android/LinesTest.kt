@@ -58,9 +58,16 @@ class LinesTest {
         assertTrue(lines.bytes.size >= 500_000)
         lines.next()
         assertEquals("short", lines.text())
-        assertEquals(1 shl 16, lines.bytes.size)
         lines.next()
         assertEquals("more", lines.text())
+        assertEquals(1 shl 16, lines.bytes.size)
+    }
+
+    @Test fun aBufferIsKeptWhileLinesAsLongKeepComing() {
+        val lines = Lines(slowly(List(4) { "x".repeat(300_000) }.joinToString("\n").toByteArray(), 1 shl 14))
+        lines.next()
+        val first = lines.bytes
+        while (lines.next()) assertSame(first, lines.bytes)
     }
 
     @Test(expected = IOException::class) fun aLineLongerThanAnyHostsIsAnError() {
@@ -85,6 +92,18 @@ class LinesTest {
         assertEquals("#".repeat(20_000), one("""{"op":"transcript","data":"${"#".repeat(20_000)}"}""").json()!!.get("data"))
         assertTrue(one("""{"op":"file","data":"$data"}""").json()!!.get("data") is String)
         assertNull(one("Welcome to the workshop").json())
+    }
+
+    @Test fun aFramesPictureIsCarried() {
+        val jpeg = ByteArray(100_000) { (it * 3).toByte() }
+        val r = one("""{"op":"emission_frame","req":1,"frame":4,"w":8,"h":9,"jpeg":"${Base64.getEncoder().encodeToString(jpeg)}","view":[4,5]}""").json()!!
+        assertTrue(r.get("jpeg") is Carried)
+        assertArrayEquals(jpeg, carried(r, "jpeg"))
+        val f = Msg.EmissionFrame.from(r)
+        assertEquals(4, f.frame?.toInt())
+        assertNull(f.jpeg)
+        // (a small one, read as text)
+        assertArrayEquals(byteArrayOf(1, 2, 3), carried(one("""{"op":"emission_frame","jpeg":"AQID"}""").json()!!, "jpeg"))
     }
 
     private fun session(id: String, title: String) = JSONObject().put("id", id).put("title", title).put("size", 5)

@@ -9,6 +9,7 @@ pub mod listen;
 pub mod markdown;
 pub mod meta;
 pub mod pages;
+pub mod reading;
 pub mod store;
 pub mod transcripts;
 
@@ -123,4 +124,3 @@ pub fn short_dir(dir: &str) -> String {
         Err(_) => dir.into(),
     }
 }
-pub mod reading;

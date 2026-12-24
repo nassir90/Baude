@@ -8,6 +8,7 @@ use crate::{
 #[derive(Default)]
 pub struct Reading {
     pub generation: u64,
+    pub selection: u64,
     pub folder: Option<String>,
     pub names: Vec<RefItem>,
     pub place: Option<glossary::Place>,
@@ -78,6 +79,7 @@ impl Reading {
         *self = Self {
             chat: last.clone(),
             generation: self.generation + 1,
+            selection: self.selection + 1,
             ..Default::default()
         };
         true

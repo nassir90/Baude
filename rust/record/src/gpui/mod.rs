@@ -2646,6 +2646,7 @@ impl Record {
             return;
         }
         let Some(host) = self.res_local() else { return };
+        let selection = self.project.selection;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
         let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
@@ -2655,7 +2656,7 @@ impl Record {
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let _ = this.update(cx, |this, cx| {
-                if this.issues_asked.as_ref() != Some(&folder) { return; }
+                if this.project.selection != selection || this.issues_asked.as_ref() != Some(&folder) { return; }
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {

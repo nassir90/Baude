@@ -687,14 +687,17 @@ impl Paragraph {
                 };
                 let key = picture_key(&url);
                 let visit_key = (_window.window_handle().window_id(), key);
-                let failed = PICTURE_STATUS.with_borrow(|all| all.get(&visit_key).is_some_and(|(_, ok)| !ok));
-                let inline = pending.is_some() || failed || source.is_none();
+                let known = PICTURE_STATUS.with_borrow(|all| all.get(&visit_key).map(|(_, ok)| *ok));
+                // Keep unknown local paths inline until their off-thread check succeeds.
+                let inline = pending.is_some() || source.is_none() || known == Some(false)
+                    || (local.is_some() && known.is_none());
                 #[cfg(test)]
                 picture_tests::PRESENTATIONS.with_borrow_mut(|log| log.push((key, inline)));
                 if inline {
+                    let alt = image.alt.clone().unwrap_or_default();
                     if let Some(source) = source {
                         probes.push(super::inline::PictureProbe {
-                            byte: text.len(), key,
+                            range: text.len()..text.len() + alt.len(), key,
                             show: Box::new(move |visit, window, cx| {
                                 if let Some(ask) = pending {
                                     ask(cx);
@@ -707,7 +710,6 @@ impl Paragraph {
                         });
                     }
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
-                    let alt = image.alt.clone().unwrap_or_default();
                     let start = text.len();
                     text.push_str(&alt);
                     if !alt.is_empty() {
@@ -741,6 +743,7 @@ impl Paragraph {
                         .into_any_element(),
                     );
                 }
+                flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
                 child_nodes.push(
@@ -754,7 +757,11 @@ impl Paragraph {
                             crate::thumbnail::visible(picture_key(&src), move |visit, window, cx| {
                                 let Some(source) = source else { return div().into_any_element() };
                                 match resolve_picture(key, source, local, visit, window, cx) {
-                                    None => crate::thumbnail::loading(cx)(),
+                                    None => {
+                                        #[cfg(test)]
+                                        picture_tests::LOADING.with_borrow_mut(|n| *n += 1);
+                                        crate::thumbnail::loading(cx)()
+                                    },
                                     Some(Err(_)) => div().into_any_element(),
                                     Some(Ok(data)) => {
                                         let mut probe = gpui::img(data.clone()).into_any_element();
@@ -876,14 +883,25 @@ impl Paragraph {
                 .push(Inline::new(ix, self.state.clone(), links, highlights).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
         }
 
-        // A paragraph with neither words nor alternative text has no shaped glyph.
-        div().id(span.unwrap_or_default()).children(child_nodes).children(probes.into_iter().map(|probe| {
-            crate::thumbnail::visible(probe.key, move |visit, window, cx| {
-                (probe.show)(visit, window, cx);
-                div().into_any_element()
-            }).size(px(1.))
-        }))
+        let empty = child_nodes.is_empty() && !probes.is_empty();
+        flush_empty_probes(&mut child_nodes, &mut probes);
+        div().id(span.unwrap_or_default()).when(empty, |d| d.min_h(px(1.)).min_w(px(1.))).children(child_nodes)
     }
+}
+
+// Empty alternatives have no glyph. Keep their place before the next block,
+// with a single zero-height measuring element regardless of their count.
+fn flush_empty_probes(children: &mut Vec<AnyElement>, probes: &mut Vec<super::inline::PictureProbe>) {
+    if probes.is_empty() { return; }
+    let pending = std::mem::take(probes);
+    children.push(gpui::canvas(move |bounds, window, cx| {
+        let area = gpui::Bounds::new(bounds.origin, gpui::size(px(1.), px(1.)));
+        for probe in pending {
+            if let Some(ticket) = crate::thumbnail::visit(probe.key, area, window) {
+                (probe.show)(ticket, window, cx);
+            }
+        }
+    }, |_, _, _, _| {}).w_full().h(px(0.)).into_any_element());
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1595,12 +1613,18 @@ fn resolve_picture(key: u64, source: gpui::ImageSource, local: Option<std::path:
     }
     let fresh = !known.is_some_and(|(same, _)| same);
     let allowed = if fresh && let Some(path) = &local {
-        window.use_asset::<AllowedPicture>(path, cx)?
+        match window.use_asset::<AllowedPicture>(path, cx) {
+            Some(ok) => ok,
+            // A recheck must not hide a decoded picture or mark the new visit checked.
+            None if known == Some((false, true)) => return crate::thumbnail::resolve(source, window, cx),
+            None => return None,
+        }
     } else { true };
-    let result = if allowed {
+    let first_local = known.is_none() && local.is_some();
+    let result = if allowed && !first_local {
         Some(crate::thumbnail::resolve(source, window, cx)?)
     } else { None };
-    let ok = result.as_ref().is_some_and(Result::is_ok);
+    let ok = allowed && (first_local || result.as_ref().is_some_and(Result::is_ok));
     if fresh || !ok {
         PICTURE_STATUS.with_borrow_mut(|all| {
             if all.len() >= 4096 { all.retain(|_, (ticket, _)| ticket.current()); }
@@ -1612,7 +1636,7 @@ fn resolve_picture(key: u64, source: gpui::ImageSource, local: Option<std::path:
                 cx.remove_asset::<AllowedPicture>(&path);
                 if !ok { cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(path.into())); }
             }
-            if known.is_none_or(|(_, old)| old) != ok { cx.notify(view); }
+            if known.map_or(!first_local, |(_, old)| old) != ok { cx.notify(view); }
         });
     }
     result
@@ -1650,6 +1674,7 @@ mod picture_tests {
     use gpui::{Context, Render, TestAppContext};
     use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
+    thread_local!(pub(super) static LOADING: RefCell<usize> = RefCell::new(0));
     thread_local!(pub(super) static PRESENTATIONS: RefCell<Vec<(u64,bool)>> = RefCell::default());
 
     #[gpui::test]
@@ -1663,14 +1688,14 @@ mod picture_tests {
         let keys = [picture_key(url), picture_key(path.to_str().unwrap())];
         let text = format!("Before ![web]({url}) and ![local]({}) after", path.display());
         let (body, cx) = cx.add_window_view(|_, _| Body {
-            text, pending: vec![], calls: Default::default(), visible: true,
+            text, pending: vec![], calls: Default::default(), visible: true, scroll: Default::default(),
         });
         cx.run_until_parked();
         let states = |key| PRESENTATIONS.with_borrow(|log| log.iter()
             .filter_map(|&(id, inline)| (key == id).then_some(inline)).collect::<Vec<_>>());
         for key in keys {
             let seen = states(key);
-            assert_eq!(seen.first(), Some(&false), "first frame should reserve the slot");
+            assert_eq!(seen.first(), Some(&(key == keys[1])), "only the web image starts as a block");
             assert_eq!(seen.last(), Some(&true), "failed image must settle inline");
         }
         PRESENTATIONS.with_borrow_mut(Vec::clear);
@@ -1689,6 +1714,7 @@ mod picture_tests {
         pending: Vec<std::path::PathBuf>,
         calls: Rc<RefCell<BTreeSet<usize>>>,
         visible: bool,
+        scroll: gpui::ScrollHandle,
     }
 
     impl Render for Body {
@@ -1699,8 +1725,8 @@ mod picture_tests {
                 let calls = self.calls.clone();
                 pending_picture(path.clone(), move |_| { calls.borrow_mut().insert(i); }, cx);
             }
-            div().w(px(380.)).h(px(100.)).overflow_hidden().when(self.visible, |el| {
-                el.child(crate::text::TextView::markdown("body", self.text.clone(), window, cx))
+            div().flex().flex_col().id("test-scroll").w(px(380.)).h(px(100.)).overflow_y_scroll().track_scroll(&self.scroll).when(self.visible, |el| {
+                el.child(div().w_full().flex_shrink_0().child(crate::text::TextView::markdown("body", self.text.clone(), window, cx)))
             })
         }
     }
@@ -1711,10 +1737,60 @@ mod picture_tests {
         let calls = Rc::new(RefCell::new(BTreeSet::new()));
         let pending: Vec<_> = (0..60).map(|i| std::path::PathBuf::from(format!("/fixture/{i}.png"))).collect();
         let text = pending.iter().map(|p| format!("![Station map of the north trail after the storm, with footbridges and water levels marked. ]({})", p.display())).collect::<Vec<_>>().join("  \n");
-        let (_, cx) = cx.add_window_view(|_, _| Body { text, pending, calls: calls.clone(), visible: true });
+        let scroll = gpui::ScrollHandle::new();
+        let (body, cx) = cx.add_window_view(|_, _| Body { text, pending, calls: calls.clone(), visible: true, scroll: scroll.clone() });
         cx.run_until_parked();
-        let calls = calls.borrow();
-        assert!(calls.contains(&0) && calls.len() <= 12 && !calls.contains(&59), "{calls:?}");
+        let first = calls.take();
+        assert!(first.contains(&0) && first.len() <= 12 && !first.contains(&59), "{first:?}");
+        scroll.set_offset(gpui::point(px(0.), px(-450.)));
+        body.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let next = calls.take();
+        assert!(!next.is_empty() && next.is_disjoint(&first) && !next.contains(&59), "{next:?}");
+    }
+
+    #[gpui::test]
+    fn wrapped_alternative_is_requested_when_only_its_last_lines_show(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let calls = Rc::new(RefCell::new(BTreeSet::new()));
+        let scroll = gpui::ScrollHandle::new();
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text: format!("![{}](/fixture/wrapped.png)", "Station map ".repeat(120)),
+            pending: vec!["/fixture/wrapped.png".into()],
+            calls: calls.clone(), visible: true, scroll: scroll.clone(),
+        });
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+        assert!(scroll.max_offset().y > px(200.));
+        scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+        body.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+    }
+
+    #[gpui::test]
+    fn empty_alternatives_do_not_stack_or_move_past_a_block(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let calls = Rc::new(RefCell::new(BTreeSet::new()));
+        let scroll = gpui::ScrollHandle::new();
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text: "![](/fixture/empty.png)".repeat(160),
+            pending: vec!["/fixture/empty.png".into()],
+            calls: calls.clone(), visible: true, scroll: scroll.clone(),
+        });
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+        assert_eq!(scroll.max_offset().y, px(0.));
+        // Reserve a tall block so any probe wrongly attached to the following
+        // text would be outside the viewport.
+        let url = "https://example.invalid/tall.png";
+        remember_size(url.to_owned(), gpui::size(px(300.), px(900.)));
+        body.update(cx, |b, cx| {
+            b.text = format!("![](/fixture/empty.png)![tall]({url}) words");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
     }
 
     #[gpui::test]
@@ -1725,7 +1801,7 @@ mod picture_tests {
         let key = picture_key(path.to_str().unwrap());
         let text = format!("Before ![Station map of the north trail after the storm, with footbridges and water levels marked. ]({}) after", path.display());
         let (body, cx) = cx.add_window_view(|_, _| Body {
-            text, pending: vec![], calls: Default::default(), visible: true,
+            text, pending: vec![], calls: Default::default(), visible: true, scroll: Default::default(),
         });
         let id = cx.update(|w, _| w.window_handle().window_id());
         let status = || PICTURE_STATUS.with_borrow(|all| all.get(&(id, key)).cloned().unwrap());
@@ -1738,11 +1814,17 @@ mod picture_tests {
         };
         cx.run_until_parked();
         assert!(!status().1);
+        PRESENTATIONS.with_borrow(|log| assert!(log.iter().filter(|(k,_)| *k == key).all(|(_,inline)| *inline)));
         visit(false, cx);
         assert!(!status().0.current());
         std::fs::write(&path, [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96, 0, 0, 0, 4, 0, 1, 246, 23, 56, 85, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]).unwrap();
         visit(true, cx);
         assert!(status().1);
+        visit(false, cx);
+        LOADING.with_borrow_mut(|n| *n = 0);
+        visit(true, cx);
+        assert!(status().1);
+        assert_eq!(LOADING.with_borrow(|n| *n), 0, "a decoded local picture flashed a loading slot");
         visit(false, cx);
         std::fs::remove_file(&path).unwrap();
         visit(true, cx);

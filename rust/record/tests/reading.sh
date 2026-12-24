@@ -6,6 +6,8 @@ export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
 export BAUDE_SSH=false BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1
+# (on Linux: on the display it's given, xvfb-run's, not a Wayland session's)
+unset WAYLAND_DISPLAY
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 mkdir -p "$HOME/projects/sample"
 echo "{}" > "$XDG_CONFIG_HOME/baude/settings.json"

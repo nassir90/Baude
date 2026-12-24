@@ -7,6 +7,7 @@ import tempfile
 
 with tempfile.TemporaryDirectory() as root:
     env = os.environ.copy()
+    env.pop("WAYLAND_DISPLAY", None)
     for key in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
                 "XDG_RUNTIME_DIR", "BAUDE_RUNTIME_DIR", "RECORD_DATA", "CLAUDE_CONFIG_DIR"):
         folder = Path(root, key)

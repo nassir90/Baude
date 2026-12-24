@@ -403,6 +403,8 @@ fn snapshot_once_settled(
         }
         #[cfg(feature = "snapshot")]
         disclosure_probe::measure(any, &path, cx).await;
+        #[cfg(feature = "snapshot")]
+        frontend_gpui::snapshot::presented(cx.background_executor()).await;
         let drawn = cx.update_window(any, |_, window, _| frontend_gpui::snapshot::image(window));
         match drawn {
             Ok(Ok(image)) => {

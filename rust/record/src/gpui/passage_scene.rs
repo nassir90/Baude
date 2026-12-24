@@ -319,7 +319,7 @@ impl Record {
             eprintln!("table {table:?} gap {gap:?} line {:?}",at.size.height);
             assert!(table.size.height > px(60.) && gap>=px(-1.) && gap<=at.size.height*1.6);
             if matches!(mode.as_str(), "web" | "mail" | "tel" | "rightlink") {
-                let position=table.origin+gpui::point(px(26.),px(47.));
+                let position=table.origin+gpui::point(px(26.),table.size.height/2.);
                 let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
                 let calls=std::rc::Rc::new(std::cell::Cell::new(0));
                 let count=calls.clone();

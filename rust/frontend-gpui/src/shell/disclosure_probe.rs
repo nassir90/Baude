@@ -128,7 +128,8 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
         frames += 1;
         cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
     };
-    let save = |name: &str, cx: &mut gpui::AsyncApp| {
+    let save = async |name: &str, cx: &mut gpui::AsyncApp| {
+        frontend_gpui::snapshot::presented(cx.background_executor()).await;
         if let Ok(Ok(image)) = cx.update_window(window, |_, window, _| frontend_gpui::snapshot::image(window)) {
             let _ = image.save(shot.with_extension(format!("{name}.png")));
         }
@@ -229,7 +230,7 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
                     }
                 }
                 if place == Place::Down(180.) && press < 2 {
-                    save(&format!("{name}-{}", if press == 0 { "open" } else { "closed" }), cx);
+                    save(&format!("{name}-{}", if press == 0 { "open" } else { "closed" }), cx).await;
                 }
             }
             let said = if caret.abs() < 0.01 && words.abs() < 0.01 { "steady" } else { "moved" };

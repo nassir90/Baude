@@ -165,8 +165,9 @@ impl Hands<'_> {
     async fn spotted(&mut self, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
         let start = Instant::now();
         loop {
-            let found = self.cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+            let _ = self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            frontend_gpui::snapshot::presented(self.cx.background_executor()).await;
+            let found = self.cx.update(|window, _| {
                 let image = frontend_gpui::snapshot::image(window).ok()?;
                 let near = |p: &image::Rgba<u8>| (0..3).all(|i| p[i].abs_diff(colour[i]) <= 3);
                 let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);

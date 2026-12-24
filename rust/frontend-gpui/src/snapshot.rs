@@ -37,6 +37,14 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
     .detach();
 }
 
+/// Waited for between a frame drawn by hand and image: on Linux it's on screen, where image reads it, only once gpui's
+/// timer has put it there (30 times a second for a window that isn't in front); elsewhere image has the one just drawn.
+pub async fn presented(executor: &gpui::BackgroundExecutor) {
+    if cfg!(target_os = "linux") {
+        executor.timer(std::time::Duration::from_millis(150)).await;
+    }
+}
+
 /// The window's own frame. gpui reads one back only on macOS (and Windows), so on Linux it's asked of the X server,
 /// which has what was last put on screen: the window's on a screen of its own there (scenes.sh), nothing over it.
 #[cfg(all(feature = "snapshot", not(target_os = "linux")))]

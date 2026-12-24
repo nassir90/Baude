@@ -1889,7 +1889,7 @@ object Mesh {
         }
     }
 
-    /** A notification for a Bot that opens its chat: what it said (one a Bot, each in place of the last), or one of
+    /** A notification for a Bot that opens its chat: what it said, its Markdown formatted (one a Bot, each in place of the last), or one of
      * its asks (tag: its own, taken back once it's answered). On the lock screen, only which Bot wrote or is asking:
      * what it said shows once the phone's unlocked. */
     private fun post(contact: Contact, text: String, tag: String?, asked: Boolean = false, end: Msg.TurnEnd? = null) {
@@ -1907,11 +1907,13 @@ object Mesh {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(app, (tag ?: contact.id).hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val plainly = if (tag != null) Wording.Asks.waiting else Wording.Meta.finished
+        val said = NotificationText.of(text, plainly)
         val n = NotificationCompat.Builder(app, MESSAGES)
             .setSmallIcon(R.drawable.ic_baude)
             .setContentTitle(contact.name)
-            .setContentText(text.take(200))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text.take(2000)))
+            .setContentText(said.line)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(said.whole))
             .setLargeIcon(pictures[contact.pictureKey]?.let { notificationPicture(app, it.asAndroidBitmap()) })
             .setContentIntent(pending)
             .setAutoCancel(true)
@@ -1923,7 +1925,7 @@ object Mesh {
             .setPublicVersion(NotificationCompat.Builder(app, MESSAGES)
                 .setSmallIcon(R.drawable.ic_baude)
                 .setContentTitle(contact.name)
-                .setContentText(if (tag != null) Wording.Asks.waiting else Wording.Meta.finished)
+                .setContentText(plainly)
                 .build())
             .build()
         try {

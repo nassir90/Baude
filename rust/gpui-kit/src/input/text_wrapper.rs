@@ -70,6 +70,29 @@ pub(super) struct LongestRow {
 struct Face {
     family: Option<SharedString>,
     weight: Option<FontWeight>,
+    /// Stretches in another family of what's being wrapped now.
+    code: Option<(SharedString, Vec<Range<usize>>)>,
+}
+
+/// Letters' widths in a font, at the box's size, once measured.
+type Widths = std::collections::HashMap<(gpui::FontId, char), Pixels>;
+
+/// What a line with code in it is wrapped as: its text as it is, so it breaks where text does, and before each of
+/// code's letters what its own font has it wider by than the line's (`more`), with no length of its own.
+fn code_fragments<'a>(line: &'a str, code: &[Range<usize>], mut more: impl FnMut(char) -> Pixels) -> Vec<LineFragment<'a>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for range in code {
+        out.push(LineFragment::text(&line[at..range.start]));
+        for (ix, c) in line[range.clone()].char_indices() {
+            let from = range.start + ix;
+            out.push(LineFragment::element(more(c), 0));
+            out.push(LineFragment::text(&line[from..from + c.len_utf8()]));
+        }
+        at = range.end;
+    }
+    out.push(LineFragment::text(&line[at..]));
+    out
 }
 
 /// Used to prepare the text with soft wrap to be get lines to displayed in the Editor.
@@ -100,6 +123,7 @@ pub(super) struct TextWrapper {
     pub(super) footer: bool,
     /// The font of the line being wrapped (update_wrapped's wrapper reads it).
     face: Rc<RefCell<Face>>,
+    widths: Rc<RefCell<Widths>>,
     /// hiding's, and the text it's of.
     unshown: Option<(Rope, Vec<PageLine>)>,
     _initialized: bool,
@@ -124,6 +148,7 @@ impl TextWrapper {
             split_tail: false,
             footer: false,
             face: Rc::default(),
+            widths: Rc::default(),
             unshown: None,
             _initialized: false,
         }
@@ -249,6 +274,7 @@ impl TextWrapper {
 
         self.font = font;
         self.font_size = font_size;
+        self.widths.borrow_mut().clear();
         self.update_all(&self.text.clone(), cx);
     }
 
@@ -334,7 +360,7 @@ impl TextWrapper {
         let text_system = cx.text_system().clone();
         let mut line_wrapper = text_system.line_wrapper(self.font.clone(), self.font_size);
         // (a heading's words and a code block's measured in the font they're drawn in, the last one kept)
-        let face = self.face.clone();
+        let (face, widths) = (self.face.clone(), self.widths.clone());
         let (font, font_size) = (self.font.clone(), self.font_size);
         let mut other: Option<(Face, gpui::LineWrapperHandle)> = None;
         self._update(
@@ -343,23 +369,34 @@ impl TextWrapper {
             new_text,
             &mut |line_str, wrap_width| {
                 let face = face.borrow();
-                let line_wrapper = if *face == Face::default() {
+                let mut line_font = font.clone();
+                if let Some(weight) = face.weight {
+                    line_font.weight = weight;
+                }
+                let line_wrapper = if face.family.is_none() && face.weight.is_none() {
                     &mut line_wrapper
                 } else {
-                    if other.as_ref().is_none_or(|(of, _)| *of != *face) {
-                        let mut font = font.clone();
-                        if let Some(family) = &face.family {
-                            font.family = family.clone();
-                        }
-                        if let Some(weight) = face.weight {
-                            font.weight = weight;
-                        }
-                        other = Some((face.clone(), text_system.line_wrapper(font, font_size)));
+                    if let Some(family) = &face.family {
+                        line_font.family = family.clone();
+                    }
+                    if other.as_ref().is_none_or(|(of, _)| of.family != face.family || of.weight != face.weight) {
+                        other = Some((face.clone(), text_system.line_wrapper(line_font.clone(), font_size)));
                     }
                     &mut other.as_mut().unwrap().1
                 };
+                let fragments = match &face.code {
+                    Some((family, code)) if !code.is_empty() => {
+                        let text = text_system.resolve_font(&line_font);
+                        let mono = text_system.resolve_font(&Font { family: family.clone(), ..line_font });
+                        let mut widths = widths.borrow_mut();
+                        let mut wide =
+                            |font, c| *widths.entry((font, c)).or_insert_with(|| text_system.layout_width(font, font_size, c));
+                        code_fragments(line_str, code, |c| wide(mono, c) - wide(text, c))
+                    }
+                    _ => vec![LineFragment::text(line_str)],
+                };
                 line_wrapper
-                    .wrap_line(&[LineFragment::text(line_str)], wrap_width, gpui::IndentAdjustment::NoIndent)
+                    .wrap_line(&fragments, wrap_width, gpui::IndentAdjustment::NoIndent)
                     .collect()
             },
         );
@@ -417,8 +454,8 @@ impl TextWrapper {
 
             let style = self.blocks.get(new_start_row + ix).filter(|b| **b != PageLine::default()).cloned();
             if let Some(style) = style {
-                *self.face.borrow_mut() = Face { family: style.family.clone(), weight: style.weight };
-                new_lines.push(page_item(Rope::from(line), &line_str, &style, self.font_size, wrap_width, wrap_line));
+                *self.face.borrow_mut() = Face { family: style.family.clone(), weight: style.weight, code: None };
+                new_lines.push(page_item(Rope::from(line), &line_str, &style, self.font_size, wrap_width, &self.face, wrap_line));
                 *self.face.borrow_mut() = Face::default();
                 continue;
             }
@@ -600,7 +637,15 @@ fn row_of(rows: &[Range<usize>], drawn: usize) -> usize {
 }
 
 /// A page's line wrapped: by what it draws, in its own font, between its insets.
-fn page_item<F>(line: Rope, text: &str, style: &PageLine, font_size: Pixels, wrap_width: Option<Pixels>, wrap: &mut F) -> LineItem
+fn page_item<F>(
+    line: Rope,
+    text: &str,
+    style: &PageLine,
+    font_size: Pixels,
+    wrap_width: Option<Pixels>,
+    face: &RefCell<Face>,
+    wrap: &mut F,
+) -> LineItem
 where
     F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
 {
@@ -616,6 +661,16 @@ where
         let mut from = hang;
         // (a line break in an insert ends its row)
         for part in drawn[hang..].split_inclusive('\n') {
+            if let Some((family, code)) = &style.code {
+                // (its code, in this part's bytes)
+                let part = from..from + part.trim_end_matches('\n').len();
+                let code = code.iter().filter_map(|r| {
+                    let r = map.as_ref().map_or(r.clone(), |m| m.to_drawn(r.start, Side::After)..m.to_drawn(r.end, Side::Before));
+                    let r = r.start.max(part.start)..r.end.min(part.end);
+                    (r.start < r.end).then(|| r.start - part.start..r.end - part.start)
+                });
+                face.borrow_mut().code = Some((family.clone(), code.collect()));
+            }
             for boundary in wrap(part.trim_end_matches('\n'), width) {
                 rows.push(start..from + boundary.ix);
                 start = from + boundary.ix;
@@ -1044,6 +1099,28 @@ mod tests {
         assert!(wrapper.footer);
         assert_eq!(wrapper.len(), 5);
         assert_eq!(wrapper.lines[3].wrapped_lines, vec![0..8]);
+    }
+
+    /// Code is as wide as its own font has it, and breaks where any text does.
+    #[gpui::test]
+    fn code_in_a_line_is_wrapped_by_its_own_widths(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut wrapper = cx.text_system().line_wrapper(gpui::font("Arial"), px(10.));
+            let mut wrap = |line: &str, code: &[Range<usize>], more: f32, width: f32| -> Vec<usize> {
+                let fragments = code_fragments(line, code, |_| px(more));
+                wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect()
+            };
+            let line = "see rust/gpui-kit/src now";
+            let plain = wrap(line, &[], 0., 80.);
+            assert_eq!(wrap(line, &[4..21], 0., 80.), plain, "no wider: as text is");
+            let wider = wrap(line, &[4..21], 6., 80.);
+            assert!(wider.len() > plain.len(), "{wider:?} {plain:?}");
+            assert!(wider.iter().all(|ix| line[..*ix].ends_with(['/', '-', ' '])), "after a / or -: {wider:?}");
+            // (a family of four, one letter to the eye, is never cut)
+            let family = "a 👨‍👩‍👧‍👦👨‍👩‍👧‍👦 b";
+            let one = "👨‍👩‍👧‍👦".len();
+            assert!(wrap(family, &[2..2 + 2 * one], 4., 30.).iter().all(|ix| *ix <= 2 || (ix - 2) % one == 0 || *ix > 2 + 2 * one));
+        });
     }
 
     #[test]

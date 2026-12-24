@@ -2665,22 +2665,8 @@ impl Shell {
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
         // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
         // Inbox once for all the cards, and only if there are any)
-        let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        for block in self.shown.iter() {
-            let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
-                client_core::history::ChatBlock::Tool(t) => vec![t],
-                client_core::history::ChatBlock::Tools(run) => run.calls().collect(),
-                _ => vec![],
-            };
-            for t in calls {
-                if client_core::inboxask::ASKS_PERSON.contains(&t.name.as_str())
-                    && let Some(id) = t.output.as_deref().and_then(client_core::inboxask::ask_made)
-                {
-                    latest.insert(id, t.id.clone());
-                }
-            }
-        }
-        let inbox = if latest.is_empty() {
+        let by_call = client_core::history::inbox_asks_by_call(&self.shown);
+        let inbox = if by_call.is_empty() {
             Rc::default()
         } else {
             let (live, listed): (Vec<_>, std::collections::BTreeSet<String>) = self.network.read(|app| {
@@ -2689,7 +2675,7 @@ impl Shell {
             });
             // (the views of asks no longer waiting let go of, once their host's Inbox has said so)
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
-            Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
+            Rc::new(tool_cards::InChat { live, listed, by_call, views: self.ask_views.clone() })
         };
         tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
     }

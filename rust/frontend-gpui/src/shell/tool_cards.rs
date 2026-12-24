@@ -60,8 +60,8 @@ pub(super) struct Asks {
 pub(super) struct InChat {
     pub live: Vec<client_core::inbox::AskRef>,
     pub listed: BTreeSet<String>,
-    /// Each ask's latest call (ask_user, then revise_asks of it), by its id: the one it's shown under.
-    pub latest: std::collections::HashMap<String, String>,
+    /// Ask ID by the latest call that created or revised it.
+    pub by_call: std::collections::HashMap<String, String>,
     pub views: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(String, String), gpui::Entity<super::inbox::AskInChat>>>>,
 }
 
@@ -250,11 +250,9 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live in place of its line;
     // once it's answered or gone from the Inbox, Answered under its line; till its host's Inbox has come, its line
     // alone: toolcards.show_ask, inboxview.AskInChat)
-    let made = client_core::inboxask::ASKS_PERSON
-        .contains(&tool.name.as_str())
-        .then(|| tool.output.as_deref().and_then(client_core::inboxask::ask_made))
-        .flatten()
-        .filter(|id| c.asks.inbox.latest.get(id) == Some(&tool.id))
+    let made = c.asks.inbox.by_call.get(&tool.id)
+        .filter(|_| client_core::inboxask::ASKS_PERSON.contains(&tool.name.as_str()))
+        .cloned()
         .and_then(|id| {
             let chat = c.asks.chat.as_ref()?;
             c.asks.inbox.listed.contains(&chat.host).then(|| (chat.host.clone(), id))

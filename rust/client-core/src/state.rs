@@ -258,6 +258,29 @@ impl DesktopUpdate {
 }
 
 impl HostState {
+    /// Replies, broadcasts and reattachments can arrive in different orders.
+    /// A host echo also confirms a pending add before its own reply arrives.
+    pub(crate) fn accept_queue(&mut self, session: &str, queue: ChatQueue) -> bool {
+        let rev = |q: &ChatQueue| q.rev.as_i64().unwrap_or(0);
+        if self.queues.get(session).and_then(Option::as_ref).is_some_and(|had| rev(had) > rev(&queue)) {
+            return false;
+        }
+        if !queue.turns.is_empty() {
+            if let Some(adding) = self.queue_adding.get_mut(session) {
+                adding.retain(|pending| !queue.turns.iter().any(|turn| turn.id == pending.id));
+                if adding.is_empty() {
+                    self.queue_adding.remove(session);
+                }
+            }
+            if let Some(transcript) = self.transcripts.get_mut(session) {
+                let ids: Vec<_> = queue.turns.iter().map(|turn| turn.id.clone()).collect();
+                transcript.unsay(&ids);
+            }
+        }
+        self.queues.insert(session.to_owned(), Some(queue));
+        true
+    }
+
     /// Apply a typed desktop update in wire order.
     /// own_daemon: the main local host (its chats listed only are kept as any host's are).
     pub fn apply(&mut self, update: DesktopUpdate, own_daemon: bool) -> Result<(), Error> {
@@ -348,24 +371,19 @@ impl HostState {
                 }
             }
             DesktopUpdate::QueueChanged(frame) => {
-                let ids: Vec<String> = frame.queue.turns.iter().map(|t| t.id.clone()).collect();
-                if let Some(t) = self.transcripts.get_mut(&frame.session) {
-                    t.unsay(&ids);
-                }
-                self.queues.insert(frame.session, Some(frame.queue));
+                self.accept_queue(&frame.session, frame.queue);
             }
             DesktopUpdate::Attached(mut frame) => {
                 if let Some(chat) = &frame.session {
                     let id = chat.id.clone();
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
-                    self.queues.insert(id.clone(), frame.queue.take().flatten());
-                    let transcript = self.transcripts.entry(id.clone()).or_default();
-                    transcript.clear_live();
-                    // (what this window said that its host has queued: shown queued, not as said too)
-                    if let Some(queue) = self.queues.get(&id).and_then(Option::as_ref) {
-                        let ids: Vec<String> = queue.turns.iter().map(|t| t.id.clone()).collect();
-                        transcript.unsay(&ids);
+                    self.transcripts.entry(id.clone()).or_default().clear_live();
+                    if let Some(queue) = frame.queue.take().flatten() {
+                        self.accept_queue(&id, queue);
+                    } else {
+                        // A read-only attach deliberately withholds the queue.
+                        self.queues.insert(id.clone(), None);
                     }
                     self.attached.insert(id, *frame);
                 }

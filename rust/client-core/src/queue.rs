@@ -128,6 +128,35 @@ mod tests {
     }
 
     #[test]
+    fn drained_queue_stays_empty_through_late_broadcast_and_reattach() {
+        use crate::state::{DesktopUpdate, HostState};
+        use crate::wire::types::{Attached, QueueChanged};
+        let mut host = HostState::default();
+        let pending = message("first");
+        let later = message("next");
+        let session = "chat";
+        host.queue_adding.insert(session.into(), vec![pending.clone(), later.clone()]);
+        let saved = ChatQueue { turns: vec![pending.clone()], rev: 4.into(), ..Default::default() };
+        let broadcast = || DesktopUpdate::QueueChanged(Box::new(QueueChanged {
+            session: session.into(), queue: saved.clone(), ..Default::default()
+        }));
+        host.apply(broadcast(), false).unwrap();
+        assert_eq!(host.queue_adding[session], [later]);
+        assert!(host.accept_queue(session, ChatQueue { rev: 5.into(), ..Default::default() }));
+        host.transcripts.entry(session.into()).or_default().push_live(
+            serde_json::json!({"type":"_said", "uuid":pending.id})
+        );
+        host.apply(broadcast(), false).unwrap();
+        let mut attach = Attached::default();
+        attach.session = Some(serde_json::from_str(r#"{"id":"chat"}"#).unwrap());
+        attach.queue = Some(Some(saved.clone()));
+        host.apply(DesktopUpdate::Attached(Box::new(attach)), false).unwrap();
+        assert!(!host.accept_queue(session, saved));
+        assert!(host.queues[session].as_ref().unwrap().turns.is_empty());
+        assert_eq!(host.transcripts[session].live.len(), 1);
+    }
+
+    #[test]
     fn send_now_only_echoes_runs_with_a_known_host_id() {
         // (BaudeInternal#694: what a Send now gave the agent, to show as said; none while it's still queued)
         let (a, b, c) = (message("first"), message("second"), message("third"));

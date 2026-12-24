@@ -275,6 +275,7 @@ impl<W, S> HostWindows<W, S> {
     }
 
     pub fn first(&self) -> Option<&W> {
+        self.service.as_ref()?;
         self.shells.first()
     }
 
@@ -282,9 +283,8 @@ impl<W, S> HostWindows<W, S> {
         if self.service.is_none() {
             self.service = serve();
         }
-        if self.service.is_some() {
-            self.shells.push(window);
-        }
+        // A later successful bind serves all windows still open.
+        self.shells.push(window);
     }
 
     /// True when the native views must be released, including on a handoff.
@@ -425,6 +425,9 @@ mod tests {
         hosts.register(1, || None);
         assert_eq!(hosts.first(), None);
         hosts.register(2, || Some(listener.clone()));
+        assert_eq!(hosts.first(), Some(&1));
+        assert!(hosts.close(|w| *w == 1));
+        assert_eq!(hosts.first(), Some(&2));
         hosts.register(3, || panic!("duplicate listener"));
         hosts.register(4, || panic!("duplicate listener"));
         assert!(!hosts.close(|w| *w == 4));

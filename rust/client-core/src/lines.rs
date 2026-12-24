@@ -39,6 +39,7 @@ struct JsonObject(#[allow(dead_code)] std::collections::HashMap<String, serde::d
 /// A request: its raw JSON line, answered once (dropped unanswered: the asker sees the socket close).
 pub struct Asked {
     pub raw: String,
+    cancelled: Option<&'static str>,
     #[cfg(unix)]
     stream: Option<tokio::net::UnixStream>,
     /// What came after the first line in the same read (a watch's next lines), not to be lost.
@@ -46,7 +47,20 @@ pub struct Asked {
     leftover: Vec<u8>,
 }
 
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(reason) = self.cancelled.take() {
+            self.send(&ErrorLine { error: reason.into() });
+        }
+    }
+}
+
 impl Asked {
+    /// Return an error if the handler is cancelled before answering or taking the stream.
+    pub fn on_cancel(&mut self, reason: &'static str) {
+        self.cancelled = Some(reason);
+    }
+
     /// Parse the incoming request line into a typed serde struct.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         let trimmed = self.raw.trim();
@@ -55,6 +69,11 @@ impl Asked {
 
     /// Answer with a typed serde value (written asynchronously on Tokio).
     pub fn answer_typed<T: Serialize>(mut self, reply: &T) {
+        self.cancelled = None;
+        self.send(reply);
+    }
+
+    fn send<T: Serialize>(&mut self, reply: &T) {
         #[cfg(unix)]
         if let Some(mut stream) = self.stream.take() {
             let Ok(mut bytes) = serde_json::to_vec(reply) else {
@@ -99,7 +118,16 @@ impl Asked {
     }
 }
 
+#[cfg(unix)]
+fn socket_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 pub struct Server {
+    #[cfg(unix)]
+    identity: (u64, u64),
     path: PathBuf,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -109,7 +137,10 @@ impl Drop for Server {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        let _ = std::fs::remove_file(&self.path);
+        #[cfg(unix)]
+        if socket_id(&self.path).ok() == Some(self.identity) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -133,6 +164,7 @@ impl Server {
         let rt = runtime();
         let _guard = rt.enter();
         let listener = tokio::net::UnixListener::bind(&path)?;
+        let identity = socket_id(&path)?;
         let task = rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -160,6 +192,7 @@ impl Server {
                     let stream = reader.into_inner();
                     let _ = asked.send(Asked {
                         raw: line,
+                        cancelled: None,
                         stream: Some(stream),
                         leftover,
                     });
@@ -168,6 +201,7 @@ impl Server {
         });
         Ok(Self {
             path,
+            identity,
             task: Some(task),
         })
     }
@@ -224,6 +258,31 @@ mod tests {
     #[derive(Serialize, Deserialize, Debug, PartialEq)]
     struct Pong {
         ok: bool,
+    }
+
+    #[test]
+    fn replacement_listener_survives_and_cancelled_call_gets_an_error() {
+        #[derive(Deserialize)]
+        struct Failure { error: String }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sock");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let old = Server::listen(path.clone(), "old", tx.clone()).unwrap();
+        let current = Server::listen(path.clone(), "new", tx).unwrap();
+        drop(old);
+        assert!(path.exists());
+        let target = path.clone();
+        let caller = std::thread::spawn(move || {
+            ask_typed::<_, Failure>(&target, &Ping { op: "info".into() }, Duration::from_secs(5)).unwrap()
+        });
+        let mut call = runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap()
+        });
+        call.on_cancel("closed");
+        drop(current);
+        drop(call);
+        assert_eq!(caller.join().unwrap().error, "closed");
+        assert!(!path.exists());
     }
 
     #[test]

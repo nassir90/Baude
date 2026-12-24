@@ -214,6 +214,13 @@ impl Shell {
                         }
                         Some((text, why)) => {
                             let nothing = text.trim().is_empty();
+                            // (none of it heard: what's attached isn't sent without the words meant for it)
+                            if nothing && why.is_some()
+                                && this.outbox.get(&id).is_some_and(|m| !m.with.attachments.is_empty())
+                                && let Some(m) = this.outbox.take(&id)
+                            {
+                                this.give_back(m.settled(String::new()), None, cx);
+                            }
                             this.outbox.settle(&id, text);
                             this.outgoing_changed(&id, cx);
                             if let Some(why) = why {

@@ -1459,7 +1459,7 @@ fn installed_companion(names: &[String]) -> Option<PathBuf> {
 }
 
 /// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
-/// (a release's, or a build's target folder), else one in the apps installed from the site, else the one on PATH that isn't a Python launcher. None: none here.
+/// (a release's, or a build's target folder), else one in the apps installed from the site, else the one on PATH. None: none here.
 pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     let var = format!("BAUDE_{}_BIN", name.to_uppercase());
     if let Some(p) = std::env::var_os(&var)
@@ -1483,12 +1483,8 @@ pub(crate) fn companion(name: &str) -> Option<PathBuf> {
         return Some(p);
     }
     let on_path = names.iter().find_map(|n| which::which(n).ok())?;
-    // (a launcher of Python's ~/.local/bin commands runs a .py: not the Rust app)
     let text = std::fs::read(&on_path).ok()?;
     let script = String::from_utf8_lossy(&text[..text.len().min(4096)]).into_owned();
-    if text.starts_with(b"#!") && (script.contains(".py") || script.contains("python")) {
-        return None;
-    }
     // (a command Baude wrote (# baude:) whose program's gone, a version an update let go of: not one to start)
     (!script.starts_with("#!/bin/sh\n# baude:") || wrapper_runs(&script)).then_some(on_path)
 }

@@ -202,7 +202,7 @@ pub struct Record {
     cited: Option<(String, String)>,
     project: Reading,
     /// Recheck the transcript length every couple of seconds while the viewer is open.
-    panel_probe: Option<(String, std::time::Instant, u64)>,
+    panel_probe: Option<u64>,
     selected: usize,
     side: bool,
     dress: frontend_gpui::scene::Dress,
@@ -350,15 +350,7 @@ pub struct Record {
     decided: std::collections::HashSet<String>,
 }
 
-#[derive(Default)]
-struct Reading {
-    generation: u64,
-    folder: Option<String>,
-    names: Vec<client_core::ref_search::RefItem>,
-    github: Option<String>,
-    loading: bool,
-    pending: Option<String>,
-}
+use client_core::record::reading::{Loaded, Reading};
 
 impl Tab {
     fn target(&self) -> TabTarget<gpui::EntityId> {
@@ -955,6 +947,9 @@ impl Record {
                 tick += 1;
                 let go = this.update(cx, |this, cx| {
                     this.writes_back(cx);
+                    if tick % 2 == 0 && this.right_open && this.right_page != 0 {
+                        this.check_panel_folder(cx);
+                    }
                     // (what failed sent again; a host out of reach tried again every 5 s, not each second)
                     if tick % 5 == 0 {
                         this.save_hosted();
@@ -2582,7 +2577,15 @@ impl Record {
             return;
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
-        frontend_gpui::ref_list::follow(self, &value, caret, before.as_deref(), None);
+        self.follow_reference(&value, caret, before.as_deref(), cx);
+    }
+
+    fn follow_reference(&mut self, value: &str, caret: usize, before: Option<&str>, cx: &mut Context<Self>) {
+        let was = self.at_list.as_ref().map(|l| (l.mark, l.at));
+        frontend_gpui::ref_list::follow(self, value, caret, before, None);
+        if self.at_list.as_ref().is_some_and(|l| l.mark == '@' && was != Some((l.mark, l.at))) {
+            self.reload_project(cx);
+        }
         if self.at_list.as_ref().is_some_and(|l| l.mark == '#') {
             self.ask_issues(cx);
         }
@@ -2637,7 +2640,6 @@ impl Record {
             return;
         }
         let Some(host) = self.res_local() else { return };
-        let generation = self.project.generation;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
         let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
@@ -2647,7 +2649,7 @@ impl Record {
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let _ = this.update(cx, |this, cx| {
-                if this.project.generation != generation || this.issues_asked.as_ref() != Some(&folder) { return; }
+                if this.issues_asked.as_ref() != Some(&folder) { return; }
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {
@@ -3372,42 +3374,70 @@ impl Record {
 
     // A note uses the last chat selected, including an already-open tab.
     fn remember_reading(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat_read() else { return };
-        if self.project.generation != 0 && self.store.reading.as_ref() == Some(chat) {
-            return;
-        }
-        let generation = self.project.generation + 1;
-        let folder = chat.folder();
-        self.store.reading = Some(chat.clone());
-        self.project = Reading { generation, folder: folder.clone(), loading: folder.is_some(), ..Default::default() };
+        let visible = match self.tabs.get(self.selected) {
+            Some(Tab::Chat(c)) => Some(&c.chat),
+            _ => None,
+        };
+        if !self.project.select(visible, &mut self.store.reading) { return; }
         self.name_card = None;
         self.at_last = None;
         self.at_list = None;
         self.issues_asked = None;
         self.issues = None;
-        let Some(folder) = folder else { return };
+        self.panel_probe = None;
+        self.reload_project(cx);
+    }
+
+    fn reload_project(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.project.open() else { return };
         let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default());
-        let load = cx.background_executor().spawn(async move {
-            let names = client_core::ref_search::name_items(&folder, &host);
-            let github = client_core::side_panel::signal::resolve::github_repo(&folder);
-            (names, github)
-        });
+        let load = cx.background_executor().spawn(async move { request.run(&host) });
         cx.spawn(async move |weak, cx| {
-            let (names, github) = load.await;
-            let _ = weak.update(cx, |this, cx| this.names_loaded(generation, names, github, cx));
+            let (generation, result) = load.await;
+            let _ = weak.update(cx, |this, cx| this.names_loaded(generation, result, cx));
         }).detach();
     }
 
-    fn names_loaded(&mut self, generation: u64, names: Vec<client_core::ref_search::RefItem>, github: Option<String>, cx: &mut Context<Self>) {
-        if self.project.generation != generation { return; }
-        self.project.names = names;
-        self.project.github = github;
-        self.project.loading = false;
-        if let Some(list) = self.at_list.as_mut().filter(|l| l.mark == '@') {
+    fn names_loaded(&mut self, generation: u64, result: Loaded, cx: &mut Context<Self>) {
+        use frontend_gpui::palette::PaletteHost;
+        let old = self.project.folder.clone();
+        if !self.project.loaded(generation, result) { return; }
+        self.name_card = None;
+        if old != self.project.folder {
+            self.issues_asked = None;
+            self.issues = None;
+        }
+        if self.palette.is_some() {
+            let (items, host) = self.palette_space();
+            if let Some(p) = self.palette.as_mut() { p.replace_items(items, host); }
+        }
+        if let Some(list) = self.at_list.as_mut().filter(|l| matches!(l.mark, '@' | '#')) {
             list.typed = None;
             self.at_last = None;
         }
         cx.notify();
+    }
+
+    // Only the visible viewers need a periodic stat. A changed folder invalidates the names too.
+    fn check_panel_folder(&mut self, cx: &mut Context<Self>) {
+        if self.project.loading { return; }
+        let Some(chat) = self.chat_read().cloned() else { return };
+        let generation = self.project.generation;
+        let probe = cx.background_executor().spawn(async move {
+            let len = std::fs::metadata(&chat.path).map_or(0, |m| m.len());
+            (chat.folder(), len)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (folder, len) = probe.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.project.generation != generation { return; }
+                if this.project.folder != folder { this.reload_project(cx); }
+                if this.panel_probe != Some(len) {
+                    this.panel_probe = Some(len);
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 
     /// A tab clicked: shown, the line being written in the one left taken in and let go of.
@@ -3805,6 +3835,7 @@ impl Render for Record {
             self.window_logo.sync("record", self.res_settings.accent(), window);
         }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
+        self.resume_meta_send(window, cx);
         if !self.project.loading && let Some(name) = self.project.pending.take() {
             self.open_ref(&name, window, cx);
         }
@@ -4341,15 +4372,7 @@ impl Record {
         }
         let chat = self.chat_read().cloned();
         let folder = self.project.folder.clone();
-        let length = chat.as_ref().map_or(0, |c| {
-            if let Some((_, _, len)) = self.panel_probe.as_ref()
-                .filter(|(path, at, _)| *path == c.path && at.elapsed() < std::time::Duration::from_secs(2)) {
-                return *len;
-            }
-            let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
-            self.panel_probe = Some((c.path.clone(), std::time::Instant::now(), len));
-            len
-        });
+        let length = self.panel_probe.unwrap_or_default();
         let scene = self.scene.clone();
         let body = match RIGHT_PAGES[shown - 1] {
             client_core::side_panel::Page::Git => {
@@ -5115,15 +5138,14 @@ impl frontend_gpui::palette::PaletteHost for Record {
         self.palette.as_ref()
     }
 
-    fn initial_palette(&self) -> (Vec<client_core::ref_search::RefItem>, String, Option<String>) {
-        let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
-        let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
-        items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
-        (items, host, self.project.folder.clone())
+    fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open { self.reload_project(cx); }
     }
 
     fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let (mut items, host, _) = self.initial_palette();
+        let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
+        let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
+        items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
         items.extend(self.project.names.iter().cloned());
         (items, host)
     }
@@ -5168,6 +5190,10 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
 
     fn signal_cwd(&self) -> Option<String> {
         self.project.folder.clone()
+    }
+
+    fn signal_place(&self) -> Option<client_core::side_panel::signal::glossary::Place> {
+        self.project.place.clone()
     }
 
     fn signal_history_len(&self) -> usize {

@@ -427,6 +427,12 @@ impl Record {
     }
 
     /// What's typed sent to Meta: its chat started with it (and what's open) the first time, else said to it.
+    pub(super) fn resume_meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.waiting() && self.project.resume(self.meta.input.read(cx).value().trim(), &self.meta.passages) {
+            self.meta_send(window, cx);
+        }
+    }
+
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.meta.input.read(cx).value().trim().to_owned();
         if (text.is_empty() && self.meta.passages.label().is_none()) || self.meta.starting {
@@ -452,6 +458,7 @@ impl Record {
             self.meta.note = None;
             return cx.notify();
         }
+        if self.project.defer(&text, &self.meta.passages) { return; }
         self.meta.note = None;
         self.meta.lit.clear();
         let chat = self.meta.chat();

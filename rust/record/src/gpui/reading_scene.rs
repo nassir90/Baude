@@ -37,12 +37,12 @@ impl Record {
                     assert!(!this.project.loading);
                     assert!(matches!(this.tabs[this.selected], Tab::Note(_)));
                     if step == 1 {
-                        this.names_loaded(old, vec![], Some("stale".into()), cx);
+                        this.names_loaded(old, Loaded::default(), cx);
                         assert_ne!(this.project.github.as_deref(), Some("stale"));
                     }
                     let folder = if step == 1 { "Studio" } else { "Garden" };
                     assert_eq!(
-                        this.initial_palette().2.unwrap(),
+                        this.project.folder.as_ref().unwrap().as_str(),
                         dir.join(folder).canonicalize().unwrap().to_string_lossy()
                     );
                     let items = this.palette_space().0;
@@ -61,7 +61,7 @@ impl Record {
                     );
                     match step {
                         0 => {
-                            this.pick_tab(garden - 1, cx);
+                            this.open_chat(dir.join("Studio/sample.jsonl").to_str().unwrap(), true, cx);
                             this.pick_tab(note, cx);
                         }
                         1 => {

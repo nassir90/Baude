@@ -36,6 +36,15 @@ pub struct Palette {
     scroll: UniformListScrollHandle,
 }
 
+impl Palette {
+    /// Replace the project's cached rows, keeping the query and keyboard selection.
+    pub fn replace_items(&mut self, items: Vec<RefItem>, host: String) {
+        self.items = Rc::new(items);
+        self.host = host;
+        self.refresh = true;
+    }
+}
+
 /// The window ⌘K is open over: where it keeps it, what it searches (its @ list's, by default), how a name picked
 /// opens, and the dialogs' stack it's kept in (Baude's).
 pub trait PaletteHost: AtHost {

@@ -50,7 +50,7 @@ impl Load {
 impl Reading {
     pub fn select(&mut self, visible: Option<&OpenChat>, last: &mut Option<OpenChat>) -> bool {
         if let Some(chat) = visible {
-            last.clone_from(&Some(chat.clone()));
+            *last = Some(chat.clone());
         }
         if self.chat == *last {
             return false;
@@ -94,6 +94,10 @@ impl Reading {
             return true;
         }
         false
+    }
+
+    pub fn waiting(&self) -> bool {
+        !self.loading && self.waiting.is_some()
     }
 
     pub fn resume(&mut self, text: &str, passages: &Passages) -> bool {

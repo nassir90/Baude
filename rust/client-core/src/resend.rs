@@ -215,7 +215,7 @@ mod tests {
                             if act != Does::Refuses && !heard.taken.contains(&said.uuid) { heard.taken.push(said.uuid); }
                         }
                         match act {
-                            Does::Answers => lines.send(format!(r#"{{"op":"accepted","req":{req}}}"#)).await.unwrap(),
+                            Does::Answers => lines.send(format!(r#"{{"op":"accepted","req":{req},"session":"chat"}}"#)).await.unwrap(),
                             Does::Refuses => lines.send(format!(r#"{{"op":"error","req":{req},"error":"no"}}"#)).await.unwrap(),
                             Does::TakesAndSaysNothing => {}
                             Does::TakesAndGoes | Does::Goes => break,

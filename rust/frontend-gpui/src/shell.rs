@@ -75,6 +75,8 @@ mod permission_mode;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;
+#[cfg(feature = "snapshot")]
+mod lost_answer_scene;
 mod outgoing;
 mod palette;
 use frontend_gpui::resources;
@@ -1464,6 +1466,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {
             shell.scene_send_edge(case.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:lost-answer:")) {
+            shell.scene_lost_answer(case.to_owned(), window, cx);
         }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;

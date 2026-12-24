@@ -14,6 +14,7 @@ while IFS= read -r line; do
         printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
         echo "$line" >> "$HOME/heard"
+        case "$line" in *'ask me'*) echo '{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which milk?","options":[{"label":"Oat"},{"label":"Soy"}]}]}}}'; continue ;; esac
         case "$line" in *'wait here'*) i=0; while [ ! -f "$HOME/go" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done ;; esac
         echo '{"type":"result","subtype":"success","result":"ok"}' ;;
     esac
@@ -123,20 +124,21 @@ fn a_reply_whose_answer_was_lost_is_taken_once() {
 }
 
 #[test]
-fn a_reply_taken_before_its_ask_was_withdrawn_isnt_refused_after() {
+fn a_model_question_answered_whose_answer_was_lost_isnt_refused_after() {
+    // (answered, it's no longer waiting: sent again, it's the reply that was taken, not one too late)
     let lab = Lab::new();
     let sid = lab.head().start();
     let mut head = lab.head();
-    let raised = Head::new(&lab.socket, Some(&sid)).ask(json!({"op":"inbox_raise","session":sid,"body":"Which milk?","buttons":[{"label":"Oat"}]}));
-    let ask = raised["ask"].clone();
-    let reply = json!({"op":"inbox_say","ask":ask,"text":"the oat one","id":FIRST});
-    assert_ne!(head.ask(reply.clone())["op"], "error");
-    assert_eq!(Head::new(&lab.socket, Some(&sid)).ask(json!({"op":"inbox_withdraw","ask":ask,"session":sid}))["op"], "inbox_done");
-    let again = head.ask(reply.clone());
-    assert_ne!(again["op"], "error", "{again}");
-    let mut other = reply;
-    other["id"] = json!(SECOND);
-    assert_eq!(head.ask(other)["op"], "error", "a new one is too late");
+    head.ask(message(&sid, SECOND, "ask me"));
+    let ask = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        Some(head.ask(json!({"op":"inbox"}))["asks"][0]["id"].clone()).filter(|id| id.is_string())
+    }).expect("its question, in the Inbox");
+    let reply = |id: &str| json!({"op":"inbox_say","ask":ask,"text":"the oat one","id":id});
+    lab.head().hang_up_after(reply(FIRST));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(head.ask(reply(FIRST))["op"], "inbox_done");
+    assert_eq!(head.ask(reply(SECOND))["op"], "error", "a new one is too late");
 }
 
 #[test]

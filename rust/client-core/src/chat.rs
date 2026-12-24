@@ -1340,6 +1340,16 @@ mod subscription_out_tests {
     }
 
     #[test]
+    fn cut_and_scheduled_resume_clear_independently() {
+        let mut session = chat(serde_json::json!({"id":"chat", "cut":123, "resume_at":456}));
+        assert!(matches!(end_lines(&session).as_slice(), [EndLine::Cut, EndLine::Resume(_)]));
+        session.resume_at = Some(None);
+        assert_eq!(end_lines(&session), [EndLine::Cut]);
+        session.cut = Some(None);
+        assert!(end_lines(&session).is_empty());
+    }
+
+    #[test]
     fn a_chat_whose_subscription_is_out_says_so() {
         let ahead = crate::when::now() + 2. * 3600. + 120.;
         let out = subscription_out(&chat(serde_json::json!({"id": "a", "account_exhausted": true, "account_resets": ahead,

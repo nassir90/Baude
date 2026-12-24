@@ -398,14 +398,18 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
         let (client, session) = (client.clone(), session.clone());
         view! {
             <button type="button" class="flat" on:click=move |_| {
-                if let Some(client) = client() {
-                    let session = session.clone();
-                    spawn_local(async move {
-                        if client.send_chat(&session, &say("cut_short.message", &[])).await.is_err() {
-                            note.set(Some(say("inbox.not_waiting", &[])));
-                        }
-                    });
-                }
+                let (network, host, session) = (network.clone(), host.clone(), session.clone());
+                spawn_local(async move {
+                    let (id, words) = (client_core::queue::message("").id, say("cut_short.message", &[]));
+                    let sent = client_core::resend::Sent { host: &host, id: &id, again: false, needs_once: false };
+                    let answer = network.answered(sent, |client, _| {
+                        let (session, id, words) = (session.clone(), id.clone(), words.clone());
+                        async move { client.send_chat_as(&session, &id, &words, &[]).await }
+                    }).await;
+                    if answer.is_err() {
+                        note.try_set(Some(say("inbox.not_waiting", &[])));
+                    }
+                });
             }>{say("common.continue", &[])}</button>
         }
     });

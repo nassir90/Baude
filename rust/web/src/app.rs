@@ -22,7 +22,8 @@ use crate::{
 enum Account {
     Checking,
     SignedOut,
-    SignedIn,
+    /// As whom.
+    SignedIn(String),
     /// The server couldn't be asked.
     Unreachable(String),
 }
@@ -34,7 +35,7 @@ pub fn App() -> impl IntoView {
     let check = move || {
         spawn_local(async move {
             account.set(match server::me().await {
-                Ok(Some(_)) => Account::SignedIn,
+                Ok(Some(name)) => Account::SignedIn(name),
                 Ok(None) => Account::SignedOut,
                 Err(why) => Account::Unreachable(why),
             });
@@ -50,8 +51,8 @@ pub fn App() -> impl IntoView {
             };
             view! { <SignIn unreachable=unreachable on_signed_in=move || check()/> }.into_any()
         }
-        Account::SignedIn => {
-            view! { <Window on_signed_out=move || account.set(Account::SignedOut)/> }.into_any()
+        Account::SignedIn(name) => {
+            view! { <Window account=name on_signed_out=move || account.set(Account::SignedOut)/> }.into_any()
         }
     }
 }
@@ -75,7 +76,7 @@ impl Shell {
 }
 
 #[component]
-fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
+fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
     let network = Network::in_browser(Identity::default());
     let (revision, set_revision) = signal(0u64);
     // (a burst of host frames is drawn once, at the next frame: one revision per animation frame at most)
@@ -117,6 +118,7 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             shell.read(|app| app.session(&chat).map(client_core::desktop::chat_title))
         }
     };
+    provide_context(crate::outgoing::Outgoing::new(account, &shell));
     provide_context(shell);
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
     view! {
@@ -159,14 +161,15 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
 
 const VIEW_KEY: &str = "baude.view";
 
-fn storage() -> Option<web_sys::Storage> {
+pub fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-/// The window's view forgotten: signed out, the next account starts afresh.
+/// The window's view, and what's still to be sent, forgotten: signed out, the next account starts afresh.
 pub fn forget_view() {
     if let Some(storage) = storage() {
         let _ = storage.remove_item(VIEW_KEY);
+        crate::outgoing::forget(&storage);
     }
 }
 

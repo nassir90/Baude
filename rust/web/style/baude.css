@@ -116,6 +116,9 @@ button.circular { border-radius: 9999px; }
 .chat-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column-reverse; }
 .chat-column { width: 100%; max-width: calc(var(--gap-chat-max) + 2 * var(--gap-chat-h)); margin: 0 auto auto;
     padding: var(--gap-chat-v) var(--gap-chat-h); }
+/* (under a message its host hasn't confirmed it has: quiet, on your side, Cancel after it) */
+.unconfirmed { text-align: right; margin-top: 4px; }
+.unconfirmed .link-button { margin-left: 8px; text-decoration: underline; }
 /* (block layout, not flex: a message added is laid out alone, not with every one before it; a run out of view is
    skipped altogether) */
 .run { content-visibility: auto; contain-intrinsic-size: auto 3000px; }

@@ -1040,7 +1040,9 @@ impl Shell {
         if self.area.pages.access_text.is_none() {
             self.area.pages.access_text = Some(self.input("", "", window, cx));
         }
+        let request = std::sync::Arc::new(());
         self.area.overlays.push(Overlay::ChatAccess {
+            request: request.clone(),
             host: host.to_owned(),
             session: session.to_owned(),
             title: title.to_owned(),
@@ -1050,8 +1052,8 @@ impl Shell {
             host,
             ar::chat_msg(session),
             cx,
-            |this, reply, cx| {
-                this.chat_access_took(reply.map(|r| ar::state_from_access(&r)), cx)
+            move |this, reply, cx| {
+                this.chat_access_took(&request, reply.map(|r| ar::state_from_access(&r)), cx)
             },
         );
         cx.notify();

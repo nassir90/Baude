@@ -380,6 +380,14 @@ pub(crate) fn profile_socket(pid: &str) -> Result<PathBuf, String> {
     Ok(base.join(name))
 }
 
+fn agent_args<'a>(bot: &'a str, name: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec!["--agent", "--bot", bot];
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        args.extend(["--name", name]);
+    }
+    args
+}
+
 /// msg to the Emission that has pid's profile: its answer.
 fn call<A: DeserializeOwned>(pid: &str, msg: &impl Serialize, timeout: Duration) -> Result<A, Failed> {
     #[cfg(not(unix))]
@@ -593,21 +601,33 @@ fn call_bot<A: DeserializeOwned>(
     }
     fs::create_dir_all(data_home()).map_err(|e| os_said(&e))?;
     let log = data_home().join(format!("agent-{}.log", &pid[..8]));
-    let mut args = vec!["--agent", "--bot", bot];
-    if let Some(name) = name.filter(|n| !n.is_empty()) {
-        args.extend(["--name", name]);
-    }
+    let args = agent_args(bot, name);
     let mut proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
     let end = Instant::now() + START;
+    let mut retry = false;
     loop {
         match call(&pid, msg, timeout) {
             Err(Failed::Gone(_)) => {}
             other => return other.map_err(Failed::said),
         }
+        if Instant::now() >= end {
+            return Err(format!(
+                "Emission didn't start for this Bot (its log: {}/agent-{}.log)",
+                data_home().display(),
+                &pid[..8]
+            ));
+        }
+        // A winning launcher may have opened the socket during the wait.
+        // Only retry after checking that socket and the original deadline.
+        if retry {
+            proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
+            retry = false;
+            continue;
+        }
         match proc.try_wait() {
             Ok(Some(status)) if status.success() => {
                 std::thread::sleep(Duration::from_millis(500));
-                proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
+                retry = true;
                 continue;
             }
             Ok(Some(_)) => {
@@ -624,13 +644,6 @@ fn call_bot<A: DeserializeOwned>(
                 ));
             }
             _ => {}
-        }
-        if Instant::now() > end {
-            return Err(format!(
-                "Emission didn't start for this Bot (its log: {}/agent-{}.log)",
-                data_home().display(),
-                &pid[..8]
-            ));
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -1050,6 +1063,15 @@ pub(crate) fn task_default(req: Req) -> wire::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_launch_uses_its_own_profile_out_of_sight() {
+        assert_eq!(agent_args("a", Some("Notes")), ["--agent", "--bot", "a", "--name", "Notes"]);
+        assert_eq!(agent_args("b", Some("")), ["--agent", "--bot", "b"]);
+        assert_eq!(agent_args("b", None), ["--agent", "--bot", "b"]);
+        assert_ne!(bot_profile_id("a"), bot_profile_id("b"));
+        assert_ne!(bot_profile_id("a"), profile_id(DEFAULT).unwrap());
+    }
 
     #[test]
     fn exit_nodes_are_not_browser_tool_operations() {

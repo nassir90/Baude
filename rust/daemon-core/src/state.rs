@@ -402,6 +402,9 @@ pub(crate) struct Session {
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
     pub answerer_left: Option<Instant>,
+    /// Live permission changes in submission order, independent of whether the
+    /// requesting window remains connected to receive the answer.
+    pub pending_modes: Vec<crate::sessions::PendingMode>,
     pub routes: BTreeMap<String, (u64, Value)>,
     pub init: Vec<(u64, Value)>,
     pub attached: bool,

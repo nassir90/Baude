@@ -123,6 +123,7 @@ pub(crate) fn let_go(session: &mut Session) {
         proc.stop(false, false);
         session.track.forget();
         session.routes.clear();
+        session.pending_modes.clear();
     }
 }
 

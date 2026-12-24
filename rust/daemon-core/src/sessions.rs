@@ -277,6 +277,38 @@ fn model_unavailable(server: &Server, model: Option<&str>) -> Failure {
     ))
 }
 
+pub(crate) struct PendingMode {
+    route: String,
+    mode: String,
+    superseded: bool,
+}
+
+fn request_mode(pending: &mut Vec<PendingMode>, route: String, mode: String) {
+    if let Some(previous) = pending.last_mut() {
+        previous.superseded = true;
+    }
+    pending.push(PendingMode { route, mode, superseded: false });
+}
+
+/// Apply only an acknowledged mode. An older success can never replace a
+/// newer success or grant waiting permissions after another choice was made.
+fn finish_mode(session: &mut Session, route: &str, accepted: bool) -> bool {
+    let Some(index) = session.pending_modes.iter().position(|change| change.route == route) else {
+        return false;
+    };
+    let change = session.pending_modes.remove(index);
+    if !accepted {
+        return false;
+    }
+    session.pending_modes.drain(..index);
+    let bypass = !change.superseded && change.mode == "bypassPermissions";
+    session.meta.mode = Some(change.mode);
+    if bypass {
+        allow_waiting(session);
+    }
+    true
+}
+
 /// Every tool permission the chat's agent waits on allowed, as it was asked (its questions, AskUserQuestion, still
 /// the user's to answer). Whether any was.
 fn allow_waiting(session: &mut Session) -> bool {
@@ -1988,13 +2020,13 @@ fn input(
                     }
                     session.meta.model = next;
                 }
-                "set_permission_mode" if set("mode").is_some() => {
+                // With no live process this is the next launch's setting. A
+                // running agent may refuse it, so wait for its routed answer.
+                "set_permission_mode" if set("mode").is_some()
+                    && session.process.as_ref().is_none_or(|proc| proc.stopping) =>
+                {
+                    session.pending_modes.clear();
                     session.meta.mode = set("mode");
-                    // (Bypass Permissions picked: what's waiting for Allow or Deny allowed now, as it'd be asked
-                    // from here on: BaudeInternal#651)
-                    if session.meta.mode.as_deref() == Some("bypassPermissions") && allow_waiting(session) {
-                        server.dirty = true;
-                    }
                 }
                 "set_effort" if set("effort").is_some() => session.meta.effort = set("effort"),
                 _ => {}
@@ -2056,6 +2088,9 @@ fn input(
                 }
                 let changes = context_changes(kind, None);
                 let key = format!("srv_{}", server.token());
+                if kind == "set_permission_mode" && let Some(mode) = set("mode") {
+                    request_mode(&mut session.pending_modes, key.clone(), mode);
+                }
                 session.routes.insert(key.clone(), (conn, rid));
                 value["request_id"] = json!(key);
                 proc.send(value);
@@ -2165,13 +2200,18 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }
                     server.sessions.insert(sid, session);
                     return;
-                } else if let Some((conn, theirs)) = session.routes.remove(rid) {
-                    if response.succeeded() && gave.get("running") == Some(&Value::Bool(false)) {
-                        session.busy = false;
-                        session.interrupted = None;
+                } else {
+                    if finish_mode(&mut session, rid, response.succeeded()) {
+                        let _ = session.save(&server.dir);
                     }
-                    msg["response"]["request_id"] = theirs;
-                    server.send(conn, crate::server::claude(&sid, &msg));
+                    if let Some((conn, theirs)) = session.routes.remove(rid) {
+                        if response.succeeded() && gave.get("running") == Some(&Value::Bool(false)) {
+                            session.busy = false;
+                            session.interrupted = None;
+                        }
+                        msg["response"]["request_id"] = theirs;
+                        server.send(conn, crate::server::claude(&sid, &msg));
+                    }
                 }
             } else if kind == "control_request" {
                 // (its number said back as it came: a string or a number)
@@ -2396,6 +2436,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             crate::tasks::agent_gone(server, &sid);
             crate::shellmcp::release(&sid);
             session.process = None;
+            session.pending_modes.clear();
             session.context_route = None;
             session.context_pending = false;
             session.busy = false;
@@ -3473,6 +3514,39 @@ pub(crate) fn resolve_asks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_mode_waits_for_a_matching_success() {
+        let mut session = Session::default();
+        session.meta.mode = Some("default".into());
+        session.asks.insert("waiting".into(), json!({"request":{"tool_name":"Read"}}));
+        request_mode(&mut session.pending_modes, "one".into(), "bypassPermissions".into());
+        assert_eq!(session.meta.mode.as_deref(), Some("default"));
+        assert!(!finish_mode(&mut session, "other", true));
+        assert!(!finish_mode(&mut session, "one", false));
+        assert_eq!(session.meta.mode.as_deref(), Some("default"));
+        assert!(session.asks.contains_key("waiting"));
+        assert!(session.pending_modes.is_empty());
+        request_mode(&mut session.pending_modes, "two".into(), "plan".into());
+        assert!(finish_mode(&mut session, "two", true));
+        assert_eq!(session.meta.mode.as_deref(), Some("plan"));
+    }
+
+    #[test]
+    fn permission_mode_out_of_order_replies_preserve_the_last_accepted_choice() {
+        let mut session = Session::default();
+        request_mode(&mut session.pending_modes, "old".into(), "bypassPermissions".into());
+        request_mode(&mut session.pending_modes, "new".into(), "default".into());
+        assert!(finish_mode(&mut session, "new", true));
+        assert!(!finish_mode(&mut session, "old", true));
+        assert_eq!(session.meta.mode.as_deref(), Some("default"));
+        request_mode(&mut session.pending_modes, "first".into(), "plan".into());
+        request_mode(&mut session.pending_modes, "second".into(), "auto".into());
+        assert!(!finish_mode(&mut session, "second", false));
+        assert!(finish_mode(&mut session, "first", true));
+        assert_eq!(session.meta.mode.as_deref(), Some("plan"));
+        assert!(session.pending_modes.is_empty());
+    }
 
     #[test]
     fn sidebar_nesting_checks_both_parent_paths() {

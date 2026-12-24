@@ -3519,7 +3519,10 @@ mod tests {
     fn permission_mode_waits_for_a_matching_success() {
         let mut session = Session::default();
         session.meta.mode = Some("default".into());
-        session.asks.insert("waiting".into(), json!({"request":{"tool_name":"Read"}}));
+        let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        session.process = Some(agent::Agent::proxied(1, input));
+        session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+        session.asks.insert("question".into(), json!({"request_id":"question","request":{"tool_name":"AskUserQuestion"}}));
         request_mode(&mut session.pending_modes, "one".into(), "bypassPermissions".into());
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(!finish_mode(&mut session, "other", true));
@@ -3530,6 +3533,16 @@ mod tests {
         request_mode(&mut session.pending_modes, "two".into(), "plan".into());
         assert!(finish_mode(&mut session, "two", true));
         assert_eq!(session.meta.mode.as_deref(), Some("plan"));
+        assert!(sent.try_recv().is_err());
+        request_mode(&mut session.pending_modes, "three".into(), "bypassPermissions".into());
+        assert!(sent.try_recv().is_err());
+        assert!(finish_mode(&mut session, "three", true));
+        let Ok(agent::Input::Message(reply)) = sent.try_recv() else { panic!("missing approval") };
+        assert_eq!(reply["response"]["request_id"], "waiting");
+        assert_eq!(reply["response"]["response"]["behavior"], "allow");
+        assert!(session.asks.contains_key("question"));
+        assert!(!session.asks.contains_key("waiting"));
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]

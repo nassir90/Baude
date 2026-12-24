@@ -4186,10 +4186,10 @@ impl Shell {
                 };
                 this.with_chat_well(&sent.0, |pane| {
                     let message = if let ChatSetting::Mode(mode) = &sent.1 {
-                        let modes = client_core::chat::permission_modes(pane.model_value().as_deref());
-                        let label = modes.iter().find(|(value, _)| *value == mode.as_str())
-                            .map_or(mode.as_str(), |(_, label)| label.as_str());
-                        say("chat_header.mode_refused", &[("mode", label.into()), ("why", error.as_str().into())])
+                        let label = client_core::chat::permission_mode_label(pane.model_value().as_deref(), mode);
+                        say("chat_header.mode_refused", &[
+                            ("mode", label.as_deref().unwrap_or(mode).into()), ("why", error.as_str().into()),
+                        ])
                     } else {
                         error
                     };

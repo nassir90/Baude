@@ -467,6 +467,18 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_tools_own_copy_of_its_result_isnt_kept() {
+        let mut transcript = Transcript::default();
+        let frame = serde_json::json!({"type": "user", "uuid": "a", "message": {"content": "ok"}});
+        for copy in ["tool_use_result", "toolUseResult"] {
+            let mut came = frame.clone();
+            came[copy] = serde_json::json!({"originalFile": "all of it"});
+            transcript.push_live(came);
+        }
+        assert!(transcript.live.iter().all(|f| **f == frame));
+    }
+
+    #[test]
     fn a_messages_deltas_are_let_go_once_it_comes_whole() {
         let mut transcript = Transcript::default();
         let frame = |kind: &str| serde_json::json!({"type": kind});
@@ -510,11 +522,14 @@ mod settle_tests {
 }
 
 impl Transcript {
-    /// A message come whole: the deltas streamed before it, its text as it came, let go (left as nulls, so where
-    /// each frame is stays put for those reading them). They're read no more, and they're most of a long turn's
-    /// frames: kept, a chat left open through a long live turn grew without end (BaudeInternal#646).
-    /// A live frame come.
-    pub fn push_live(&mut self, frame: Value) {
+    /// A live frame come. The copy it has of what its tool gave back, as the tool made it (a whole file, before and
+    /// after an edit), is let go of: no one reads it here, and it's a quarter of what a chat says.
+    pub fn push_live(&mut self, mut frame: Value) {
+        if let Some(frame) = frame.as_object_mut() {
+            for copy in ["tool_use_result", "toolUseResult"] {
+                frame.remove(copy);
+            }
+        }
         self.live.push(std::sync::Arc::new(frame));
     }
 
@@ -558,6 +573,9 @@ impl Transcript {
         self.settled = 0;
     }
 
+    /// A message come whole: the deltas streamed before it, its text as it came, let go (left as nulls, so where
+    /// each frame is stays put for those reading them). They're read no more, and they're most of a long turn's
+    /// frames: kept, a chat left open through a long live turn grew without end (BaudeInternal#646).
     pub fn settle(&mut self) {
         let end = self.live.len().saturating_sub(1);
         for frame in &mut self.live[self.settled.min(end)..end] {

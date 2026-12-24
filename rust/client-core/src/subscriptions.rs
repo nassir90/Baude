@@ -746,7 +746,10 @@ impl HostSubs {
                 tracked: Some(tracked.clone()),
             });
         }
-        (read, stale, as_of)
+        // While refreshing a previously displayed card, keep the newer local
+        // reading, even when the host still carries an older cached value.
+        let refreshing = read.is_some() && self.reading.contains(key);
+        (read, stale || refreshing, as_of)
     }
 }
 
@@ -1841,6 +1844,72 @@ mod tests {
             format!("{}…", say("subscriptions.replace_token", &[]))
         );
         assert_eq!(s.usage_ids(), vec!["", "w", "t"]);
+    }
+
+    #[test]
+    fn cached_card_refresh_keeps_the_latest_limits_until_the_reply() {
+        let host = HostChoice {
+            key: "cache-refresh-test".into(),
+            remote: "sample".into(),
+            name: "Sample".into(),
+            alive: true,
+        };
+        let mut section = HostSubs::new(host.clone());
+        let mut reply = empty_reply();
+        reply.usage = Some(Some(vec![UsageLimit {
+            key: Some("five_hour".into()),
+            name: "5h".into(),
+            percent: 37.into(),
+            resets: None,
+        }]));
+        section.read("", Ok(&reply));
+        let mut reopened = HostSubs::new(host);
+        assert_eq!(reopened.to_read(reopened.usage_ids()), vec![""]);
+        assert!(reopened.to_read(reopened.usage_ids()).is_empty());
+        let cached = &reopened.cards()[0];
+        assert!(cached.stale);
+        assert_eq!(cached.limits[0].percent, 37.0);
+        reply.usage.as_mut().unwrap().as_mut().unwrap()[0].percent = 54.into();
+        reopened.read("", Ok(&reply));
+        let fresh = &reopened.cards()[0];
+        assert!(!fresh.stale);
+        assert_eq!(fresh.limits[0].percent, 54.0);
+    }
+
+    #[test]
+    fn menu_and_cards_hide_absent_providers_and_follow_the_chat_account() {
+        use crate::main_menu::{UsageRow, UsageTarget, listed};
+        let target = UsageTarget {
+            host: "sample".into(),
+            provider: "claude".into(),
+            account: Some("token".into()),
+        };
+        let mut reply = empty_reply();
+        reply.accounts = Some(vec![]);
+        reply.claude_cli = Some(false);
+        let mut section = HostSubs::default();
+        section.took(Ok(&reply));
+        assert!(section.cards().is_empty());
+        assert_eq!(listed(&target, Ok(&reply)), UsageRow::None);
+        reply.accounts = Some(vec![Account {
+            id: "token".into(),
+            name: "Sample".into(),
+            kind: AccountKind::Token,
+            provider: AccountProvider::Claude,
+        }]);
+        section.took(Ok(&reply));
+        let UsageRow::Shown { name, read: Some(request), .. } = listed(&target, Ok(&reply)) else {
+            panic!("expected the chat's subscription");
+        };
+        assert_eq!(name, "Sample");
+        assert_eq!(request.id.as_deref(), Some("token"));
+        let mut pending = empty_reply();
+        pending.usage = Some(None);
+        pending.after_turn = Some(true);
+        section.read("token", Ok(&pending));
+        let cards = section.cards();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].lines, Some(Lines::Said(say("subscriptions.after_turn", &[]))));
     }
 
     #[test]

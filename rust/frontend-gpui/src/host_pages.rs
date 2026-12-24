@@ -1433,11 +1433,13 @@ pub trait HostPagesOps: HostPagesHost {
         if same != shown {
             self.hp_mut().subs = shown.iter().cloned().map(HostSubs::new).collect();
         }
-        let recent = self.hp_mut().subs_listed
+        // A recent request for another host cannot supply this host's list.
+        // Only a real request starts the two-second freshness interval.
+        let recent = same == shown && self.hp_mut().subs_listed
             .is_some_and(|at| at.elapsed().as_secs() < 2);
-        self.hp_mut().subs_listed = Some(std::time::Instant::now());
-        for host in shown {
-            if !recent {
+        if !recent {
+            self.hp_mut().subs_listed = Some(Instant::now());
+            for host in shown {
                 self.subs_list(&host, cx);
             }
         }

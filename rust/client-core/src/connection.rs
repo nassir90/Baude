@@ -612,6 +612,34 @@ pub struct Client {
     trace_from: Option<serde_json::Value>,
 }
 
+// Reserve capacity before journaling. A closed queue must not create an attempt,
+// and the network writer must never see a line while its journal is still pending.
+async fn queue_after<F: std::future::Future<Output = bool>>(
+    outgoing: &mpsc::Sender<String>, line: String, ready: impl FnOnce() -> F,
+) -> Result<(), Error> {
+    let permit = outgoing.reserve().await.map_err(|_| Error::Closed)?;
+    if !ready().await { return Err(Error::Closed); }
+    permit.send(line);
+    Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[tokio::test]
+async fn queue_waits_for_durability_and_skips_closed_channels() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let (ack, wait) = tokio::sync::oneshot::channel();
+    let mut queued = Box::pin(queue_after(&tx, "edit".into(), || async { wait.await.unwrap() }));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    assert!(rx.try_recv().is_err());
+    ack.send(true).unwrap();
+    queued.await.unwrap();
+    assert_eq!(rx.recv().await.as_deref(), Some("edit"));
+    assert!(queue_after(&tx, "bad".into(), || async { false }).await.is_err());
+    assert!(rx.try_recv().is_err());
+    drop(rx);
+    assert!(queue_after(&tx, "gone".into(), || async { panic!("journaled without a slot") }).await.is_err());
+}
+
 impl Client {
     /// Send a typed protocol message that needs no correlated reply (e.g. subscribe, detach).
     pub async fn send<Q: Message>(&self, message: &Q) -> Result<(), Error> {
@@ -620,6 +648,12 @@ impl Client {
 
     /// Send a typed request with a correlated `req` id and receive its stream of reply frames.
     pub async fn stream<Q: Message>(&self, request: &Q) -> Result<FrameReplies, Error> {
+        self.stream_after(request, || std::future::ready(true)).await
+    }
+
+    async fn stream_after<Q: Message, F: std::future::Future<Output = bool>>(
+        &self, request: &Q, ready: impl FnOnce() -> F,
+    ) -> Result<FrameReplies, Error> {
         if Q::KIND != Kind::Request {
             return Err(Error::Protocol("stream expects a request type".into()));
         }
@@ -631,17 +665,18 @@ impl Client {
             pending: Arc::clone(&self.pending),
             rx,
         };
-        self.send_line(encode_traced(id, request, self.trace_from.as_ref())?).await?;
+        let line = encode_traced(id, request, self.trace_from.as_ref())?;
+        queue_after(&self.outgoing, line, ready).await?;
         Ok(replies)
     }
 
     /// A single request/reply pair, checked against the generated protocol types.
     pub async fn call<Q: Message, R: Message>(&self, request: &Q) -> Result<R, Error> {
-        self.call_dispatched(request, || {}).await
+        self.call_after(request, || std::future::ready(true)).await
     }
 
-    pub(crate) async fn call_dispatched<Q: Message, R: Message>(
-        &self, request: &Q, dispatched: impl FnOnce(),
+    pub(crate) async fn call_after<Q: Message, R: Message, F: std::future::Future<Output = bool>>(
+        &self, request: &Q, ready: impl FnOnce() -> F,
     ) -> Result<R, Error> {
         if Q::KIND != Kind::Request || R::KIND != Kind::Reply {
             return Err(Error::Protocol(
@@ -649,8 +684,7 @@ impl Client {
             ));
         }
         rt::timeout(REQUEST_TIMEOUT, async {
-            let mut replies = self.stream(request).await?;
-            dispatched();
+            let mut replies = self.stream_after(request, ready).await?;
             let reply = replies.recv().await?;
             reply.decode::<R>()
         })

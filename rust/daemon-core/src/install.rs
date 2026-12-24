@@ -170,6 +170,52 @@ fn launcher(exe: &Path) -> String {
     )
 }
 
+/// Whether the file at path is this daemon's launcher; None: there's none.
+fn is_ours(path: &Path) -> io::Result<Option<bool>> {
+    match fs::read(path) {
+        Ok(t) => Ok(Some(t.starts_with(MARK.as_bytes()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A baude-headless at path that Baude didn't write: refused, or with force kept at kept, for uninstall to put back.
+fn make_way(path: &Path, kept: &Path, force: bool) -> io::Result<Option<String>> {
+    if is_ours(path)? != Some(false) {
+        return Ok(None);
+    }
+    if !force {
+        return Err(io::Error::other(format!(
+            "left {}: Baude didn't write it (--force writes over it)",
+            path.display()
+        )));
+    }
+    put(path, kept)?;
+    Ok(Some(format!("kept the {} it wrote over as {}", path.display(), kept.display())))
+}
+
+/// The launcher at path taken away, what `install --force` wrote over (kept) put back. A file Baude didn't write is
+/// left, and said as an error.
+fn take_away(path: &Path, kept: &Path) -> io::Result<Option<String>> {
+    let ours = is_ours(path)?;
+    if ours == Some(false) {
+        return Err(io::Error::other(format!(
+            "left {}: it isn't the Rust daemon's launcher",
+            path.display()
+        )));
+    }
+    if kept.is_file() {
+        put(kept, path)?;
+        fs::remove_file(kept)?;
+        return Ok(Some(format!("put back the {} install --force wrote over", path.display())));
+    }
+    if ours.is_none() {
+        return Ok(None);
+    }
+    fs::remove_file(path)?;
+    Ok(Some(format!("removed {}", path.display())))
+}
+
 fn write_atomic(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
@@ -316,25 +362,7 @@ fn install_unix(args: &[String]) -> io::Result<String> {
         exe
     };
     let path = bins().join(NAME);
-    let before = fs::read_to_string(&path).ok();
-    match before.as_deref() {
-        Some(t) if !t.starts_with(MARK) && !force => {
-            return Err(io::Error::other(format!(
-                "left {}: Baude didn't write it (--force writes over it)",
-                path.display()
-            )));
-        }
-        Some(t) if !t.starts_with(MARK) => {
-            // (written over: kept, for uninstall to put back)
-            write_atomic(&kept_replaced(), t.as_bytes(), 0o755)?;
-            said.push(format!(
-                "kept the {} it wrote over as {}",
-                path.display(),
-                kept_replaced().display()
-            ));
-        }
-        _ => {}
-    }
+    said.extend(make_way(&path, &kept_replaced(), force)?);
     write_atomic(&path, launcher(&exe).as_bytes(), 0o755)?;
     said.push(format!(
         "installed {}: the Rust daemon, {}",
@@ -380,33 +408,15 @@ pub fn uninstall() -> io::Result<String> {
 
 #[cfg(unix)]
 fn uninstall_unix() -> io::Result<String> {
-    let path = bins().join(NAME);
-    let mut said = vec![];
-    match fs::read_to_string(&path) {
-        Ok(t) if !t.starts_with(MARK) => {
-            return Err(io::Error::other(format!(
-                "left {}: it isn't the Rust daemon's launcher",
-                path.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    let exe = installed().and_then(|i| i.exe);
+    let mut said: Vec<String> = take_away(&bins().join(NAME), &kept_replaced())?.into_iter().collect();
+    let _ = fs::remove_file(folder().join("install.json"));
+    if let Some(exe) = exe {
+        said.push(format!("a host process running now goes on till it's quit: `{} quit`", quote(&exe)));
     }
-    let dir = folder();
-    if let Ok(t) = fs::read_to_string(kept_replaced()) {
-        write_atomic(&path, t.as_bytes(), 0o755)?;
-        fs::remove_file(kept_replaced())?;
-        said.push(format!(
-            "put back the {} install --force wrote over",
-            path.display()
-        ));
-    } else if path.exists() {
-        fs::remove_file(&path)?;
-        said.push(format!("removed {}", path.display()));
+    if said.is_empty() {
+        said.push("the daemon isn't installed here".into());
     }
-    let _ = fs::remove_file(dir.join("install.json"));
-    said.push("a host process running now goes on till it's quit: `baude-headless quit`".into());
     Ok(said.join("\n"))
 }
 
@@ -429,5 +439,31 @@ mod installed_tests {
         assert_eq!(info.pending.as_ref().and_then(|p| p.version_code), Some(1054));
         written.as_object_mut().unwrap().remove("python");
         assert_eq!(serde_json::to_value(&info).unwrap(), written);
+    }
+
+    /// The launcher's written where there's none or over its own; a file of someone else's (a program too) is refused,
+    /// or kept with --force and put back; uninstall leaves none of ours.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_comes_and_goes_and_anothers_file_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, kept) = (d.path().join(NAME), d.path().join("kept"));
+        let ours = launcher(Path::new("/x/it's/baude-daemon"));
+        assert_eq!(make_way(&path, &kept, false).unwrap(), None);
+        fs::write(&path, &ours).unwrap();
+        assert_eq!(make_way(&path, &kept, false).unwrap(), None);
+        assert!(take_away(&path, &kept).unwrap().is_some());
+        assert!(!path.exists() && !kept.exists());
+        assert_eq!(take_away(&path, &kept).unwrap(), None);
+        // (a compiled program, not text)
+        let theirs = [0xcf, 0xfa, 0xed, 0xfe, 0xff];
+        fs::write(&path, theirs).unwrap();
+        assert!(make_way(&path, &kept, false).is_err());
+        assert!(take_away(&path, &kept).is_err());
+        assert!(make_way(&path, &kept, true).unwrap().is_some());
+        fs::write(&path, &ours).unwrap();
+        assert!(take_away(&path, &kept).unwrap().is_some());
+        assert_eq!(fs::read(&path).unwrap(), theirs);
+        assert!(!kept.exists());
     }
 }

@@ -2143,8 +2143,8 @@ impl Record {
             .iter()
             .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
         {
-            if select && at != self.selected {
-                self.selected = at;
+            if select {
+                return self.pick_tab(at, cx);
             }
             cx.notify();
             return;
@@ -2162,12 +2162,12 @@ impl Record {
         let mut records = Records::default();
         records.read_on(Path::new(&path));
         self.tabs.push(Tab::Chat(Chat {
-            chat: chat.clone(),
+            chat,
             records,
         }));
         if select {
             self.selected = self.tabs.len() - 1;
-            self.store.reading = Some(chat);
+            self.remember_reading();
         }
         // (followed as it's written)
         let watched = path.clone();
@@ -2513,6 +2513,7 @@ impl Record {
         } else if at < self.selected {
             self.selected -= 1;
         }
+        self.remember_reading();
         self.keep_open(cx);
     }
 
@@ -3344,9 +3345,21 @@ impl Record {
         frontend_gpui::tab_strip::strip(looks, self.selected, cx.entity(), actions, cx)
     }
 
+    // A note uses the last chat selected, including an already-open tab.
+    fn remember_reading(&mut self) {
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
+        if self.store.reading.as_ref() == Some(&c.chat) { return; }
+        self.store.reading = Some(c.chat.clone());
+        self.name_card = None;
+        self.at_last = None;
+        self.at_list = None;
+        self.issues_asked = None;
+    }
+
     /// A tab clicked: shown, the line being written in the one left taken in and let go of.
     fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at;
+        self.remember_reading();
         self.keep_open(cx);
     }
 
@@ -3736,14 +3749,6 @@ impl Render for Record {
         {
             use client_core::prefs::GeneralSettings as _;
             self.window_logo.sync("record", self.res_settings.accent(), window);
-        }
-        // An existing chat tab can become current without passing through open_chat.
-        if let Some(Tab::Chat(c)) = self.tabs.get(self.selected)
-            && self.store.reading.as_ref() != Some(&c.chat)
-        {
-            self.store.reading = Some(c.chat.clone());
-            self.name_card = None;
-            self.at_last = None;
         }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here

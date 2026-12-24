@@ -254,7 +254,7 @@ pub async fn run(
                     let _ = engine.speak(settings.voice, "Hi.", |_| !errors.is_closed());
                 }
                 while let Some((id, text)) = speech_rx.blocking_recv() {
-                    if id != speaker.ticket() || errors.is_closed() {
+                    if !speaker.wait_for_room(id, || errors.is_closed()) {
                         continue;
                     }
                     let voice = speaker.voice.lock().unwrap().unwrap_or(settings.voice);
@@ -277,7 +277,7 @@ pub async fn run(
             };
             let rate = model.sample_rate() as u32;
             while let Some((id, text)) = speech_rx.blocking_recv() {
-                if id != speaker.ticket() || errors.is_closed() {
+                if !speaker.wait_for_room(id, || errors.is_closed()) {
                     continue;
                 }
                 let next = speaker.voice.lock().unwrap().unwrap_or(settings.voice);

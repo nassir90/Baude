@@ -289,6 +289,14 @@ impl Drop for Call {
         self.silence()
     }
 }
+/// Samples a second, as they wait to be played.
+const RATE: usize = 48000;
+/// With this much waiting to be played, the next reply isn't made into speech yet.
+#[cfg(any(test, feature = "desktop"))]
+const AHEAD: usize = 30 * RATE;
+/// The most of a live call's audio that waits: it comes as it's said, so more is a speaker that's stopped taking it.
+#[cfg(any(test, feature = "desktop"))]
+const LIVE_MOST: usize = 10 * RATE;
 #[derive(Default, Clone)]
 struct Playback {
     connection: Arc<Mutex<Connection>>,
@@ -320,7 +328,8 @@ impl Playback {
     }
     fn clear(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        self.buffer.lock().unwrap().clear();
+        // (its room given back too)
+        *self.buffer.lock().unwrap() = VecDeque::new();
         self.audible.lock().unwrap().take();
     }
     fn ticket(&self) -> u64 {
@@ -338,6 +347,37 @@ impl Playback {
         let mut phase = 0;
         resample(audio, rate, 48000, &mut phase, |x| buf.push_back(x));
         true
+    }
+    /// push, for a live call's audio: the oldest let go of past LIVE_MOST, so what's heard next is what's said now.
+    #[cfg(any(test, feature = "desktop"))]
+    fn push_live(&self, ticket: u64, audio: &[f32]) -> bool {
+        let took = self.push(ticket, audio, RATE as u32);
+        let mut buf = self.buffer.lock().unwrap();
+        let over = buf.len().saturating_sub(LIVE_MOST);
+        buf.drain(..over);
+        took
+    }
+    /// Waits, before the next reply of ticket is made into speech, till less than AHEAD is left to play: replies are
+    /// made faster than they're heard, and none of what's said is dropped. False: it's not to be said any more
+    /// (interrupted, or the call's over).
+    #[cfg(any(test, feature = "desktop"))]
+    fn wait_for_room(&self, ticket: u64, over: impl Fn() -> bool) -> bool {
+        loop {
+            if ticket != self.ticket() || over() {
+                return false;
+            }
+            {
+                let mut buf = self.buffer.lock().unwrap();
+                if buf.len() < AHEAD {
+                    // (the room a long reply took given back once it's been heard)
+                    if buf.is_empty() && buf.capacity() > AHEAD {
+                        *buf = VecDeque::new();
+                    }
+                    return true;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 #[cfg(any(test, feature = "desktop"))]
@@ -407,6 +447,44 @@ mod tests {
         play.clear();
         assert!(!play.push(old, &[0.5], 24000));
         assert!(play.buffer.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn a_live_calls_audio_not_played_is_kept_to_the_newest() {
+        let play = Playback::default();
+        for second in 0..60 {
+            assert!(play.push_live(0, &[second as f32; RATE]));
+        }
+        let buf = play.buffer.lock().unwrap();
+        assert_eq!((buf.len(), buf.front(), buf.back()), (LIVE_MOST, Some(&50.), Some(&59.)));
+    }
+    #[test]
+    fn the_next_reply_waits_till_what_was_said_is_nearly_heard_and_none_is_dropped() {
+        let play = Playback::default();
+        assert!(play.push(0, &vec![0.2; AHEAD + RATE], RATE as u32));
+        let (told, heard) = std::sync::mpsc::channel();
+        let waiting = play.clone();
+        let next = std::thread::spawn(move || {
+            told.send(()).unwrap();
+            waiting.wait_for_room(0, || false)
+        });
+        heard.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(!next.is_finished());
+        assert_eq!(play.buffer.lock().unwrap().len(), AHEAD + RATE);
+        // (all of it heard: the next goes on, and the room it took is given back)
+        play.buffer.lock().unwrap().clear();
+        assert!(next.join().unwrap());
+        assert!(play.buffer.lock().unwrap().capacity() <= AHEAD);
+    }
+    #[test]
+    fn a_reply_waiting_its_turn_goes_when_interrupted_or_the_call_ends() {
+        let play = Playback::default();
+        assert!(play.push(0, &vec![0.2; AHEAD], RATE as u32));
+        assert!(!play.wait_for_room(0, || true));
+        let waiting = play.clone();
+        let next = std::thread::spawn(move || waiting.wait_for_room(0, || false));
+        play.clear();
+        assert!(!next.join().unwrap());
     }
 }
 

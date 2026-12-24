@@ -5,6 +5,9 @@ use gpui::{MouseButton as B, PlatformInput as E};
 
 impl Record {
     pub(super) fn passage_scene(&mut self, mode: String, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == "bars" {
+            self.meta.first_said = Some("> Review the outline\n\nWhat does this mean?".into());
+        }
         let mut records = Records::default();
         for i in 0..60 {
             let text = match (mode.as_str(), i) {
@@ -28,6 +31,7 @@ impl Record {
             let _ = weak.update(cx, |_, cx| cx.notify());
             cx.background_executor().timer(pause).await;
             let drags = match mode.as_str() {
+                "wrap" => [(30, 22., 31., 100.), (32, 24., 10., 125.)],
                 "list" => [(30, 26., 14., 118.), (30, 26., 38., 118.)],
                 "line" => [(30, 24., 12., 96.), (30, 170., 12., 99.)],
                 "table" => [(30, 33., 43., 109.), (32, 24., 10., 125.)],
@@ -50,6 +54,10 @@ impl Record {
                     cx.background_executor().timer(pause).await;
                 }
                 let _ = weak.update(cx, |this, _| eprintln!("Record selection {step} {:?}", this.meta.passages.label()));
+            }
+            if mode == "away" {
+                scroll.scroll_to_top_of_item(40);
+                let _ = weak.update(cx, |_, cx| cx.notify());
             }
             if matches!(mode.as_str(), "wide" | "remove") {
                 let _ = weak.update(cx, |this,cx| { this.side = false; cx.notify(); });

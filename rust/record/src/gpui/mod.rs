@@ -1662,23 +1662,35 @@ impl Record {
         });
         self._subscriptions.push(typed);
         let mut last = None;
+        let mut staged = None;
         let observed = cx.observe_in(&body, window, move |this, input, _, cx| {
             if !this.right_open || this.right_page != 0 { return; }
             let Some(Tab::Note(note)) = this.tabs.get(this.selected) else { return };
             if note.text != input { return; }
             let state = input.read(cx);
             let range = state.selection_range();
+            let len = state.text().len();
             if range.is_empty() {
-                if last.take().is_some_and(|(_, len)| len != state.text().len()) && this.meta.passages.page.as_ref() == Some(&note.page) {
-                    this.meta.passages = Default::default();
+                let previous = staged.take();
+                if last.take().is_some_and(|(_, old_len)| old_len != len)
+                    && this.meta.passages.update_note(&note.page, "", 0..0, previous.as_ref())
+                {
                     cx.notify();
                 }
                 return;
             }
-            if last.as_ref() == Some(&(range.clone(), state.text().len())) { return; }
-            last = Some((range.clone(), state.text().len()));
+            if last.as_ref() == Some(&(range.clone(), len)) { return; }
+            let previous = staged.take();
+            let shrinking = last.as_ref().is_some_and(|(old, _): &(std::ops::Range<usize>, _)| {
+                old.start == range.start || old.end == range.end
+            });
+            last = Some((range.clone(), len));
+            if !this.meta.passages.update_note(&note.page, &state.value(), range, previous.as_ref().filter(|_| shrinking)) {
+                return;
+            }
+            staged = this.meta.passages.page.is_some().then(|| this.meta.passages.clone());
             this.meta.marks.clear();
-            this.meta.passages = client_core::record::meta::Passages::note(&note.page, &state.value(), range).unwrap_or_default();
+            this.meta.restored = false;
             cx.notify();
         });
         self._subscriptions.push(observed);
@@ -3121,6 +3133,7 @@ impl Record {
             let Some(removed) = marks.replace_intersections(&view, add) else { return };
             if !add {
                 *quote = Default::default();
+                self.meta.restored = false;
                 self.meta.source_chat = chat.chat.path.clone();
             } else {
                 for index in removed { quote.remove(index); }
@@ -3442,7 +3455,7 @@ impl Record {
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
                         this.meta.reading = Some(ev.position);
                         this.meta.adding = ev.modifiers.control || ev.modifiers.platform;
-                        if !this.meta.adding { this.meta.marks.clear(); }
+                        if !this.meta.adding && !this.meta.restored { this.meta.marks.clear(); }
                     }))
                     .capture_any_mouse_up(cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))

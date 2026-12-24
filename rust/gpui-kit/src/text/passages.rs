@@ -2,7 +2,8 @@
 //! Markdown views and a run in that view. No screen position survives a draw.
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-use gpui::{Pixels, Point, SharedString, TextLayout};
+use crate::ActiveTheme;
+use gpui::{App, Half, Pixels, Point, SharedString, TextLayout, Window, point, px};
 
 #[derive(Clone, PartialEq)]
 struct Piece {
@@ -20,6 +21,7 @@ struct Pick {
 #[derive(Default)]
 struct Marks {
     live: Option<Pick>,
+    labels: Vec<(usize, Point<Pixels>, bool)>,
     saved: Vec<Pick>,
     hits: Vec<(usize, TextLayout, Range<usize>)>,
 }
@@ -36,8 +38,28 @@ pub(super) struct Reading {
 impl PassageMarks {
     pub fn begin_frame(&self) {
         let mut state = self.0.borrow_mut();
+        state.labels.clear();
         state.live = None;
         state.hits.clear();
+    }
+
+    // With the view painted, child clips (cells, lists, code) have been popped.
+    // The reader clip still applies, so a scrolled-away pick stays offscreen.
+    pub(super) fn paint_labels(&self, window: &mut Window, cx: &mut App) {
+        for (number, at, left_edge) in self.0.borrow_mut().labels.drain(..) {
+            let label = number.to_string();
+            let mut run = window.text_style().to_run(label.len());
+            run.color = cx.theme().primary_foreground;
+            run.font.weight = gpui::FontWeight::BOLD;
+            let line = window.text_system().shape_line(label.into(), px(9.), &[run], None);
+            let h = px(11.);
+            let width = (line.width + px(4.)).max(h);
+            let x = at.x - width * 0.6;
+            let y = at.y - h;
+            let pos = if left_edge { point(at.x - width - px(1.), at.y - h.half()) } else { point(x, y) };
+            window.paint_quad(gpui::fill(gpui::Bounds::new(pos, gpui::size(width, h)), cx.theme().primary).corner_radii(h.half()));
+            let _ = line.paint(point(pos.x + (width - line.width).half(), pos.y), h, gpui::TextAlign::Left, None, window, cx);
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -111,7 +133,7 @@ impl PassageMarks {
 
 impl Reading {
     pub(super) fn line(&self, text: &str, layout: &TextLayout, selected: Option<Range<usize>>,
-        mut shade: impl FnMut(Range<usize>, Option<usize>)) {
+        mut shade: impl FnMut(Range<usize>)) {
         let run = self.run.get();
         self.run.set(run + 1);
         let mut state = self.marks.0.borrow_mut();
@@ -123,15 +145,24 @@ impl Reading {
                 live.pieces.push(Piece { run, bytes, words: words.to_owned().into() });
             }
         }
-        let Marks { saved, hits, .. } = &mut *state;
+        let Marks { saved, hits, labels, .. } = &mut *state;
         for (index, pick) in saved.iter().enumerate().filter(|(_, p)| p.view == self.view) {
             let Some(piece) = pick.pieces.iter().find(|p| p.run == run) else { continue };
             if text.get(piece.bytes.clone()) != Some(piece.words.as_ref()) { continue; }
             hits.push((index, layout.clone(), piece.bytes.clone()));
-            let number = (saved.len() > 1 && pick.pieces.first() == Some(piece)).then_some(index + 1);
-            if selected.as_ref() != Some(&piece.bytes) || number.is_some() {
-                shade(piece.bytes.clone(), number);
+            if saved.len() > 1 && pick.pieces.first() == Some(piece)
+                && let Some(mut at) = layout.position_for_index(piece.bytes.start)
+            {
+                let left = layout.bounds().left();
+                if let Some(ch) = piece.words.chars().next()
+                    && let Some(next) = layout.position_for_index(piece.bytes.start + ch.len_utf8())
+                    && next.y > at.y && ch != '\n'
+                {
+                    at = point(left, next.y);
+                }
+                labels.push((index + 1, at, at.x == left));
             }
+            shade(piece.bytes.clone());
         }
     }
 }

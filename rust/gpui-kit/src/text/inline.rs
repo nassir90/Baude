@@ -174,13 +174,17 @@ impl Inline {
         let mut offset = 0;
         let mut chars = self.text.chars().peekable();
         while let Some(c) = chars.next() {
-            let Some(pos) = text_layout.position_for_index(offset) else {
+            let Some(mut pos) = text_layout.position_for_index(offset) else {
                 offset += c.len_utf8();
                 continue;
             };
 
             let mut char_width = line_height.half();
-            if let Some(next_pos) = text_layout.position_for_index(offset + 1) {
+            if let Some(next_pos) = text_layout.position_for_index(offset + c.len_utf8()) {
+                if text_view_state.reading.is_some() && next_pos.y > pos.y && c != '\n' {
+                    // GPUI returns the preceding line end at a soft wrap.
+                    pos = point(text_layout.bounds().left(), next_pos.y);
+                }
                 if next_pos.y == pos.y {
                     char_width = next_pos.x - pos.x;
                 }
@@ -452,39 +456,17 @@ impl Element for Inline {
             self.layout_selections(&text_layout, window, cx);
 
         state.selection = selection;
-        let mut labels = Vec::new();
         let mut marked = Vec::new();
         if let Some(view) = GlobalState::global(cx).text_view_state()
             && let Some(reader) = &view.read(cx).reading
         {
             let selected = state.selection.map(|s| s.start..s.end);
-            reader.line(&self.text, &text_layout, selected.clone(), |bytes, number| {
+            reader.line(&self.text, &text_layout, selected.clone(), |bytes| {
                 marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
                     Self::paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
                 }
-                if let Some(n) = number && let Some(at) = text_layout.position_for_index(bytes.start) {
-                    labels.push((n, at));
-                }
             });
-        }
-        for (n, at) in labels {
-            let label = n.to_string();
-            let mut run = window.text_style().to_run(label.len());
-            run.color = cx.theme().primary_foreground;
-            run.font.weight = gpui::FontWeight::BOLD;
-            let line = window.text_system().shape_line(label.into(), px(10.), &[run], None);
-            let h = px(13.);
-            let width = (line.width + px(5.)).max(h);
-            let clip = window.content_mask().bounds;
-            let x = (at.x - width.half()).max(clip.left()).min(clip.right() - width);
-            let y = (at.y - h.half()).max(clip.top());
-            window.paint_quad(quad(
-                Bounds::new(point(x, y), gpui::size(width, h)), h.half(), cx.theme().primary,
-                Edges::default(), gpui::transparent_black(), BorderStyle::default(),
-            ));
-            let pos = point(x + (width - line.width).half(), y);
-            let _ = line.paint(pos, h, gpui::TextAlign::Left, None, window, cx);
         }
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)
         // (only a view under the shared selection: what it finds is what that selection shades)

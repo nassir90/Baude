@@ -116,6 +116,18 @@ pub struct Passages {
 }
 
 impl Passages {
+    /// Shortening a live selection can retire its own quote, never another draft.
+    pub fn update_note(&mut self, page: &str, body: &str, range: std::ops::Range<usize>, previous: Option<&Self>) -> bool {
+        if let Some(next) = Self::note(page, body, range) {
+            *self = next;
+        } else if self.page.as_deref() == Some(page) && previous == Some(self) {
+            *self = Self::default();
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub fn note(page: &str, body: &str, range: std::ops::Range<usize>) -> Option<Self> {
         let selected = body.get(range.clone())?;
         if selected.trim().chars().count() <= 2 { return None; }
@@ -238,6 +250,20 @@ fn selected_passages_round_trip_as_one_quote() {
     assert!(picks.limited);
     assert!(!picks.label().unwrap().contains('\n'));
     assert!(said_of(&picks.message("Why", "", true, &[])).ends_with("…\n\nWhy"));
+}
+
+#[test]
+fn short_note_selection_only_retires_its_own_quote() {
+    let mut staged = Passages::default();
+    staged.pick("saved chat", false);
+    assert!(!staged.update_note("Home", "Journal", 0..1, None));
+    assert_eq!(staged.label().as_deref(), Some("saved chat"));
+    assert!(staged.update_note("Home", "Journal", 0..5, None));
+    let live = staged.clone();
+    assert!(!staged.update_note("Home", "Journal", 0..2, None));
+    assert!(!staged.update_note("Other", "Journal", 0..2, Some(&live)));
+    assert!(staged.update_note("Home", "Journal", 0..2, Some(&live)));
+    assert!(staged.picks.is_empty());
 }
 
 #[test]

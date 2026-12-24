@@ -56,12 +56,13 @@ pub(super) struct MetaPanel {
     pub(super) marks: gpui_kit::text::PassageMarks,
     pub(super) source_chat: String,
     pub(super) adding: bool,
+    pub(super) restored: bool,
     failed: Vec<(Option<String>, record_meta::Passages, String, gpui_kit::text::PassageMarks, String)>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
     /// What was said first, shown till the transcript has it.
-    first_said: Option<String>,
+    pub(super) first_said: Option<String>,
     /// Why the last start or send failed.
     note: Option<String>,
     starting: bool,
@@ -106,6 +107,7 @@ impl MetaPanel {
             marks: Default::default(),
             source_chat: String::new(),
             adding: false,
+            restored: false,
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
@@ -493,6 +495,7 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
+        self.meta.restored = false;
         let marks = std::mem::take(&mut self.meta.marks);
         marks.begin_frame();
         let source_chat = std::mem::take(&mut self.meta.source_chat);
@@ -531,6 +534,7 @@ impl Record {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
                     if (passages.page.is_none() || source == this.current) && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
+                        this.meta.restored = true;
                         this.meta.marks = marks;
                         this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
@@ -783,6 +787,7 @@ impl Record {
                         if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
                             this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft, std::mem::take(&mut this.meta.marks), std::mem::take(&mut this.meta.source_chat)));
                         }
+                        this.meta.restored = true;
                         this.meta.marks = marks;
                         this.meta.source_chat = source_chat;
                         this.meta.passages = passages;

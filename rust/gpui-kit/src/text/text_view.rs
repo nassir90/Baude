@@ -764,6 +764,9 @@ impl Element for TextView {
             .push(self.state.clone());
         request_layout.paint(window, cx);
         GlobalState::global_mut(cx).text_view_state_stack.pop();
+        if let Some(marks) = &self.passages {
+            marks.paint_labels(window, cx);
+        }
 
         if is_selectable {
             let is_selecting = self.state.read(cx).is_selecting;

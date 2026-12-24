@@ -556,6 +556,12 @@ impl Shell {
         .detach();
     }
 
+    /// A palette or dialog dismissed over a viewer returns its keys to that
+    /// viewer. A closing viewer has already restored the previous focus.
+    pub(super) fn lightbox_focus(&self) -> Option<&FocusHandle> {
+        self.lightbox.as_ref().filter(|l| l.closing.is_none()).map(|l| &l.focus)
+    }
+
     /// What's shown is a picture: zoomed and gone round.
     fn lightbox_zooms(&self) -> bool {
         self.lightbox.as_ref().and_then(|l| l.items.get(l.at)).is_some_and(|s| s.kind() == Kind::Image)
@@ -842,7 +848,9 @@ impl Shell {
                     let key = ev.keystroke.key.as_str();
                     match this.lightbox.as_ref().and_then(|l| l.stage.as_ref()) {
                         Some(Stage::Playing(p)) if key == "space" => {
-                            p.clone().update(cx, |p, cx| p.toggle(cx));
+                            if !ev.is_held {
+                                p.clone().update(cx, |p, cx| p.toggle(cx));
+                            }
                             return cx.stop_propagation();
                         }
                         Some(Stage::Pages(pages)) if pages.clone().update(cx, |p, cx| p.key(key, cx)) => return cx.stop_propagation(),

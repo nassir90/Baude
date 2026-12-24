@@ -2429,7 +2429,7 @@ impl Record {
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
-            let at = (0..c.records.items.len()).position(|i| said_view(&view, &c.chat.path, i))?;
+            let at = (0..c.records.items.len()).position(|i| said_view(&view, c, i))?;
             let it = &c.records.items[at];
             // (its words as Python's citation has them: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
@@ -2454,7 +2454,7 @@ impl Record {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let passage = picked.and_then(|(view, passage)| {
-            (0..c.records.items.len()).any(|i| said_view(&view, &c.chat.path, i)).then_some(passage)
+            (0..c.records.items.len()).any(|i| said_view(&view, c, i)).then_some(passage)
         });
         let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
             return self.toast("Select a passage to bookmark first", window, cx);
@@ -3106,7 +3106,7 @@ impl Record {
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
         let add = self.meta.adding && self.meta.source_chat == chat.chat.path && self.meta.passages.page.is_none();
         let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
-            .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, &chat.chat.path, i)));
+            .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
         let marks = &self.meta.marks;
         let quote = &mut self.meta.passages;
         if let Some((view, words)) = live.filter(|(_, t)| t.trim().chars().count() > 2) {
@@ -3368,7 +3368,7 @@ impl Record {
                                     .rounded(px(14.))
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
-                                        TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
+                                        TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                             .selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
@@ -3376,14 +3376,14 @@ impl Record {
                         // (a reply's names linked as Signal links them, as Baude's chat draws them (B-48); a reply with
                         // none, or Signal off, Markdown as ever)
                         Said::Assistant { text, .. } => {
-                            let path = c.chat.path.clone();
+                            let message = said_id(c, i);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                                TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
+                                TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
                                     .selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3391,7 +3391,7 @@ impl Record {
                             .px(px(2.))
                             .py_1()
                             .child(
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                     .selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
@@ -4112,13 +4112,15 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 
 /// A chat's message's text view, named by its chat and its place in it (what a citation finds the selection's
 /// message by: the same place in another chat isn't it).
-fn said_view(view: &str, path: &str, index: usize) -> bool {
-    let key = said_id(path, index).to_string();
+fn said_view(view: &str, chat: &Chat, index: usize) -> bool {
+    let key = said_id(chat, index).to_string();
     view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
 }
 
-fn said_id(chat: &str, i: usize) -> gpui::ElementId {
-    gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
+fn said_id(chat: &Chat, i: usize) -> gpui::ElementId {
+    let path = &chat.chat.path;
+    let message = chat.records.items[i].id().unwrap_or_default();
+    gpui::ElementId::NamedInteger(format!("said:{path}:{message}").into(), i as u64)
 }
 
 /// A bookmark source's chat: link's session (client_core::record::bookmarks::Source::session).

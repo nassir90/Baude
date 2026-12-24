@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
@@ -172,7 +172,7 @@ impl Playing {
 
     fn open(&mut self, cx: &mut Context<Self>) {
         enum Opened {
-            Sound(Box<dyn FnOnce(&Path) -> Result<Box<dyn Plays>, String> + Send>),
+            Sound(sound::Opened),
             Video(video::Opened),
         }
         self.state = State::Opening;
@@ -186,9 +186,7 @@ impl Playing {
                         if kind == Kind::Video {
                             video::open(&read).map(Opened::Video)
                         } else {
-                            sound::open(&read).map(|sound| {
-                                Opened::Sound(Box::new(move |path| Ok(Box::new(sound::Sound::new(path, sound)?) as Box<dyn Plays>)))
-                            })
+                            sound::open(&read).map(Opened::Sound)
                         }
                     });
                     opened.await.map(|o| (path, o))
@@ -197,7 +195,7 @@ impl Playing {
             };
             let _ = weak.update(cx, |this, cx| {
                 let ready = opened.and_then(|(path, o)| match o {
-                    Opened::Sound(made) => made(&path),
+                    Opened::Sound(s) => Ok(Box::new(sound::Sound::new(&path, s)) as Box<dyn Plays>),
                     Opened::Video(v) => Ok(Box::new(video::Video::new(&path, v)?) as Box<dyn Plays>),
                 });
                 match ready {

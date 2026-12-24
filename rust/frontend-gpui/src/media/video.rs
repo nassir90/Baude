@@ -17,12 +17,13 @@ type Frame = (Duration, Arc<RenderImage>);
 /// A video read as far as it takes to play it: its length, and its sound if it has one this plays.
 pub struct Opened {
     length: Duration,
-    sound: Option<rodio::Decoder<std::io::BufReader<std::fs::File>>>,
+    sound: Option<sound::Opened>,
 }
 
 /// Slow: call it off the window's thread.
 pub fn open(path: &Path) -> Result<Opened, String> {
     let length = looping_video::h264(path, Duration::ZERO, &mut |_, _| false)?;
+    // (no speakers, or no sound in it: played all the same)
     Ok(Opened { length, sound: sound::open(path).ok() })
 }
 
@@ -59,8 +60,7 @@ fn frames(path: &Path, from: Duration) -> mpsc::Receiver<Frame> {
 
 impl Video {
     pub fn new(path: &Path, opened: Opened) -> Result<Self, String> {
-        // (no speakers, or no sound in it: played all the same)
-        let sound = opened.sound.and_then(|read| sound::Sound::new(path, read).ok());
+        let sound = opened.sound.map(|sound| sound::Sound::new(path, sound));
         let frames = frames(path, Duration::ZERO);
         Ok(Self { path: path.to_owned(), length: opened.length, sound, frames, now: None, next: None, from: Duration::ZERO, since: None })
     }

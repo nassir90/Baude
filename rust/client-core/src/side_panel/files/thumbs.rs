@@ -197,17 +197,31 @@ fn quicklook(path: &str, px: u32) -> Option<image::DynamicImage> {
         .prefix("baude-thumb-")
         .tempdir()
         .ok()?;
-    let status = Command::new("qlmanage")
+    let mut child = Command::new("qlmanage")
         .args(["-t", "-s", &px.to_string(), "-o"])
         .arg(dir.path())
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .ok()?;
-    if !status.success() {
-        return None;
+    // A corrupt file must not monopolise one of the two thumbnail
+    // workers. Only terminate the Quick Look child we just started.
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
     let name = format!("{}.png", Path::new(path).file_name()?.to_string_lossy());
     image::open(dir.path().join(name)).ok()

@@ -115,6 +115,7 @@ struct Held {
     /// Each file's preview (None: being made), and when it was last asked for.
     previews: HashMap<String, (Option<Rc<Preview>>, u64)>,
     pending: HashMap<String, Visit>,
+    shown: HashMap<String, Visit>,
     sounds: HashMap<String, (Entity<Playing>, u64)>,
     asks: u64,
     wanted: Vec<Want>,
@@ -237,12 +238,24 @@ pub(super) fn peaks(file: &File) -> Vec<f32> {
     known(file).map(|p| p.peaks.clone()).unwrap_or_default()
 }
 
-/// A file's preview, made if it hasn't been.
-fn preview(file: &File, visit: Visit, shell: &WeakEntity<Shell>, cx: &mut App) -> Option<Rc<Preview>> {
-    let (found, make) = HELD.with_borrow_mut(|h| {
+impl Held {
+    fn trim_finished(&mut self) {
+        while self.previews.len() > PREVIEWS {
+            let victim = self.previews.iter()
+                .filter(|(key, (made, _))| made.is_some() && !self.shown.get(*key).is_some_and(Visit::current))
+                .min_by_key(|(_, (_, asked))| *asked)
+                .map(|(key, _)| key.clone());
+            let Some(key) = victim else { break };
+            self.previews.remove(&key);
+            self.shown.remove(&key);
+        }
+    }
+
+    fn request_preview(&mut self, key: String, visit: &Visit) -> (Option<Rc<Preview>>, bool) {
+        let h = self;
         h.asks += 1;
         let asked = h.asks;
-        let key = file.key();
+        h.shown.insert(key.clone(), visit.clone());
         if h.pending.get(&key).is_some_and(|ticket| !ticket.current()) {
             h.pending.remove(&key);
             h.previews.remove(&key);
@@ -255,11 +268,16 @@ fn preview(file: &File, visit: Visit, shell: &WeakEntity<Shell>, cx: &mut App) -
             None => {
                 h.pending.insert(key.clone(), visit.clone());
                 h.previews.insert(key, (None, asked));
-                trim(&mut h.previews, PREVIEWS, |(_, asked)| *asked);
+                h.trim_finished();
                 (None, true)
             }
         }
-    });
+    }
+}
+
+/// A file's preview, made if it hasn't been.
+fn preview(file: &File, visit: Visit, shell: &WeakEntity<Shell>, cx: &mut App) -> Option<Rc<Preview>> {
+    let (found, make) = HELD.with_borrow_mut(|h| h.request_preview(file.key(), &visit));
     if make {
         want(Want::Preview(file.clone(), visit), shell, cx);
     }
@@ -496,6 +514,7 @@ impl Shell {
                 h.pending.remove(&key);
                 if !visit.current() {
                     h.previews.remove(&key);
+                    h.shown.remove(&key);
                     return;
                 }
                 if let Some((kept, _)) = h.previews.get_mut(&key) {
@@ -673,6 +692,7 @@ fn forget(file: &File, visit: &Visit) {
         if h.pending.get(&key).is_some_and(|v| v.same(visit)) {
             h.pending.remove(&key);
             h.previews.remove(&key);
+            h.shown.remove(&key);
         }
     });
 }
@@ -683,7 +703,7 @@ fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, cx: &mut App) -
             Some(data) => gpui_kit::thumbnail::image(frontend_gpui::picture::source_in(data, tall), cx)
                 .rounded(px(token("radius")))
                 .size_full()
-                .object_fit(gpui::ObjectFit::Contain)
+                .object_fit(gpui::ObjectFit::Cover)
                 .into_any_element(),
             None => div()
                 .size_full()
@@ -698,10 +718,13 @@ fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, cx: &mut App) -
 }
 
 fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
-    let shape = match file.kind {
+    let shape = match known(file).filter(|p| p.picture.is_some()) {
+        Some(p) => (p.size.0 as f32 / p.size.1.max(1) as f32).clamp(token("narrowest"), token("widest")),
+        None => match file.kind {
         Kind::Video => 16. / 9.,
         Kind::Pdf => 0.77,
         _ => 4. / 3.,
+        },
     };
     let (file, shell) = (file.clone(), shell.clone());
     div()
@@ -779,8 +802,15 @@ fn visible_tile(
 }
 
 /// A sound: ▶, its name over its shape, how long it is; played in its place.
-fn sound_card(file: &File, key: String, shell: &WeakEntity<Shell>, cx: &mut App) -> AnyElement {
-    let made = preview(file, Visit::default(), shell, cx);
+fn sound_card(file: &File, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
+    let (file, shell) = (file.clone(), shell.clone());
+    visible(frontend_gpui::ui::hash(file.key()), move |visit, cx| {
+        visible_sound(&file, key, &shell, visit, cx)
+    }).w_full().max_w(px(token("audio"))).h(px(token("audio-height"))).into_any_element()
+}
+
+fn visible_sound(file: &File, key: String, shell: &WeakEntity<Shell>, visit: Visit, cx: &mut App) -> AnyElement {
+    let made = preview(file, visit, shell, cx);
     let playing = sound(file, shell, cx);
     let theme = cx.theme().clone();
     let failed = playing.read(cx).failed();
@@ -1025,5 +1055,20 @@ mod tests {
         assert_ne!(File::here(&path).unwrap().key(), one.key());
         std::fs::create_dir(dir.path().join("b.png")).unwrap();
         assert_eq!(File::here(&dir.path().join("b.png")), None);
+    }
+}
+
+#[test]
+fn pending_sounds_and_tiny_tiles_are_never_requeued_under_pressure() {
+    for suffix in ["wav", "png"] {
+        let mut held = Held::default();
+        let visit = Visit::default();
+        for pass in 0..3 {
+            for i in 0..300 {
+                let key = format!("{i}.{suffix}");
+                assert_eq!(held.request_preview(key, &visit).1, pass == 0);
+            }
+            assert_eq!(held.pending.len(), 300);
+        }
     }
 }

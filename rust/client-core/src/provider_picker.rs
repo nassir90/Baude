@@ -167,6 +167,28 @@ mod tests {
     }
 
     #[test]
+    fn one_catalogue_row_can_switch_between_two_hosts_and_back() {
+        use crate::models::{ModelChoices, RawModel};
+        let model = serde_json::json!({"id":"sample","value":"ollama/sample","digest":"same"});
+        let info: Info = serde_json::from_value(serde_json::json!({
+            "id":"here","providers":[{"id":"ollama","models":[model]}],
+            "mesh":{"members":[{"id":"remote","name":"Studio","providers":[
+                {"id":"ollama","models":[model]}
+            ]}]}
+        })).unwrap();
+        let local = picker(&info, "local", None, "ollama/sample").unwrap();
+        let rows: Vec<_> = local.choices.iter().map(|choice| RawModel {
+            value: choice.source.clone(), ..Default::default()
+        }).collect();
+        assert_eq!(ModelChoices::new(&rows).models.len(), 1);
+        assert_eq!(local.choices.len(), 2);
+        let remote = picker(&info, "local", None, &local.choices[1].value).unwrap();
+        assert_eq!(remote.choices[remote.picked].host, "Studio");
+        assert_eq!(remote.choices[0].value, "ollama/sample");
+        assert_eq!(remote.choices[1].value, "agent/remote/ollama/sample");
+    }
+
+    #[test]
     fn chat_stays_on_its_host_while_its_model_uses_a_remote_provider() {
         let info: Info = serde_json::from_value(serde_json::json!({
             "id":"here","providers":[{"id":"ollama","name":"Ollama","models":[{"id":"sample","value":"ollama/sample","digest":"a"}]}],

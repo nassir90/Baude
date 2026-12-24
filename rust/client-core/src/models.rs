@@ -2,7 +2,7 @@
 //! host last heard it), its "default" alias dropped and the model it resolves to shown in its place; each model's
 //! family (schema/icons/models/families.json: the icon drawn beside it); and its effort levels and fast mode.
 
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{collections::{BTreeSet, HashMap}, sync::OnceLock};
 
 use baude_wire::types::{ListedModel, ProviderModel};
 use regex_lite::Regex;
@@ -186,22 +186,32 @@ impl ModelChoices {
     /// listed: initialize's models ({value, displayName, resolvedModel, supportedEffortLevels, ...}).
     pub fn new(listed: &[RawModel]) -> Self {
         let mut choices = Self::default();
+        // Keep catalogue order in the vector. Only compare rows sharing a
+        // name, then reuse those groups when labelling distinct digests.
+        let mut names: HashMap<String, Vec<usize>> = HashMap::new();
         for model in listed {
             let Some(choice) = ModelChoice::from_raw(model) else {
                 continue;
             };
             if choice.value == "default" {
                 choices.default = choices.default.take().or(choice.resolved);
-            } else if let Some(same) = choices.models.iter_mut().find(|c| c.same_as(&choice)) {
+                continue;
+            }
+            let group = names.entry(choice.value.to_lowercase()).or_default();
+            if let Some(&i) = group.iter().find(|&&i| choices.models[i].same_as(&choice)) {
+                let same = &mut choices.models[i];
                 // (the same model listed again: its digest learnt where the first didn't say it)
                 if same.digest.is_none() {
                     same.digest = choice.digest;
                 }
             } else {
+                group.push(choices.models.len());
                 choices.models.push(choice);
             }
         }
-        told_apart(&mut choices.models);
+        for group in names.values().filter(|group| group.len() > 1) {
+            told_apart(&mut choices.models, group);
+        }
         choices
     }
 
@@ -623,36 +633,29 @@ fn short_digest(digest: &str) -> String {
 /// Models of one name that aren't the same (their digests differ) named by what differs among them (providers'
 /// labels, P194-1): their window, else their version, else their digest's start; a tag all share isn't shown. Each
 /// one's key then carries its digest's start.
-fn told_apart(models: &mut [ModelChoice]) {
-    let names: BTreeSet<String> = models.iter().map(|m| m.value.to_lowercase()).collect();
-    for name in names {
-        let at: Vec<usize> = (0..models.len()).filter(|&i| models[i].value.to_lowercase() == name).collect();
-        if at.len() < 2 {
-            continue;
-        }
-        let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
-            at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
+fn told_apart(models: &mut [ModelChoice], at: &[usize]) {
+    let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
+        at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
+    };
+    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
+    let version = |m: &ModelChoice| m.version.clone();
+    let (by_window, by_version) = (differ(&window), differ(&version));
+    for &i in at {
+        let m = &models[i];
+        let tag = if by_window {
+            window(m)
+        } else if by_version {
+            version(m)
+        } else {
+            m.digest.as_deref().map(short_digest)
         };
-        let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
-        let version = |m: &ModelChoice| m.version.clone();
-        let (by_window, by_version) = (differ(&window), differ(&version));
-        for &i in &at {
-            let m = &models[i];
-            let tag = if by_window {
-                window(m)
-            } else if by_version {
-                version(m)
-            } else {
-                m.digest.as_deref().map(short_digest)
-            };
-            let short = m.digest.as_deref().map(short_digest);
-            let (label, value) = (m.label.clone(), m.value.clone());
-            if let Some(tag) = tag {
-                models[i].label = format!("{label} ({tag})");
-            }
-            if let Some(short) = short {
-                models[i].key = format!("{value}@{short}");
-            }
+        let short = m.digest.as_deref().map(short_digest);
+        let (label, value) = (m.label.clone(), m.value.clone());
+        if let Some(tag) = tag {
+            models[i].label = format!("{label} ({tag})");
+        }
+        if let Some(short) = short {
+            models[i].key = format!("{value}@{short}");
         }
     }
 }

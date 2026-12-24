@@ -152,7 +152,7 @@ impl Record {
             let pos = at.origin + gpui::point(px(10.), at.size.height * 2.);
             if mode == "selection" {
                 let end = raw.find("bridge").unwrap() + 6;
-                input.update(cx, |i,c| i.restore_selection(2..end, false, c)).unwrap();
+                input.update(cx, |i,c| i.restore_selection(2..end, false, c));
                 frame(cx).await;
                 assert_eq!(cx.update(|_,c| input.read(c).selection_range()).unwrap(), 2..end);
             } else {
@@ -170,7 +170,7 @@ impl Record {
                 if mode == "zoom" {
                     for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)] {
                         let keystroke = gpui::Keystroke::parse(&format!("{}-{key}", if cfg!(target_os="macos") {"cmd"} else {"ctrl"})).unwrap();
-                        cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,..Default::default()}),c)).unwrap();
+                        cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
                         frame(cx).await;
                         weak.update(cx,|this,_|assert_eq!(this.reading_zoom(),expected)).unwrap();
                     }

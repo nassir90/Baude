@@ -15,6 +15,7 @@ use wire::ChatQueue;
 
 use crate::filelines::FileLines;
 use crate::{
+    agent_access::{self, Writer},
     meta::SessionMeta,
     agent::{self, Agent, Event},
     bot,
@@ -1005,30 +1006,14 @@ fn session_request(
         Request::Input(_) => {
             // (what the head sends on to the agent, read once: the line itself passed on)
             let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
-            let going = said.is("user");
-            let command_perm = said.is("control_response")
-                && said.response.response.behavior.as_deref() != Some("deny")
-                && ask_key(&said.response.request_id)
-                    .and_then(|id| session.asks.get(&id))
-                    .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
-            let command_mode = said.is("control_request")
-                && said.request.subtype.as_deref() == Some("set_permission_mode")
-                && !safe_mode(said.request.mode.as_deref());
-            if (command_perm || command_mode) && !server.allowed(conn, "shell", Some(session)) {
-                return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
+            let writer = Writer::from_connection(server, conn);
+            // A denial can include free text. Question answers, history and
+            // launch requests also reach the agent without a user turn.
+            if let Some(needs_shell) = input_access(session, &said) {
+                writer.check(server, session, needs_shell)
+                    .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))?;
             }
-            if going {
-                authorize_send(server, conn, session, &req)?;
-            }
-            if going && queue_paused(&server.dir, session) {
-                // (its subscription disabled, or used up till it resets: kept in its queue, pictures and all, sent
-                // once it's back, as what's queued then waits; not sent to an agent that can't take it and lost:
-                // BaudeInternal#634)
-                desktop_ready(server, session)?;
-                keep_queued(server, conn, msg, session)?;
-            } else {
-                input(server, conn, msg, session, msg["msg"].clone(), false)?;
-            }
+            input(server, conn, msg, session, msg["msg"].clone(), false)?;
             return Ok(request
                 .req()
                 .map(|_| Outgoing::from(wire::Accepted { req, session: sid, ..Default::default() })));
@@ -1940,6 +1925,12 @@ fn input(
             }
         }
         Some("user") => {
+            if !start && conn != 0 && queue_paused(&server.dir, session) {
+                // Both ordinary and held sends wait for the subscription.
+                desktop_ready(server, session)?;
+                keep_queued(server, conn, msg, session, &value)?;
+                return Ok(());
+            }
             let at_turn = session.busy;
             let given = said.uuid.clone().filter(|u| is_id(u));
             if given.as_ref().is_some_and(|g| session.meta.taken.contains(g)) {
@@ -2932,9 +2923,10 @@ fn said_by(sender: &Value, content: &Value) -> Value {
 
 /// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
 /// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
-fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session) -> io::Result<()> {
-    let said = crate::agentmsg::HeadSaid::of(&msg["msg"]);
-    let content = msg["msg"]["message"]["content"].clone();
+// value is the user message in the agent's own stream protocol, including any attachment blocks.
+fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
+    let said = crate::agentmsg::HeadSaid::of(value);
+    let content = value["message"]["content"].clone();
     let text = match &content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
@@ -2961,7 +2953,7 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
         at: Some(Some(crate::state::number(now()))),
         sender: sender.map(Some),
     });
-    put_queue(server, session, &turns, upto.flatten().as_deref(), None)?;
+    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))?;
     session.meta.queue_paused = true;
     session.save(&server.dir)?;
     server.dirty = true;
@@ -3031,7 +3023,7 @@ fn queue_change(
     let was_upto = was.upto.clone().flatten();
     let upto = send_now.as_deref().or(was_upto.as_deref());
     if was.turns != turns || was_upto.as_deref() != upto {
-        put_queue(server, session, &turns, upto, Some(conn))?;
+        write_queue(server, session, &turns, upto, Some(conn), Writer::from_connection(server, conn))?;
     }
     let paused = !turns.is_empty() && queue_paused(&server.dir, session);
     if paused {
@@ -3070,6 +3062,26 @@ pub(crate) fn put_queue(
     upto: Option<&str>,
     except: Option<u64>,
 ) -> io::Result<()> {
+    // The host's own task messages have no head connection.
+    write_queue(server, session, turns, upto, except, Writer::Host)
+}
+
+fn write_queue(
+    server: &Server,
+    session: &mut Session,
+    turns: &[wire::QueuedMessage],
+    upto: Option<&str>,
+    except: Option<u64>,
+    writer: Writer,
+) -> io::Result<()> {
+    let previous = std::mem::take(&mut session.meta.queue_writers);
+    let existing: BTreeSet<_> = session.meta.queue.iter().flat_map(|q| q.turns.iter().map(|t| t.id.as_str())).collect();
+    session.meta.queue_writers = turns.iter().map(|t| {
+        let author = previous.get(&t.id).cloned().unwrap_or_else(|| {
+            if existing.contains(t.id.as_str()) { Writer::Unknown } else { writer.clone() }
+        });
+        (t.id.clone(), author)
+    }).collect();
     let before = session.meta.queue.clone();
     let upto = upto.filter(|upto| turns.iter().any(|turn| turn.id == *upto));
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
@@ -3077,6 +3089,7 @@ pub(crate) fn put_queue(
     session.meta.queue = Some(parsed.clone());
     if let Err(issue) = session.save(&server.dir) {
         session.meta.queue = before;
+        session.meta.queue_writers = previous;
         return Err(issue);
     }
     let changed = Outgoing::from(wire::QueueChanged {
@@ -3431,6 +3444,21 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     if count == 0 {
         return Ok(());
     }
+    // Re-check the whole batch before removing anything or joining runs.
+    // Send now authorizes the caller, never substitutes them for an author.
+    for turn in &turns[..count] {
+        let writer = session.meta.queue_writers.get(&turn.id).unwrap_or(&Writer::Unknown);
+        if let Err(cap) = writer.check(server, session, false) {
+            let why = agent_access::reason(cap);
+            if !session.queue_left {
+                let note = crate::server::claude(session.session_id(),
+                    &json!({"type":"_stderr","subtype":"queue_denied","text":why}));
+                server.session_event(session, note, false, None);
+            }
+            session.queue_left = true;
+            return Err(io::Error::other(why));
+        }
+    }
     // Leave the entire queue intact for the next ready_back pass.
     if let Err(error) = desktop_ready(server, session) {
         if !session.meta.queue_paused {
@@ -3441,6 +3469,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     }
     session.meta.queue_paused = false;
     let (going, rest) = turns.split_at(count);
+    let writers = session.meta.queue_writers.clone();
     put_queue(server, session, rest, None, None)?;
     session.queue_held = false;
     session.queue_left = false;
@@ -3484,6 +3513,8 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             false,
         );
         if result.is_err() {
+            // Restore the original attribution along with any unsent turns.
+            session.meta.queue_writers = writers;
             put_queue(server, session, &turns[offset..], None, None)?;
             break;
         }
@@ -3521,22 +3552,38 @@ fn shell_tool(tool: &Value) -> bool {
         .is_some_and(|t| matches!(t.split('(').next(), Some("Bash" | "PowerShell")))
 }
 
+/// None for reads, stopping and reducing permissions. Other requests
+/// need send access, plus shell access when they can configure tools.
+fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid) -> Option<bool> {
+    Some(match said.kind.as_deref() {
+        Some("user" | "realtime_message") => false,
+        Some("control_response") => said.response.response.behavior.as_deref() != Some("deny")
+            && ask_key(&said.response.request_id)
+                .and_then(|id| session.asks.get(&id))
+                .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"])),
+        Some("control_request") => match said.request.subtype.as_deref() {
+            Some("get_settings" | "get_context_usage" | "interrupt") => return None,
+            Some("set_permission_mode") if said.request.mode.is_some() && safe_mode(said.request.mode.as_deref()) => return None,
+            Some("initialize" | "rewind_conversation" | "set_model" | "set_effort" | "background_tasks") => false,
+            // Includes apply_flag_settings, mcp_set_servers, environment
+            // changes and unknown operations forwarded to a new agent.
+            _ => true,
+        },
+        _ => true,
+    })
+}
+
 /// Check the destination at send time, including messages held across a restart.
 fn authorize_send(server: &Server, conn: u64, session: &Session, req: &crate::server::Req) -> Result<(), Failure> {
-    if unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
-        return Err(Failure::Reply(Outgoing::from(denied(req.clone(), "shell"))));
-    }
-    if session.meta.bot.is_some() && !server.allowed(conn, "browser_write", Some(session)) {
-        return Err(Failure::Reply(Outgoing::from(denied(req.clone(), "browser_write"))));
-    }
-    Ok(())
+    Writer::from_connection(server, conn).check(server, session, false)
+        .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))
 }
 
 fn safe_mode(mode: Option<&str>) -> bool {
     matches!(mode, None | Some("default" | "plan" | "acceptEdits"))
 }
 
-fn unsafe_session(session: &Session) -> bool {
+pub(crate) fn unsafe_session(session: &Session) -> bool {
     !safe_mode(session.meta.mode.as_deref())
         || !safe_mode(session.meta.next_permission_mode.as_deref())
         || session.pending_modes.iter().any(|change| !safe_mode(Some(&change.mode)))

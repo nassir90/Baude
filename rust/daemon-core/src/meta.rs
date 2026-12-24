@@ -152,6 +152,9 @@ pub(crate) struct SessionMeta {
     pub composer: Option<ChatDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<ChatQueue>,
+    /// Private authorizations, keyed by queued turn id. Never taken from a head.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queue_writers: BTreeMap<String, crate::agent_access::Writer>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub queue_paused: bool,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]

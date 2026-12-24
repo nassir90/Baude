@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
 use crate::{
+    agent_access::{self, Writer},
     forms,
     server::{Host, Server, denied},
     state::{now, number, truthy},
@@ -93,6 +94,9 @@ pub(crate) struct KeptAsk {
     /// When it was answered or withdrawn.
     #[serde(rename = "_done", default)]
     pub done: Option<f64>,
+    /// Members whose answers or pending comments will reach this agent.
+    #[serde(rename = "_writers", default, skip_serializing_if = "Vec::is_empty")]
+    writers: Vec<Writer>,
     /// Its answer's still to be told its chat.
     #[serde(rename = "_tell", default, skip_serializing_if = "is_false")]
     pub tell: bool,
@@ -912,7 +916,35 @@ fn mut_ask<'a>(server: &'a mut Server, aid: &str) -> &'a mut KeptAsk {
     server.inbox.asks.get_mut(aid).expect("an ask found")
 }
 
+/// Check before changing an ask, writing an attachment or interrupting a turn.
+fn writer_for(server: &Server, conn: u64, sid: &str) -> Result<Writer> {
+    let session = server.sessions.get(sid).ok_or_else(|| say("host_errors.no_task", &[]))?;
+    let writer = Writer::from_connection(server, conn);
+    writer.check(server, session, false).map_err(agent_access::reason)?;
+    Ok(writer)
+}
+
 impl KeptAsk {
+    fn remember_writer(&mut self, writer: Writer) {
+        if self.tell && self.writers.is_empty() {
+            self.writers.push(Writer::Unknown);
+        }
+        if !self.writers.contains(&writer) {
+            self.writers.push(writer);
+        }
+    }
+
+    fn check_writers(&self, server: &Server) -> Result<()> {
+        let Some(session) = server.sessions.get(&self.session) else { return Ok(()) };
+        if self.writers.is_empty() {
+            return Writer::Unknown.check(server, session, false).map_err(agent_access::reason);
+        }
+        for writer in &self.writers {
+            writer.check(server, session, false).map_err(agent_access::reason)?;
+        }
+        Ok(())
+    }
+
     /// Answered (answer: how; None for one closed some other way), its proposal and where it was sent let go of.
     fn close(&mut self, status: Status, answer: Option<Answer>, at: f64) {
         if answer.is_some() {
@@ -931,6 +963,9 @@ impl KeptAsk {
         self.answer = None;
         self.proposal = None;
         self.tell = false;
+        if !self.comments.iter().any(|comment| comment.pending) {
+            self.writers.clear();
+        }
     }
 }
 
@@ -1346,6 +1381,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Result<String>
     let as_ = p.r#as.clone().flatten();
     let aid = find(server, conn, &p.ask, as_.as_deref(), true)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
+    let writer = writer_for(server, conn, &ask.session)?;
     if ask.question.is_some() {
         return answer_by_question(server, &aid, p);
     }
@@ -1390,6 +1426,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Result<String>
             a.sent_to = None;
             a.sent_to_name = None;
             if a.is_chats() {
+                a.remember_writer(writer);
                 a.tell = true;
                 a.done = Some(at);
             }
@@ -1587,6 +1624,7 @@ fn attachment(server: &mut Server, block: &Block) -> Result<wire::InboxAskCommen
 fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Result<String> {
     let aid = find(server, conn, &w.ask, None, true)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
+    let writer = writer_for(server, conn, &ask.session)?;
     let written = w.text.as_str();
     if let Some(question) = &ask.question {
         if str::trim(written).is_empty() {
@@ -1655,6 +1693,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Result<String> 
         .collect();
     a.replied = n;
     a.close(Status::Answered, Some(Answer { button: -1, text: Some(combined), at, ..Default::default() }), at);
+    a.remember_writer(writer);
     a.tell = true;
     a.comment = Some(cid);
     let said: String = written.chars().take(200).collect();
@@ -1669,6 +1708,11 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Result<String> 
 fn dismiss(server: &mut Server, conn: u64, d: &wire::InboxDismiss) -> Result<String> {
     let aid = find(server, conn, &d.ask, None, true)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
+    let writer = if d.quiet == Some(true) && ask.question.is_none() {
+        None
+    } else {
+        Some(writer_for(server, conn, &ask.session)?)
+    };
     let at = now();
     let mut hush = d.quiet == Some(true);
     if let Some(question) = &ask.question {
@@ -1687,6 +1731,9 @@ fn dismiss(server: &mut Server, conn: u64, d: &wire::InboxDismiss) -> Result<Str
         Some(Answer { button: -2, dismissed: true, quiet: hush, at, ..Default::default() }),
         at,
     );
+    if let Some(writer) = writer {
+        a.remember_writer(writer);
+    }
     a.tell = !hush;
     run_log(server, &ask, wire::TaskLogLineKind::Answer, if hush { "dismissed quietly" } else { "dismissed" }, None);
     server.inbox.save();
@@ -1705,6 +1752,9 @@ fn send_now(server: &mut Server, conn: u64, n: &wire::InboxSendNow) -> Result<St
     if ask.status != Status::Answered || ask.answer.is_none() {
         return Err("the ask isn't answered: it was revised since".into());
     }
+    let writer = writer_for(server, conn, &ask.session)?;
+    ask.check_writers(server)?;
+    mut_ask(server, &aid).remember_writer(writer);
     mut_ask(server, &aid).tell = true;
     let sent = deliver_one(server, &aid, true)?;
     server.inbox.save();
@@ -1784,6 +1834,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
         }
         _ => return Err(format!("no Bot {sid} here")),
     };
+    writer_for(server, conn, sid)?;
     let message = sent_text(server, &ask, note, false);
     let sender = if ask.is_chats() {
         let kind = if ask.bot.is_some() { wire::SenderKind::Bot } else { wire::SenderKind::Chat };
@@ -1945,6 +1996,8 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
         }
         return Ok(std::mem::take(&mut mut_ask(server, aid).tell));
     }
+    // Re-check all contributors using current rules, even after restart.
+    ask.check_writers(server)?;
     if busy {
         if !force {
             return Ok(false);
@@ -2001,6 +2054,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
     server.inbox.untold.remove(aid);
     let a = mut_ask(server, aid);
     a.tell = false;
+    a.writers.clear();
     a.urgent = false;
     a.comment = None;
     if whole {

@@ -642,7 +642,18 @@ pub(crate) fn bot_docs(
         return Err("invalid Bot doc path".into());
     }
     if action == Action::Write {
-        write_doc(&path, asked.text.as_deref())?;
+        let merged;
+        let mut text = asked.text.as_deref();
+        if let (Some(base), Some(edit)) = (&asked.was, text) {
+            let conflict = || say("host_errors.doc_changed", &[]);
+            let current = text_at(&path)?;
+            if current.is_none() && !base.is_empty() { return Err(conflict()); }
+            merged = baude_notesync::clean_merge(base, current.as_deref().unwrap_or_default(), edit)
+                .ok_or_else(conflict)?;
+            if text_at(&path)? != current { return Err(conflict()); }
+            text = Some(&merged);
+        }
+        write_doc(&path, text)?;
     }
     version(&folder)?;
     let text = match fs::read(&path) {
@@ -719,4 +730,29 @@ pub(crate) fn memory(
     }
     version(&folder)?;
     Ok((memory_now(&path, &seen_path)?, None))
+}
+
+#[cfg(test)]
+mod plain_write_tests {
+    use super::*;
+
+    #[test]
+    fn plain_writes_merge_independent_lines_and_reject_stale_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let meta = crate::shared::owner();
+        let docs = docs_folder(&bot_dir(temp.path(), &meta)).unwrap();
+        for page in ["Home.md", "Plan.md"] {
+            let path = docs.join(page);
+            fs::write(&path, "host\ntwo").unwrap();
+            let mut write = wire::BotDocs {
+                action: wire::BotDocsAction::Write, session: meta.id.clone(), path: Some(page.into()),
+                was: Some("one\ntwo".into()), text: Some("mine\ntwo".into()), ..Default::default()
+            };
+            assert!(bot_docs(temp.path(), &meta, &write).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "host\ntwo");
+            write.text = Some("one\nsecond".into());
+            let saved = bot_docs(temp.path(), &meta, &write).unwrap();
+            assert_eq!(saved.text.as_deref(), Some("host\nsecond"));
+        }
+    }
 }

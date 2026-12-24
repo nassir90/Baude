@@ -62,6 +62,7 @@ private fun docChange(kind: String): String = when (kind) {
 }
 
 class DocPageState {
+    var base = ""
     var seen by mutableStateOf("")
     var text by mutableStateOf("")
     var ready by mutableStateOf(false)
@@ -137,6 +138,7 @@ class DocsState(val hostId: String, val sid: String) {
 
     private fun took(page: DocPageState, r: JSONObject) {
         page.text = r.optString("text")
+        page.base = page.text
         page.seen = r.optString("seen", page.text)
         page.revision = r.optString("revision").takeIf { it.isNotEmpty() }
         page.change = r.optString("change").takeUnless { r.isNull("change") }
@@ -171,6 +173,7 @@ class DocsState(val hostId: String, val sid: String) {
         val page = current ?: return
         if ((!page.ready || page.edits == 0) && decision == null || page.saving) return
         val msg = JSONObject().put("action", "write").put("path", pagePath(at)).put("text", page.text)
+        if (page.revision == null) msg.put("was", page.base)
         page.revision?.let { revision ->
             msg.put("action", "review").put("seen", page.seen).put("revision", revision)
             decision?.let { msg.put("decision", it) }
@@ -185,7 +188,7 @@ class DocsState(val hostId: String, val sid: String) {
             } else {
                 val why = error(r)
                 said(Wording.BotMemory.couldntSave(why = why))
-                if (why == Wording.HostErrors.docChanged) {
+                if (why == Wording.HostErrors.docChanged && page.revision != null && page.edits == 0) {
                     page.edits = 0
                     page.ready = false
                     if (doc == at) refresh(said)

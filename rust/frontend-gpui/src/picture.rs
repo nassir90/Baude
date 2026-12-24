@@ -262,8 +262,8 @@ fn drawn<A: Asset<Output = Result<Arc<RenderImage>, ImageCacheError>>>(
     let window_id = window.window_handle().window_id();
     PICTURES.with_borrow_mut(|p| p.drawn(of, window_id));
     let decoded = window.use_asset::<A>(source, cx);
-    if let Some(Ok(image)) = &decoded {
-        PICTURES.with_borrow_mut(|p| p.decoded(of, pixels(image)));
+    if let Some(result) = &decoded {
+        PICTURES.with_borrow_mut(|p| p.decoded(of, result.as_ref().map_or(0, |image| pixels(image))));
     }
     decoded
 }
@@ -356,7 +356,7 @@ pub fn size(data: &Arc<[u8]>) -> Option<(u32, u32)> {
     SIZES.with_borrow_mut(|sizes| {
         let key = data.as_ptr() as usize;
         if let Some((_, size)) = sizes.get(&key) { return *size; }
-        if sizes.len() >= 512 && sizes.len() % 128 == 0 {
+        if sizes.len() >= 64 && sizes.len() % 32 == 0 {
             sizes.retain(|_,(d,_)| d.strong_count() > 0);
         }
         let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
@@ -528,6 +528,32 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn clipped_rows_do_not_start_asset_loads(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, px};
+        use std::{cell::RefCell, rc::Rc};
+        struct Rows(Rc<RefCell<std::collections::BTreeSet<u64>>>);
+        impl gpui::Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                div().size_full().overflow_hidden().children((0..300).map(|row| {
+                    let calls = self.0.clone();
+                    gpui_kit::thumbnail::visible(row, move |_, _, _| {
+                        calls.borrow_mut().insert(row);
+                        div().into_any_element()
+                    }).absolute().top(px(row as f32 * 100.)).size(px(80.))
+                }))
+            }
+        }
+        let calls = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Rows(calls.clone()));
+        cx.run_until_parked();
+        let bottom = cx.update(|window,_| f32::from(window.viewport_size().height) * 1.5);
+        let expected = (0..300).filter(|i| (*i as f32) * 100. < bottom).collect::<std::collections::BTreeSet<_>>();
+        assert!(!expected.is_empty() && expected.len() < 300);
+        assert_eq!(*calls.borrow(), expected);
+    }
+
     /// (gpui's own test windows, in the snapshot build: --features runtime-shaders,snapshot)
     #[cfg(feature = "snapshot")]
     #[gpui::test]
@@ -567,10 +593,13 @@ mod tests {
 
 /// Fixed-size slot for a thumbnail whose encoded bytes are already in the transcript.
 pub fn thumbnail(data: &Arc<[u8]>, tall: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
-    use gpui::{IntoElement as _, Styled as _, StyledImage as _};
+    fitted_thumbnail(data, tall, gpui::ObjectFit::Contain)
+}
+
+pub fn fitted_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit) -> impl gpui::IntoElement + gpui::Styled + use<> {
     let data = data.clone();
     gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, window, cx| {
-        gpui_kit::thumbnail::image(source_in(&data, tall), "", gpui::ObjectFit::Contain, gpui::px(4.), window, cx)
+        gpui_kit::thumbnail::image(source_in(&data, tall), "", fit, gpui::px(4.), window, cx)
     })
 }
 
@@ -578,11 +607,9 @@ pub use gpui_kit::thumbnail::loading;
 
 /// Outlining feedback captures involves rendering SVG and encoding a new PNG.
 /// Keep it in the same background asset as the thumbnail decode.
-pub fn capture(cap: client_core::feedback::Capture, color: [f32; 3]) -> impl gpui::IntoElement + gpui::Styled {
-    use gpui::{IntoElement as _, Styled as _};
-    let cap = Arc::new(cap);
-    gpui_kit::thumbnail::visible(Arc::as_ptr(&cap) as u64, move |_, window, cx| {
-        let digest = crate::ui::hash((&cap.png, &cap.regions, color.map(f32::to_bits)));
+pub fn capture(key: u64, cap: Arc<client_core::feedback::Capture>, color: [f32; 3]) -> impl gpui::IntoElement + gpui::Styled {
+    gpui_kit::thumbnail::visible(key, move |_, window, cx| {
+        let digest = crate::ui::hash(("feedback", key, color.map(f32::to_bits)));
         gpui_kit::thumbnail::image(ImageSource::Custom(Arc::new(move |window, cx| {
             let file = File {
                 marks: Some((cap.clone(), color)),

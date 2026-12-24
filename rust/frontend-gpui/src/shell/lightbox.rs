@@ -451,8 +451,25 @@ impl Shell {
 
     /// The file now shown opened, if it's a linked one: brought here, then a picture drawn whole, a video or a sound
     /// played, a PDF's pages.
+    pub(super) fn resume_ask_picture(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.lightbox.as_ref().is_some_and(|l| l.items[l.at].path.as_deref() == Some(path)) {
+            self.lightbox_enter(cx);
+        }
+    }
+
     fn lightbox_enter(&mut self, cx: &mut Context<Self>) {
         play::hush(cx);
+        if let Some(l) = self.lightbox.as_ref().filter(|l| !l.items.is_empty()) {
+            let n = l.items.len();
+            let paths = [l.at, (l.at + 1) % n, (l.at + n - 1) % n].map(|i| l.items[i].path.clone());
+            let pending = paths.map(|p| p.and_then(|path| self.need_picture(&path, cx)));
+            if let Some(failed) = pending[0] {
+                if let Some(l) = self.lightbox.as_mut() {
+                    l.stage = failed.then(|| Stage::Failed(format!("⊠ {}", l.items[l.at].name)));
+                }
+                return;
+            }
+        }
         let Some(l) = self.lightbox.as_mut() else { return };
         l.stage = None;
         let Some(shown) = l.items.get(l.at) else { return };

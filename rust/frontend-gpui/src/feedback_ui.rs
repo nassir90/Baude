@@ -100,6 +100,15 @@ pub fn open<H: FeedbackHost>(this: &mut H, window: &mut Window, cx: &mut Context
     cx.notify();
 }
 
+// A draft can be drawn repeatedly while typing. Snapshot the PNGs only
+// when the list or its annotations change, and identify each snapshot once.
+thread_local! {
+    static SHOTS: RefCell<Vec<(u64, Arc<feedback::Capture>)>> = const { RefCell::new(Vec::new()) };
+}
+fn shots_changed() {
+    SHOTS.with_borrow_mut(Vec::clear);
+}
+
 /// The note's dialog: its captures (each its marks and its ×, clicked: Mark Regions), the note in its card (Add a
 /// capture and the host's button in its corner; ⌘↩ saves), Attach transcripts, Cancel and Save.
 pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> AnyElement {
@@ -108,9 +117,20 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
     };
     let text = note.read(cx).value().to_string();
     DRAFT.with(|d| d.borrow_mut().text = text);
-    let draft = DRAFT.with(|d| d.borrow().clone());
+    let (attach_on, can_save, shots) = DRAFT.with_borrow(|d| {
+        let shots = SHOTS.with_borrow_mut(|shots| {
+            if shots.is_empty() {
+                shots.extend(d.captures.iter().map(|cap| {
+                    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                    (NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), Arc::new(cap.clone()))
+                }));
+            }
+            shots.clone()
+        });
+        (d.send_transcript, d.can_save(), shots)
+    });
     let mut strip = kit::row().gap(px(8.));
-    for (n, cap) in draft.captures.iter().enumerate() {
+    for (n, (key, cap)) in shots.iter().enumerate() {
         let scale = 160. / cap.width.max(cap.height).max(1) as f32;
         strip = strip.child(
             div()
@@ -118,7 +138,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
                 .relative()
                 .cursor_pointer()
                 .child(
-                    crate::picture::capture(cap.clone(), accent(look))
+                    crate::picture::capture(*key, cap.clone(), accent(look))
                         .w(px(cap.width as f32 * scale))
                         .h(px(cap.height as f32 * scale)),
                 )
@@ -154,6 +174,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
                             DRAFT.with(|d| {
                                 let mut d = d.borrow_mut();
                                 if n < d.captures.len() {
+                                    shots_changed();
                                     d.captures.remove(n);
                                 }
                             });
@@ -212,7 +233,6 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
         .pb(px(38.))
         .child(Input::new(&note).appearance(false).w_full())
         .child(kit::row().absolute().bottom(px(6.)).right(px(6.)).child(add).child(action));
-    let attach_on = draft.send_transcript;
     let attach = kit::row()
         .id("feedback-attach")
         .gap(px(8.))
@@ -235,18 +255,19 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
         .px(px(18.))
         .pt(px(12.))
         .pb(px(18.))
-        .when(!draft.captures.is_empty(), |c| c.child(strip))
+        .when(!shots.is_empty(), |c| c.child(strip))
         .child(card)
         .when(this.feedback_offers_transcript(), |c| c.child(attach));
     let cancel = kit::dialog_button("feedback-cancel", say("common.cancel", &[])).on_click(cx.listener(
         |this: &mut H, _, _, cx| {
+            shots_changed();
             DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
             this.feedback_show(None, cx);
             cx.notify();
         },
     ));
     let save_button = kit::dialog_suggested("feedback-save", say("common.save", &[]))
-        .disabled(!draft.can_save())
+        .disabled(!can_save)
         .on_click(cx.listener(|this: &mut H, _, _, cx| save(this, cx)));
     let header = kit::header(
         vec![cancel.into_any_element()],
@@ -273,6 +294,7 @@ pub fn save<H: FeedbackHost>(this: &mut H, cx: &mut Context<H>) {
         let (repo, saved) = task.await;
         let _ = weak.update(cx, |this, cx| match saved {
             feedback::Saved::Folder(folder) => {
+                shots_changed();
                 DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
                 this.feedback_show(None, cx);
                 this.feedback_toast(
@@ -308,6 +330,7 @@ fn file<H: FeedbackHost>(_this: &mut H, run: impl FnOnce() -> Result<String, Str
             let said = feedback::filed_said(&repo, &result);
             let button = result.as_ref().ok().map(|url| (say("feedback.open_issue", &[]), Link::Url(url.clone())));
             if result.is_ok() {
+                shots_changed();
                 DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
                 this.feedback_show(None, cx);
             }
@@ -372,6 +395,7 @@ pub fn take_capture<H: FeedbackHost>(this: &mut H, window: &mut Window, cx: &mut
             Some((png, width, height)) => {
                 let at = DRAFT.with(|d| {
                     let mut d = d.borrow_mut();
+                    shots_changed();
                     d.captures.push(feedback::Capture { png, width, height, items: vec![], regions: vec![] });
                     d.captures.len() - 1
                 });
@@ -480,6 +504,7 @@ pub fn regions<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -
                 if rw > 4 && rh > 4 {
                     DRAFT.with(|d| {
                         if let Some(c) = d.borrow_mut().captures.get_mut(at) {
+                            shots_changed();
                             c.regions.push((a.0.round() as i32, a.1.round() as i32, rw, rh));
                         }
                     });
@@ -490,6 +515,7 @@ pub fn regions<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -
     let clear = kit::dialog_button("regions-clear", say("common.clear", &[])).on_click(cx.listener(move |_, _, _, cx| {
         DRAFT.with(|d| {
             if let Some(c) = d.borrow_mut().captures.get_mut(at) {
+                shots_changed();
                 c.regions.clear();
             }
         });

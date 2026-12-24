@@ -733,7 +733,7 @@ impl Paragraph {
                         .child(
                             crate::thumbnail::visible(ix as u64, move |_, window, cx| {
                                 if let Some(ask) = pending {
-                                    ask(cx);
+                                    if ask(cx) { return crate::thumbnail::unavailable(&label, cx); }
                                     return crate::thumbnail::loading(cx)();
                                 }
                                 if let Some(path) = local {
@@ -1558,11 +1558,11 @@ pub fn set_local_image_filter(ok: fn(&std::path::Path) -> bool) {
     let _ = LOCAL_IMAGE_OK.set(ok);
 }
 
-type Pending = std::rc::Rc<dyn Fn(&mut App)>;
+type Pending = std::rc::Rc<dyn Fn(&mut App) -> bool>;
 thread_local!(static PENDING:std::cell::RefCell<HashMap<std::path::PathBuf,Pending>>=Default::default());
 /// A listed Inbox attachment that is not local yet. Only the visible slot
 /// requests it. This never grants access to the eventual local file.
-pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) + 'static, cx: &mut App) {
+pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) -> bool + 'static, cx: &mut App) {
     PENDING.with_borrow_mut(|all| all.insert(path.clone(), std::rc::Rc::new(ask)));
     cx.defer(move |_| {
         PENDING.with_borrow_mut(|all| all.remove(&path));

@@ -67,6 +67,13 @@ pub fn frame(id: WindowId, open: &[WindowId], cx: &mut App) {
     });
 }
 
+fn slot<T>(view: &mut Visible, key: u64, bounds: Bounds<Pixels>, mut clip: Bounds<Pixels>, height: Pixels, draw: impl FnOnce(Visit) -> T) -> Option<T> {
+    let margin = height * 0.5;
+    clip.origin.y -= margin;
+    clip.size.height += margin * 2.;
+    view.request(key, bounds, clip).map(draw)
+}
+
 pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut gpui::Window, &mut App) -> AnyElement + 'static) -> impl IntoElement + Styled {
     canvas(
         move |bounds, window, cx| {
@@ -74,12 +81,11 @@ pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut gpui::Window, &mut App) -
                 .content_mask()
                 .bounds
                 .intersect(&Bounds::new(Default::default(), window.viewport_size()));
-            let mut clip = clip;
-            let margin = window.viewport_size().height * 0.5;
-            clip.origin.y -= margin;
-            clip.size.height += margin * 2.;
             let id = window.window_handle().window_id();
-            let ticket = WINDOWS.with_borrow_mut(|all| all.entry(id).or_default().request(key, bounds, clip))?;
+            let height = window.viewport_size().height;
+            let ticket = WINDOWS.with_borrow_mut(|all| {
+                slot(all.entry(id).or_default(), key, bounds, clip, height, |visit| visit)
+            })?;
             let mut child = draw(ticket, window, cx);
             child.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
             Some(child)
@@ -165,6 +171,16 @@ mod tests {
             assert_eq!(view.items.len(), 3);
         }
     }
+    #[test]
+    fn offscreen_slots_do_not_call_the_loader() {
+        let mut view = Visible::default();
+        let mut calls = Vec::new();
+        for row in 0..300 {
+            slot(&mut view, row, rect(row as i32*100,100), rect(1000,300), px(300.), |_| calls.push(row));
+        }
+        assert_eq!(calls, [8,9,10,11,12,13,14]);
+    }
+
     #[test]
     fn stale_thumbnail_cannot_replace_the_next_visit() {
         let mut view = Visible::default();

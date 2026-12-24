@@ -116,6 +116,7 @@ struct Held {
     previews: HashMap<String, (Option<Rc<Preview>>, u64)>,
     pending: HashMap<String, Visit>,
     shown: HashMap<String, Visit>,
+    shapes: HashMap<String, (f32, u64)>,
     sounds: HashMap<String, (Entity<Playing>, u64)>,
     asks: u64,
     wanted: Vec<Want>,
@@ -239,6 +240,27 @@ pub(super) fn peaks(file: &File) -> Vec<f32> {
 }
 
 impl Held {
+    fn complete(&mut self, key: String, visit: &Visit, made: Preview) {
+        if !self.pending.get(&key).is_some_and(|v| v.same(visit)) {
+            return;
+        }
+        self.pending.remove(&key);
+        if !visit.current() {
+            self.previews.remove(&key);
+            self.shown.remove(&key);
+            return;
+        }
+        if made.picture.is_some() {
+            let ratio = made.size.0 as f32 / made.size.1.max(1) as f32;
+            self.shapes.insert(key.clone(), (ratio, self.asks));
+            trim(&mut self.shapes, 4096, |(_, asked)| *asked);
+        }
+        if let Some((kept, _)) = self.previews.get_mut(&key) {
+            *kept = Some(Rc::new(made));
+        }
+        self.trim_finished();
+    }
+
     fn trim_finished(&mut self) {
         while self.previews.len() > PREVIEWS {
             let victim = self.previews.iter()
@@ -508,18 +530,7 @@ impl Shell {
             HELD.with_borrow_mut(|h| {
                 h.making -= 1;
                 let key = file.key();
-                if !h.pending.get(&key).is_some_and(|v| v.same(&visit)) {
-                    return;
-                }
-                h.pending.remove(&key);
-                if !visit.current() {
-                    h.previews.remove(&key);
-                    h.shown.remove(&key);
-                    return;
-                }
-                if let Some((kept, _)) = h.previews.get_mut(&key) {
-                    *kept = Some(Rc::new(made));
-                }
+                h.complete(key, &visit, made);
             });
             let _ = weak.update(cx, |this, cx| {
                 this.linked_work(cx);
@@ -708,12 +719,12 @@ fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, window: &mut gp
 }
 
 fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
-    let shape = match known(file).filter(|p| p.picture.is_some()) {
-        Some(p) => (p.size.0 as f32 / p.size.1.max(1) as f32).clamp(token("narrowest"), token("widest")),
+    let shape = match HELD.with_borrow(|h| h.shapes.get(&file.key()).copied()) {
+        Some((ratio, _)) => ratio.clamp(token("narrowest"), token("widest")),
         None => match file.kind {
-        Kind::Video => 16. / 9.,
-        Kind::Pdf => 0.77,
-        _ => 4. / 3.,
+            Kind::Video => 16. / 9.,
+            Kind::Pdf => 0.77,
+            _ => 4. / 3.,
         },
     };
     let (file, shell) = (file.clone(), shell.clone());
@@ -795,7 +806,7 @@ fn visible_tile(
 /// A sound: ▶, its name over its shape, how long it is; played in its place.
 fn sound_card(file: &File, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
     let (file, shell) = (file.clone(), shell.clone());
-    visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
+    visible(frontend_gpui::ui::hash(file.key()), move |visit, _window, cx| {
         visible_sound(&file, key, &shell, visit, cx)
     }).w_full().max_w(px(token("audio"))).h(px(token("audio-height"))).into_any_element()
 }
@@ -900,7 +911,7 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
                     .size_full()
                     .into_any_element()
                 }
-                None => frontend_gpui::picture::thumbnail(&item.data, side * 1.5)
+                None => frontend_gpui::picture::fitted_thumbnail(&item.data, side * 1.5, gpui::ObjectFit::Cover)
                     .size_full()
                     .into_any_element(),
             })
@@ -1061,5 +1072,26 @@ fn pending_sounds_and_tiny_tiles_are_never_requeued_under_pressure() {
             }
             assert_eq!(held.pending.len(), 300);
         }
+        for i in 0..300 {
+            held.complete(format!("{i}.{suffix}"), &visit, Preview::default());
+        }
+        for i in 0..300 {
+            let (ready, requested) = held.request_preview(format!("{i}.{suffix}"), &visit);
+            assert!(ready.is_some() && !requested);
+        }
     }
+}
+
+#[test]
+fn superseded_preview_cannot_fill_the_replacement_slot() {
+    let mut held = Held::default();
+    let key = String::from("poster.png");
+    let old = Visit::default();
+    let next = Visit::default();
+    held.request_preview(key.clone(), &next);
+    held.complete(key.clone(), &old, Preview::default());
+    assert!(held.pending[&key].same(&next));
+    assert!(held.previews[&key].0.is_none());
+    held.complete(key.clone(), &next, Preview::default());
+    assert!(held.previews[&key].0.is_some());
 }

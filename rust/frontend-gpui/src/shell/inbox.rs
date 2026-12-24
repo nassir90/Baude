@@ -131,9 +131,8 @@ pub(super) struct InboxInputs {
     shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
-    /// The videos made into their looping GIFs this run, or being made (None), or that couldn't be and when (tried
-    /// again VIDEO_RETRY on).
-    videos_made: BTreeMap<std::path::PathBuf, Option<std::time::Instant>>,
+    sources: BTreeMap<String, (String, String, usize, String)>,
+    ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
     /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
@@ -868,41 +867,26 @@ impl Shell {
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
         let weak = cx.entity().downgrade();
         let (body, _) = inboxask::with_kept_pictures(&text, &version, |name| {
-            let path = inboxask::kept_picture(&host, &id, number, name);
-            if path.is_file() {
-                if let Some(shown) = frontend_gpui::looping_video::shown(&path) {
-                    return Some(shown);
-                }
+            let path = self.register_picture(&host, &id, number, name);
+            if self.inbox_inputs.ready.contains(&path) {
+                return Some(path);
             }
             let (weak, host, id, name) = (weak.clone(), host.clone(), id.clone(), name.to_owned());
-            let file = path.clone();
-            gpui_kit::text::pending_picture(
-                path.clone(),
-                move |cx| {
-                    let (weak, host, id, name, file) = (weak.clone(), host.clone(), id.clone(), name.clone(), file.clone());
+            let failed = self.picture_failed(&host, &id, number, &name);
+            gpui_kit::text::pending_picture(path.clone(), move |cx| {
+                let (weak, host, id, name) = (weak.clone(), host.clone(), id.clone(), name.clone());
+                if !failed {
                     cx.defer(move |cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if file.is_file() {
-                                this.drawn_picture(file, cx);
-                            } else {
-                                this.fetch_ask_picture(&host, &id, number, name, cx);
-                            }
-                        });
+                        let _ = weak.update(cx, |this, cx| this.fetch_ask_picture(&host, &id, number, name, cx));
                     });
-                },
-                cx,
-            );
+                }
+                failed
+            }, cx);
             Some(path)
         });
-        // (its pictures here, in its order: one clicked opens large, ← → through them)
-        let kept: Vec<String> = version
-            .pictures
-            .iter()
-            .map(|p| inboxask::kept_picture(&host, &id, number, &p.name))
-            .filter(|p| p.is_file())
-            .filter_map(|p| frontend_gpui::looping_video::shown(&p))
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
+        // Register every address, including those behind +N. Navigation fetches only its neighbours.
+        let kept = version.pictures.iter().map(|p| self.register_picture(&host, &id, number, &p.name)
+            .to_string_lossy().into_owned()).collect();
         ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
         let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx);
         if cutting {
@@ -1902,30 +1886,65 @@ impl Shell {
 
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
     /// each asked once.
-    fn fetch_ask_picture(&mut self, host: &str, ask: &str, number: usize, name: String, cx: &mut Context<Self>) {
-        let key = (host.to_owned(), ask.to_owned(), number, name.clone());
-        // (asked once; one that couldn't be asked or failed asked again 30 s on)
-        if self.inbox_fetching.get(&key).is_some_and(|tried| tried.is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(30))) {
-            return;
-        }
-        let Some(client) = self.network.client(host) else { return };
-        self.inbox_fetching.insert(key.clone(), None);
-        let (host_key, ask) = (host.to_owned(), ask.to_owned());
-        // (fetched and kept as client-core keeps them, as GTK's: written whole, then put in place)
-        let task = self.runtime.spawn(async move { client.keep_inbox_picture(&host_key, &ask, number, &name).await });
-        cx.spawn(async move |weak, cx| {
-            let done = matches!(task.await, Ok(Ok(())));
-            let _ = weak.update(cx, |this, cx| {
-                if !done {
-                    this.inbox_fetching.insert(key, Some(std::time::Instant::now()));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    fn register_picture(&mut self, host: &str, ask: &str, number: usize, name: &str) -> std::path::PathBuf {
+        let path = inboxask::kept_picture(host, ask, number, name);
+        let path = if frontend_gpui::looping_video::is_video(&path) { frontend_gpui::looping_video::looping_path(&path) } else { path };
+        self.inbox_inputs.sources.entry(path.to_string_lossy().into_owned())
+            .or_insert_with(|| (host.to_owned(), ask.to_owned(), number, name.to_owned()));
+        path
     }
 
-    /// What's asked of a host done on the runtime, its refusal toasted.
+    fn picture_failed(&self, host: &str, ask: &str, number: usize, name: &str) -> bool {
+        self.inbox_fetching.get(&(host.to_owned(), ask.to_owned(), number, name.to_owned()))
+            .is_some_and(|at| at.is_some_and(|at| at.elapsed() < VIDEO_RETRY))
+    }
+
+    pub(super) fn need_picture(&mut self, path: &str, cx: &mut Context<Self>) -> Option<bool> {
+        let (host, id, number, name) = self.inbox_inputs.sources.get(path)?.clone();
+        if self.inbox_inputs.ready.contains(std::path::Path::new(path)) { return None; }
+        let failed = self.picture_failed(&host, &id, number, &name);
+        self.fetch_ask_picture(&host, &id, number, name, cx);
+        Some(failed)
+    }
+
+    fn fetch_ask_picture(&mut self, host: &str, ask: &str, number: usize, name: String, cx: &mut Context<Self>) {
+        let key = (host.to_owned(), ask.to_owned(), number, name.clone());
+        let target = self.register_picture(host, ask, number, &name);
+        if self.inbox_inputs.ready.contains(&target) || self.inbox_fetching.get(&key).is_some_and(|t| t.is_none_or(|at| at.elapsed() < VIDEO_RETRY)) {
+            return;
+        }
+        let client = self.network.client(host);
+        self.inbox_fetching.insert(key.clone(), None);
+        let (host, ask) = (host.to_owned(), ask.to_owned());
+        let task = self.runtime.spawn(async move {
+            let path = inboxask::kept_picture(&host, &ask, number, &name);
+            if !path.is_file() {
+                let client = client?;
+                client.keep_inbox_picture(&host, &ask, number, &name).await.ok()?;
+            }
+            tokio::task::spawn_blocking(move || {
+                if frontend_gpui::looping_video::is_video(&path) {
+                    frontend_gpui::looping_video::make_looping(&path).ok()
+                } else {
+                    path.is_file().then_some(path)
+                }
+            }).await.ok().flatten()
+        });
+        cx.spawn(async move |weak, cx| {
+            let done = matches!(task.await, Ok(Some(_)));
+            let _ = weak.update(cx, |this, cx| {
+                if done {
+                    this.inbox_inputs.ready.insert(target.clone());
+                    this.inbox_fetching.remove(&key);
+                } else {
+                    this.inbox_fetching.insert(key, Some(std::time::Instant::now()));
+                }
+                this.resume_ask_picture(&target.to_string_lossy(), cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn inbox_act<F, Fut>(&mut self, host: &str, f: F, cx: &mut Context<Self>)
     where
         F: FnOnce(Client) -> Fut + Send + 'static,
@@ -2438,23 +2457,18 @@ impl Shell {
     /// portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where
     /// The listing itself is not a request for every attachment. A missing
     /// preview (including a remote one) is asked for only inside its clip.
-    fn ask_thumbnail(ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, cx: &mut Context<Self>) -> AnyElement {
+    fn ask_thumbnail(&self, ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, cx: &mut Context<Self>) -> AnyElement {
         let (host, id) = (ask.host.clone(), ask.ask.id.clone());
+        let failed = self.picture_failed(&host, &id, number, &name);
         let weak = cx.entity().downgrade();
         gpui_kit::thumbnail::visible(frontend_gpui::ui::hash((&host, &id, number, &name)), move |visit, window, cx| {
             if let Some(path) = path {
                 return gpui_kit::thumbnail::image(path.into(), &name, gpui::ObjectFit::Cover, px(8.), window, cx);
             }
+            if failed { return gpui_kit::thumbnail::unavailable(&name, cx); }
             cx.defer(move |cx| {
                 if visit.current() {
-                    let _ = weak.update(cx, |this, cx| {
-                        let file = inboxask::kept_picture(&host, &id, number, &name);
-                        if file.is_file() {
-                            this.drawn_picture(file, cx);
-                        } else {
-                            this.fetch_ask_picture(&host, &id, number, name, cx);
-                        }
-                    });
+                    let _ = weak.update(cx, |this, cx| this.fetch_ask_picture(&host, &id, number, name, cx));
                 }
             });
             frontend_gpui::picture::loading(cx)()
@@ -2474,11 +2488,10 @@ impl Shell {
         for (k, p) in shown.iter().enumerate() {
             let (w, h) = (p.width.unwrap_or(4).max(1) as f32, p.height.unwrap_or(3).max(1) as f32);
             let width = (PREVIEW_TALL * (w / h).clamp(PREVIEW_SHAPES.0, PREVIEW_SHAPES.1)).round();
-            let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name);
-            let drawn = path.is_file().then(|| frontend_gpui::looping_video::shown(&path)).flatten();
-            let thumb = Self::ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), cx);
+            let path = self.register_picture(&ask.host, &ask.ask.id, number, &p.name);
+            let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
+            let thumb = self.ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), cx);
             let here = drawn.is_some();
-            let path = drawn.unwrap_or_default();
             let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
             let opens = path.to_string_lossy().into_owned();
             row = row.child(
@@ -2533,11 +2546,10 @@ impl Shell {
             .map(|p| (p.width.clone().flatten().and_then(|w| w.as_i64()).unwrap_or(4) as f32, p.height.clone().flatten().and_then(|h| h.as_i64()).unwrap_or(3) as f32))
             .unwrap_or((4., 3.));
         let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
-        let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
-        let drawn = path.is_file().then(|| frontend_gpui::looping_video::shown(&path)).flatten();
-        let thumb = Self::ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), cx);
+        let path = self.register_picture(&ask.host, &ask.ask.id, number, name);
+        let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
+        let thumb = self.ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), cx);
         let here = drawn.is_some();
-        let path = drawn.unwrap_or_default();
         let opens = path.to_string_lossy().into_owned();
         div().flex().flex_col().gap(px(6.)).w(px(width))
             .child(
@@ -2550,40 +2562,6 @@ impl Shell {
             )
             .child(press)
             .into_any_element()
-    }
-
-    /// What's drawn for an ask's picture kept at path: itself; a video, its looping GIF, made off the window's thread
-    /// the first time it's asked for (one that couldn't be made said in the log, its alt text left, tried again
-    /// VIDEO_RETRY on) and
-    /// drawn once it's there. None while there's nothing to draw yet.
-    fn drawn_picture(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) -> Option<std::path::PathBuf> {
-        if !path.is_file() {
-            return None;
-        }
-        let shown = frontend_gpui::looping_video::shown(&path);
-        let tried = self.inbox_inputs.videos_made.get(&path).copied();
-        if shown.is_none() && tried.is_none_or(|failed| failed.is_some_and(|at| at.elapsed() > VIDEO_RETRY)) {
-            self.inbox_inputs.videos_made.insert(path.clone(), None);
-            let task = cx.background_executor().spawn(async move {
-                let made = frontend_gpui::looping_video::make_looping(&path);
-                (path, made)
-            });
-            cx.spawn(async move |weak, cx| {
-                let (path, made) = task.await;
-                let failed = made.err();
-                if let Some(why) = &failed {
-                    eprintln!("inbox: {} not played: {why}", path.display());
-                }
-                let _ = weak.update(cx, |this, cx| {
-                    if failed.is_some() {
-                        this.inbox_inputs.videos_made.insert(path, Some(std::time::Instant::now()));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        shown
     }
 
     /// One of an ask's pictures opened large, ← → through that ask's (as a click on one in its body does).
@@ -2642,14 +2620,11 @@ impl Shell {
                 let mut row = div().flex().gap(px(GALLERY_GAP));
                 for (i, (ask, preview)) in chunk.iter().enumerate() {
                     let number = ask.ask.versions.len().max(1);
-                    let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
-                    let drawn = path.is_file().then(|| frontend_gpui::looping_video::shown(&path)).flatten();
-                    let thumb = Self::ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), cx);
+                    let path = self.register_picture(&ask.host, &ask.ask.id, number, &preview.name);
+                    let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
+                    let thumb = self.ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), cx);
                     let here = drawn.is_some();
-                    let path = drawn.unwrap_or_default();
-                    if here {
-                        kept_all.push(path.to_string_lossy().into_owned());
-                    }
+                    kept_all.push(path.to_string_lossy().into_owned());
                     let id = format!("gallery-{d}-{r}-{i}");
                     let opens = ask.item();
                     let shown = path.to_string_lossy().into_owned();
@@ -2665,7 +2640,7 @@ impl Shell {
                                     this.open_picture_among(&me, Some(items), None, window, cx);
                                 }
                             })))
-                        .when(!here, |e| e.px(px(8.)).text_size(px(12.)).text_color(theme.muted_foreground).child(div().truncate().child(preview.alt.clone())));
+                        ;
                     let title = Some(ask.title()).filter(|t| !t.is_empty()).unwrap_or_else(|| ask.asker.clone());
                     let when = inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), now);
                     let words = div().id(gpui::SharedString::from(format!("{id}-words"))).w(px(tile_w)).flex().flex_col().gap(px(2.)).cursor_pointer()

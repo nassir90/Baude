@@ -9,17 +9,19 @@ use std::{
 };
 
 use client_core::{
+    connection::Error,
     copy::say,
     history::{ChatBlock, ChatHistory},
     inbox::AskRef,
+    network::Network,
     outbox::{Message, To},
     resend::Sent,
     restart::{SentTo, Unanswered},
     state::{HostItem, Transcript},
     wells::WellId,
-    wire::types::{QueuedMessage, SessionState},
+    wire::types::{ChatQueue, QueuedMessage, SessionState},
 };
-use gpui::{App, Context, ParentElement, Styled, Window, div, px};
+use gpui::{App, Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 use gpui_kit::ActiveTheme;
 
 use super::{QueueChange, Shell, attachments, side_panel};
@@ -45,7 +47,7 @@ pub(super) struct Parts {
     well: WellId,
     /// A reply's from before the app restarted: the chat whose box takes its words if its ask has no box here.
     home: Option<HostItem>,
-    /// Its being sent to its host's queue, to stop if it's deleted or edited first (stop_sending).
+    /// Its being sent, to stop if it's deleted, edited or cancelled first (stop_sending).
     sending: Option<tokio::task::AbortHandle>,
 }
 
@@ -70,8 +72,14 @@ pub(super) struct Said {
     pub id: String,
     pub text: String,
     pub blocks: Vec<Arc<ChatBlock>>,
-    /// Its host hasn't said whether it has it: what's said under it (Shell::unanswered).
-    pub unanswered: Option<String>,
+    pub unanswered: Option<Unconfirmed>,
+}
+
+/// What's said under a message its host hasn't said it has (Shell::unanswered), and its id if it can be cancelled.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Unconfirmed {
+    pub why: String,
+    pub cancel: Option<String>,
 }
 
 /// Words to put back in a chat's box (None: a new chat's) as the window's next drawn.
@@ -94,10 +102,20 @@ fn blocks(id: &str, text: &str, attached: &[attachments::Held]) -> Vec<Arc<ChatB
     ChatHistory::read(&transcript).blocks.iter().cloned().map(Arc::new).collect()
 }
 
-/// The quiet line under a message its host hasn't confirmed it has, on your side.
-pub(super) fn unanswered_line(why: &str, cx: &App) -> gpui::Div {
+/// The quiet line under a message its host hasn't confirmed it has, on your side, and Cancel after it.
+pub(super) fn unanswered_line(said: &Unconfirmed, shell: &gpui::WeakEntity<Shell>, cx: &App) -> gpui::Div {
+    let (muted, ink) = (cx.theme().muted_foreground, cx.theme().foreground);
     div().flex().justify_end().w_full().child(
-        div().max_w(gpui::relative(0.86)).text_right().text_size(px(12.)).text_color(cx.theme().muted_foreground).child(why.to_owned()),
+        div().flex().flex_wrap().justify_end().gap_x(px(8.)).max_w(gpui::relative(0.86)).text_right().text_size(px(12.)).text_color(muted)
+            .child(said.why.clone())
+            .children(said.cancel.clone().map(|id| {
+                let shell = shell.clone();
+                div().id(gpui::SharedString::from(format!("unanswered-cancel-{id}"))).cursor_pointer().underline()
+                    .hover(move |s| s.text_color(ink))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("unanswered.cancel_tip", &[])).build(window, cx))
+                    .child(say("common.cancel", &[]))
+                    .on_click(move |_, _, cx| { let _ = shell.update(cx, |this, cx| this.cancel_unanswered(&id, cx)); })
+            })),
     )
 }
 
@@ -420,23 +438,26 @@ impl Shell {
 
     /// What's said under a message whose host hasn't confirmed it has it, once an answer's been lost or late; it's sent
     /// again by itself (client_core::resend).
-    pub(super) fn unanswered(&self, m: &Message<Parts>) -> Option<String> {
+    pub(super) fn unanswered(&self, m: &Message<Parts>) -> Option<Unconfirmed> {
         let (To::Chat(HostItem { host, .. }) | To::Ask(HostItem { host, .. })) = &m.to else { return None };
         self.unanswered_by(host, &m.id)
     }
 
     /// unanswered, of the message with this id, whichever window sent it.
-    pub(super) fn unanswered_by(&self, host: &str, id: &str) -> Option<String> {
+    pub(super) fn unanswered_by(&self, host: &str, id: &str) -> Option<Unconfirmed> {
+        let queued = self.outbox.get(id).filter(|m| m.going()).map(|m| m.queued);
         self.network.read(|app| {
             if !app.unanswered.contains(id) { return None; }
             let (name, there) = app.hosts.remotes.get(host).map_or((host.to_owned(), false), |r| (r.label().unwrap_or(&r.key).to_owned(), r.client.is_some()));
-            Some(say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]))
+            let why = say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]);
+            // (one its host's been given just now is its to take, unless it can be taken out of its queue)
+            Some(Unconfirmed { why, cancel: queued.filter(|queued| *queued || !there).map(|_| id.to_owned()) })
         })
     }
 
     /// What's written to an ask from its own box that its host hasn't confirmed it has: its words, and what's said
     /// under them.
-    pub(super) fn unanswered_replies(&self, ask: &HostItem) -> Vec<(String, String)> {
+    pub(super) fn unanswered_replies(&self, ask: &HostItem) -> Vec<(String, Unconfirmed)> {
         self.outbox.iter().filter(|m| m.with.reply.is_none() && matches!(&m.to, To::Ask(a) if a == ask))
             .filter_map(|m| Some((m.text.clone(), self.unanswered(m)?))).collect()
     }
@@ -468,25 +489,41 @@ impl Shell {
         true
     }
 
-    /// A queued message deleted or edited while its host's still being given it: no longer sent. true: one was, and its
-    /// host may have it, so it's to be told till it answers.
-    pub(super) fn stop_sending(&mut self, change: &QueueChange, chat: &HostItem, cx: &mut Context<Self>) -> bool {
-        let QueueChange::Drop(id) = change else { return false };
-        if !self.outbox.get(id).is_some_and(|m| m.going() && m.with.sending.is_some()) { return false; }
-        let Some(m) = self.outbox.take(id) else { return false };
-        if let Some(sending) = m.with.sending { sending.abort(); }
-        self.network.queue_added(&chat.host, &chat.id, id);
-        self.pump(&m.to, cx);
-        cx.notify();
-        true
+    /// A message its host's still being given (deleted, edited or cancelled): no longer sent, and out of the outbox. Its
+    /// host may have it all the same.
+    pub(super) fn stop_sending(&mut self, id: &str) -> Option<Message<Parts>> {
+        self.outbox.get(id).filter(|m| m.going() && m.with.sending.is_some())?;
+        let m = self.outbox.take(id)?;
+        m.with.sending.as_ref()?.abort();
+        Some(m)
     }
 
-    /// Being sent to its host's queue by `task`.
-    pub(super) fn sending(&mut self, id: &str, task: tokio::task::AbortHandle) {
+    /// Being sent by `task`, queued: to its chat's queue.
+    pub(super) fn sending(&mut self, id: &str, queued: bool, task: tokio::task::AbortHandle) {
         if let Some(m) = self.outbox.get_mut(id) {
-            m.queued = true;
+            m.queued = queued;
             m.with.sending = Some(task);
         }
+    }
+
+    /// One stopped on its way to a chat's queue (stop_sending) taken out of it, however long its host takes to hear so.
+    pub(super) fn unqueue(&self, chat: HostItem, id: String) {
+        self.network.queue_added(&chat.host, &chat.id, &id);
+        let (network, away) = (self.network.clone(), self.network.client(&chat.host).is_none());
+        self.runtime.spawn(async move {
+            if let Ok(queue) = dropped(&network, &chat, &id, away).await { network.queue_now(&chat.host, &chat.id, queue); }
+        });
+    }
+
+    /// Cancel, under a message its host hasn't confirmed it has: no longer sent, and back in its box.
+    pub(super) fn cancel_unanswered(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(m) = self.stop_sending(id) else { return };
+        let to = m.to.clone();
+        if let (To::Chat(chat), true) = (&to, m.queued) { self.unqueue(chat.clone(), id.to_owned()); }
+        self.focus_box |= matches!(to, To::Chat(_));
+        self.give_back(m, None, cx);
+        self.pump(&to, cx);
+        cx.notify();
     }
 
     /// A queued message's ⟳, on one not given to its host yet: back in its box, its last words with it. false: its
@@ -592,6 +629,7 @@ impl Shell {
             }
             Ok::<(), String>(())
         });
+        self.sending(&id, false, task.abort_handle());
         cx.spawn(async move |weak, cx| {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
@@ -630,6 +668,7 @@ impl Shell {
                 async move { client.inbox_say_as(&given.0, once.then_some(&given.1), &given.2, &given.3).await }
             }).await.map_err(|e| e.to_string())
         });
+        self.sending(&id, false, task.abort_handle());
         cx.spawn(async move |weak, cx| {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
@@ -752,19 +791,7 @@ impl Shell {
         let back = self.coming_back.iter().map(|b| &b.message);
         for m in back.chain(self.outbox.iter().filter(|m| !m.arrived())) {
             if m.going() && let Some(to) = self.asked_again(m) {
-                let chat = match (&m.to, &m.with.reply) {
-                    (To::Ask(_), Some((chat, _))) => Some(chat.clone()),
-                    (To::Ask(ask), None) => m.with.home.clone().or_else(|| self.asking(ask)),
-                    _ => None,
-                };
-                drafts.unanswered.push(Unanswered {
-                    id: m.id.clone(),
-                    to,
-                    text: m.text.clone(),
-                    queued: m.queued,
-                    chat,
-                    files: m.with.attachments.iter().map(|h| h.attachment().into()).collect(),
-                });
+                drafts.unanswered.push(self.as_sent(m, to));
                 continue;
             }
             let chat = match (&m.to, &m.with.reply) {
@@ -777,13 +804,27 @@ impl Shell {
         }
     }
 
+    fn takes_once(&self, host: &str) -> bool {
+        self.network.read(|app| app.hosts.remotes.get(host)?.info.as_ref()?.takes_once).unwrap_or(false)
+    }
+
+    /// A message as it's kept for the app to send again, once it's started anew.
+    fn as_sent(&self, m: &Message<Parts>, to: SentTo) -> Unanswered {
+        let chat = match (&m.to, &m.with.reply) {
+            (To::Ask(_), Some((chat, _))) => Some(chat.clone()),
+            (To::Ask(ask), None) => m.with.home.clone().or_else(|| self.asking(ask)),
+            _ => None,
+        };
+        let files = m.with.attachments.iter().map(|h| h.attachment().into()).collect();
+        Unanswered { id: m.id.clone(), to, text: m.text.clone(), queued: m.queued, chat, files }
+    }
+
     /// Where a message given to its host goes when it's sent again after a restart. None: it isn't (a new chat's, still
     /// to be sent once that's there; Meta's; a queued one or a reply, of a host that would take it twice).
     fn asked_again(&self, m: &Message<Parts>) -> Option<SentTo> {
-        let once = |host: &str| self.network.read(|app| app.hosts.remotes.get(host)?.info.as_ref()?.takes_once).unwrap_or(false);
         match &m.to {
-            To::Chat(chat) => (!m.queued || once(&chat.host)).then(|| SentTo::Chat(chat.clone())),
-            To::Ask(ask) => once(&ask.host).then(|| SentTo::Ask(ask.clone())),
+            To::Chat(chat) => (!m.queued || self.takes_once(&chat.host)).then(|| SentTo::Chat(chat.clone())),
+            To::Ask(ask) => self.takes_once(&ask.host).then(|| SentTo::Ask(ask.clone())),
             To::New | To::Meta => None,
         }
     }
@@ -796,7 +837,7 @@ impl Shell {
         })
     }
 
-    /// The messages the app restarted on, their hosts never having said whether they have them, sent again.
+    /// The messages the app restarted on, or quit on, their hosts never having said whether they have them, sent again.
     pub(super) fn resume_unanswered(&mut self, sent: Vec<Unanswered>, cx: &mut Context<Self>) {
         for Unanswered { id, to, text, queued, chat, files } in sent {
             let to = match to {
@@ -811,12 +852,13 @@ impl Shell {
         }
     }
 
-    /// The window closing, or the app quitting, on messages not given to their hosts yet (their last words still
-    /// coming, a chat being started or cut back): given to them now, as they were heard, each place's in order. Meta's
-    /// aren't: what it does, it does through this window.
+    /// The window closing, or the app quitting, on messages their hosts haven't said they have (their last words still
+    /// coming, a chat being started or cut back, their host away): sent now, as they were heard, each place's in order,
+    /// and kept (client_core::unsent) till they're answered for, for the app to send as it next starts if they aren't.
+    /// Meta's aren't: what it does, it does through this window.
     pub(super) fn send_unsent(&mut self) {
         let mut lines: Vec<(To, Vec<Message<Parts>>)> = Vec::new();
-        for m in std::mem::take(&mut self.outbox).into_waiting() {
+        for m in std::mem::take(&mut self.outbox).into_unsent() {
             // (Baude's own commands are for a window to do)
             let command = client_core::slash::local(&m.text).is_some() || client_core::side_panel::side_questions::btw(&m.text).is_some();
             if (m.text.trim().is_empty() && m.with.attachments.is_empty()) || (command && !m.with.spoken) { continue; }
@@ -826,40 +868,87 @@ impl Shell {
             }
         }
         for (to, line) in lines {
-            let host = match &to {
-                To::Chat(item) | To::Ask(item) => Some(item.host.clone()),
-                To::New => self.host_for_new(),
-                To::Meta => None,
-            };
-            let Some(client) = host.as_ref().and_then(|h| self.network.client(h)) else { continue };
-            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options()));
-            self.runtime.spawn(async move {
-                let mut chat = match &to {
-                    To::Chat(item) => Some(item.id.clone()),
-                    _ => None,
-                };
-                for m in line {
-                    let text = client_core::markdown_box::to_markdown(&m.text).trim().to_owned();
-                    let attached: Vec<_> = m.with.attachments.iter().map(attachments::Held::attachment).collect();
-                    if let To::Ask(ask) = &to {
-                        let _ = client.inbox_say(&ask.id, &text, &attached).await;
-                        continue;
-                    }
-                    if chat.is_none() && let Some((cwd, options)) = &new {
-                        // (its words with the request that starts it: one trip to its host, not two)
-                        let prompt = if attached.is_empty() { text.as_str() } else { "" };
-                        let Ok(started) = client.start_chat_of(cwd.as_deref(), options, prompt, None, None).await else { return };
-                        chat = Some(started.id);
-                        if !prompt.is_empty() { continue; }
-                    }
-                    let Some(chat) = &chat else { return };
-                    if attached.is_empty() {
-                        let _ = client.queue_add(chat, client_core::queue::message_as(m.id, &text)).await;
-                    } else {
-                        let _ = client.send_chat_as(chat, &m.id, &text, &attached).await;
-                    }
-                }
-            });
+            match to {
+                To::New => self.start_unsent(line),
+                To::Chat(item) | To::Ask(item) => self.leave_unsent(item, line),
+                To::Meta => {}
+            }
         }
     }
+
+    /// send_unsent, those for one chat, or one ask.
+    fn leave_unsent(&self, to: HostItem, line: Vec<Message<Parts>>) {
+        let there = self.network.client(&to.host).is_some();
+        let once = self.takes_once(&to.host);
+        let mut leaving = Vec::new();
+        for m in line {
+            // (an older host's being given one it would take twice: left to it)
+            if m.going() && there && !once && (m.queued || matches!(m.to, To::Ask(_))) { continue; }
+            if let Some(sending) = &m.with.sending { sending.abort(); }
+            let mut sent = self.as_sent(&m, if matches!(m.to, To::Ask(_)) { SentTo::Ask(to.clone()) } else { SentTo::Chat(to.clone()) });
+            // (one not given to it yet: in the chat's queue, sent at once if it's at no turn)
+            if m.waiting() { sent.queued = sent.files.is_empty() && matches!(sent.to, SentTo::Chat(_)); }
+            let kept = client_core::unsent::keep(&sent).inspect_err(|e| eprintln!("baude: a message not kept as its window closed: {e}")).ok();
+            let attached: Vec<_> = m.with.attachments.iter().map(attachments::Held::attachment).collect();
+            leaving.push((sent, attached, m.going() || m.again || !there, kept));
+        }
+        let network = self.network.clone();
+        self.runtime.spawn(async move {
+            for (sent, attached, again, kept) in leaving {
+                let text = client_core::markdown_box::to_markdown(&sent.text).trim().to_owned();
+                let needs_once = sent.queued || matches!(sent.to, SentTo::Ask(_));
+                let answer = network.answered(Sent { host: &to.host, id: &sent.id, again, needs_once }, |client, once| {
+                    let (to, id, text, attached) = (to.id.clone(), sent.id.clone(), text.clone(), attached.clone());
+                    let (ask, queued) = (matches!(sent.to, SentTo::Ask(_)), sent.queued);
+                    async move {
+                        if ask {
+                            client.inbox_say_as(&to, once.then_some(&id), &text, &attached).await
+                        } else if queued {
+                            client.queue_add(&to, client_core::queue::message_as(id, &text)).await.map(|_| ())
+                        } else {
+                            client.send_chat_as(&to, &id, &text, &attached).await
+                        }
+                    }
+                }).await;
+                // (refused: kept, for the app to put back in its box, and say why, as it next starts)
+                if answer.is_ok() && let Some(kept) = kept { kept.let_go(); }
+            }
+        });
+    }
+
+    /// send_unsent, those for a chat not started yet: started with them.
+    fn start_unsent(&self, line: Vec<Message<Parts>>) {
+        let Some(host) = self.host_for_new() else { return };
+        let Some(client) = self.network.client(&host) else { return };
+        let (cwd, options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options());
+        self.runtime.spawn(async move {
+            let mut chat = None;
+            for m in line {
+                let text = client_core::markdown_box::to_markdown(&m.text).trim().to_owned();
+                let attached: Vec<_> = m.with.attachments.iter().map(attachments::Held::attachment).collect();
+                if chat.is_none() {
+                    // (its words with the request that starts it: one trip to its host, not two)
+                    let prompt = if attached.is_empty() { text.as_str() } else { "" };
+                    let Ok(started) = client.start_chat_of(cwd.as_deref(), &options, prompt, None, None).await else { return };
+                    chat = Some(started.id);
+                    if !prompt.is_empty() { continue; }
+                }
+                let Some(chat) = &chat else { return };
+                if attached.is_empty() {
+                    let _ = client.queue_add(chat, client_core::queue::message_as(m.id, &text)).await;
+                } else {
+                    let _ = client.send_chat_as(chat, &m.id, &text, &attached).await;
+                }
+            }
+        });
+    }
+}
+
+/// A queued message taken out of its host's queue, told till it answers: one out already is no different taken out again.
+pub(super) async fn dropped(network: &Network, chat: &HostItem, id: &str, again: bool) -> Result<ChatQueue, Error> {
+    let sent = Sent { host: &chat.host, id: &format!("drop {id}"), again, needs_once: false };
+    network.answered(sent, |client, _| {
+        let (chat, id) = (chat.id.clone(), id.to_owned());
+        async move { client.queue_drop(&chat, &id).await }
+    }).await
 }

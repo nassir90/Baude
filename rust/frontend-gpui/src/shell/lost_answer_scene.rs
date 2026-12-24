@@ -4,7 +4,9 @@
 //! restart: to the open chat, the app restarted while its host's away (what it keeps, taken up again); joined: queued
 //! behind another, both given to its agent as one while the host's away (FAKE_STEP_S: its turn over by then); deleted:
 //! queued, and deleted before its answer's known to be lost; closed (no lossy.sh): a reply taken up after a restart, its ask
-//! gone, its words then in its chat's box. Shown sent the whole time, said to be unconfirmed while
+//! gone, its words then in its chat's box; quit: a second one written behind it, and the app quit while its host's away;
+//! cancel (LOSS=lost), cancel-queued: cancelled while its host's away, then back in the box and nowhere else;
+//! again: the app started after that (AGAIN), both sent. Shown sent the whole time, said to be unconfirmed while
 //! its host's away, never back in the box, and there once after. Each says what it saw on stderr, "lost-answer CASE
 //! passed" last; the window while the host's away is drawn beside the snapshot (its name and -away).
 
@@ -17,12 +19,30 @@ use client_core::history::ChatBlock;
 use super::Shell;
 
 const WORDS: &str = "Buy oat milk";
+const BEHIND: &str = "And bread";
 
 impl Shell {
     pub(super) fn scene_lost_answer(&mut self, case: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
-            let busy = matches!(case.as_str(), "queued" | "joined" | "deleted");
+            if case == "again" {
+                let (from, mut last) = (Instant::now(), None);
+                while from.elapsed() < Duration::from_secs(16) {
+                    let now = owner.update(cx, |s, cx| {
+                        let drawn = s.scene_drawn(cx);
+                        let times = |words: &str| drawn.iter().filter(|t| *t == words).count();
+                        (s.composer.read(cx).value().to_string(), times(WORDS), times(BEHIND), s.scene_unanswered())
+                    }).unwrap();
+                    if last.as_ref() != Some(&now) {
+                        eprintln!("lost-answer again: {} ms: box {:?}, shown {} and {} times, {:?}", from.elapsed().as_millis(), now.0, now.1, now.2, now.3);
+                        last = Some(now);
+                    }
+                    wait(cx, 50).await;
+                }
+                assert_eq!(last.unwrap(), (String::new(), 1, 1, None));
+                return eprintln!("lost-answer again passed");
+            }
+            let busy = matches!(case.as_str(), "queued" | "joined" | "deleted" | "cancel-queued");
             let mut calm = 0;
             while calm < 5 {
                 wait(cx, 100).await;
@@ -90,7 +110,7 @@ impl Shell {
                         let going = s.unanswered_replies(ask);
                         let kept = s.network.read(|app| app.hosts.remotes.get(&ask.host).into_iter().flat_map(|r| &r.inbox)
                             .filter(|a| a.id == ask.id).flat_map(|a| a.comments.iter().flatten()).filter(|c| c.text == WORDS).count());
-                        (boxed, going.len() + kept, going.first().map(|(_, why)| why.clone()))
+                        (boxed, going.len() + kept, going.first().map(|(_, said)| said.why.clone()))
                     }
                     None if meta => {
                         let said = s.meta.blocks.iter().chain(&s.outgoing_meta_blocks()).filter(|b| matches!(b.as_ref(), ChatBlock::User(t) if *t == WORDS)).count();
@@ -125,6 +145,32 @@ impl Shell {
                             let _ = image.save(to.replace(".png", "-away.png"));
                         }
                     });
+                    if case.starts_with("cancel") {
+                        let _ = owner.update(cx, |s, cx| {
+                            let id = s.outbox.iter().find_map(|m| s.unanswered(m)?.cancel).expect("Cancel under it");
+                            s.cancel_unanswered(&id, cx);
+                        });
+                        wait(cx, 300).await;
+                        let now = owner.update(cx, look).unwrap();
+                        eprintln!("lost-answer {case}: cancelled: box {:?}, shown {} times", now.0, now.1);
+                        wait(cx, 9000).await;
+                        let now = owner.update(cx, look).unwrap();
+                        let queued = owner.update(cx, |s, _| s.network.read(|app| client_core::queue::queued(app, s.view.selected_chat.as_ref().unwrap()))).unwrap();
+                        assert!(owner.update(cx, |s, _| s.view.selected_chat.as_ref().is_some_and(|c| s.network.client(&c.host).is_some())).unwrap(), "its host's back");
+                        assert_eq!((now.0.as_str(), now.1, now.2), (WORDS, 0, None));
+                        assert!(!queued.iter().any(|m| m.text == WORDS), "{queued:?}");
+                        return eprintln!("lost-answer {case} passed");
+                    }
+                    if case == "quit" {
+                        let _ = owner.update_in(cx, |s, window, cx| {
+                            s.composer.update(cx, |i, cx| i.set_value(BEHIND, window, cx));
+                            s.send(window, cx);
+                        });
+                        wait(cx, 300).await;
+                        eprintln!("lost-answer quit passed: quit {} ms after it was sent", sent.elapsed().as_millis());
+                        let _ = cx.update(|_, cx| cx.quit());
+                        return;
+                    }
                     if case == "restart" {
                         let _ = owner.update(cx, |s, cx| {
                             let mut kept = client_core::restart::RestartDrafts::default();
@@ -150,6 +196,6 @@ impl Shell {
 
     /// What's said under a message shown in the open chat, if one's unconfirmed.
     fn scene_unanswered(&self) -> Option<String> {
-        self.outbox.iter().find_map(|m| self.unanswered(m))
+        self.outbox.iter().find_map(|m| self.unanswered(m)).map(|u| u.why)
     }
 }

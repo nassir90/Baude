@@ -10,9 +10,9 @@ use baude_wire::types::{
     Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlockerKind,
     RestartDo, RestartOp, RestartPending, RestartState as WireRestartState,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 
+pub use crate::resend::{KeptFile, SentTo, Unanswered};
 use crate::{
     connection::Client,
     copy::say,
@@ -258,52 +258,6 @@ pub struct RestartState {
     /// Messages given to their hosts, not answered for yet: sent again by the next process, by the ids they have.
     #[serde(default)]
     pub unanswered: Vec<Unanswered>,
-}
-
-/// A message its host may or may not have: as a draft it could be sent twice, so it's sent again as itself
-/// (crate::resend, BaudeInternal#743).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Unanswered {
-    pub id: String,
-    pub to: SentTo,
-    pub text: String,
-    /// For its chat's queue (crate::outbox::Message::queued).
-    #[serde(default)]
-    pub queued: bool,
-    /// A reply's: the chat whose box has its words if its ask won't take them.
-    #[serde(default)]
-    pub chat: Option<HostItem>,
-    #[serde(default)]
-    pub files: Vec<KeptFile>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum SentTo {
-    Chat(HostItem),
-    /// An ask in the Inbox.
-    Ask(HostItem),
-}
-
-/// What's attached to one, kept with it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct KeptFile {
-    name: String,
-    media_type: String,
-    /// Its bytes, base64.
-    data: String,
-}
-
-impl From<crate::inboxask::Attachment> for KeptFile {
-    fn from(a: crate::inboxask::Attachment) -> Self {
-        Self { name: a.name, media_type: a.media_type, data: BASE64.encode(a.data) }
-    }
-}
-
-impl KeptFile {
-    pub fn attachment(self) -> Option<crate::inboxask::Attachment> {
-        let data = BASE64.decode(self.data).ok()?;
-        Some(crate::inboxask::Attachment { name: self.name, media_type: self.media_type, data })
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

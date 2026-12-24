@@ -5,11 +5,14 @@
 
 use std::{future::Future, time::Duration};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::{
     connection::{Client, Error},
     network::Network,
+    state::HostItem,
 };
 
 /// The longest an answer's waited for before it's asked for again on the same connection.
@@ -25,6 +28,52 @@ pub struct Sent<'a> {
     pub again: bool,
     /// One an older host would take twice (Info's takes_once): sent it once, as before.
     pub needs_once: bool,
+}
+
+/// A message its host may or may not have: as a draft it could be sent twice, so it's sent again as itself
+/// (Network::answered, BaudeInternal#743).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub id: String,
+    pub to: SentTo,
+    pub text: String,
+    /// For its chat's queue (crate::outbox::Message::queued).
+    #[serde(default)]
+    pub queued: bool,
+    /// A reply's: the chat whose box has its words if its ask won't take them.
+    #[serde(default)]
+    pub chat: Option<HostItem>,
+    #[serde(default)]
+    pub files: Vec<KeptFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SentTo {
+    Chat(HostItem),
+    /// An ask in the Inbox.
+    Ask(HostItem),
+}
+
+/// What's attached to one, kept with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptFile {
+    name: String,
+    media_type: String,
+    /// Its bytes, base64.
+    data: String,
+}
+
+impl From<crate::inboxask::Attachment> for KeptFile {
+    fn from(a: crate::inboxask::Attachment) -> Self {
+        Self { name: a.name, media_type: a.media_type, data: BASE64.encode(a.data) }
+    }
+}
+
+impl KeptFile {
+    pub fn attachment(self) -> Option<crate::inboxask::Attachment> {
+        let data = BASE64.decode(self.data).ok()?;
+        Some(crate::inboxask::Attachment { name: self.name, media_type: self.media_type, data })
+    }
 }
 
 /// How its host is reached now.

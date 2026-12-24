@@ -132,7 +132,6 @@ pub struct PullPage {
     pub base: String,
     /// Markdown.
     pub body: String,
-<<<<<<< HEAD
     /// Who else made its commits.
     pub co: Vec<Who>,
 }
@@ -142,8 +141,6 @@ impl PullPage {
     pub fn opener(&self) -> Who {
         Who { name: self.author.clone(), email: format!("{}@users.noreply.github.com", self.author) }
     }
-=======
->>>>>>> origin/main
 }
 
 /// A commit this chat's own commands made.
@@ -639,11 +636,7 @@ impl PullView {
     /// into.
     pub fn about(&self) -> String {
         let page = self.page.as_ref().and_then(|p| p.as_ref().ok());
-<<<<<<< HEAD
         let by = page.map(|p| text::together(&p.author, &p.co));
-=======
-        let by = page.map(|p| p.author.clone());
->>>>>>> origin/main
         let opened = page.filter(|p| p.at > 0).map(|p| text::time_ago(p.at, text::now()));
         // (a fork's has no branch of this repository's to name)
         let into = page.filter(|p| !p.base.is_empty()).map(|p| match self.pull.head.as_deref() {
@@ -672,11 +665,7 @@ pub struct CardView {
     pub sha: String,
     pub card: Option<Card>,
     pub error: Option<String>,
-<<<<<<< HEAD
     /// What's opened of it (None: what it says and what it changed).
-=======
-    /// The tab picked (None: what the commit says).
->>>>>>> origin/main
     pub tab: Option<Tab>,
     /// Its whole diff (its own words if it couldn't be read).
     pub diff: Option<Result<Arc<Diff>, String>>,
@@ -1526,10 +1515,7 @@ impl GitView {
                             at: int_i64(r.at.as_ref()),
                             base: r.base.unwrap_or_default(),
                             body: r.body.unwrap_or_default(),
-<<<<<<< HEAD
                             co: Who::all(r.co.as_deref()),
-=======
->>>>>>> origin/main
                         });
                         let now = r.pr.flatten().map(|p| Pull::from_wire(&p));
                         // (its row says where it stands now too)
@@ -2355,7 +2341,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn a_commits_files_by_folder() {
         let files: Vec<_> = ["a/x.rs", "b/x.rs", "a/y.rs", "z.rs"].iter().map(|p| FileChange { path: (*p).into(), ..Default::default() }).collect();
         assert_eq!(folders(&files), [("a", vec![0, 2]), ("b", vec![1]), ("", vec![3])]);
@@ -2374,12 +2359,6 @@ mod tests {
         // (an older host doesn't say who: its message whole)
         card.co.clear();
         assert!(GitView::card_title(&card).1.contains("Claude"));
-=======
-    fn a_files_tab() {
-        let files = ["a/b/mod.rs", "c/mod.rs", "mod.rs", "a/x.rs"].map(|p| FileChange { path: p.into(), ..Default::default() });
-        let names: Vec<_> = (0..4).map(|n| tab_name(&files, n)).collect();
-        assert_eq!(names, ["b/mod.rs", "c/mod.rs", "mod.rs", "x.rs"]);
->>>>>>> origin/main
     }
 
     #[test]

@@ -2863,11 +2863,7 @@ class GitReply(Obj):
     message, files, more_files, on, remotes, url, login, co}, or with github {sha, login, prs}; diff {sha, path, text,
     truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo,
     every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}; pull {repo,
-<<<<<<< HEAD
     pr, author, at, base, body, co}.
-=======
-    pr, author, at, base, body}.
->>>>>>> origin/main
 
         what (string): What was read.
         error (string): What's wrong.
@@ -2912,10 +2908,7 @@ class GitReply(Obj):
         pr (PullInfo or None): pulls: the pull request of the branch asked. pull: the one asked.
         base (string): pull: the branch it's to be merged into.
         body (string): pull: what it says, in Markdown.
-<<<<<<< HEAD
         co (array of GitWho): card: who made it with its author. pull: who worked on it with whoever opened it.
-=======
->>>>>>> origin/main
         avatars (object): pulls: {email: picture URL}.
         remotes (array of string): card: the remote branches it's on.
         url (string or None): card: its page on GitHub.

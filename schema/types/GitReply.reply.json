@@ -1,11 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-<<<<<<< HEAD
   "description": "git's answer: log {top, branch, commits, skip, more}; card {sha, parents, author, email, at, ct, committer, message, files, more_files, on, remotes, url, login, co}, or with github {sha, login, prs}; diff {sha, path, text, truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo, every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}; pull {repo, pr, author, at, base, body, co}.",
-=======
-  "description": "git's answer: log {top, branch, commits, skip, more}; card {sha, parents, author, email, at, ct, committer, message, files, more_files, on, remotes, url, login}, or with github {sha, login, prs}; diff {sha, path, text, truncated}; page {top, folder, branches, picked, rev, mine, branch, parent, commits, own, theirs, revs, repo, every, fetched, found, more, made, heads, opened, links, prs}; pulls {repo, prs, gh, signed_in, pr, avatars}; pull {repo, pr, author, at, base, body}.",
->>>>>>> origin/main
   "properties": {
     "op": {
       "const": "git",
@@ -269,7 +265,6 @@
       "type": "string",
       "description": "pull: the branch it's to be merged into."
     },
-<<<<<<< HEAD
     "co": {
       "type": "array",
       "items": {
@@ -277,8 +272,6 @@
       },
       "description": "card: who made it with its author. pull: who worked on it with whoever opened it."
     },
-=======
->>>>>>> origin/main
     "body": {
       "type": "string",
       "description": "pull: what it says, in Markdown."

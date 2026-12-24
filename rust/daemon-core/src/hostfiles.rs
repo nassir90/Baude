@@ -464,10 +464,7 @@ fn pull(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
             at: Some(p.at.into()),
             base: Some(p.base),
             body: Some(p.body),
-<<<<<<< HEAD
             co: Some(p.co),
-=======
->>>>>>> origin/main
             repo: Some(Some(repo)),
             ..said("pull")
         },

@@ -784,6 +784,31 @@ impl Shell {
                     eprintln!("voice:click-media: sound {how}");
                 }
             }
+            // (one still playing as the box is written in: Escape there pauses it, a press of its own before the dictation's)
+            if let Some(sound) = sounds.first() {
+                let mut at = Point::default();
+                hands
+                    .until("its bar again", |_, _, cx| {
+                        let track = sound.read(cx).scene().1;
+                        at = gpui::point(track.left() - px(20.), track.center().y);
+                        track.size.width > px(0.)
+                    })
+                    .await;
+                hands.click(at).await;
+                hands.until("the sound playing on", |_, _, cx| sound.read(cx).scene().0 == "playing").await;
+                hands.write().await;
+                hands.hear("over a sound".into()).await;
+                hands.key("escape", false);
+                hands.key("escape", true);
+                hands.up("escape");
+                hands
+                    .until("Escape in the box pauses the sound alone", |shell, _, cx| {
+                        sound.read(cx).scene().0 == "paused" && shell.voice.dictation.as_ref().is_some_and(|d| d.listening())
+                    })
+                    .await;
+                hands.hear("over a sound after".into()).await;
+                eprintln!("voice:click-media: a sound paused from the box");
+            }
             hands.key("escape", false);
             hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
             if framed && let Some((key, more)) = targets.first() {

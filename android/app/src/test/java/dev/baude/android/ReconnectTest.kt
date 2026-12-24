@@ -35,6 +35,8 @@ class ReconnectTest {
         @Volatile var stuck = false
         @Volatile var gate: CountDownLatch? = null
         @Volatile var muted = 0 // (the channel that's gone dead)
+        @Volatile var changes = false // (it takes a subscribe's changes)
+        @Volatile var subscribed: JSONObject? = null
         @Volatile private var current: Pair<Way, Way>? = null
 
         /** The channel dropped, as the OS drops a socket. */
@@ -57,10 +59,12 @@ class ReconnectTest {
                         val m = JSONObject(line)
                         val op = m.optString("op")
                         if (op == "ping") return@forEachLine
+                        if (op == "subscribe") subscribed = m
                         ops.add("$n:$op")
                         if (muted == n) return@forEachLine
                         val r = when (op) {
-                            "hello" -> JSONObject().put("op", "hello").put("server", JSONObject().put("id", "m-workshop").put("name", "workshop"))
+                            "hello" -> JSONObject().put("op", "hello").put("server", JSONObject().put("id", "m-workshop").put("name", "workshop")
+                                .apply { if (changes) put("lists_changes", true) })
                             "subscribe" -> JSONObject().put("op", "sessions").put("sessions", org.json.JSONArray())
                             "attach" -> JSONObject().put("op", "attached").put("session", m.optString("session"))
                             else -> JSONObject().put("op", "error").put("error", "unsupported operation")
@@ -129,6 +133,16 @@ class ReconnectTest {
         until { c.state == "up" }
         assertEquals(2, host.opens)
         assertEquals(1, host.openers.size) // (on the same thread: never two tries at once)
+    }
+
+    @Test fun onlyAHostThatTakesItIsAskedForChangesAlone() {
+        for (takes in listOf(false, true)) {
+            val host = FakeHost().apply { changes = takes }
+            started(host)
+            until { host.subscribed != null }
+            assertEquals(takes, host.subscribed!!.has("changes")) // (one from before would refuse a subscribe with it)
+            assertTrue(host.subscribed!!.getBoolean("archived"))
+        }
     }
 
     @Test fun heldTillHelloThenSentOnce() {

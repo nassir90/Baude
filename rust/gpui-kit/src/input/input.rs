@@ -253,7 +253,7 @@ impl RenderOnce for Input {
 
         self.state.update(cx, |state, cx| {
             let corner = self.corner.filter(|_| state.mode.is_auto_grow()).map(|size| {
-                // (RIGHT_MARGIN is already off every line's width)
+                // The editor already subtracts its scrollbar margin from every row.
                 ((size.width - RIGHT_MARGIN).max(px(0.)), state.mode.max_rows())
             });
             if state.text_wrapper.set_corner(corner, cx) {
@@ -409,8 +409,9 @@ impl RenderOnce for Input {
                 if state.text_wrapper.footer {
                     el.pb(size.height + px(4.))
                 } else if state.text_wrapper.len() > 1 {
-                    // (the line above the last one, which has the full width, ends above the controls)
-                    el.pb((size.height - window.rem_size() * LINE_HEIGHT.0).max(px(0.)))
+                    // Keep the entire preceding line above the buttons.
+                    let line_height = window.rem_size() * LINE_HEIGHT.0;
+                    el.pb((size.height - line_height).max(px(0.)))
                 } else {
                     el
                 }

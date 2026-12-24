@@ -170,7 +170,7 @@ impl TextWrapper {
         self.lines.iter().fold(px(0.), |h, row| h + row.height(line))
     }
 
-    fn restore_rows(&mut self) {
+    fn restore_tail(&mut self) {
         if std::mem::take(&mut self.split_tail)
             && let Some(ranges) = self.lines.last_mut().map(|item| &mut item.wrapped_lines)
             && let Some(split) = ranges.pop()
@@ -278,7 +278,7 @@ impl TextWrapper {
     ) {
         if let Some(layout) = self.page_layout.clone() {
             let raw = changed_text.to_string();
-            self.restore_rows();
+            self.restore_tail();
             // Reflowing an unchanged page does not need another Markdown parse.
             if self.blocks.is_empty() || &self.text != changed_text {
                 self.tables = super::page_tables::reparse(&raw, &self.tables);
@@ -374,7 +374,7 @@ impl TextWrapper {
     ) where
         F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
     {
-        self.restore_rows();
+        self.restore_tail();
         // Remove the old changed lines.
         let start_row = self.text.offset_to_point(range.start).row;
         let start_row = start_row.min(self.lines.len().saturating_sub(1));
@@ -985,6 +985,52 @@ mod tests {
             assert_eq!(wrapper.lines[1].wrapped_lines, wants, "{text}");
             assert_eq!(wrapper.len(), wrapper.lines.iter().map(|l| l.lines_len()).sum::<usize>());
         }
+    }
+
+    #[test]
+    fn inline_controls_follow_the_tail_and_clear_the_scrolling_viewport() {
+        let mut wrapper = TextWrapper::new(gpui::font("Arial"), px(12.), Some(px(100.)));
+        wrapper.corner = Some((px(40.), 5));
+        let mut wrap = |text: &str, width: Pixels| {
+            let count = (f32::from(width) / 10.) as usize;
+            text.char_indices().enumerate()
+                .filter(|(i, _)| *i > 0 && *i % count == 0)
+                .map(|(_, (ix, _))| Boundary { ix, next_indent: 0 })
+                .collect::<Vec<_>>()
+        };
+        let mut text = Rope::from("first line\n0123456789abcdeféghi");
+        wrapper._update(&text, &(0..0), &text, &mut wrap);
+        assert_eq!(wrapper.lines[0].wrapped_lines, vec![0..10]);
+        assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..10, 10..20, 20..21]);
+        assert_eq!(wrapper.len(), 4);
+        assert!(!wrapper.footer);
+
+        // A short final line frees all of the width immediately above it.
+        for extra in ["\nnew", "\nabcdefgh"] {
+            let at = text.len();
+            text = Rope::from(format!("{text}{extra}"));
+            wrapper._update(&text, &(at..at), &Rope::from(extra), &mut wrap);
+            assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..10, 10..21]);
+            if extra == "\nnew" {
+                assert_eq!(wrapper.len(), 4);
+                assert!(!wrapper.footer);
+            }
+        }
+        // Splitting the last line would overflow the five-line viewport.
+        assert!(wrapper.footer);
+        assert_eq!(wrapper.len(), 5);
+        assert_eq!(wrapper.lines[3].wrapped_lines, vec![0..8]);
+
+        // Editing earlier lines must restore and reapply the split just once.
+        let shorter = Rope::from(text.slice(11..));
+        wrapper._update(&shorter, &(0..11), &Rope::new(), &mut wrap);
+        assert!(!wrapper.footer);
+        assert_eq!(wrapper.len(), 5);
+        assert_eq!(wrapper.lines[2].wrapped_lines, vec![0..7, 7..8]);
+        wrapper._update(&text, &(0..0), &Rope::from("first line\n"), &mut wrap);
+        assert!(wrapper.footer);
+        assert_eq!(wrapper.len(), 5);
+        assert_eq!(wrapper.lines[3].wrapped_lines, vec![0..8]);
     }
 
     #[test]

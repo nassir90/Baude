@@ -2,6 +2,7 @@
 //! drawn in red (baude-nouns finds them, off the UI thread).
 
 use std::{
+    hash::{Hash, Hasher},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -22,6 +23,8 @@ pub(super) struct Marks {
     replies: Vec<Reply>,
     tracker: Arc<Mutex<Tracker>>,
     looking: Option<Task<()>>,
+    /// The notebook's pages as they were when it was last asked for (a hash of them).
+    known: u64,
 }
 
 struct Reply {
@@ -37,7 +40,7 @@ impl Marks {
 }
 
 impl Record {
-    /// In a moment, the chat at path looked through again: it was opened or grew, or what the notes mention may have changed.
+    /// In a moment, the chat at path looked through again: it was opened, it grew, or the pages changed.
     pub(super) fn mark_unexplained_soon(&mut self, path: &str, cx: &mut Context<Self>) {
         let watched = path.to_owned();
         let task = cx.spawn(async move |this, cx| {
@@ -57,16 +60,28 @@ impl Record {
                 }
             });
         });
+        let known = self.pages_hash();
         if let Some(chat) = self.chat_at(path) {
             chat.unexplained.looking = Some(task);
+            chat.unexplained.known = known;
         }
     }
 
-    pub(super) fn mark_all_unexplained_soon(&mut self, cx: &mut Context<Self>) {
-        let open: Vec<String> = self.tabs.iter().filter_map(|t| if let Tab::Chat(c) = t { Some(c.chat.path.clone()) } else { None }).collect();
-        for path in open {
-            self.mark_unexplained_soon(&path, cx);
+    /// The chat at path looked through again if it's the tab shown and the pages have changed since, however they did: written
+    /// in, another notebook open, a page from a Bot or another host.
+    pub(super) fn known_changed(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(Tab::Chat(chat)) = self.tabs.get(self.selected)
+            && chat.chat.path == path
+            && chat.unexplained.known != self.pages_hash()
+        {
+            self.mark_unexplained_soon(path, cx);
         }
+    }
+
+    fn pages_hash(&self) -> u64 {
+        let mut hash = std::hash::DefaultHasher::new();
+        self.notebook().map(|book| &book.pages).hash(&mut hash);
+        hash.finish()
     }
 
     fn chat_at(&mut self, path: &str) -> Option<&mut super::Chat> {
@@ -104,8 +119,9 @@ fn look_through(tracker: &Mutex<Tracker>, messages: Vec<Message>, known: &[Strin
 
 #[cfg(feature = "snapshot")]
 impl Record {
-    /// (tests/unexplained.sh) What's red in the chat read, a line a reply, each time it's been looked through.
-    pub(super) fn unexplained_scene(&mut self, cx: &mut Context<Self>) {
+    /// (tests/unexplained.sh) What's red in the chat read, a line a reply, each time it's been looked through; words written on
+    /// the notebook's Home page after the first time, the chat still shown.
+    pub(super) fn unexplained_scene(&mut self, mut words: Option<String>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut last = String::new();
             loop {
@@ -125,6 +141,11 @@ impl Record {
                 };
                 if now != last {
                     eprintln!("{now}");
+                    if now.len() > 30 && let Some(words) = words.take() {
+                        let _ = this.update(cx, |this, _| {
+                            this.notebook_mut().map(|book| book.pages.insert(super::HOME.to_owned(), words));
+                        });
+                    }
                     last = now;
                 }
             }

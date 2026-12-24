@@ -43,12 +43,30 @@ fn words_the_tagger_takes_for_verbs_are_nouns_after_the() {
 }
 
 #[test]
+fn a_verb_after_a_known_noun_isnt_part_of_it() {
+    let nothing = Vec::<String>::new();
+    for says in [
+        "There is a script. The script doesn't run, the script’ll stop.",
+        "The user can't click it. The conversation doesn't end.",
+        "I set up a job. The job's done. The 'job' starts now.",
+        "I wrote a daemon, a parser and a server. The daemon spawns workers. The parser skips blank lines. The server logs errors. The server listens.",
+        "The first runs hourly. The same goes for tests. The latter means more work. The new one works.",
+        "The 404 is expected. The 3 are fine and the 12 were lost.",
+    ] {
+        assert_eq!(one(says), nothing, "{says}");
+    }
+    assert_eq!(one("The script doesn't run."), ["The script"]);
+    assert_eq!(one("The old build failed, and the server logs grew."), ["The old build", "the server logs"]);
+}
+
+#[test]
 fn one_and_many_are_the_same_noun() {
     let tagger = brill_tagger();
     let t = Reader { tagger: &tagger };
     for (many, one) in [
         ("platforms", "platform"), ("caches", "cache"), ("branches", "branch"), ("queries", "query"), ("databases", "database"),
-        ("processes", "process"), ("status", "status"), ("analyses", "analysis"), ("aliases", "alias"), ("boxes", "box"), ("releases", "release"),
+        ("processes", "process"), ("status", "status"), ("analyses", "analysis"), ("aliases", "alias"), ("boxes", "box"),
+        ("menus", "menu"), ("apis", "api"), ("gpus", "gpu"), ("cookies", "cookie"), ("lenses", "lens"), ("lens", "lens"), ("analysis", "analysis"), ("shelves", "shelf"), ("releases", "release"),
     ] {
         assert_eq!(t.singular(many), one, "{many}");
     }

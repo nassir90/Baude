@@ -37,6 +37,9 @@ struct Phrase {
     named: bool,
     /// Its nouns in the singular, the last what it's about.
     nouns: Vec<String>,
+    /// Those with a word in -s straight after: that may be what they do ("the server logs errors"), and then the phrase is
+    /// about them.
+    doers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,7 +84,7 @@ impl Tracker {
                 for p in phrases.iter().filter(|_| message.marked) {
                     if p.article == Some(Article::The)
                         && !p.named
-                        && p.nouns.last().is_some_and(|n| !introduced.contains(n.as_str()))
+                        && !p.nouns.last().into_iter().chain(&p.doers).any(|n| introduced.contains(n.as_str()))
                         && !out.contains(&p.text)
                     {
                         out.push(p.text.clone());
@@ -119,11 +122,14 @@ impl Reader<'_> {
                 continue;
             };
             let said = first..last + 1;
+            let one = |k: usize| self.singular(&tokens[k].to_lowercase());
+            let nouns = said.clone().filter(|&k| kinds[k] == Kind::Noun);
             out.push(Phrase {
                 text: text[spans[from].start..spans[last].end].to_owned(),
                 article,
                 named: tokens[said.clone()].iter().any(|w| w.contains('_') || w.starts_with(|c: char| c.is_uppercase())),
-                nouns: said.filter(|&k| kinds[k] == Kind::Noun).map(|k| self.singular(&tokens[k].to_lowercase())).collect(),
+                doers: nouns.clone().filter(|&k| k < last && tokens[k + 1].ends_with('s') && tokens[k + 1] != "'s").map(one).collect(),
+                nouns: nouns.map(one).collect(),
             });
             i = last + 1;
         }
@@ -138,8 +144,6 @@ impl Reader<'_> {
         for (i, word) in tokens.iter().enumerate() {
             let low = word.to_lowercase();
             let before = i.checked_sub(1).map(|b| out[b]);
-            // (in a phrase already: after a determiner or an adjective, a verb can't come)
-            let inside = matches!(before, Some(Kind::Determiner | Kind::Modifier));
             let participle = low.ends_with("ing") || low.ends_with("ed");
             // ("the backend restarts the platform": an -s word between a noun and another phrase is what the noun does)
             let does = before == Some(Kind::Noun)
@@ -150,14 +154,18 @@ impl Reader<'_> {
             // ("the clients reconnect": a word it doesn't know after several of something is what they do)
             let many_do = before == Some(Kind::Noun) && tokens[i - 1].ends_with('s') && !low.ends_with('s');
             let kind = match tags[i] {
-                _ if low == "'s" || low == "'" => Kind::Modifier,
-                _ if !low.contains(char::is_alphanumeric) => Kind::Other,
+                // (a possessive: "the platform's backend", "the jobs' logs"; any other ' is a quote's)
+                _ if low == "'s" || low == "'" && i > 0 && tokens[i - 1].ends_with('s') => Kind::Modifier,
+                _ if !low.contains(char::is_alphanumeric) || APART.contains(&low.as_str()) || SHORT.iter().any(|end| low.ends_with(end)) => Kind::Other,
+                _ if !low.contains(char::is_alphabetic) => Kind::Modifier,
                 Some(UPOS::DET) => Kind::Determiner,
                 Some(UPOS::ADJ | UPOS::NUM) => Kind::Modifier,
                 Some(UPOS::NOUN | UPOS::PROPN) | None if does => Kind::Other,
                 Some(UPOS::NOUN | UPOS::PROPN) => Kind::Noun,
                 Some(UPOS::VERB) if participle => Kind::Modifier,
-                Some(UPOS::VERB) if inside => Kind::Noun,
+                // ("the build failed", "the old build failed"; but "the first runs hourly", "the job's done")
+                Some(UPOS::VERB) if before == Some(Kind::Determiner) => Kind::Noun,
+                Some(UPOS::VERB) if before == Some(Kind::Modifier) && !low.ends_with('s') && !tokens[i - 1].starts_with('\'') => Kind::Noun,
                 None if low.ends_with("ly") || many_do => Kind::Other,
                 None if participle => Kind::Modifier,
                 None => Kind::Noun,
@@ -173,14 +181,16 @@ impl Reader<'_> {
         if let Some((_, one)) = IRREGULAR.iter().find(|(many, _)| *many == noun) {
             return (*one).to_owned();
         }
-        let same = ["ss", "us", "is", "ias", "news", "series", "species"];
-        if noun.len() < 4 || !noun.ends_with('s') || same.iter().any(|end| noun.ends_with(end)) {
+        let one = noun.strip_suffix('s').unwrap_or(noun);
+        // (status, analysis; but menus, and the short names of things: apis, gpus)
+        let whole = SAME.contains(&noun) || noun.ends_with("ss") || noun.ends_with("ias")
+            || (noun.ends_with("us") || noun.ends_with("is")) && one.len() > 3 && !self.knows(one);
+        if noun.len() < 4 || !noun.ends_with('s') || whole {
             return noun.to_owned();
         }
         if let Some(stem) = noun.strip_suffix("ies") {
-            return if stem.len() > 1 { format!("{stem}y") } else { format!("{stem}ie") };
+            return if stem.len() < 2 || self.knows(one) && !self.knows(&format!("{stem}y")) { one.to_owned() } else { format!("{stem}y") };
         }
-        let one = &noun[..noun.len() - 1];
         let Some(stem) = noun.strip_suffix("es") else { return one.to_owned() };
         let hisses = ["ss", "sh", "ch", "x", "zz", "us", "ias", "o"].iter().any(|end| stem.ends_with(end));
         if hisses && !self.knows(one) { stem.to_owned() } else { one.to_owned() }
@@ -191,9 +201,19 @@ impl Reader<'_> {
     }
 }
 
-const IRREGULAR: [(&str, &str); 16] = [
+/// Never in a noun phrase, whatever the tagger has them as ("the 3 are fine", "the new one works").
+const APART: [&str; 11] = ["are", "be", "been", "former", "had", "is", "latter", "one", "ones", "was", "were"];
+
+/// How a word with a verb's short form ends: "the user can't", "the job'll".
+const SHORT: [&str; 6] = ["n't", "'ll", "'re", "'ve", "'d", "'m"];
+
+/// One of them already.
+const SAME: [&str; 10] = ["atlas", "axis", "canvas", "gas", "iris", "lens", "news", "plus", "series", "species"];
+
+const IRREGULAR: [(&str, &str); 21] = [
     ("analyses", "analysis"),
     ("axes", "axis"),
+    ("canvases", "canvas"),
     ("children", "child"),
     ("criteria", "criterion"),
     ("feet", "foot"),
@@ -202,11 +222,15 @@ const IRREGULAR: [(&str, &str); 16] = [
     ("indices", "index"),
     ("knives", "knife"),
     ("leaves", "leaf"),
+    ("lenses", "lens"),
     ("lives", "life"),
     ("matrices", "matrix"),
     ("men", "man"),
     ("mice", "mouse"),
+    ("quizzes", "quiz"),
+    ("shelves", "shelf"),
     ("vertices", "vertex"),
+    ("wolves", "wolf"),
     ("women", "woman"),
 ];
 

@@ -898,7 +898,7 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
                     #[cfg(feature = "snapshot")]
-                    "unexplained" => this.unexplained_scene(cx),
+                    act if act.starts_with("unexplained") => this.unexplained_scene(act.strip_prefix("unexplained:").map(str::to_owned), cx),
                     #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
@@ -1624,8 +1624,6 @@ impl Record {
             } else {
                 self.remember_reading(cx);
             }
-            // (the chats open read on, by what this notebook knows)
-            self.mark_all_unexplained_soon(cx);
         }
         cx.notify();
     }
@@ -2293,6 +2291,7 @@ impl Record {
                         this.mark_unexplained_soon(&watched, cx);
                         cx.notify();
                     }
+                    this.known_changed(&watched, cx);
                     true
                 }) else {
                     break;
@@ -3651,11 +3650,6 @@ impl Record {
     /// A tab clicked: shown, the line being written in the one left taken in and let go of.
     fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at;
-        // (the notes may have been written in since: what they mention is known)
-        if let Some(Tab::Chat(c)) = self.tabs.get(at) {
-            let path = c.chat.path.clone();
-            self.mark_unexplained_soon(&path, cx);
-        }
         self.remember_reading(cx);
         self.keep_open(cx);
     }

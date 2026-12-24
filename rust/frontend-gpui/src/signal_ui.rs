@@ -695,7 +695,7 @@ pub fn reply<H: SignalHost>(
             for r in red_words.map(|find| find(&plain)).unwrap_or_default() {
                 let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
                 let taken = linked.iter().any(|(l, _)| over(l))
-                    || runs.iter().any(|(c, style)| matches!(style, Style::Code | Style::Link(_)) && over(c));
+                    || runs.iter().any(|(c, style)| matches!(style, Style::Code | Style::Link(_) | Style::Elsewhere) && over(c));
                 if !taken {
                     runs.push((r, Style::Red));
                 }
@@ -797,7 +797,8 @@ pub fn reply<H: SignalHost>(
                 styles.push(Style::Link(urls.len()));
                 urls.push(dest_url.to_string());
             }
-            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Link(_))) => {
+            Event::Start(Tag::Link { .. }) => styles.push(Style::Elsewhere),
+            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Link(_) | Style::Elsewhere)) => {
                 styles.pop();
             }
             Event::Start(Tag::Strong) => styles.push(Style::Bold),
@@ -855,6 +856,8 @@ pub fn reply<H: SignalHost>(
 enum Style {
     /// A link as written: which of the block's addresses.
     Link(usize),
+    /// A link's words that open nothing from here (a file beside another): as the text around them.
+    Elsewhere,
     Bold,
     Italic,
     Strike,

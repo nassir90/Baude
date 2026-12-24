@@ -3,7 +3,7 @@
 set -eu
 if test -z "${NOUNS_CASE:-}"; then
     # (each case its own sandbox and window, three at a time)
-    printf '%s\n' plain dark linked linked-dark notes later | NOUNS_CASES=1 xargs -P3 -I{} env NOUNS_CASE={} bash "$0" "$@"
+    printf '%s\n' plain dark linked linked-dark notes later written | NOUNS_CASES=1 xargs -P3 -I{} env NOUNS_CASE={} bash "$0" "$@"
     exit 0
 fi
 case=$NOUNS_CASE
@@ -66,7 +66,9 @@ if test "$case" = later; then
     (for _ in $(seq 100); do grep -q "Unexplained in 2" "$sandbox/check.log" 2>/dev/null && break; sleep 0.1; done
      cat "$HOME/more" >> "$HOME/projects/Trail/chat.jsonl") &
 fi
-RECORD_ACT=unexplained "$1" --chat "$HOME/projects/Trail/chat.jsonl" --snapshot "$sandbox/check.png" --size 1100x860 --scene "$theme" --scene right-shut \
+act=unexplained
+if test "$case" = written; then act="unexplained:Forecasts come from two stations."; fi
+RECORD_ACT=$act "$1" --chat "$HOME/projects/Trail/chat.jsonl" --snapshot "$sandbox/check.png" --size 1100x860 --scene "$theme" --scene right-shut \
     >"$sandbox/check.log" 2>&1 || { tail "$sandbox/check.log"; exit 1; }
 wait
 if test -n "${2:-}"; then
@@ -77,7 +79,7 @@ fi
 job="the nightly job, The scheduler's queue, the readings, the current job"
 case $case in
     later) want="Unexplained in 3: $job, the forecast, the readings, the importer" ;;
-    notes) want="Unexplained in 2: the platform, $job, the platform, the platform, the readings, the importer, the platform" ;;
+    notes|written) want="Unexplained in 2: the platform, $job, the platform, the platform, the readings, the importer, the platform" ;;
     *) want="Unexplained in 2: the platform, $job, the platform, the platform, the forecast, the readings, the importer, the platform" ;;
 esac
 got=$(grep "^Unexplained in" "$sandbox/check.log" | tail -1)

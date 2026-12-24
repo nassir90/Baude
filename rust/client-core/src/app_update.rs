@@ -366,7 +366,7 @@ fn weigh(
     }
 }
 
-fn git_in(top: &Path, args: &[&str]) -> Option<std::process::Output> {
+pub(crate) fn git_in(top: &Path, args: &[&str]) -> Option<std::process::Output> {
     std::process::Command::new("git").arg("-C").arg(top).args(args).output().ok()
 }
 

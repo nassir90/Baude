@@ -3791,7 +3791,8 @@ mod tests {
         let params = serde_json::from_value(json!({"command":"ls", "itemId":"c1"})).unwrap();
         adapter.approval(&mut io, "item/commandExecution/requestApproval", RpcId::Num(51), params);
         assert_eq!(io.emit.last().unwrap()["request_id"], 51);
-        adapter.input(crate::sessions::restricted_denial(&json!(51)), &mut io);
+        adapter.input(crate::sessions::member_denial(&json!(51)), &mut io);
+        assert!(!serde_json::to_string(&io.write).unwrap().contains("member supplied text"));
         assert_eq!(io.write, vec![json!({"id":51,"result":{"decision":"decline"}})]);
         assert!(adapter.asks.is_empty());
     }

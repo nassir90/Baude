@@ -2726,6 +2726,8 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "unicase",
+ "unicode-normalization",
  "ureq 3.6.0",
  "url",
  "uuid",

@@ -82,6 +82,10 @@ internal fun nextModeLine(session: Msg.Session?): String? {
     return Wording.ChatHeader.modeNextLaunch(was = label(active), mode = label(next))
 }
 
+internal data class ModeRefusal(val active: String, val text: String) {
+    fun forListing(session: Msg.Session?) = text.takeIf { session?.mode == null || session.mode == active }
+}
+
 internal data class ModeStatus(val lines: List<String>, val waiting: String?)
 
 internal fun modeStatus(session: Msg.Session?, said: String?, waiting: String?): ModeStatus {
@@ -370,6 +374,57 @@ object Moves {
 
 private val nextControl = AtomicInteger(1)
 
+/** One outstanding pick per chat. Its ordinary agent stream receives late answers
+ * even after the 30 second wait, without leaving a listener on the whole mesh. */
+internal class ModePick(private val mode: String, private val previous: String, private val prog: String) {
+    val id = "android_${nextControl.getAndIncrement()}"
+
+    fun slow(chrome: Chrome) {
+        if (chrome.modePick === this) chrome.waitingMode.value = mode
+    }
+
+    fun answer(chrome: Chrome, reply: JSONObject, session: Msg.Session?): String? {
+        if (reply.optString("request_id") != id) return null
+        val error = if (reply.optString("subtype") == "error") reply.optString("error")
+            .ifBlank { Wording.ChatHeader.agentDeclined } else null
+        return finish(chrome, session, error, reply.optString("next_permission_mode"))
+    }
+
+    fun finish(chrome: Chrome, session: Msg.Session?, error: String?, saved: String? = null): String? {
+        if (chrome.modePick !== this) return null
+        chrome.modePick = null
+        chrome.waitingMode.value = null
+        val active = session?.mode ?: previous
+        fun label(value: String) = programModes(prog).firstOrNull { it.first == value }?.second ?: value
+        // A safer choice can be saved before the live agent refuses it.
+        // Only an explicit launch-only reply replaces that refusal.
+        if (saved == mode || error != null && active == mode) return null
+        if (error == null) return Wording.ChatHeader.modeNote(mode = label(mode))
+        val why = error.trim().trimEnd('.').replace("bypassPermissions", label("bypassPermissions"))
+        chrome.modeRefusal.value = ModeRefusal(active,
+            Wording.ChatHeader.modeRefusedStill(mode = label(mode), why = why, was = label(active)))
+        return null
+    }
+
+    fun send(chrome: Chrome, hostId: String, sid: String, said: (String) -> Unit) {
+        chrome.modePick = this
+        chrome.modeRefusal.value = null
+        chrome.waitingMode.value = null
+        Mesh.later(30_000) { slow(chrome) }
+        val request = JSONObject().put("subtype", "set_permission_mode").put("mode", mode)
+            .put("save_for_next_launch", true)
+        sendControl(hostId, sid, id, request) { r ->
+            if (r.optString("op") == Op.ERROR)
+                finish(chrome, Mesh.session(hostId, sid), Msg.Error.from(r).said ?: Wording.ChatHeader.agentDeclined)?.let(said)
+        }
+    }
+}
+
+private fun sendControl(hostId: String, sid: String, rid: String, request: JSONObject, answered: (JSONObject) -> Unit) {
+    val msg = JSONObject().put("type", "control_request").put("request_id", rid).put("request", request)
+    Mesh.ask(hostId, Msg.Input(session = sid, msg = msg).json(), answered)
+}
+
 /** A control request to a session's claude, sent as its input (as Baude's RemoteProc sends one): its answer (an
  * error's text, or null) once claude's said. */
 fun control(hostId: String, sid: String, request: JSONObject, then: (String?) -> Unit) =
@@ -387,10 +442,7 @@ fun controlAnswer(hostId: String, sid: String, request: JSONObject, then: (JSONO
             said.msg?.optString("type") == "control_response" && r?.optString("request_id") == rid) {
             Mesh.listeners.remove(heard!!)
             done = true
-            // The listing supplies the active and saved modes, even after a restart.
-            if (request.optString("subtype") == "set_permission_mode" && r.optString("next_permission_mode").isNotBlank())
-                then(r, null)
-            else then(r.optJSONObject("response"), if (r.optString("subtype") == "error") r.optString("error")
+            then(r.optJSONObject("response"), if (r.optString("subtype") == "error") r.optString("error")
                 .ifBlank { Wording.ChatHeader.agentDeclined } else null)
         }
     }
@@ -399,8 +451,7 @@ fun controlAnswer(hostId: String, sid: String, request: JSONObject, then: (JSONO
         if (done || !Mesh.listeners.remove(heard)) return@later
         then(null, Wording.HostStatus.noAnswer)
     }
-    val msg = JSONObject().put("type", "control_request").put("request_id", rid).put("request", request)
-    Mesh.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
+    sendControl(hostId, sid, rid, request) { r ->
         if (r.optString("op") == Op.ERROR && Mesh.listeners.remove(heard)) {
             done = true
             then(null, Msg.Error.from(r).said.orEmpty())
@@ -423,7 +474,7 @@ fun ControlsRow(inBar: Boolean, content: @Composable () -> Unit) {
  * model can't carry the conversation on). */
 @Composable
 fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (String, String) -> Unit,
-                 modelSet: (String) -> Unit = {}, inBar: Boolean = false, chrome: Chrome? = null) {
+                 modelSet: (String) -> Unit = {}, inBar: Boolean = false, chrome: Chrome = remember { Chrome() }) {
     Mesh.tick.value
     val s = Mesh.session(hostId, sid) ?: return
     val asked = remember(hostId, sid) { mutableStateMapOf<String, String>() } // (what's been picked, till it's listed)
@@ -531,25 +582,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             val mode = programMode(prog, listed("mode") ?: "default")
             Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
                 mode) { v ->
-                val label = modes.firstOrNull { it.first == v }?.second ?: v
-                val selection = chrome?.let { ++it.modeSelection }
-                chrome?.waitingMode?.value = null
-                val request = JSONObject().put("subtype", "set_permission_mode").put("mode", v)
-                    .put("save_for_next_launch", true)
-                controlAnswer(hostId, sid, request) { reply, error ->
-                    if (chrome?.modeSelection != selection) return@controlAnswer
-                    val current = Mesh.session(hostId, sid)
-                    val active = current?.mode ?: mode
-                    val was = modes.firstOrNull { it.first == active }?.second ?: active
-                    when {
-                        reply?.optString("next_permission_mode") == v || current?.nextPermissionMode == v -> Unit
-                        error == null -> said(Wording.ChatHeader.modeNote(mode = label))
-                        active == v -> Unit
-                        error == Wording.HostStatus.noAnswer -> chrome?.waitingMode?.value = v
-                        else -> said(Wording.ChatHeader.modeRefusedStill(mode = label,
-                            why = error.trim().trimEnd('.').replace("bypassPermissions", Wording.ModeEffort.bypass), was = was))
-                    }
-                }
+                ModePick(v, mode, prog).send(chrome, hostId, sid, said)
             }
         }
         if (takes(hostId, "signal_names")) SignalButton(hostId, sid)

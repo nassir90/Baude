@@ -686,6 +686,10 @@ fn received(path: &Path, markers: &[&str]) -> String {
 fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
     let (home, caller) = restricted_writer();
     fixture_agent(home.path(), true);
+    let other_caller = "88888888-8888-4888-8888-888888888888";
+    fs::write(home.path().join(format!("state/sessions/{other_caller}.json")), json!({
+        "id":other_caller,"started_by":{"id":"99999999-9999-4999-8999-999999999999","verified":true}
+    }).to_string()).unwrap();
     let log = home.path().join("received");
     let socket = home.path().join("run/host.sock");
     let _daemon = serve(home, &socket);
@@ -701,6 +705,8 @@ fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
         &mut member,
         json!({"op":"inbox_say","ask":ask,"text":"member-part"}),
     );
+    let mut second = Head::new(&socket, Some(other_caller));
+    allowed(&mut second, json!({"op":"inbox_say","ask":ask,"text":"other-part"}));
     owner.choose(sid, "bypassPermissions");
     assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
     allowed(
@@ -711,7 +717,8 @@ fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
     let comments = &pending["asks"][0]["comments"];
     let send = |i: usize| json!({"op":"inbox_send_now","ask":ask,"comment":comments[i]["id"]});
     assert_denied(&mut owner, send(0), "shell");
-    allowed(&mut owner, send(1));
+    assert_denied(&mut owner, send(1), "shell");
+    allowed(&mut owner, send(2));
     let first = received(&log, &["owner-part"]);
     assert!(!first.contains("member-part"), "{first}");
     let mut other = Head::new(&socket, None);
@@ -719,12 +726,15 @@ fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
         other.listing(sid)["delivery_hold"]
             .as_str()
             .unwrap()
-            .contains("Inbox reply from 22222222 on hold. Shell access is required")
+            .contains("Inbox replies from a member no longer in the mesh (22222222) and a member no longer in the mesh (99999999) on hold. Shell access is required")
     );
     owner.choose(sid, "plan");
     assert_eq!(owner.reply("plan")["subtype"], "success");
     allowed(&mut owner, send(0));
-    let both = received(&log, &["member-part"]);
+    // Send now joins all newly permitted comments on the ask.
+    let both = received(&log, &["member-part", "other-part"]);
+    assert_eq!(both.matches("member-part").count(), 1);
+    assert_eq!(both.matches("other-part").count(), 1);
     assert_eq!(both.matches("owner-part").count(), 1);
     assert!(other.listing(sid)["delivery_hold"].is_null());
 }
@@ -1020,7 +1030,7 @@ fn revised_ask_delivers_the_owners_button_separately_from_a_held_comment() {
         owner.listing(sid)["delivery_hold"]
             .as_str()
             .unwrap()
-            .contains("Inbox reply from 22222222 on hold. Shell access is required")
+            .contains("Inbox reply from a member no longer in the mesh (22222222) on hold. Shell access is required")
     );
     owner.choose(sid, "plan");
     assert_eq!(owner.reply("plan")["subtype"], "success");
@@ -1327,4 +1337,202 @@ fn failed_launch_after_a_partial_queue_retries_only_when_access_returns() {
     let attached = allowed(&mut owner, json!({"op":"attach","session":sid,"live":true}));
     assert_eq!(attached["queue"]["turns"], json!([]), "{attached}");
     assert!(owner.listing(sid)["delivery_hold"].is_null());
+}
+
+#[test]
+fn restarted_synchronous_wait_holds_its_answer_without_waking_the_chat() {
+    finished_wait(true, Some("finished-result"));
+}
+
+#[test]
+fn replacement_recovers_a_result_that_was_still_being_written() {
+    finished_wait(false, Some("finished-result"));
+}
+
+#[test]
+fn restarted_synchronous_wait_holds_a_finished_turn_without_closing_text() {
+    finished_wait(true, None);
+}
+
+#[test]
+fn replacement_finishes_quietly_before_a_later_unrelated_turn() {
+    finished_wait(false, None);
+}
+
+fn finished_wait(restart: bool, closing_text: Option<&str>) {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let target = "44444444-4444-4444-8444-444444444444";
+    let state = home.path().join("state");
+    let socket = home.path().join("run/host.sock");
+    let delivered = home.path().join("received");
+    let saved = state.join(format!("sessions/{sid}.json"));
+    let transcript = state.join(format!("transcripts/{target}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let answer = closing_text.map_or_else(
+        || json!([{"type":"tool_use","id":"read","name":"Read","input":{}}]),
+        |text| json!(text),
+    );
+    let turn = format!("{}\n{}\n",
+        json!({"type":"user","message":{"role":"user","content":"first"}}),
+        json!({"type":"assistant","message":{"role":"assistant","content":answer}}),
+    );
+    fs::write(state.join(format!("sessions/{target}.json")), json!({
+        "id":target, "model":"codex/default", "cwd":home.path()
+    }).to_string()).unwrap();
+    let mut meta = json!({"id":sid,"cwd":home.path()});
+    if restart {
+        meta["waits_on"] = json!([{
+            "session":target,"kind":"chat","text":"first","offset":0,"until":epoch()+30.0
+        }]);
+        fs::write(&transcript, &turn).unwrap();
+    }
+    fs::write(&saved, meta.to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    if restart {
+        for _ in 0..100 {
+            let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+            if let Some(held) = session["held"].as_array().filter(|items| !items.is_empty()) {
+                std::thread::sleep(Duration::from_millis(650));
+                let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+                assert_eq!(session["held"].as_array().unwrap().len(), 1);
+                assert_eq!(session["held"][0]["id"], held[0]["id"]);
+                assert_eq!(held[0]["shown"], closing_text.unwrap_or("It answered with nothing."));
+                assert!(session["waits_on"][0].is_null());
+                assert!(!delivered.exists());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no held answer");
+    }
+    let mut wait = wait_for(sid, target);
+    wait["on"]["until"] = json!(epoch()+30.0);
+    wait["on"]["text"] = json!("first");
+    wait["on"]["offset"] = json!(10000);
+    allowed(&mut owner, wait.clone());
+    std::thread::sleep(Duration::from_millis(200));
+    if closing_text.is_none() {
+        fs::write(&transcript, &turn).unwrap();
+    }
+    wait["on"]["offset"] = json!(0);
+    allowed(&mut owner, wait);
+    if closing_text.is_none() {
+        // A notify wait ends quietly on the tool call. It must already be
+        // gone before a later turn, well before its 30-second deadline.
+        for _ in 0..100 {
+            let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+            if session["waits_on"][0].is_null() {
+                let later = turn.replace("first", "unrelated");
+                fs::write(&transcript, format!("{turn}{later}{}\n",
+                    json!({"type":"assistant","message":{"role":"assistant","content":"later-result"}})
+                )).unwrap();
+                std::thread::sleep(Duration::from_millis(650));
+                assert!(!delivered.exists());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("wait stayed open on a finished tool call");
+    }
+    // The target has completed. Its result is only available from disk
+    // and that file is missing at the replacement's first attachment.
+    std::thread::sleep(Duration::from_millis(250));
+    fs::write(&transcript, turn).unwrap();
+    received(&delivered, &["finished-result"]);
+    std::thread::sleep(Duration::from_millis(650));
+    let log = fs::read_to_string(&delivered).unwrap();
+    assert_eq!(log.matches("finished-result").count(), 1);
+    let session: Value = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
+    assert!(session["waits_on"][0].is_null());
+}
+
+#[test]
+fn replacement_keeps_waiting_for_a_held_target_to_start() {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let target = "44444444-4444-4444-8444-444444444444";
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    let cli = home.path().join("claude");
+    let script = fs::read_to_string(&cli).unwrap().replace("    *user*)", r#"    *held-target*)
+      echo '{"type":"result","subtype":"success","result":"released-result"}' ;;
+    *user*)"#);
+    fs::write(cli, script).unwrap();
+    let sessions = home.path().join("state/sessions");
+    let saved = sessions.join(format!("{sid}.json"));
+    fs::write(&saved, json!({"id":sid,"cwd":home.path()}).to_string()).unwrap();
+    fs::write(sessions.join(format!("{target}.json")), json!({
+        "id":target, "cwd":home.path(), "held":[{"id":"note","text":"held-target"}]
+    }).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let mut wait = wait_for(sid, target);
+    wait["on"]["until"] = json!(epoch()+30.0);
+    wait["on"]["text"] = json!("held-target");
+    allowed(&mut owner, wait.clone());
+    std::thread::sleep(Duration::from_millis(200));
+    wait["on"]["title"] = json!("Replacement");
+    allowed(&mut owner, wait);
+    std::thread::sleep(Duration::from_millis(2300));
+    let disk = || serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(disk()["waits_on"][0]["title"], "Replacement");
+    assert!(!log.exists());
+    allowed(&mut owner, json!({"op":"held","session":target,"id":"note","send":true}));
+    received(&log, &["released-result"]);
+    std::thread::sleep(Duration::from_millis(650));
+    assert_eq!(fs::read_to_string(log).unwrap().matches("released-result").count(), 1);
+    assert!(disk()["waits_on"][0].is_null());
+}
+
+/// Exercise the socket, input gate and Codex adapter together. The local
+/// stand-in only exchanges protocol lines and records the agent's decision.
+#[test]
+fn management_writer_denial_reaches_codex_through_input_without_member_text() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let cli = home.path().join("codex");
+    let log = home.path().join("codex-input");
+    let sid = "33333333-3333-4333-8333-333333333333";
+    fs::write(home.path().join(format!("state/sessions/{sid}.json")), json!({
+        "id":sid,"cwd":home.path(),"model":"codex/default","mode":"default","bot":{"name":"Sample"}
+    }).to_string()).unwrap();
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$HOME/codex-input"
+    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+    case "$line" in
+      *'"method":"initialize"'*) result='{"userAgent":"fixture"}' ;;
+      *'"method":"model/list"'*) result='{"data":[],"nextCursor":null}' ;;
+      *'"method":"thread/start"'*|*'"method":"thread/resume"'*) result='{"thread":{"id":"fixture"},"model":"test"}' ;;
+      *'"method":"turn/start"'*)
+        printf '{"id":%s,"result":{"turn":{"id":"turn","status":"inProgress"}}}\n' "$id"
+        echo '{"method":"turn/started","params":{"threadId":"fixture","turn":{"id":"turn","status":"inProgress"}}}'
+        echo '{"id":51,"method":"item/commandExecution/requestApproval","params":{"threadId":"fixture","turnId":"turn","itemId":"command","command":"ls","availableDecisions":["accept","decline"]}}'
+        continue ;;
+      *'"method":'*) result='{}' ;;
+      *) continue ;;
+    esac
+    if [ -n "$id" ]; then printf '{"id":%s,"result":%s}\n' "$id" "$result"; fi
+done
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut local = Head::new(&socket, None);
+    local.listing(sid);
+    allowed(&mut local, ordinary_request(sid));
+    local.until(|e| e["msg"]["request_id"] == 51);
+    let mut member = Head::new(&socket, Some(caller));
+    let answer = |behavior: &str| json!({"op":"input","session":sid,"msg":{
+        "type":"control_response","response":{"request_id":51,"subtype":"success",
+        "response":{"behavior":behavior,"message":"member supplied text"}}}});
+    assert_denied(&mut member, answer("allow"), "shell");
+    allowed(&mut member, answer("deny"));
+    let written = received(&log, &["decline"]);
+    assert!(!written.contains("member supplied text"));
+    assert!(written.lines().any(|line| serde_json::from_str::<Value>(line).unwrap()
+        == json!({"id":51,"result":{"decision":"decline"}})));
 }

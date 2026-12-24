@@ -46,6 +46,9 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         cmd.env("BAUDE_GH", home.path().join("tools/gh"))
             .env("PATH", format!("{}/tools:/usr/bin:/bin", home.path().display()));
     }
+    if home.path().join("codex").exists() {
+        cmd.env("BAUDE_CODEX", home.path().join("codex"));
+    }
     if home.path().join("claude").exists() {
         cmd.env("BAUDE_CLAUDE", home.path().join("claude"))
             .env("FAKE_ANSWERS", r#"{"hello":"ok","again":"ok"}"#)

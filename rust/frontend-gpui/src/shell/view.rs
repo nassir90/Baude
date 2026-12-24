@@ -3211,8 +3211,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
+        let mut details = self.mode_notices();
+        if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
+            details.insert(0, (error, true));
+        }
         let status = row()
-            .h(px(26.))
+            .min_h(px(26.))
+            .flex_shrink_0()
             .gap(px(12.))
             .px(px(2.))
             .text_size(px(metrics.caption))
@@ -3286,11 +3291,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(state == baude_voice::Connection::NoAudio, |s| s.text_color(theme.danger))
                     .child(state.label()))
             })
-            .when_some(self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone())
-                .map(|text| (text, true)).or_else(|| self.mode_notice()), |el, (text, failed)| {
-                let color = if failed { theme.danger } else { theme.muted_foreground };
-                el.child(div().id("chat-status-detail").min_w_0().text_color(color).truncate().child(text.clone())
-                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(text.clone()).build(window, cx)))
+            .when(!details.is_empty(), |el| {
+                el.child(column().min_w_0().children(details.into_iter().enumerate().map(|(index, (text, failed))| {
+                    let color = if failed { theme.danger } else { theme.muted_foreground };
+                    div().id(("chat-status-detail", index)).min_w_0().text_color(color).truncate().child(text.clone())
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(text.clone()).build(window, cx))
+                })))
             })
             .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);

@@ -212,11 +212,10 @@ baude             # in the current folder
 record            # Record
 ```
 
-On macOS, Baude and Record post their notifications through a small notifier app each, with their own name and logo,
-an Open button and a Bot's picture. Run `tools/macos-sign.sh` once: it makes a code-signing certificate that stays on
-your Mac, so the notifiers keep the same signature from one build to the next and macOS keeps your permission for them. [docs/macos-signing.md](docs/macos-signing.md) says what it makes,
-how to check and remove it, and how to sign with your own Apple Developer ID instead. Until then notifications come
-from Script Editor.
+On macOS, Baude posts its notifications through a small notifier app of its own, with its name and logo, an Open button
+and a Bot's picture. It puts that app on your Mac when it first has something to say, and macOS then asks whether Baude
+may send notifications; until you allow it they come from Script Editor. You can have it signed with a certificate made
+on your Mac, or with your own Apple Developer ID: [docs/macos-signing.md](docs/macos-signing.md).
 
 ## Record
 

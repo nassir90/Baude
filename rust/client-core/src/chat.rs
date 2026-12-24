@@ -319,7 +319,11 @@ pub enum ChatSetting {
 #[serde(tag = "subtype", rename_all = "snake_case")]
 pub enum ControlRequest {
     SetModel { model: String },
-    SetPermissionMode { mode: String },
+    SetPermissionMode {
+        mode: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        save_for_next_launch: Option<bool>,
+    },
     ApplyFlagSettings { settings: FlagSettings },
     Interrupt,
     Initialize,
@@ -349,7 +353,7 @@ impl ChatSetting {
             Self::Model(model) => ControlRequest::SetModel {
                 model: model.clone(),
             },
-            Self::Mode(mode) => ControlRequest::SetPermissionMode { mode: mode.clone() },
+            Self::Mode(mode) => ControlRequest::SetPermissionMode { mode: mode.clone(), save_for_next_launch: None },
             Self::Effort(level) => ControlRequest::ApplyFlagSettings {
                 settings: FlagSettings {
                     effort_level: Some(level.clone()),

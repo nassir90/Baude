@@ -131,6 +131,9 @@ pub(crate) struct HeadRequest {
     pub subtype: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub mode: Option<String>,
+    /// Only heads which display the saved choice may request it.
+    #[serde(deserialize_with = "given::lenient")]
+    pub save_for_next_launch: Option<bool>,
     #[serde(deserialize_with = "given::string")]
     pub model: Option<String>,
     #[serde(deserialize_with = "given::string")]

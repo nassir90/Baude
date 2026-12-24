@@ -700,7 +700,7 @@ impl ListingSnapshot {
             fast: Some(meta.fast),
             effort: Some(meta.effort.clone()),
             mode: Some(meta.mode.clone()),
-            next_permission_mode: meta.bypass_on_restart.then(|| "bypassPermissions".into()),
+            next_permission_mode: meta.next_permission_mode.clone(),
             group: Some(meta.group.clone()),
             created: Some(Some(number(born))),
             said: Some(Some(number(match info.said.or(meta.said) {

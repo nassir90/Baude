@@ -184,7 +184,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     };
     meta.id = tid.clone();
     meta.archived = true;
-    meta.bypass_on_restart = false;
+    meta.next_permission_mode = None;
     meta.thread_of = Some(sid.clone());
     meta.title = Some(format!("{bot_name} / {title}"));
     meta.bot_of = crate::bot::bot_itself(session, server.id());
@@ -307,6 +307,7 @@ fn launch(model: &str, mode: Option<&str>, effort: Option<String>) -> (&'static 
 /// native conversation, so what ties it to the old one is dropped.
 pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String>) {
     let was = program(session.meta.model.as_deref());
+    crate::sessions::apply_safer_mode(session);
     let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
     session.meta.model = Some(name.to_owned());
     session.meta.mode = Some(mode);

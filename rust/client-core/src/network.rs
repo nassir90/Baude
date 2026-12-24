@@ -272,7 +272,8 @@ impl Network {
         };
         // A delivery timeout leaves the mode undecided. The agent may
         // still answer, including before the delivery acknowledgement.
-        match client.send_control(&chat.id, &id, &ControlRequest::SetPermissionMode { mode }).await {
+        let request = ControlRequest::SetPermissionMode { mode, save_for_next_launch: Some(true) };
+        match client.send_control(&chat.id, &id, &request).await {
             Ok(()) | Err(Error::Timeout) => answer.await.map_err(|_| Error::Closed),
             Err(error) => Err(error),
         }

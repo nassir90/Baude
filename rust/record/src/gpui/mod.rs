@@ -545,11 +545,16 @@ impl Record {
         }
         me.watch_edits(cx);
         if let Some(previous) = launch.previous_build.clone() {
+            let snapshot = launch.snapshot.is_some();
             let notice = cx.background_executor().spawn(async move {
                 client_core::app_update::build_info(client_core::app_update::this_app()).restarted_notice("Record", &previous)
             });
             cx.spawn_in(window, async move |this, cx| {
                 if let Some(text) = notice.await {
+                    // Hold the toast until it will still be visible on the snapshot's sixth second.
+                    if snapshot {
+                        cx.background_executor().timer(Duration::from_secs(3)).await;
+                    }
                     let _ = this.update_in(cx, |this, window, cx| this.toast(text, window, cx));
                 }
             })

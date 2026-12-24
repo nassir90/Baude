@@ -1055,6 +1055,9 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             call("e0", "Read", "plans/bed-plan.png"),
         ]);
     }
+    if scene.iter().any(|s| s.starts_with("select-edge")) {
+        return Some((1..=60).flat_map(|n| [user(&format!("What's in bed {n}?")), reply(&format!("Bed {n} has carrots at the front and marigolds along the path."))]).collect());
+    }
     if scene.iter().any(|s| s == "linked-web") {
         return Some(vec![
             user("Where did we get to with the beds?"),

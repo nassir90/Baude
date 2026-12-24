@@ -56,7 +56,6 @@ import org.robolectric.Robolectric
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -102,8 +101,6 @@ abstract class Parity(private val theme: String, private val scene: String) {
         SignalLinks.open.value = null
         SignalNames.forget()
         freshCompose()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         if (scenes().first { it.getString("name") == scene }.optBoolean("landscape")) // (turned on its side: 891 x 411)
             org.robolectric.RuntimeEnvironment.setQualifiers("+w891dp-h411dp")
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()

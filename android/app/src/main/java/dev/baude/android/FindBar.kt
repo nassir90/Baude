@@ -81,14 +81,7 @@ fun earlierRows(chat: Chat): Int = if (chat.earlier.value) 1 else 0
 /** The list item a line is drawn in (drawn: a run of calls is one). */
 fun itemIndex(chat: Chat, lineIndex: Int): Int {
     var items = 0
-    var i = 0
-    val lines = chat.lines
-    while (i < lines.size && i <= lineIndex) {
-        val call = if (lines[i].kind == "call") chat.calls.byId[lines[i].text] else null
-        if (call == null || call.name in MESH_CHAT_TOOLS) { items++; i++; continue }
-        items++
-        while (i < lines.size && lines[i].kind == "call" && chat.calls.byId[lines[i].text]?.let { it.name !in MESH_CHAT_TOOLS } == true) i++
-    }
+    eachItem(chat.lines, chat.calls) { from, _ -> if (from > lineIndex) return items - 1 else items++ }
     return items - 1
 }
 

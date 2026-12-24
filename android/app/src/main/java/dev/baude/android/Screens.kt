@@ -94,6 +94,9 @@ import kotlinx.coroutines.flow.first
 
 // ------------------------------------------------------------------------------------------------------ a chat --
 
+private const val AHEAD = 12 // (rows: what's before a chat's first line is asked for with this many left above, a page of it more or less)
+private const val KEYED_FAR = 100 // (rows: how far a LazyColumn looks for the row that was first in view, by its key)
+
 /** A chat's page: what it and you have said, what it did, and a box to write in (files too: pictures and PDFs as
  * Baude sends them, text files in the message). stop: the button that ends a turn while it runs and nothing's
  * written; foot: what's under the box; over: what's drawn over the conversation (its list, its sides' padding). */
@@ -311,16 +314,19 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         follow = false
         list.animateScrollToItem(found.first + earlierRows(chat))
     }
-    LaunchedEffect(chat) { // (scrolled up to its first lines, its host up: what's before them read and put above, readEarlier)
+    LaunchedEffect(chat) { // (scrolled up near its first lines, its host up: what's before them read and put above, readEarlier)
         androidx.compose.runtime.snapshotFlow {
             Mesh.tick.value
             val up = Mesh.conn(chat.hostId)?.state == "up"
-            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < 3) chat.lines.size else -1
+            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < AHEAD) chat.lines.size else -1
         }.collect { if (it >= 0) Mesh.readEarlier(chat) }
     }
     androidx.compose.runtime.DisposableEffect(chat) { // (what's read before put above: what's on screen stays there)
-        chat.prepended = { n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
+        chat.prepended = prepended@{ n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
             val top = if (had) 1 else 0
+            // (the list keeps it there by its key, a fling going on, where it's not moved far; asked to, a fling's cut short.
+            // Its very first line's key may go: a call that's now in a run begun above it)
+            if (list.firstVisibleItemIndex > top && n < KEYED_FAR) return@prepended
             val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= top }
             if (first != null && (n > 0 || top != earlierRows(chat))) list.requestScrollToItem(first.index - top + earlierRows(chat) + n, -first.offset)
         }

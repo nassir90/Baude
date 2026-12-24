@@ -116,29 +116,39 @@ object LinkCache {
 
     private fun headLine(key: String, start: Long) = (JSONObject().put("key", key).put("start", start).toString() + "\n").toByteArray()
 
-    /** A chat's transcript as it was kept, its last most bytes of it at most, whole lines: where that starts in the
-     * transcript, and its bytes from there (null: none), told off the main thread. */
-    fun chat(hostId: String, sid: String, most: Long, then: (Pair<Long, ByteArray>?) -> Unit) {
+    /** Part of a chat's transcript as it was kept, told off the main thread: its last whole lines before until (null:
+     * its end), most bytes of them at most, or the last one alone if it's longer; where they start in the transcript,
+     * and their bytes (null: not kept). */
+    fun chat(hostId: String, sid: String, most: Long, until: Long? = null, then: (Pair<Long, ByteArray>?) -> Unit) {
         val key = "$hostId/$sid"
         val f = file(key) ?: return then(null)
         io.execute {
             then(try {
-                java.io.RandomAccessFile(f, "r").use { r ->
-                    head(r, key)?.let { h ->
-                        val from = maxOf(h.body, r.length() - most - 1) // (and the byte before it: is a line's start there?)
-                        val got = ByteArray((r.length() - from).toInt())
-                        r.seek(from)
-                        r.readFully(got)
-                        val cut = if (from == h.body) 0 else got.indexOf(JsonBytes.NL) + 1
-                        val end = got.lastIndexOf(JsonBytes.NL) + 1 // (cut short as it was written: read again from there)
-                        f.setLastModified(System.currentTimeMillis()) // (opened: kept as one of the last)
-                        if (end <= cut || got.contains(0)) null // (a transcript has no zeros: blocks a crash never wrote)
-                        else h.start + (from + cut - h.body) to got.copyOfRange(cut, end)
-                    }
-                }
+                if (until == null) f.setLastModified(System.currentTimeMillis()) // (opened: kept as one of the last)
+                java.io.RandomAccessFile(f, "r").use { r -> head(r, key)?.let { lines(r, it, until, most) } }
             } catch (_: Exception) {
                 null
             })
+        }
+    }
+
+    private fun lines(r: java.io.RandomAccessFile, h: Kept, until: Long?, most: Long): Pair<Long, ByteArray>? {
+        val past = h.start + r.length() - h.body
+        val to = until ?: past
+        if (to <= h.start || to > past) return null
+        var size = most
+        while (true) {
+            val from = maxOf(h.start, to - size - 1) // (and the byte before it: is a line's start there?)
+            val got = ByteArray((to - from).toInt())
+            r.seek(h.body + from - h.start)
+            r.readFully(got)
+            if (got.contains(0)) return null // (a transcript has no zeros: blocks a crash never wrote)
+            val cut = if (from == h.start) 0 else got.indexOf(JsonBytes.NL) + 1
+            val end = got.lastIndexOf(JsonBytes.NL) + 1 // (cut short as it was written: read again from there)
+            if (until != null && end < got.size) return null
+            if (end > cut) return from + cut to if (cut == 0 && end == got.size) got else got.copyOfRange(cut, end)
+            if (from == h.start) return null
+            size *= 4
         }
     }
 
@@ -170,6 +180,30 @@ object LinkCache {
                         .drop(CHATS).forEach { it.delete() }
                 }
                 if (f.length() > MOST + MOST / 4) trim(f, key)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** What's before what's kept of a chat's transcript (bytes from skip on, whole lines, which start at at in it), kept
+     * before it, if it ends where that starts and there's room (MOST). */
+    fun keepBefore(hostId: String, sid: String, at: Long, bytes: ByteArray, skip: Int) {
+        val key = "$hostId/$sid"
+        val f = file(key) ?: return
+        val size = bytes.size - skip
+        if (size <= 0 || size > MOST) return
+        io.execute {
+            try {
+                java.io.RandomAccessFile(f, "r").use { r ->
+                    val h = head(r, key) ?: return@use
+                    if (at + size != h.start || r.length() - h.body + size > MOST) return@use
+                    replace(f) { out ->
+                        out.write(headLine(key, at))
+                        out.write(bytes, skip, size)
+                        r.seek(h.body)
+                        java.io.FileInputStream(r.fd).copyTo(out, 1 shl 16)
+                    }
+                }
             } catch (_: Exception) {
             }
         }

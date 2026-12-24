@@ -35,7 +35,7 @@ thread_local! {
 
 /// The running executable is fixed until restart. Resolve it on the update
 /// worker before publishing an offer, never on every sidebar redraw.
-fn running_build() -> &'static app_update::BuildInfo {
+pub(super) fn running_build() -> &'static app_update::BuildInfo {
     static BUILD: std::sync::OnceLock<app_update::BuildInfo> = std::sync::OnceLock::new();
     BUILD.get_or_init(|| app_update::build_info(App::Gpui))
 }

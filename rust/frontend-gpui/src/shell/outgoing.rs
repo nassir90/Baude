@@ -109,7 +109,7 @@ impl Shell {
 
     /// send, `how`. Nothing's taken from the box unless it goes: a chat that takes nothing now leaves it as it is.
     pub(super) fn send_box(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
-        if self.attach_failed() || self.read_only().0 { return; }
+        if self.no_send() || self.read_only().0 { return; }
         let owner = self.box_key();
         let raw = self.composer.read(cx).value().to_string();
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
@@ -128,6 +128,8 @@ impl Shell {
         let reply = reply.filter(|(_, ask)| !attached || !ask.ask.question.as_ref().is_some_and(Option::is_some));
         if reply.is_none() {
             if !speaking && self.command(&text, Some(window), cx) { return; }
+            // (another host's picked for this New session: it goes there first)
+            if self.send_moves(cx) { return; }
             // (a chat being started or moved: what's typed waits for it in the box, unless it's what starts it)
             if self.pending && owner.is_some() { return; }
             // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
@@ -355,6 +357,11 @@ impl Shell {
     /// The new chat well's page was starting couldn't be: what was written for it given back.
     pub(super) fn new_not_started(&mut self, well: WellId, cx: &mut Context<Self>) {
         for m in self.outbox.not_started(|p| p.well == well) { self.give_back(m, None, cx); }
+    }
+
+    /// Whether something typed is waiting for the new chat well's page is starting.
+    pub(super) fn new_written(&self, well: WellId) -> bool {
+        self.outbox.iter().any(|m| m.to == To::New && m.with.well == well && !m.with.spoken)
     }
 
     /// The new chat well's page was starting is there: what was written for it goes to it.
@@ -832,7 +839,8 @@ impl Shell {
                 To::Meta => None,
             };
             let Some(client) = host.as_ref().and_then(|h| self.network.client(h)) else { continue };
-            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options()));
+            let network = self.network.clone();
+            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options(), self.new_host_name(&host), host));
             self.runtime.spawn(async move {
                 let mut chat = match &to {
                     To::Chat(item) => Some(item.id.clone()),
@@ -845,10 +853,11 @@ impl Shell {
                         let _ = client.inbox_say(&ask.id, &text, &attached).await;
                         continue;
                     }
-                    if chat.is_none() && let Some((cwd, options)) = &new {
+                    if chat.is_none() && let Some((cwd, options, named, host)) = &new {
                         // (its words with the request that starts it: one trip to its host, not two)
                         let prompt = if attached.is_empty() { text.as_str() } else { "" };
-                        let Ok(started) = client.start_chat_of(cwd.as_deref(), options, prompt, None, None).await else { return };
+                        let request = client_core::chat::start_request(cwd.as_deref(), options, prompt, None, None);
+                        let Ok(started) = network.start_session(host, named, request).await else { return };
                         chat = Some(started.id);
                         if !prompt.is_empty() { continue; }
                     }

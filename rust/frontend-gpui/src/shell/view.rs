@@ -1136,7 +1136,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let title = if self.aside == Some(super::Aside::Meta) {
             say("meta_settings.title", &[])
         } else {
-            self.current().map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+            self.current().or_else(|| self.chat_was()).map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
         };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
@@ -1741,7 +1741,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .as_ref()
             .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
-            .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
+            // (one not reached now, by its name still)
+            .or_else(|| new_key.as_ref().filter(|k| self.frame.local.as_ref() != Some(k)).map(|k| self.new_host_name(k)))
             .unwrap_or_else(|| say("senders.local", &[])) };
         // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
         // quietly)
@@ -2363,14 +2364,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
         });
         let host_note = host_note.map(|said| {
-            row()
-                .mx(px(14.))
-                .mt(px(4.))
-                .gap(px(6.))
-                .text_size(px(metrics.caption))
-                .text_color(dim)
-                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
-                .child(div().min_w_0().flex_1().child(said))
+            frontend_gpui::host_list::away_note(said, metrics.caption, &theme).mx(px(14.)).mt(px(4.))
         });
         ground
             .children(start)
@@ -2504,7 +2498,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.pick_new_host(key),
+                        Menu::Host => this.pick_new_host(key, cx),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => {
                             desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
@@ -3119,6 +3113,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             }
             None => Vec::new(),
         };
+        let chat_line = self.chat_line();
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -3149,7 +3144,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
-                } else if exhausted || self.attach_failed() {
+                } else if exhausted || chat_line.as_ref().is_some_and(|l| l.no_send()) {
                     // Keep the draft editable while sending is unavailable.
                     el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
@@ -3281,8 +3276,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
         let mut details = self.mode_notices();
-        if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
-            details.insert(0, (error, true));
+        if let Some(error) = self.unread().or_else(|| self.failure.clone()) {
+            // (a start on the host picked that failed: said quietly, as a host's state is)
+            details.insert(0, (error, !self.pick_failed()));
         }
         let status = row()
             .min_h(px(26.))
@@ -3322,22 +3318,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .child(cwd),
                     ),
             )
-            // (the subscription it runs on out (P765, P805): said quietly here, as the status light says it, never a banner
-            // over the chat; what's sent meanwhile waits in its queue on the host; a click opens Subscriptions)
-            .when_some(self.current().and_then(client_core::chat::subscription_out), |el, said| {
-                el.child(
-                    div()
-                        .id("subscription-out")
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
-                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.title", &[])).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(Some("subscriptions"), window, cx)))
-                        .child(said),
-                )
-            })
             // (what runs in the background, the panel a click away: update_tasks_indicator)
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),
@@ -3497,10 +3477,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (a call going on in another chat: which, a step back to it, and its end (BaudeInternal#667))
                     .children(self.voice_away(cx))
-                    .when(client_core::main_menu::active_elsewhere(self.current()), |c| {
-                        c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground)
-                            .child(say("chat_banner.active_elsewhere", &[])))
-                    })
+                    // (what's in the chat's way from outside it, one thing at a time: chat_line.rs)
+                    .children(chat_line.map(|line| self.chat_line_row(line, metrics.caption, cx)))
                     // A host may be holding work from another member. Keep the
                     // reason visible across reconnects and alongside other errors.
                     .when_some(self.current().and_then(|chat| chat.delivery_hold.clone()), |c, why| {

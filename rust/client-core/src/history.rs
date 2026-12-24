@@ -882,8 +882,9 @@ pub struct ChatHistory {
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
     /// is drawn again whole when this changes.
     pub rebuilds: u64,
-    /// The block saying the API's being retried, while it's the last: the next retry says so in its place.
-    retry_at: Option<usize>,
+    /// The model's API being tried again, and which attempt it is: what the line over the box says (chat_line) till the
+    /// next thing comes, or the turn's over. Nothing of it is kept in the chat.
+    pub retrying: Option<String>,
     /// The turn going on was stopped: its end, an error, is the stop's, not a failure to say.
     stopped: bool,
     /// A prompt's been taken in: a later one, started from outside or not, is never the start prompt.
@@ -1156,7 +1157,7 @@ impl ChatHistory {
     /// One of Claude Code's own events (a system row of a subtype not drawn otherwise) said as a note, once
     /// (claude_events): the repository changing (vcs_state_changed) with where to see it on the Git page; background
     /// agents stopped, the disk full, a warning's or an error's own words; nothing for the rest. True if it was one.
-    fn event_note(&mut self, row: &TranscriptRow) -> bool {
+    fn event_note(&mut self, row: &TranscriptRow, live: bool) -> bool {
         if row.kind != "system" {
             return false;
         }
@@ -1164,8 +1165,7 @@ impl ChatHistory {
         if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return true;
         }
-        // (Claude Code retrying the model's API: one quiet line, its attempt counted in place as it tries again, not a
-        // line per try, quiet; a subagent's its own to wait out)
+        // (Claude Code retrying the model's API: said over the box while it lasts; a subagent's its own to wait out)
         if event == "api_retry" {
             let what = match row.error_status {
                 Some(status) => say("chat_banner.api_status", &[("status", (status as i64).into())]),
@@ -1178,18 +1178,7 @@ impl ChatHistory {
                 ),
                 _ => say("chat_banner.retrying", &[("what", what.as_str().into())]),
             };
-            let note = ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None });
-            match self.retry_at.filter(|&at| at + 1 == self.blocks.len()) {
-                Some(at) => {
-                    self.blocks[at] = note;
-                    // (a settled block changed: drawn again)
-                    self.touched.insert(at);
-                }
-                None => {
-                    self.blocks.push(note);
-                    self.retry_at = Some(self.blocks.len() - 1);
-                }
-            }
+            self.retrying = Some(text).filter(|_| live);
             return true;
         }
         if event == "vcs_state_changed" {
@@ -1414,6 +1403,11 @@ impl ChatHistory {
         if row.kind == "last-prompt" && row.rewound == Some(true) {
             return self.rewind(row.leaf_uuid.as_deref());
         }
+        if live && self.retrying.is_some() && row.parent_tool_use_id.is_none()
+            && matches!(row.kind.as_str(), "stream_event" | "assistant" | "user" | "result" | "_said")
+        {
+            self.retrying = None;
+        }
         let id = row.uuid.clone();
         let (before, user) = (self.blocks.len(), row.kind == "user");
         let sent = matches!(row.kind.as_str(), "_said" | "attachment");
@@ -1464,7 +1458,6 @@ impl ChatHistory {
         self.user_marks.retain(|at, _| *at < to);
         self.said_at.retain(|_, at| *at < to);
         self.local_said.retain(|(_, at)| at.is_none_or(|at| at < to));
-        self.retry_at = self.retry_at.filter(|&at| at < to);
         self.touched.retain(|&at| at < to);
         // (a stop it dropped isn't the turn's going on)
         self.stopped = false;
@@ -1574,7 +1567,7 @@ impl ChatHistory {
             }
             return;
         }
-        if self.event_note(&row) {
+        if self.event_note(&row, live) {
             return;
         }
         if row.kind == "attachment" {
@@ -2789,9 +2782,28 @@ mod turn_tests {
         }
         let history = ChatHistory::read(&transcript);
         let notes: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n.text.as_str()), _ => None }).collect();
-        assert_eq!(notes.len(), 2, "{notes:?}");
-        assert!(notes[0].contains("attempt 2 of 10"), "{}", notes[0]);
-        assert_eq!(notes[1], say("chat_notes.turn_error", &[("why", "error_max_turns".into())]));
+        assert_eq!(notes, [say("chat_notes.turn_error", &[("why", "error_max_turns".into())])]);
+        assert_eq!(history.retrying, None, "its turn's over");
+    }
+
+    #[test]
+    fn an_api_retry_is_said_only_while_it_lasts() {
+        let mut transcript = Transcript::default();
+        let mut history = ChatHistory::default();
+        let mut after = |row: &str| {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+            history.update(&transcript);
+            history.retrying.clone()
+        };
+        after(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}"#);
+        after(r#"{"type":"system","subtype":"api_retry","uuid":"r1","attempt":1,"max_retries":10,"error_status":529}"#);
+        let said = after(r#"{"type":"system","subtype":"api_retry","uuid":"r2","attempt":2,"max_retries":10,"error_status":529}"#);
+        assert_eq!(said.as_deref(), Some("The API returned 529: retrying, attempt 2 of 10"));
+        // (a subagent's own retry, and what it does meanwhile, says nothing of the chat's)
+        let kept = after(r#"{"type":"system","subtype":"api_retry","uuid":"r3","attempt":1,"max_retries":10,"parent_tool_use_id":"t1"}"#);
+        assert_eq!(kept, said);
+        let gone = after(r#"{"type":"assistant","uuid":"a1","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"Here"}]}}"#);
+        assert_eq!(gone, None);
     }
 
     #[test]

@@ -1220,7 +1220,7 @@ pub trait KubeOps: ResCore {
                 .justify_center()
                 .gap(px(12.))
                 .child(svg().path("adwaita/network-server-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(say("kube.removed", &[])))
+                .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(crate::words::words("kube-removed", say("kube.removed", &[]))))
                 .child(super::bar_picker("kube-removed-pick", say("kube.context_tip", &[]), say("kube.context_tip", &[]), removed_list, &theme, toggle(KubeList::Removed, "kube-removed-pick"), self.res_list_out(Which::Kube, "kube-removed-pick", cx)))
                 .into_any_element()
         });

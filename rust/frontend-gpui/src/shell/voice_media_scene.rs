@@ -409,6 +409,77 @@ impl Shell {
         .detach();
     }
 
+    /// `voice:enter-sends` and `:frame` (#749), in the Baude window and one of its own: Enter while dictating sends what's
+    /// in the box, once however long it's held, and the dictation goes on. Shift+Enter's a new line, an open / list's Enter
+    /// its pick, and with no dictation Enter's a new line.
+    pub(in crate::shell) fn scene_enter_sends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
+            let sent = |shell: &mut Shell, cx: &mut Context<Shell>, words: &str| said(shell, cx).0.iter().filter(|w| w.trim() == words).count();
+            let speaker = hands.listen().await;
+            hands.write().await;
+            hands.say(&speaker, "Sent by Enter", "Sent by Enter").await;
+            hands.key("enter", false);
+            hands.until("Enter sends it", |shell, _, cx| shell.composer.read(cx).value().is_empty() && sent(shell, cx, "Sent by Enter") == 1).await;
+            hands.say(&speaker, "Said on", "Said on").await;
+            for _ in 0..6 {
+                hands.key("enter", true);
+                hands.cx.background_executor().timer(Duration::from_millis(80)).await;
+            }
+            hands
+                .until("Enter still held sends nothing more", |shell, _, cx| {
+                    shell.composer.read(cx).value().as_ref() == "Said on" && sent(shell, cx, "Said on") == 0 && sent(shell, cx, "Sent by Enter") == 1
+                })
+                .await;
+            hands.up("enter");
+            eprintln!("voice:enter-sends: sent, once");
+            hands.key("shift-enter", false);
+            hands.up("enter");
+            hands
+                .until("Shift+Enter's a new line, nothing sent", |shell, _, cx| {
+                    shell.composer.read(cx).value().as_ref() == "Said on\n" && sent(shell, cx, "Said on") == 0
+                })
+                .await;
+            hands.key("enter", false);
+            hands.up("enter");
+            hands.until("a fresh Enter sends that", |shell, _, cx| shell.composer.read(cx).value().is_empty() && sent(shell, cx, "Said on") == 1).await;
+            // (the / list open: its pick, held too)
+            let _ = hands.cx.update(|window, cx| {
+                window.dispatch_keystroke(Keystroke { key_char: Some("/".into()), ..Keystroke::parse("/").expect("a key") }, cx);
+            });
+            hands.until("the / list", |shell, _, cx| shell.slash_list_up(cx)).await;
+            hands.key("enter", false);
+            hands.key("enter", true);
+            hands.until("Enter picks from the / list", |shell, _, cx| !shell.slash_list_up(cx) && shell.composer.read(cx).value().len() > 1).await;
+            hands.key("enter", true);
+            hands.up("enter");
+            hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+            hands
+                .until("its command still in the box, dictated into yet", |shell, _, cx| {
+                    let value = shell.composer.read(cx).value();
+                    value.starts_with('/') && !value.contains('\n') && shell.voice.dictation.as_ref().is_some_and(|d| d.listening())
+                })
+                .await;
+            eprintln!("voice:enter-sends: the / list's");
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            hands.until("written by hand", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_value("Typed", window, cx)); true }).await;
+            hands.until("the caret at its end", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_cursor(5, window, cx)); true }).await;
+            hands.write().await;
+            hands.key("enter", false);
+            hands.up("enter");
+            hands
+                .until("not dictating, Enter's a new line", |shell, _, cx| shell.composer.read(cx).value().as_ref() == "Typed\n" && sent(shell, cx, "Typed") == 0)
+                .await;
+            eprintln!("voice:enter-sends passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// `voice:frame-links` (#745), with linked-web: in a chat in a window of its own, a web picture and a file's link clicked
     /// and the link right-clicked, all in that window, the Baude window's chat being another folder's.
     pub(in crate::shell) fn scene_frame_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {

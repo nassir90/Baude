@@ -31,6 +31,27 @@ pub struct MetaModel {
     pub provider: Option<(String, String, String)>,
 }
 
+/// Keep the host's model descriptors intact, including fields this version doesn't use.
+fn local_catalog(app: &AppState) -> Option<&crate::wire::types::Info> {
+    let info = app.hosts.remotes.values()
+        .find(|host| host.mine() && host.alive())?.info.as_ref()?;
+    let init = info.init.as_ref()?.as_ref()?;
+    crate::models::models_from_init(init).iter()
+        .any(|m| !m.value.is_empty() && m.value != "default").then_some(info)
+}
+
+/// Refresh the offline fallback only from a usable local Claude initialize response.
+pub fn remember_local(settings: &mut Settings, app: &AppState) -> bool {
+    let Some(models) = local_catalog(app).and_then(|info| info.init.as_ref()?.as_ref()?.get("models")) else {
+        return false;
+    };
+    if settings.rest.get("claude_models") == Some(models) {
+        return false;
+    }
+    settings.rest.insert("claude_models".into(), models.clone());
+    true
+}
+
 /// What Model offers: the local host's Claude models (settings.json only while offline), then every host's providers'
 /// models that take tools, this machine's first; Meta's own last if none of them has it.
 pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
@@ -337,5 +358,21 @@ mod tests {
         let got = models(&settings, &app);
         assert_eq!(got[0].label, "Opus 5.6");
         assert_eq!(got[0].efforts, ["high"]);
+        settings.meta_model = Some("opus".into());
+        settings.meta_effort = Some("high".into());
+        assert!(remember_local(&mut settings, &app));
+        assert!(!remember_local(&mut settings, &app));
+        let local = app.hosts.remotes.get_mut("local").unwrap();
+        local.info.as_mut().unwrap().init = Some(Some(BTreeMap::from([
+            ("models".into(), json!([{"value":"default"}]))
+        ])));
+        assert!(!remember_local(&mut settings, &app));
+        app.hosts.remotes.clear();
+        let mut saved: Settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        let offline = models(&saved, &app);
+        assert_eq!(offline[0].label, "Opus 5.6");
+        assert_eq!(effort(&saved, &offline).as_deref(), Some("high"));
+        saved.meta_effort = Some("low".into());
+        assert_eq!(effort(&saved, &offline), None);
     }
 }

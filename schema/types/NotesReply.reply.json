@@ -32,6 +32,11 @@
       },
       "description": "The changes made."
     },
+    "written_pages": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string"}},
+      "description": "Pages already written by notebook id if a later document changed during the write."
+    },
     "conflicts": {
       "type": "object",
       "additionalProperties": {"type": "string"},

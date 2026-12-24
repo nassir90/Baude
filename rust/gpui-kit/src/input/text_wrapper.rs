@@ -74,23 +74,20 @@ struct Face {
     code: Option<(SharedString, Vec<Range<usize>>)>,
 }
 
-/// What a line with code in it is wrapped as: code's letters as wide as its own font has them. A space in it is a
-/// space, so lines break there, what it's wider by put on the letter before.
-fn code_fragments<'a>(line: &'a str, code: &[Range<usize>], width: impl Fn(char) -> Pixels, space: Pixels) -> Vec<LineFragment<'a>> {
+/// Letters' widths in a font, at the box's size, once measured.
+type Widths = std::collections::HashMap<(gpui::FontId, char), Pixels>;
+
+/// What a line with code in it is wrapped as: its text as it is, so it breaks where text does, and before each of
+/// code's letters what its own font has it wider by than the line's (`more`), with no length of its own.
+fn code_fragments<'a>(line: &'a str, code: &[Range<usize>], mut more: impl FnMut(char) -> Pixels) -> Vec<LineFragment<'a>> {
     let mut out = Vec::new();
     let mut at = 0;
     for range in code {
         out.push(LineFragment::text(&line[at..range.start]));
-        let mut letters = line[range.clone()].char_indices().peekable();
-        while let Some((ix, c)) = letters.next() {
+        for (ix, c) in line[range.clone()].char_indices() {
             let from = range.start + ix;
-            if c == ' ' {
-                out.push(LineFragment::text(&line[from..from + 1]));
-            } else {
-                let before_space = letters.peek().is_some_and(|(_, next)| *next == ' ');
-                let more = if before_space { width(' ') - space } else { Pixels::ZERO };
-                out.push(LineFragment::element(width(c) + more, c.len_utf8()));
-            }
+            out.push(LineFragment::element(more(c), 0));
+            out.push(LineFragment::text(&line[from..from + c.len_utf8()]));
         }
         at = range.end;
     }
@@ -126,6 +123,7 @@ pub(super) struct TextWrapper {
     pub(super) footer: bool,
     /// The font of the line being wrapped (update_wrapped's wrapper reads it).
     face: Rc<RefCell<Face>>,
+    widths: Rc<RefCell<Widths>>,
     /// hiding's, and the text it's of.
     unshown: Option<(Rope, Vec<PageLine>)>,
     _initialized: bool,
@@ -150,6 +148,7 @@ impl TextWrapper {
             split_tail: false,
             footer: false,
             face: Rc::default(),
+            widths: Rc::default(),
             unshown: None,
             _initialized: false,
         }
@@ -275,6 +274,7 @@ impl TextWrapper {
 
         self.font = font;
         self.font_size = font_size;
+        self.widths.borrow_mut().clear();
         self.update_all(&self.text.clone(), cx);
     }
 
@@ -360,7 +360,7 @@ impl TextWrapper {
         let text_system = cx.text_system().clone();
         let mut line_wrapper = text_system.line_wrapper(self.font.clone(), self.font_size);
         // (a heading's words and a code block's measured in the font they're drawn in, the last one kept)
-        let face = self.face.clone();
+        let (face, widths) = (self.face.clone(), self.widths.clone());
         let (font, font_size) = (self.font.clone(), self.font_size);
         let mut other: Option<(Face, gpui::LineWrapperHandle)> = None;
         self._update(
@@ -386,9 +386,12 @@ impl TextWrapper {
                 };
                 let fragments = match &face.code {
                     Some((family, code)) if !code.is_empty() => {
-                        let space = text_system.layout_width(text_system.resolve_font(&line_font), font_size, ' ');
+                        let text = text_system.resolve_font(&line_font);
                         let mono = text_system.resolve_font(&Font { family: family.clone(), ..line_font });
-                        code_fragments(line_str, code, |c| text_system.layout_width(mono, font_size, c), space)
+                        let mut widths = widths.borrow_mut();
+                        let mut wide =
+                            |font, c| *widths.entry((font, c)).or_insert_with(|| text_system.layout_width(font, font_size, c));
+                        code_fragments(line_str, code, |c| wide(mono, c) - wide(text, c))
                     }
                     _ => vec![LineFragment::text(line_str)],
                 };
@@ -1098,21 +1101,26 @@ mod tests {
         assert_eq!(wrapper.lines[3].wrapped_lines, vec![0..8]);
     }
 
-    /// Code is measured letter by letter in its own font, and its spaces are still places to break a line.
-    #[test]
-    fn code_in_a_line_is_as_wide_as_its_font_has_it() {
-        let line = "run é b now";
-        // (the code is "é b": letters 10 wide in its font, a space 10 there and 4 in the text's)
-        let fragments = code_fragments(line, &[4..8], |_| px(10.), px(4.));
-        let shown: Vec<(usize, Option<f32>)> = fragments
-            .iter()
-            .map(|f| match f {
-                LineFragment::Text { text } => (text.len(), None),
-                LineFragment::Element { width, len_utf8 } => (*len_utf8, Some(f32::from(*width))),
-            })
-            .collect();
-        assert_eq!(shown, [(4, None), (2, Some(16.)), (1, None), (1, Some(10.)), (4, None)]);
-        assert_eq!(shown.iter().map(|(len, _)| len).sum::<usize>(), line.len());
+    /// Code is as wide as its own font has it, and breaks where any text does.
+    #[gpui::test]
+    fn code_in_a_line_is_wrapped_by_its_own_widths(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut wrapper = cx.text_system().line_wrapper(gpui::font("Arial"), px(10.));
+            let mut wrap = |line: &str, code: &[Range<usize>], more: f32, width: f32| -> Vec<usize> {
+                let fragments = code_fragments(line, code, |_| px(more));
+                wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect()
+            };
+            let line = "see rust/gpui-kit/src now";
+            let plain = wrap(line, &[], 0., 80.);
+            assert_eq!(wrap(line, &[4..21], 0., 80.), plain, "no wider: as text is");
+            let wider = wrap(line, &[4..21], 6., 80.);
+            assert!(wider.len() > plain.len(), "{wider:?} {plain:?}");
+            assert!(wider.iter().all(|ix| line[..*ix].ends_with(['/', '-', ' '])), "after a / or -: {wider:?}");
+            // (a family of four, one letter to the eye, is never cut)
+            let family = "a 👨‍👩‍👧‍👦👨‍👩‍👧‍👦 b";
+            let one = "👨‍👩‍👧‍👦".len();
+            assert!(wrap(family, &[2..2 + 2 * one], 4., 30.).iter().all(|ix| *ix <= 2 || (ix - 2) % one == 0 || *ix > 2 + 2 * one));
+        });
     }
 
     #[test]

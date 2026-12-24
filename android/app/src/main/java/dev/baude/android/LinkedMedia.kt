@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -280,12 +282,17 @@ fun WithLinked(files: List<LinkedFile>, block: @Composable () -> Unit) {
  * until the row actually places it in the viewport. */
 @Composable
 internal fun PictureStrip(count: Int, gap: Dp, state: LazyListState, height: Dp?, tile: @Composable (Int, Boolean) -> Unit) {
-    LazyRow(if (height == null) Modifier else Modifier.height(height), state = state, horizontalArrangement = Arrangement.spacedBy(gap)) {
+    // A tall chat message can be composed while this strip is still below the screen.
+    // Keep measuring it so it can scroll into view, and leave cache hits available.
+    var onScreen by remember { mutableStateOf(false) }
+    val strip = if (height == null) Modifier else Modifier.height(height)
+    LazyRow(strip.onGloballyPositioned { onScreen = !it.boundsInWindow().isEmpty },
+        state = state, horizontalArrangement = Arrangement.spacedBy(gap)) {
         items(count) { index ->
             val visible by remember(state, index) {
                 derivedStateOf { state.layoutInfo.visibleItemsInfo.any { it.index == index } }
             }
-            tile(index, visible)
+            tile(index, onScreen && visible)
         }
     }
 }

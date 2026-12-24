@@ -1314,7 +1314,7 @@ pub trait HostPagesOps: HostPagesHost {
             app.hosts
                 .remotes
                 .get(&host.remote)
-                .map(|r| r.address.clone())
+                .map(|r| r.way())
         }) else {
             return;
         };

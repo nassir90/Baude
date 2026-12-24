@@ -6,15 +6,25 @@
 #[path = "notify_picture.rs"]
 mod attachment;
 pub use attachment::picture;
-#[path = "notify_text.rs"]
-mod text;
-pub use text::{from_markdown, one_line};
 
 use std::collections::HashMap;
 
 use crate::copy::say;
 use crate::desktop::Dot;
 use crate::state::{AppState, HostItem};
+
+/// The most characters a notification's text has.
+const SHOWN: usize = 160;
+
+/// What a notification says for a Markdown text: its words, none of its marks.
+pub fn from_markdown(text: &str) -> String {
+    baude_plaintext::line(text, SHOWN)
+}
+
+/// A plain text as a notification shows it: one line, cut between words where it's too long.
+pub fn one_line(text: &str) -> String {
+    baude_plaintext::cut(text, SHOWN)
+}
 
 /// What's said of a chat.
 #[derive(Clone, Debug, PartialEq)]

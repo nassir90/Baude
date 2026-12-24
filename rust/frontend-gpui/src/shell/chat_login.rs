@@ -59,7 +59,7 @@ impl Shell {
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {
             return self.toast(say("chat_notes.login_needs_chat", &[]), cx);
         };
-        let Some(address) = self.network.read(|app| app.hosts.remotes.get(&item.host).map(|r| r.address.clone())) else { return };
+        let Some(address) = self.network.read(|app| app.hosts.remotes.get(&item.host).map(|r| r.way())) else { return };
         let retry = self
             .network
             .read(|app| chat_login::login_of(app, &item))
@@ -176,8 +176,7 @@ impl Shell {
             _ => None,
         });
         if let Some(text) = text {
-            // (as GTK's: from the chat's own box)
-            self.deliver(item.clone(), Some(item), text.into(), cx);
+            self.say_again(item, text, cx);
         }
         cx.notify();
     }

@@ -115,7 +115,7 @@ impl Shell {
                 self.new_child = self.network.read(|app| client_core::chat::ChildOf::of(app, &item));
                 // (its grey row under item till it's sent: Shell::refresh)
                 self.new_parent = Some(item.clone());
-                self.start(folder, None, cx);
+                self.start(folder, cx);
                 self.refresh(cx);
             }
             RowAction::Rename => {
@@ -361,7 +361,7 @@ impl Shell {
         // (the open chat taken off the list: a new one in its place, as Python's)
         if self.view.selected_chat.as_ref() == Some(item) {
             let cwd = self.cwd.clone();
-            self.start(cwd, None, cx);
+            self.start(cwd, cx);
         }
         cx.notify();
     }

@@ -82,7 +82,7 @@ impl Shell {
                     self.menu = None;
                     self.draft_options.model = Some(value);
                     let typed = self.composer.read(cx).value().to_string();
-                    self.start(self.cwd.clone(), None, cx);
+                    self.start(self.cwd.clone(), cx);
                     self.draft_put = Some(typed);
                     cx.notify();
                     return;
@@ -125,6 +125,7 @@ impl Shell {
             let _ = cx.update_window(window, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.pending = false;
+                    this.pump(&client_core::outbox::To::New, cx);
                     cx.notify();
                     let session = match result {
                         Ok(Ok(session)) => session,

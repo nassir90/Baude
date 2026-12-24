@@ -121,7 +121,7 @@ impl Shell {
         if new_chat {
             self.remote_cwd.insert(host.clone(), path);
             self.new_host = Some(host);
-            return self.start(None, None, cx);
+            return self.start(None, cx);
         }
         if self.view.selected_chat != item {
             return cx.notify();

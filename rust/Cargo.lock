@@ -1132,6 +1132,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-plaintext"
+version = "0.1.0"
+dependencies = [
+ "markdown",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "baude-providers"
 version = "0.1.0"
 dependencies = [
@@ -1919,6 +1928,7 @@ dependencies = [
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
+ "baude-plaintext",
  "baude-sitefeed",
  "baude-tokens",
  "baude-toolnames",
@@ -1939,7 +1949,6 @@ dependencies = [
  "js-sys",
  "libloading",
  "lsp-types",
- "markdown",
  "markup5ever_rcdom",
  "md-5 0.10.6",
  "mime_guess",
@@ -2703,6 +2712,7 @@ dependencies = [
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
+ "baude-plaintext",
  "baude-sitefeed",
  "baude-toolnames",
  "baude-voice",

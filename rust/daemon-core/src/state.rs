@@ -495,15 +495,15 @@ impl Session {
         }
     }
 
-    /// Its title as the listing gives it: its own, its transcript's, else its prompt cut at 90.
+    /// Its title as the listing gives it: its own, its transcript's, else its prompt's words.
     pub(crate) fn title(&self) -> Option<String> {
-        let prompt = tidy(self.meta.prompt.as_deref().unwrap_or_default(), 90);
+        let prompt = || Some(titled(self.meta.prompt.as_deref()?)).filter(|words| !words.is_empty());
         self.meta
             .title
             .clone()
             .filter(|t| !t.is_empty())
             .or_else(|| self.scan.title())
-            .or_else(|| (!prompt.is_empty()).then_some(prompt))
+            .or_else(prompt)
     }
 
     /// What it's called wherever it's named: a Bot's name alone ("Bot" if it has none), else its title.
@@ -1023,6 +1023,8 @@ pub(crate) struct TranscriptInfo {
     summary: Option<String>,
     first_prompt: Option<String>,
     last_prompt: Option<String>,
+    /// prompt_words, kept as its transcript's read: a title's asked for far more often than it changes.
+    words: Option<String>,
     prompts: usize,
     born: Option<f64>,
     said: Option<f64>,
@@ -1033,7 +1035,7 @@ pub(crate) struct TranscriptInfo {
 
 impl TranscriptInfo {
     /// Its title as Python's transcripts.scan_session gives it: a rename, else an agent name, else a summary, else
-    /// its first (or last) prompt, plain and cut at 90.
+    /// its first (or last) prompt's words.
     pub(crate) fn title(&self) -> Option<String> {
         if let Some(t) = self
             .title
@@ -1043,22 +1045,13 @@ impl TranscriptInfo {
         {
             return Some(t.clone());
         }
-        let first = clean_prompt(
-            self.first_prompt
-                .as_deref()
-                .or(self.last_prompt.as_deref())
-                .unwrap_or_default(),
-        );
-        let first = plain(&first.split_whitespace().collect::<Vec<_>>().join(" "));
-        if first.is_empty() {
-            return None;
-        }
-        let cut: String = first.chars().take(90).collect();
-        Some(if first.chars().count() > 90 {
-            cut + "…"
-        } else {
-            cut
-        })
+        self.words.clone()
+    }
+
+    /// Its first (or last) prompt as its title.
+    fn prompt_words(&self) -> Option<String> {
+        let typed = self.first_prompt.as_deref().or(self.last_prompt.as_deref())?;
+        Some(titled(typed)).filter(|words| !words.is_empty())
     }
 
     fn read(&mut self, path: Option<&Path>, stat: Option<&fs::Metadata>) {
@@ -1078,6 +1071,7 @@ impl TranscriptInfo {
         if again {
             *self = Self::default();
         }
+        let untyped = self.first_prompt.is_none();
         while let Some(line) = lines.next_whole() {
             let Ok(value) = serde_json::from_slice::<Value>(line) else {
                 continue;
@@ -1113,6 +1107,10 @@ impl TranscriptInfo {
                     ));
                 }
             }
+        }
+        // (the first prompt never changes once it's there; till then it's the last-prompt record's)
+        if untyped {
+            self.words = self.prompt_words();
         }
         self.offset = lines.done;
         self.signature = Some(signature);
@@ -1187,6 +1185,11 @@ fn command_text(text: &str) -> String {
     }
 }
 
+/// What was typed as a chat's title: its words, a paste's wrappers taken off.
+fn titled(typed: &str) -> String {
+    baude_plaintext::title(&clean_prompt(typed))
+}
+
 /// Paste wrappers taken off (Python's clean_prompt).
 fn clean_prompt(text: &str) -> String {
     let mut out = String::new();
@@ -1205,19 +1208,6 @@ fn clean_prompt(text: &str) -> String {
     out.trim().to_owned()
 }
 
-/// Markdown marks taken out, as titles are plain text: **, __, `, ~~ anywhere, a heading's #s at the start.
-fn plain(text: &str) -> String {
-    let text = if text.starts_with('#') {
-        text.trim_start_matches('#').trim_start()
-    } else {
-        text
-    };
-    text.replace("**", "")
-        .replace("__", "")
-        .replace('`', "")
-        .replace("~~", "")
-}
-
 #[cfg(test)]
 mod title_tests {
     use super::*;
@@ -1232,14 +1222,37 @@ mod title_tests {
     }
 
     #[test]
-    fn a_transcripts_title_is_pythons() {
+    fn a_first_prompt_takes_the_last_prompt_records_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut info = TranscriptInfo::default();
+        let mut text = String::new();
+        for (line, title) in [
+            (r#"{"type":"last-prompt","lastPrompt":"**Old** words"}"#, "Old words"),
+            (r#"{"type":"last-prompt","lastPrompt":"Newer words"}"#, "Newer words"),
+            (r#"{"type":"user","message":{"content":"Fix `__init__.py`"}}"#, "Fix __init__.py"),
+            (r#"{"type":"user","message":{"content":"And then this"}}"#, "Fix __init__.py"),
+        ] {
+            text += line;
+            text += "\n";
+            fs::write(&path, &text).unwrap();
+            info.read(Some(&path), Some(&fs::metadata(&path).unwrap()));
+            assert_eq!(info.title().as_deref(), Some(title), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_transcripts_title_is_its_first_prompts_words() {
         let mut info = TranscriptInfo::default();
         info.first_prompt = Some(command_text(
             &prompt_texts(&serde_json::json!([
                 {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
             ]))[0],
         ));
+        info.words = info.prompt_words();
         assert_eq!(info.title().as_deref(), Some("list the files"));
+        info.first_prompt = Some("Why is __init__.py in <pasted_content id=1>`src/*.rs`</pasted_content>?".into());
+        assert_eq!(info.prompt_words().as_deref(), Some("Why is __init__.py in src/*.rs?"));
         info.summary = Some("Summed".into());
         assert_eq!(info.title().as_deref(), Some("Summed"));
         assert_eq!(

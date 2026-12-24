@@ -52,7 +52,9 @@ impl Shell {
         let (copy, mark) = (cx.entity(), cx.entity());
         let bot = target(self).is_some();
         self.show_popup(at, None, window, cx, move |menu, _, _| {
-            menu.item(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| copy.update(cx, |this, cx| this.chat_sel_copy(cx))))
+            menu.item(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
+                copy.update(cx, |this, cx| this.chat_sel_copy(cx));
+            }))
                 .when(bot, |menu| {
                     menu.item(PopupMenuItem::new(say("bookmarks.bookmark", &[])).on_click(move |_, window, cx| {
                         mark.update(cx, |this, cx| this.ask_bookmark(window, cx));

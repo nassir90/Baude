@@ -32,6 +32,8 @@ struct Press {
     began: Instant,
     /// What was pressed: let go of there, the menu stays open.
     on: Option<Bounds<Pixels>>,
+    /// It was a button: a release there is no item's, even one its menu's box reaches over.
+    button: bool,
     /// Its release has picked an item.
     picked: bool,
     /// Its button's up.
@@ -42,10 +44,19 @@ thread_local! {
     static PRESS: RefCell<Option<Press>> = const { RefCell::new(None) };
 }
 
-/// A button went down at `at` and is opening a menu; `on` is what it pressed.
+/// A right-click went down at `at` and is opening a menu there; `on` is what was right-clicked.
 pub fn begin(at: Point<Pixels>, on: Option<Bounds<Pixels>>, window: &Window) {
+    start(at, on, false, window);
+}
+
+/// A menu's button went down at `at`; `on` is where the button is.
+pub(crate) fn begin_button(at: Point<Pixels>, on: Option<Bounds<Pixels>>, window: &Window) {
+    start(at, on, true, window);
+}
+
+fn start(at: Point<Pixels>, on: Option<Bounds<Pixels>>, button: bool, window: &Window) {
     let window = window.window_handle().window_id();
-    PRESS.set(Some(Press { window, at, began: Instant::now(), on, picked: false, over: false }));
+    PRESS.set(Some(Press { window, at, began: Instant::now(), on, button, picked: false, over: false }));
 }
 
 /// Whether the button that opened a menu in this window is still down (dragging then lights items, nothing else).
@@ -100,10 +111,11 @@ pub trait PicksOnRelease: InteractiveElement + Sized {
     /// The item the press that opened this menu is let go of over is picked (clicked).
     fn picks_on_release(self) -> Self {
         let pick = |ev: &MouseUpEvent, window: &mut Window, cx: &mut App| {
-            let Some(press) = let_go(ev, window, cx).filter(|p| !PRESS.with_borrow(|now| now.is_some_and(|n| n.began == p.began && n.picked)))
-            else {
+            let Some(press) = let_go(ev, window, cx) else { return };
+            // (picked by a panel in this one already, or let go of on the button)
+            if press.picked || press.button && press.on.is_some_and(|b| b.contains(&ev.position)) {
                 return;
-            };
+            }
             mark(press.began, |p| p.picked = true);
             let position = ev.position;
             // (the keys held with a left press are the pick's: Shift adds to a filter)
@@ -145,7 +157,7 @@ impl OpensOnPress for Stateful<Div> {
                 // (the menu takes the focus as it opens: not taken back by what's pressed)
                 window.prevent_default();
                 if !open {
-                    begin(ev.position, on.get(), window);
+                    begin_button(ev.position, on.get(), window);
                 }
                 press(&ClickEvent::default(), window, cx);
             })

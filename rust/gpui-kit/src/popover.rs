@@ -171,10 +171,7 @@ impl Popover {
             Anchor::BottomLeft => Anchor::TopLeft,
             Anchor::BottomRight => Anchor::TopRight,
             other => other.other_side_along(gpui::Axis::Vertical),
-        }) + Point {
-            x: px(0.),
-            y: -bounds.size.height,
-        }
+        })
     }
 }
 
@@ -317,7 +314,7 @@ impl RenderOnce for Popover {
                 let state = state.clone();
                 move |ev, window, cx| {
                     if !open {
-                        press::begin(ev.position, trigger_bounds, window);
+                        press::begin_button(ev.position, trigger_bounds, window);
                     }
                     state.update(cx, |state, cx| {
                         // We force set open to false to toggle it correctly.
@@ -341,6 +338,9 @@ impl RenderOnce for Popover {
                     |_, _, _, _| {},
                 )
                 .absolute()
+                // (over the trigger: left where it falls, it's measured one trigger lower)
+                .top_0()
+                .left_0()
                 .size_full(),
             );
 

@@ -3016,6 +3016,7 @@ pub fn dep_row<T: HostPagesHost>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
+    use gpui_kit::ActiveTheme as _;
     let name = title.unwrap_or_else(|| dep.name.clone());
     let suffix: Vec<AnyElement> = match deps_page::dep_end(dep) {
         DepEnd::Said(t) => vec![kit::dim(t, look).into_any_element()],
@@ -3026,7 +3027,7 @@ pub fn dep_row<T: HostPagesHost>(
                 div()
                     .max_w(px(320.))
                     .truncate()
-                    .font_family("monospace")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(fix)
                     .into_any_element(),
                 kit::icon_button(SharedString::from(format!("copy-{}", dep.dep)), "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]))

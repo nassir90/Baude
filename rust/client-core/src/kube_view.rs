@@ -198,11 +198,51 @@ pub fn context_issue(
     unavailable_context(contexts, asked, place, rows).map(ContextIssue::Unavailable)
 }
 
-/// A failed explicit pick names the missing context. The previously
-/// displayed context may still have live terminals in the dock.
-pub fn detach_context(current: &mut Option<String>, missing: Option<String>) -> Option<String> {
-    let previous = current.take();
-    missing.or(previous)
+/// The selected resource survives a missing context. The dock may still
+/// belong to a live cluster while the missing-context picker is showing.
+#[derive(Default)]
+pub struct Navigation {
+    pub page: Option<KubePage>,
+    dock: Option<Key>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Visit {
+    Reload,
+    Page(String),
+    Connect(String),
+}
+
+impl Navigation {
+    pub fn visit(&self, contexts: &[KubeContext], asked: Option<&str>, current: Option<&str>,
+        last: Option<&Key>, page: Option<&str>, loaded: bool) -> Option<Visit> {
+        let shown = current.filter(|name| asked.is_none_or(|a| a == *name)
+            && contexts.iter().any(|c| c.name == *name && self.dock.as_ref() == Some(&key_of(c))));
+        if let Some(name) = shown {
+            if !loaded { return Some(Visit::Connect(name.into())); }
+            return Some(page.map_or(Visit::Reload, |p| Visit::Page(p.into())));
+        }
+        pick_context(contexts, asked, last, true).map(Visit::Connect)
+    }
+
+    /// Reconnecting the same cluster must not stop its terminals or logs.
+    pub fn replace_dock(&mut self, next: &Key) -> bool {
+        let close = self.dock.as_ref().is_some_and(|old| old != next);
+        self.dock = Some(next.clone());
+        close
+    }
+
+    pub fn detach(&mut self, current: &mut Option<String>, missing: Option<String>) -> Option<String> {
+        let gone = missing.or(current.take());
+        if self.dock.as_ref().is_some_and(|key| Some(&key.0) == gone.as_ref()) {
+            self.dock = None;
+        }
+        gone
+    }
+
+    pub fn connected(&mut self, all: &[KubePage], asked: Option<String>) {
+        self.page = connected_page(all, asked, self.page.as_ref());
+    }
 }
 
 pub fn page_key(page: &KubePage) -> String {
@@ -210,7 +250,7 @@ pub fn page_key(page: &KubePage) -> String {
 }
 
 /// Keep the last served resource across context loss and reconnection.
-pub fn connected_page(all: &[KubePage], asked: Option<String>, previous: Option<&KubePage>) -> Option<KubePage> {
+fn connected_page(all: &[KubePage], asked: Option<String>, previous: Option<&KubePage>) -> Option<KubePage> {
     let served = |key: String| all.iter().find(|q| q.served != Some(false) && page_key(q) == key);
     asked.and_then(served)
         .or_else(|| previous.and_then(|p| served(page_key(p))))
@@ -433,13 +473,34 @@ mod tests {
             namespaced: None, optional: None, crd: None,
         };
         let pages = [page("pods"), page("deployments")];
+        let contexts = [ctx("A", "first", true), ctx("C", "second", false)];
+        let mut nav = Navigation::default();
+        nav.replace_dock(&key_of(&contexts[0]));
+        nav.connected(&pages, Some("deployments".into()));
         let mut current = Some("A".to_owned());
-        assert_eq!(detach_context(&mut current, Some("B".into())).as_deref(), Some("B"));
+        assert_eq!(nav.detach(&mut current, Some("B".into())).as_deref(), Some("B"));
         assert!(current.is_none());
-        let mut current = Some("A".to_owned());
-        assert_eq!(detach_context(&mut current, None).as_deref(), Some("A"));
-        assert_eq!(connected_page(&pages, None, Some(&pages[1])).unwrap().resource, "deployments");
-        assert_eq!(connected_page(&pages, Some("pods".into()), Some(&pages[1])).unwrap().resource, "pods");
+        assert!(!nav.replace_dock(&key_of(&contexts[0])));
+        current = Some("A".into());
+        assert_eq!(nav.detach(&mut current, None).as_deref(), Some("A"));
+        assert_eq!(nav.page.as_ref().unwrap().resource, "deployments");
+        nav.replace_dock(&key_of(&contexts[1]));
+        nav.connected(&pages, None);
+        assert_eq!(nav.page.unwrap().resource, "deployments");
+    }
+
+    #[test]
+    fn current_cluster_picks_preserve_the_dock_and_other_clusters_switch() {
+        let contexts = [ctx("A", "first", true), ctx("B", "second", false)];
+        let mut nav = Navigation::default();
+        nav.replace_dock(&key_of(&contexts[0]));
+        let pick = |name, page| nav.visit(&contexts, Some(name), Some("A"), None, page, true);
+        assert_eq!(pick("A", Some("deployments")), Some(Visit::Page("deployments".into())));
+        assert_eq!(pick("A", None), Some(Visit::Reload));
+        assert_eq!(pick("B", None), Some(Visit::Connect("B".into())));
+        assert!(!nav.replace_dock(&key_of(&contexts[0])));
+        assert!(nav.replace_dock(&key_of(&contexts[1])));
+        assert!(nav.replace_dock(&("B".into(), "replacement".into())));
     }
 
     #[test]

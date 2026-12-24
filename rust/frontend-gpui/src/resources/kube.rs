@@ -78,7 +78,7 @@ pub struct KubeView {
     sections: Vec<KubeSection>,
     /// Custom resources' pages opened from their definitions (after the definitions' row).
     custom: Vec<KubePage>,
-    page: Option<KubePage>,
+    nav: kube_view::Navigation,
     namespaces: Vec<String>,
     /// The namespaces shown (None: all), and by cluster what each showed last.
     ns_shown: Option<Vec<String>>,
@@ -129,7 +129,7 @@ pub trait KubeOps: ResCore {
                 none_yet: false,
                 sections: Vec::new(),
                 custom: Vec::new(),
-                page: None,
+                nav: Default::default(),
                 namespaces: Vec::new(),
                 ns_shown: None,
                 ns_by_context: HashMap::new(),
@@ -190,7 +190,7 @@ pub trait KubeOps: ResCore {
             k.home.fresh = true;
         }
         let Some(k) = self.views().kube.as_ref() else { return };
-        if k.context.is_some() && k.page.is_some() {
+        if k.context.is_some() && k.nav.page.is_some() {
             self.kube_load(quiet, false, cx);
         } else if !quiet {
             self.kube_read_contexts(None, cx);
@@ -268,26 +268,15 @@ pub trait KubeOps: ResCore {
             None => {}
         }
         let last = if here { last_ctx.map(|c| (c, last_server.unwrap_or_default())) } else { k.host.as_ref().and_then(|h| k.last_context.get(h).cloned()) };
-        // (the context shown, if there is one and it's still there: kept)
-        let shown = k.context.clone().filter(|c| asked.is_none() && k.contexts.iter().any(|x| &x.name == c));
-        let want = shown.clone().or_else(|| kube_view::pick_context(&k.contexts, asked.as_deref(), last.as_ref(), true));
-        match (want, shown) {
-            (Some(w), Some(s)) if w == s => {
-                if let Some(page) = k.scene.as_mut().and_then(|s| s.page.take()) {
-                    if k.sections.is_empty() {
-                        if let Some(scene) = &mut k.scene {
-                            scene.page = Some(page);
-                        }
-                        self.kube_switch_context(&w, None, cx);
-                    } else {
-                        self.kube_pick_page(&page, cx);
-                    }
-                } else {
-                    self.kube_load(true, false, cx);
-                }
+        let page = k.scene.as_ref().and_then(|s| s.page.as_deref());
+        match k.nav.visit(&k.contexts, asked.as_deref(), k.context.as_deref(), last.as_ref(), page, !k.sections.is_empty()) {
+            Some(kube_view::Visit::Page(page)) => {
+                if let Some(scene) = &mut k.scene { scene.page = None; }
+                self.kube_pick_page(&page, cx);
             }
-            (Some(w), _) => self.kube_switch_context(&w, None, cx),
-            _ => {}
+            Some(kube_view::Visit::Reload) => self.kube_load(true, false, cx),
+            Some(kube_view::Visit::Connect(name)) => self.kube_switch_context(&name, None, cx),
+            None => {}
         }
     }
 
@@ -399,11 +388,10 @@ pub trait KubeOps: ResCore {
     fn kube_clear_context(&mut self, name: Option<String>, reason: String, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
         k.stop_watch();
-        // Keep k.page so connecting to a replacement context can restore it.
         k.custom.clear();
         k.namespaces.clear();
         let had_context = k.context.is_some();
-        let gone = kube_view::detach_context(&mut k.context, name.clone());
+        let gone = k.nav.detach(&mut k.context, name.clone());
         let missing_config = k.none_yet && name.is_some() && !had_context;
         let heading = kube_view::context_heading(missing_config, name.is_some(), &reason);
         k.removed = if missing_config { None } else { gone.clone() };
@@ -461,7 +449,7 @@ pub trait KubeOps: ResCore {
             k.last_context.insert(h, key.clone());
         }
         k.frame.hide_details();
-        let terms = k.frame.dock.close_all();
+        let terms = if k.nav.replace_dock(&key) { k.frame.dock.close_all() } else { Vec::new() };
         k.frame.reading(false, true, &say("kube.connecting", &[("context", name.into())]));
         let host = k.host.clone().unwrap_or_default();
         self.res_close_terms(terms, cx);
@@ -501,7 +489,7 @@ pub trait KubeOps: ResCore {
         // (the page shown, if this cluster serves it, or a scene's; else Home, else its pods)
         let all: Vec<KubePage> = k.sections.iter().flat_map(|x| x.pages.iter().flatten().cloned()).collect();
         let asked = k.scene.as_mut().and_then(|s| s.page.take());
-        k.page = kube_view::connected_page(&all, asked, k.page.as_ref());
+        k.nav.connected(&all, asked);
         k.fill_side();
         k.sync_namespaces();
         k.update_nodes();
@@ -511,7 +499,7 @@ pub trait KubeOps: ResCore {
     fn kube_page(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
         let Some(page) = k.find_page(key) else { return };
-        k.page = Some(page);
+        k.nav.page = Some(page);
         k.frame.page = key.to_owned();
         k.update_nodes();
         self.kube_load(false, true, cx);
@@ -538,7 +526,7 @@ pub trait KubeOps: ResCore {
         }
         k.sync_namespaces();
         // (Home's totals are the host's to add up again)
-        if k.page.as_ref().is_some_and(is_home) {
+        if k.nav.page.as_ref().is_some_and(is_home) {
             return self.kube_load(false, true, cx);
         }
         k.frame.update_status(&q);
@@ -549,7 +537,7 @@ pub trait KubeOps: ResCore {
     /// namespaces (the Namespaces page), its pods.
     fn kube_set_namespace(&mut self, ns: Option<String>, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
-        let namespaced = k.page.as_ref().is_some_and(|p| p.namespaced == Some(true));
+        let namespaced = k.nav.page.as_ref().is_some_and(|p| p.namespaced == Some(true));
         if namespaced {
             return self.kube_show_namespaces(ns.map(|n| vec![n]), cx);
         }
@@ -568,7 +556,7 @@ pub trait KubeOps: ResCore {
     /// The page's objects read (switch: another kind or context, so the table fades till they're in).
     fn kube_load(&mut self, quiet: bool, switch: bool, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
-        let (Some(context), Some(page), Some(host)) = (k.context.clone(), k.page.clone(), k.host.clone()) else {
+        let (Some(context), Some(page), Some(host)) = (k.context.clone(), k.nav.page.clone(), k.host.clone()) else {
             k.frame.pending = None;
             return;
         };
@@ -624,7 +612,7 @@ pub trait KubeOps: ResCore {
             if let Some(c) = k.custom.iter_mut().find(|c| page_key(c) == page_key(&page)) {
                 *c = page.clone();
             }
-            k.page = Some(page.clone());
+            k.nav.page = Some(page.clone());
         }
         k.columns = r.columns.iter().flatten().map(|c| Column { title: c.title.clone(), kind: c.kind.clone().flatten() }).collect();
         let fresh = k.frame.table_page().as_deref() != Some(page_key(&page).as_str());
@@ -820,7 +808,7 @@ pub trait KubeOps: ResCore {
     /// A row selected: its YAML beside the table (the table read again, this object no different: its YAML stays).
     fn kube_select(&mut self, id: &str, _again: bool, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
-        let (Some(row), Some(page), Some(host)) = (k.rows.get(id).cloned(), k.page.clone(), k.host.clone()) else { return };
+        let (Some(row), Some(page), Some(host)) = (k.rows.get(id).cloned(), k.nav.page.clone(), k.host.clone()) else { return };
         let ns = row.namespace.clone().unwrap_or_default();
         let title = kube_view::details_title(&page.title, &row.name, &ns);
         let version = row.version.clone().unwrap_or_default();
@@ -922,7 +910,7 @@ pub trait KubeOps: ResCore {
     /// definitions').
     fn kube_activated(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
-        let (Some(page), Some(row)) = (k.page.clone(), k.rows.get(id).cloned()) else { return };
+        let (Some(page), Some(row)) = (k.nav.page.clone(), k.rows.get(id).cloned()) else { return };
         match page.resource.as_str() {
             "namespaces" => self.kube_set_namespace(Some(row.name), cx),
             "customresourcedefinitions" => {
@@ -1146,7 +1134,7 @@ pub trait KubeOps: ResCore {
             && scene.page.is_none()
             && let Some((resource, name)) = scene.workload.take()
         {
-            if k.page.as_ref().is_some_and(|p| page_key(p) == resource && p.served != Some(false)) {
+            if k.nav.page.as_ref().is_some_and(|p| page_key(p) == resource && p.served != Some(false)) {
                 let namespace = scene.namespace.take();
                 k.frame.clear_filter = false;
                 k.frame.filter.update(cx, |input, cx| input.set_value(name, window, cx));
@@ -1239,7 +1227,7 @@ pub trait KubeOps: ResCore {
         let home = matches!(k.frame.body, Body::Own("home"));
         let own = if home { Some(self.kube_home(cx)) } else { own };
         let Some(k) = self.views().kube.as_ref() else { return None };
-        let pods = k.page.as_ref().is_some_and(|p| p.resource == "pods");
+        let pods = k.nav.page.as_ref().is_some_and(|p| p.resource == "pods");
         let delete = say("common.delete", &[]);
         let force = say("kube.force_delete", &[]);
         let parts = RowParts {
@@ -1276,6 +1264,7 @@ impl KubeView {
         }
         self.generation += 1;
         self.context = None;
+        self.nav = Default::default();
         self.server.clear();
         self.removed = None;
         self.contexts.clear();
@@ -1316,7 +1305,7 @@ impl KubeView {
 
     /// The namespaces shown, as the table keeps rows and the status line counts them.
     fn sync_namespaces(&mut self) {
-        let namespaced = self.page.as_ref().is_some_and(|p| p.namespaced == Some(true));
+        let namespaced = self.nav.page.as_ref().is_some_and(|p| p.namespaced == Some(true));
         let shown = self.ns_shown.clone().filter(|_| namespaced);
         self.frame.count_in = shown.as_deref().map(|s| kube_view::ns_summary(Some(s)));
         self.frame.only_namespaces = shown;
@@ -1349,7 +1338,7 @@ impl KubeView {
                 }
             }
         }
-        self.frame.page = self.page.as_ref().map(page_key).unwrap_or_default();
+        self.frame.page = self.nav.page.as_ref().map(page_key).unwrap_or_default();
         self.frame.side = rows;
     }
 
@@ -1360,7 +1349,7 @@ impl KubeView {
     /// Nodes in the sidebar, and the Node column, only on a cluster of more than one node (or while it's shown).
     fn update_nodes(&mut self) {
         let many = self.node_count > 1;
-        let on_nodes = self.page.as_ref().is_some_and(|p| p.resource == "nodes");
+        let on_nodes = self.nav.page.as_ref().is_some_and(|p| p.resource == "nodes");
         if many || on_nodes {
             self.frame.hidden_pages.remove("nodes");
         } else {

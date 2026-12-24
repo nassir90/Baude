@@ -1565,26 +1565,21 @@ fn names_popover_of<H: SignalHost>(
             );
         }
         let saved = project.as_ref().map(|(root, r)| (root.clone(), (*r).clone()));
-        head = head
-            .child(
+        if current().is_some() {
+            head = head.child(
                 icon_btn(
                     "pop-again",
                     "adwaita/view-refresh-symbolic.svg",
                     card.again_tip.clone(),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(s) = current() {
-                        s.refresh(std::slice::from_ref(&surface_a));
-                    } else if let (Some(folder), Some(place)) = (this.signal_cwd(), this.signal_place()) {
-                        let name = surface_a.clone();
-                        cx.background_executor().spawn(async move {
-                            Signal::for_place(&folder, place, true).refresh(&[name]);
-                        }).detach();
-                    }
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(s) = current() { s.refresh(std::slice::from_ref(&surface_a)); }
                     with(|w| w.pop = None);
                     cx.notify();
                 })),
-            )
+            );
+        }
+        head = head
             .child(
                 icon_btn(
                     "pop-open",
@@ -1794,7 +1789,6 @@ fn open_saved_location<H: SignalHost>(shell: &mut H, root: String, loc: core::Lo
 }
 
 fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<H>) {
-    let Some(signal) = current() else { return };
     if as_it_was {
         shell.signal_state().toast = Some((
             "That version of the file wasn't kept".into(),
@@ -1803,6 +1797,13 @@ fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_w
         ));
         return;
     }
+    let saved = shell.signal_state().opened_definition.as_ref()
+        .filter(|(_, r)| r.surface == surface)
+        .and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
+    if let Some((root, loc)) = saved {
+        return open_saved_location(shell, root, loc, surface.to_owned(), cx);
+    }
+    let Some(signal) = current() else { return };
     match signal.open_location(surface, index) {
         Some((path, line)) => {
             if let Some(files) = shell.signal_files() {
@@ -2490,7 +2491,7 @@ fn card_view<H: SignalHost>(
         body = body.child(rows);
     }
     let s = surface.to_owned();
-    let mut actions = row().gap(px(6.)).child(
+    let mut actions = row().gap(px(6.)).when(current().is_some(), |bar| bar.child(
         Button::new("signal-refresh")
             .small()
             .outline()
@@ -2501,7 +2502,7 @@ fn card_view<H: SignalHost>(
                     sig.refresh(std::slice::from_ref(&s));
                 }
             }),
-    );
+    ));
     if card.git {
         let s = surface.to_owned();
         actions = actions.child(

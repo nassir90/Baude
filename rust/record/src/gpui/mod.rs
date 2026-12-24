@@ -846,6 +846,8 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     #[cfg(feature = "snapshot")]
+                    "late-host" => this.late_host_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
@@ -1119,20 +1121,27 @@ impl Record {
         cx.spawn(async move |this, cx| {
             let listed = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.reading = false;
-                // (another host picked meanwhile: this one's list isn't the one shown)
-                if this.store.host != picked || !this.drawer.accepts(generation) {
-                    this.read_host(cx);
-                    return;
-                }
-                match listed {
-                    Ok(listing) => this.took_host(listing, stamp),
-                    Err(why) => this.hosted_error = Some(why),
-                }
-                cx.notify();
+                this.host_listed(&picked, generation, stamp, listed, cx);
             });
         })
         .detach();
+    }
+
+    fn host_listed(
+        &mut self, picked: &str, generation: u64, stamp: u64,
+        listed: Result<hosted::Listing, String>, cx: &mut Context<Self>,
+    ) {
+        self.reading = false;
+        // Switching away and back also invalidates the advertised picture stamps.
+        if self.store.host != picked || !self.drawer.accepts(generation) {
+            self.read_host(cx);
+            return;
+        }
+        match listed {
+            Ok(listing) => self.took_host(listing, stamp),
+            Err(why) => self.hosted_error = Some(why),
+        }
+        cx.notify();
     }
 
     /// The host's notebooks taken in (this machine's: only its Bots'). One with changes here its host hasn't taken
@@ -3168,7 +3177,7 @@ impl Record {
         use frontend_gpui::sidebar_tree::wrap;
         let m = me.clone();
         let pages_head = heading(
-            tree::FOLD_SIZE + 2.,
+            tree::MARGIN + tree::FOLD_SIZE + 2.,
             title("Pages".into(), true).into_any_element(),
             Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
         );
@@ -3237,7 +3246,7 @@ impl Record {
                 cx.notify();
             }));
         let books_head = heading(
-            0.,
+            tree::MARGIN,
             div()
                 .flex()
                 .items_center()

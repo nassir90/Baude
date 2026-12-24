@@ -23,7 +23,7 @@ pub fn fold_button(id: impl Into<gpui::ElementId>, folded: bool, ink: Hsla) -> g
         .rounded(px(4.))
         .cursor_pointer()
         .hover(move |s| s.bg(ink.opacity(0.08)))
-        .focus(move |s| s.opacity(1.).bg(ink.opacity(0.14)))
+        .focus_visible(move |s| s.opacity(1.).bg(ink.opacity(0.14)))
         .child(crate::ui::tinted(
             if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" }, ink,
         ))

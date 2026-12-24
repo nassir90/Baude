@@ -623,6 +623,13 @@ pub struct Action {
 pub struct Journal {
     actions: RefCell<Vec<Action>>,
     turn: RefCell<u64>,
+    /// What the user did that Meta's told of with their next message: a form submitted, an action undone.
+    told: RefCell<Vec<String>>,
+}
+
+/// What's said to Meta, with what it's told of the user having done since (in a block that isn't shown as said).
+pub fn with_told(said: &str, told: &[String]) -> String {
+    if told.is_empty() { said.to_owned() } else { format!("{said}\n\n<app_index>\n{}\n</app_index>", told.join("\n")) }
 }
 
 /// What a tool call is known by, from the app's side and its card's alike: its tool (without the server's prefix)
@@ -657,6 +664,31 @@ impl Journal {
     /// The user's next message: a new turn.
     pub fn next_turn(&self) {
         *self.turn.borrow_mut() += 1;
+    }
+
+    /// Something Meta's to be told with the next message.
+    pub fn tell(&self, what: String) {
+        self.told.borrow_mut().push(what);
+    }
+
+    /// What it's to be told now, for the message being sent.
+    pub fn take_told(&self) -> Vec<String> {
+        std::mem::take(&mut *self.told.borrow_mut())
+    }
+
+    /// Told with a message that wasn't sent: for the next one, before what's happened since.
+    pub fn untold(&self, mut told: Vec<String>) {
+        let mut now = self.told.borrow_mut();
+        told.append(&mut now);
+        *now = told;
+    }
+
+    /// The user undid an action (or did it again) themselves.
+    pub fn tell_undone(&self, id: &str, undone: bool) {
+        let label = self.actions.borrow().iter().find(|a| a.id == id).map(|a| a.label.clone());
+        if let Some(label) = label {
+            self.tell(format!("(The user {} your action {id}: {label}.)", if undone { "undid" } else { "redid" }));
+        }
     }
 
     /// Every action, oldest first (what a head lists under the replies).
@@ -857,11 +889,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             said_json(&LaidOut { layout: after, action: Some(id) })
         }
         "open_form" | "fill_form" => {
-            let given: crate::meta_forms::Values = a
-                .values
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
-                .collect();
+            let given = crate::meta_forms::given(&a.values);
             let (id, name, values) = if tool == "open_form" {
                 let name = a.form.trim().to_owned();
                 if crate::meta_forms::FORMS.iter().all(|(n, _)| *n != name) {
@@ -869,7 +897,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                     return error(format!("No form {name:?}: they're {} (app_index forms).", names.join(", ")));
                 }
                 let values = network.read(|app| crate::meta_forms::start_values(&name, app, &given));
-                let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_owned();
+                let id = crate::meta_forms::new_id();
                 if let Err(why) = env.open_form(&id, &name, &values) {
                     return error(why);
                 }
@@ -880,23 +908,13 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                     Err(why) => return error(why),
                 }
             };
-            let (problem, said) = network.read(|app| {
-                let form = crate::meta_forms::form(&name, app, &values);
-                (
-                    crate::meta_forms::check(&name, app, settings, &values),
-                    form.map(|f| (f.heading.clone(), crate::meta_forms::described(&f, &values))),
-                )
+            let (problem, form) = network.read(|app| {
+                (crate::meta_forms::check(&name, app, settings, &values), crate::meta_forms::form(&name, app, &values))
             });
-            let (heading, fields) = said.unwrap_or_default();
-            let state = match &problem {
-                Some(p) => format!("Still wrong: {p}"),
-                None => "It's ready for the user to submit.".to_owned(),
-            };
-            text(if tool == "open_form" {
-                format!("Form {id} ({heading}) is up for the user to finish and submit; you don't submit it. Its fields: {fields}. {state}")
-            } else {
-                format!("Filled. {state}")
-            })
+            match form {
+                Some(form) if tool == "open_form" => text(crate::meta_forms::opened_said(&id, &form, &values, problem.as_deref())),
+                _ => text(crate::meta_forms::filled_said(problem.as_deref())),
+            }
         }
         "set_setting" if let Some(rule) = crate::meta_access::rule_named(&a.name) => {
             let value = a.value.as_str().map_or_else(|| a.value.to_string(), str::to_owned);
@@ -1293,6 +1311,23 @@ mod tests {
         let mut s = Settings::default();
         (def.set)(&mut s, &json!("created"));
         assert_eq!((def.get)(&s), "created");
+    }
+
+    #[test]
+    fn what_the_user_did_is_told_once_and_never_shown_as_said() {
+        let journal = Journal::default();
+        journal.record(None, "Renamed Plans".into(), Change::Groups { chats: vec![], made: vec![], gone: vec![] });
+        journal.tell(crate::meta_forms::over_said("f1", "New group", Some("made Work")));
+        journal.tell_undone("a1", true);
+        let told = journal.take_told();
+        let sent = with_told("What next?", &told);
+        assert!(sent.contains("submitted the form f1, New group: made Work") && sent.contains("undid your action a1: Renamed Plans"), "{sent}");
+        assert_eq!(said_of(&sent), "What next?");
+        assert_eq!(with_told("Hi", &journal.take_told()), "Hi");
+        // (a message that wasn't sent: told with the next, in order)
+        journal.tell("(later)".into());
+        journal.untold(told.clone());
+        assert_eq!(journal.take_told(), [told, vec!["(later)".into()]].concat());
     }
 
     #[test]

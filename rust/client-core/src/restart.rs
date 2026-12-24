@@ -800,7 +800,7 @@ mod layout_tests {
 fn a_message_not_answered_for_is_kept_whole_and_is_no_draft() {
     let chat = HostItem { host: "h".into(), id: "c".into() };
     let file = crate::inboxask::Attachment { name: "a.png".into(), media_type: "image/png".into(), data: vec![0, 255, 7] };
-    let sent = Unanswered { id: "m1".into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: true, chat: None, files: vec![file.clone().into()] };
+    let sent = Unanswered { id: "m1".into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: true, chat: None, files: vec![file.clone().into()], named: "studio".into() };
     let mut kept = RestartDrafts::default();
     kept.unanswered.push(sent.clone());
     let state = kept.finish(vec![]);

@@ -30,8 +30,9 @@ impl Shell {
                 while from.elapsed() < Duration::from_secs(16) {
                     let now = owner.update(cx, |s, cx| {
                         let drawn = s.scene_drawn(cx);
-                        // (after what was there before)
-                        assert_ne!(drawn.iter().position(|t| t == WORDS), Some(0), "{drawn:?}");
+                        // (after what was there before, once that's come)
+                        assert!(drawn.len() <= 2 || drawn[0] != WORDS, "{drawn:?}");
+                        assert!(!s.scene_unanswered().is_some_and(|said| s.view.selected_chat.as_ref().is_some_and(|c| said.contains(&c.host))));
                         let times = |words: &str| drawn.iter().filter(|t| *t == words).count();
                         (s.composer.read(cx).value().to_string(), times(WORDS), times(BEHIND), s.scene_unanswered())
                     }).unwrap();
@@ -59,7 +60,7 @@ impl Shell {
                 let _ = owner.update(cx, |s, cx| {
                     let chat = s.view.selected_chat.clone().unwrap();
                     let to = client_core::restart::SentTo::Ask(client_core::state::HostItem { host: chat.host.clone(), id: "gone".into() });
-                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new() };
+                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new() };
                     s.resume_unanswered(vec![kept], cx);
                 });
                 wait(cx, 3000).await;

@@ -26,8 +26,6 @@ pub struct Going {
     pub message: Unanswered,
     /// The box it was written in.
     from: Whose,
-    /// Its host's name, for till the page has heard from it.
-    name: String,
     /// Sent before the page was loaded.
     again: bool,
     done: Option<Done>,
@@ -78,13 +76,13 @@ impl Outgoing {
             sending: StoredValue::new_local(Vec::new()),
             account: StoredValue::new(account),
         };
-        for (name, message) in this.kept() {
+        for message in this.kept() {
             let from = match (&message.to, &message.chat) {
                 (SentTo::Chat(chat), _) | (SentTo::Ask(_), Some(chat)) => Whose { host: chat.host.clone(), field: "session", key: chat.id.clone() },
                 (SentTo::Ask(ask), None) => Whose { host: ask.host.clone(), field: "ask", key: ask.id.clone() },
             };
             let to = message.to.clone();
-            this.going.update(|g| g.push(Going { message, from, name, again: true, done: None }));
+            this.going.update(|g| g.push(Going { message, from, again: true, done: None }));
             this.pump(shell, &to);
         }
         this
@@ -92,6 +90,7 @@ impl Outgoing {
 
     /// Words, with what's attached, on their way from a box. chat: a reply's, written in that chat's box.
     pub fn send(&self, shell: &Shell, to: SentTo, chat: Option<HostItem>, from: Whose, words: String, files: Vec<Attachment>, done: Option<Done>) {
+        let named = shell.network.read(|app| label(app, host(&to))).unwrap_or_default();
         let message = Unanswered {
             id: client_core::queue::message(&words).id,
             to: to.clone(),
@@ -99,10 +98,10 @@ impl Outgoing {
             queued: false,
             chat,
             files: files.into_iter().map(Into::into).collect(),
+            named,
         };
-        let name = shell.network.read(|app| label(app, host(&to))).unwrap_or_else(|| host(&to).to_owned());
-        self.keep(&name, &message);
-        self.going.update(|g| g.push(Going { message, from, name, again: false, done }));
+        self.keep(&message);
+        self.going.update(|g| g.push(Going { message, from, again: false, done }));
         self.pump(shell, &to);
     }
 
@@ -211,19 +210,19 @@ impl Outgoing {
     }
 
     /// Kept in the browser, its place in line with it (more than it has room for: sent all the same).
-    fn keep(&self, name: &str, message: &Unanswered) {
-        if let (Some(storage), Ok(json)) = (crate::app::storage(), serde_json::to_string(&(rt::now(), name, message))) {
+    fn keep(&self, message: &Unanswered) {
+        if let (Some(storage), Ok(json)) = (crate::app::storage(), serde_json::to_string(&(rt::now(), message))) {
             let _ = storage.set_item(&self.key(&message.id), &json);
         }
     }
 
-    fn kept(&self) -> Vec<(String, Unanswered)> {
+    fn kept(&self) -> Vec<Unanswered> {
         let Some(storage) = crate::app::storage() else { return Vec::new() };
         let ours = self.key("");
-        let mut kept: Vec<(f64, String, Unanswered)> = keys(&storage).filter(|k| k.starts_with(&ours))
+        let mut kept: Vec<(f64, Unanswered)> = keys(&storage).filter(|k| k.starts_with(&ours))
             .filter_map(|k| serde_json::from_str(&storage.get_item(&k).ok()??).ok()).collect();
         kept.sort_by(|a, b| a.0.total_cmp(&b.0));
-        kept.into_iter().map(|(_, name, m)| (name, m)).collect()
+        kept.into_iter().map(|(_, m)| m).collect()
     }
 }
 
@@ -249,7 +248,7 @@ pub fn Unsent(#[prop(into)] messages: Signal<Vec<Going>>) -> impl IntoView {
         <For each=move || messages.get() key=|g| g.message.id.clone() children=move |g| {
             let (id, on) = (g.message.id.clone(), host(&g.message.to).to_owned());
             let under = {
-                let (shell, id, kept) = (shell.clone(), id.clone(), g.name.clone());
+                let (shell, id, kept) = (shell.clone(), id.clone(), g.message.named.clone());
                 Memo::new(move |_| shell.read(|app| {
                     if !app.unanswered.contains(&id) { return None; }
                     let name = label(app, &on).unwrap_or_else(|| kept.clone());

@@ -1691,6 +1691,26 @@ abstract class Screens(private val theme: String) {
         assertEquals(0, java.io.File(activity.filesDir, "replies").list()!!.size)
     }
 
+    // (written in its chat's box (Reply on the ask): shown in the chat; cancelled, back in that box, still a reply to it)
+    @Test fun inboxReplyFromChat() {
+        inboxFixture()
+        val said = replies { null }
+        dev.baude.android.Queue.setDraft("h1/a", null)
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        dev.baude.android.Replying.chats["h1/a"] = dev.baude.android.Replying.To("h1", "deploy", "Deploy site to prod?")
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+        dev.baude.android.Replying.send(chat, "Buy oat milk")
+        sent()
+        assertEquals(listOf(true, null, 1), listOf(shows("Buy oat milk"), dev.baude.android.Replying.of(chat), said.size))
+        screen("inbox-reply-from-chat")
+        tap(dev.baude.android.Wording.Common.cancel)
+        for (i in 0 until 50) if (!written("Buy oat milk")) laidOut()
+        assertEquals(listOf(true, "deploy"), listOf(written("Buy oat milk"), dev.baude.android.Replying.of(chat)?.ask))
+        linkBack()
+        assertEquals(1, said.size)
+    }
+
     // (sent again to a host that says no, or to one that would take it twice: back in the box)
     @Test @Config(qualifiers = "+h1300dp") fun inboxReplyRefused() {
         for (old in listOf(false, true)) {
@@ -1734,12 +1754,13 @@ abstract class Screens(private val theme: String) {
 
     private fun reply(text: String) {
         dev.baude.android.Inbox.incoming("h1", "deploy").value = text
-        fun written() = nodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { androidx.compose.ui.text.AnnotatedString("") }.text == text }
-        for (i in 0 until 50) if (!written()) laidOut()
+        for (i in 0 until 50) if (!written(text)) laidOut()
         laidOut()
         tap(dev.baude.android.Wording.Inbox.sendTo(bot = "Juniper"))
         sent()
     }
+
+    private fun written(text: String) = nodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { androidx.compose.ui.text.AnnotatedString("") }.text == text }
 
     private fun shows(text: String) = nodes().any { n ->
         n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { text in it.text }

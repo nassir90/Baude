@@ -45,6 +45,9 @@ pub struct Unanswered {
     pub chat: Option<HostItem>,
     #[serde(default)]
     pub files: Vec<KeptFile>,
+    /// Its host's name, to say while the app, started again, hasn't heard from it.
+    #[serde(default)]
+    pub named: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

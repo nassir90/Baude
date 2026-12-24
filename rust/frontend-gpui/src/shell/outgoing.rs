@@ -47,6 +47,8 @@ pub(super) struct Parts {
     well: WellId,
     /// A reply's from before the app restarted: the chat whose box takes its words if its ask has no box here.
     home: Option<HostItem>,
+    /// Its host's name as it was then.
+    named: String,
     /// Its being sent, to stop if it's deleted, edited or cancelled first (stop_sending).
     sending: Option<tokio::task::AbortHandle>,
 }
@@ -452,10 +454,14 @@ impl Shell {
 
     /// unanswered, of the message with this id, whichever window sent it.
     pub(super) fn unanswered_by(&self, host: &str, id: &str) -> Option<Unconfirmed> {
-        let queued = self.outbox.get(id).filter(|m| m.going()).map(|m| m.queued);
+        let ours = self.outbox.get(id).filter(|m| m.going());
+        let queued = ours.map(|m| m.queued);
         self.network.read(|app| {
             if !app.unanswered.contains(id) { return None; }
-            let (name, there) = app.hosts.remotes.get(host).map_or((host.to_owned(), false), |r| (r.label().unwrap_or(&r.key).to_owned(), r.client.is_some()));
+            let remote = app.hosts.remotes.get(host);
+            let there = remote.is_some_and(|r| r.client.is_some());
+            let kept = ours.map(|m| m.with.named.as_str()).filter(|n| !n.is_empty());
+            let name = remote.and_then(|r| r.label()).or(kept).unwrap_or(host).to_owned();
             let why = say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]);
             // (one its host's been given just now is its to take, unless it can be taken out of its queue)
             Some(Unconfirmed { why, cancel: queued.filter(|queued| *queued || !there).map(|_| id.to_owned()) })
@@ -823,7 +829,9 @@ impl Shell {
             _ => None,
         };
         let files = m.with.attachments.iter().map(|h| h.attachment().into()).collect();
-        Unanswered { id: m.id.clone(), to, text: m.text.clone(), queued: m.queued, chat, files }
+        let (SentTo::Chat(HostItem { host, .. }) | SentTo::Ask(HostItem { host, .. })) = &to;
+        let named = self.network.read(|app| app.hosts.remotes.get(host).and_then(|r| r.label()).map(str::to_owned)).unwrap_or_else(|| m.with.named.clone());
+        Unanswered { id: m.id.clone(), to, text: m.text.clone(), queued: m.queued, chat, files, named }
     }
 
     /// Where a message given to its host goes when it's sent again after a restart. None: it isn't (a new chat's, still
@@ -846,14 +854,14 @@ impl Shell {
 
     /// The messages the app restarted on, or quit on, their hosts never having said whether they have them, sent again.
     pub(super) fn resume_unanswered(&mut self, sent: Vec<Unanswered>, cx: &mut Context<Self>) {
-        for Unanswered { id, to, text, queued, chat, files } in sent {
+        for Unanswered { id, to, text, queued, chat, files, named } in sent {
             let to = match to {
                 SentTo::Chat(chat) => To::Chat(chat),
                 SentTo::Ask(ask) => To::Ask(ask),
             };
             let attachments = files.into_iter().filter_map(client_core::restart::KeptFile::attachment).map(attachments::Held::of).collect();
             // (spoken: as it is; one of Baude's commands was never given to a host)
-            self.outbox.again(id.clone(), to.clone(), text, queued, Parts { attachments, spoken: true, well: self.active_well(), home: chat, ..Default::default() });
+            self.outbox.again(id.clone(), to.clone(), text, queued, Parts { attachments, spoken: true, well: self.active_well(), home: chat, named, ..Default::default() });
             self.outgoing_changed(&id, cx);
             self.pump(&to, cx);
         }

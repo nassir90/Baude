@@ -3106,7 +3106,9 @@ impl Record {
     /// Observe the text view's own selection. Copy, Cite and Bookmark continue
     /// to use that live selection even after the composer has kept a passage.
     fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.meta.reading) || !self.right_open || self.right_page != 0 { return; }
+        if ev.button != gpui::MouseButton::Left { return; }
+        let Some(start) = self.meta.reading.take() else { return };
+        if !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
         let add = self.meta.adding && self.meta.source_chat == chat.chat.path
             && self.meta.passages.page.is_none() && self.meta.marks.count() == self.meta.passages.picks.len();
@@ -3114,7 +3116,7 @@ impl Record {
             .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
         let marks = &self.meta.marks;
         let quote = &mut self.meta.passages;
-        if let Some((view, words)) = live.filter(|(_, t)| t.trim().chars().count() > 2) {
+        if let Some((view, words)) = live.filter(|(_, t)| (start != ev.position || ev.click_count > 1) && t.trim().chars().count() > 2) {
             let Some(removed) = marks.replace_intersections(&view, add) else { return };
             if !add {
                 *quote = Default::default();
@@ -3437,11 +3439,11 @@ impl Record {
                 div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
-                        this.meta.reading = true;
+                        this.meta.reading = Some(ev.position);
                         this.meta.adding = ev.modifiers.control || ev.modifiers.platform;
                         if !this.meta.adding { this.meta.marks.clear(); }
                     }))
-                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
+                    .capture_any_mouse_up(cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
                     .size_full()

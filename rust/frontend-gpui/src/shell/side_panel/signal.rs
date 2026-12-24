@@ -83,4 +83,8 @@ impl SignalHost for Shell {
     fn signal_open_url(this: &WeakEntity<Self>, url: &str, cx: &mut App) {
         super::super::md_links::open(this, url, cx);
     }
+
+    fn signal_link_menu(this: &WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, _: &mut Window, cx: &mut App) {
+        super::super::md_links::signal_menu(this, link, at, cx);
+    }
 }

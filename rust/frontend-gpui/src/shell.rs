@@ -843,7 +843,7 @@ struct Shell {
     /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
     group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
-    link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
+    link_menu: Option<(md_links::Menu, gpui::Point<gpui::Pixels>)>,
     /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
     sel_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).

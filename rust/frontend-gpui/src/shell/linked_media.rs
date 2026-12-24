@@ -1079,7 +1079,7 @@ impl Shell {
                     true
                 }
             } else if let Some(path) = ask.strip_prefix("linked-menu:") {
-                md_links::Linked::of(path).map(|l| self.link_menu = Some((l, gpui::point(px(620.), px(420.))))).is_some()
+                md_links::Linked::of(path).map(|l| self.link_menu = Some((md_links::Menu::File(l), gpui::point(px(620.), px(420.))))).is_some()
             } else {
                 true
             };

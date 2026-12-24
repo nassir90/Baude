@@ -115,6 +115,35 @@ pub fn absolute_on(raw: &str, base: Option<&Path>, home: Option<&Path>) -> Optio
     Some(out)
 }
 
+/// What a link's right-click menu copies (markdownview.link_copied): where it goes, whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Copied {
+    Link(String),
+    /// A file's path, with :line after it.
+    Path(String),
+    Name(String),
+}
+
+impl Copied {
+    /// The menu's words for it: Copy Link, Copy Path or Copy Name.
+    pub fn label(&self) -> String {
+        crate::copy::say(
+            match self {
+                Self::Link(_) => "tabs.copy_link",
+                Self::Path(_) => "code_view.copy_path",
+                Self::Name(_) => "references.copy_name",
+            },
+            &[],
+        )
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Link(text) | Self::Path(text) | Self::Name(text) => text,
+        }
+    }
+}
+
 /// The web addresses in text, in order.
 pub fn find_web(text: &str) -> Vec<Found> {
     URL.find_iter(text)

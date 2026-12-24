@@ -220,6 +220,9 @@ impl Render for Shell {
         }
         // A worker can invalidate several windows between network refreshes.
         super::md_links::set_base(self.link_base());
+        frontend_gpui::link_pills::set_place(self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty()).and_then(|c| {
+            Some((c.host.clone(), self.current()?.cwd.clone().flatten()?))
+        }));
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());

@@ -67,7 +67,7 @@ pub(crate) struct InlineState {
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
     /// Its pills, and what copying each gives.
-    pub(super) pills: Vec<(Range<usize>, SharedString)>,
+    pub(super) pills: Vec<super::pills::Copies>,
 }
 
 impl InlineState {
@@ -176,12 +176,14 @@ impl Inline {
         for (range, ink, line) in looks {
             for (r, h) in self.highlights.iter_mut().filter(|(r, _)| r.start < range.end && range.start < r.end) {
                 debug_assert!(range.start <= r.start && r.end <= range.end, "{r:?} over the end of {range:?}");
-                *h = HighlightStyle { color: Some(ink), underline: None, strikethrough: line, ..*h };
+                *h = HighlightStyle { color: Some(ink), background_color: None, underline: None, strikethrough: line, ..*h };
             }
+            // (in the text's own letters, whatever its link's in)
+            self.mono.retain(|r| r.end <= range.start || range.end <= r.start);
         }
         let mut state = self.state.lock().unwrap();
         state.set_text(self.text.clone());
-        state.pills = self.placed.iter().map(|p| (p.range.clone(), p.pill.copied.clone())).collect();
+        state.pills = self.placed.iter().map(PlacedPill::copies).collect();
     }
 
     /// (Baude) These ranges drawn in the code font (inline `code`: a highlight can't change the font).

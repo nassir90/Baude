@@ -1108,6 +1108,11 @@ pub fn selected_text_view(window: gpui::WindowId, cx: &App) -> Option<(String, S
     (!text.is_empty()).then_some((id, text))
 }
 
+/// The same, its links that are drawn as pills (hooks::set_link_pills) in the words they're written in.
+pub fn selected_as_written(window: gpui::WindowId, cx: &App) -> Option<(String, String)> {
+    super::pills::as_written(|| selected_text_view(window, cx))
+}
+
 #[derive(Clone)]
 pub(crate) struct TableClick {
     pub hovered: bool,

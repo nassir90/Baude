@@ -58,18 +58,25 @@ impl Shell {
     /// The selection's menu: Copy; Bookmark… where the chat's a Bot's (taken on the press, gone on one elsewhere).
     pub(super) fn sel_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.sel_menu?;
-        let mut items = vec![press_item("sel-copy", say("common.copy", &[]), cx, |this, _, cx| {
+        Some(press_menu(at, 180., |this| this.sel_menu = None, self.selection_items(cx), cx))
+    }
+
+    /// What a selected passage's right-click offers: Copy, and Bookmark… in a Bot's chats.
+    pub(super) fn selection_items(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let mut items = vec![press_item("sel-copy", say("common.copy", &[]), cx, |this: &mut Self, _, cx| {
             this.sel_menu = None;
+            this.link_menu = None;
             this.chat_sel_copy(cx);
             cx.notify();
         })];
         if target(self).is_some() {
             items.push(press_item("sel-bookmark", say("bookmarks.bookmark", &[]), cx, |this, window, cx| {
                 this.sel_menu = None;
+                this.link_menu = None;
                 this.ask_bookmark(window, cx);
             }));
         }
-        Some(press_menu(at, 180., |this| this.sel_menu = None, items, cx))
+        items
     }
 
     /// Bookmark…: the selected passage in a box with a note to write, for the chat's Bot.

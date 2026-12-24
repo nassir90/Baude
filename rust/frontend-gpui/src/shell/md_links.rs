@@ -133,6 +133,15 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
     gpui_kit::text::set_plain_code_fonts(frontend_gpui::fonts::plain_without_ligatures);
     frontend_gpui::markdown_style::colour_code();
     gpui_kit::text::set_link_finder(find);
+    // (pull requests' as pills, where they stand asked of the chat's host)
+    frontend_gpui::link_pills::install(
+        |host, cx| {
+            let shell = SHELLS.with_borrow(|all| all.iter().find_map(|(_, s)| s.upgrade()))?;
+            let shell = shell.read(cx);
+            Some((shell.network.client(host)?, shell.runtime.handle().clone()))
+        },
+        cx,
+    );
     // (a table's wrap button's tooltips)
     gpui_kit::text::set_table_words(
         client_core::copy::say("code_view.wrap_table", &[]),
@@ -150,18 +159,42 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
         let shell = SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == here).map(|(_, s)| s.clone()));
         shell.is_some_and(|shell| open_file(&shell, url, Some(window), cx))
     });
-    // (a file's link right-clicked: Copy Path, Open in Your Browser, Open in Internal Browser)
+    // (a link right-clicked: a file's Copy Path, Open in Your Browser, Open in Internal Browser; any other's Copy Link)
     gpui_kit::text::set_link_menu(|url, at, window: &mut Window, cx: &mut App| {
-        let Some(linked) = Linked::of(url) else { return false };
         let here = window.window_handle().window_id();
-        let Some(shell) = shell_of(here) else { return false };
-        shell
-            .update(cx, |this, cx| {
-                this.link_menu = Some((linked, at));
-                cx.notify();
-            })
-            .is_ok()
+        shell_of(here).is_some_and(|shell| show_menu(&shell, Menu::of(url), at, cx))
     });
+}
+
+/// A link's right-click menu: a file's, or what any other copies.
+#[derive(Clone, Debug)]
+pub(super) enum Menu {
+    File(Linked),
+    Copy(client_core::links::Copied),
+}
+
+impl Menu {
+    fn of(url: &str) -> Self {
+        Linked::of(url).map_or_else(|| Self::Copy(client_core::links::Copied::Link(url.to_owned())), Self::File)
+    }
+}
+
+pub(super) fn show_menu(shell: &gpui::WeakEntity<super::Shell>, menu: Menu, at: gpui::Point<gpui::Pixels>, cx: &mut App) -> bool {
+    shell
+        .update(cx, |this, cx| {
+            this.link_menu = Some((menu, at));
+            cx.notify();
+        })
+        .is_ok()
+}
+
+/// A link of Signal's reply right-clicked (signal_ui): an address as any other, a name what it copies.
+pub(super) fn signal_menu(shell: &gpui::WeakEntity<super::Shell>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    let menu = match link {
+        frontend_gpui::signal_ui::LinkAt::Url(url) => Menu::of(&url),
+        frontend_gpui::signal_ui::LinkAt::Name(copied) => Menu::Copy(copied),
+    };
+    show_menu(shell, menu, at, cx);
 }
 
 thread_local! {
@@ -333,7 +366,12 @@ fn register(found: &Found) {
     MADE.with_borrow_mut(|m| m.extend(found.iter().map(|(_, href)| href.clone()).filter(|h| h.starts_with("baude-file:"))));
 }
 
+/// The links in a reply's text: find's, and the bare #12s that are the chat's repository's pull requests.
 pub(super) fn find(text: &str) -> Found {
+    frontend_gpui::link_pills::with_bare(text, find_written(text))
+}
+
+fn find_written(text: &str) -> Found {
     let base = BASE.with_borrow(Clone::clone);
     let key = (base, text.to_owned());
     if let Some(found) = FOUND.with_borrow_mut(|f| f.get(&key)) {
@@ -456,9 +494,26 @@ impl super::Shell {
     /// browser or Emission, a host's served through it), Open in Files, Copy Path. Taken on the press, gone on a press
     /// anywhere else.
     pub(super) fn link_menu_view(&self, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
-        use client_core::linked_media::Kind;
         use frontend_gpui::ui::{press_item, press_menu};
-        let (linked, at) = self.link_menu.clone()?;
+        let (menu, at) = self.link_menu.clone()?;
+        let mut items = match menu {
+            Menu::File(linked) => self.file_items(linked, cx),
+            Menu::Copy(copied) => vec![press_item("link-copy", copied.label(), cx, move |this: &mut Self, _, cx| {
+                this.link_menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.text().to_owned()));
+                cx.notify();
+            })],
+        };
+        // (a passage selected: its own Copy after the link's)
+        if self.chat_sel_text().is_some() {
+            items.extend(self.selection_items(cx));
+        }
+        Some(press_menu(at, 200., |this| this.link_menu = None, items, cx))
+    }
+
+    fn file_items(&self, linked: Linked, cx: &mut gpui::Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        use client_core::linked_media::Kind;
+        use frontend_gpui::ui::press_item;
         let path = linked.path().clone();
         let folder = match &linked {
             Linked::Here { path, .. } => path.is_dir(),
@@ -511,7 +566,7 @@ impl super::Shell {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             cx.notify();
         }));
-        Some(press_menu(at, 200., |this| this.link_menu = None, items, cx))
+        items
     }
 }
 

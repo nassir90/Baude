@@ -832,6 +832,36 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
     click_ref(surface, &r, || signal.open_location(surface, 0))
 }
 
+/// What a name in a reply (message: its hash) copies (markdownview.ref_path): its file, where it goes to one; a pull
+/// request's or an issue's page; else the name.
+pub fn copied(signal: &Signal, surface: &str, message: Option<&str>) -> crate::links::Copied {
+    use crate::links::Copied;
+    let at = |path: String, line: Option<i64>| {
+        let line = line.and_then(|l| u32::try_from(l).ok());
+        Copied::Path(crate::links::path_at_line(std::path::Path::new(&path), line))
+    };
+    let name = || Copied::Name(surface.to_owned());
+    if let Some(d) = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned())) {
+        return match d.path.filter(|p| d.verdict == "link" && !p.is_empty()) {
+            Some(path) => at(format!("{}/{path}", signal.root), d.line),
+            None => name(),
+        };
+    }
+    let Some(r) = signal.with(|s| s.refs.get(surface).cloned()) else { return name() };
+    if r.kind == "pr" && r.status == "resolved"
+        && let Some(url) = r.data.url.filter(|u| !u.is_empty())
+    {
+        return Copied::Link(url);
+    }
+    let picked = r.status == "ambiguous" && r.data.checked.as_deref() == Some("haiku") && r.data.pick.is_some();
+    let one = r.status == "resolved" && r.locations.len() == 1
+        && matches!(r.kind.as_str(), "file" | "symbol" | "constant" | "config" | "cli" | "k8s");
+    match r.locations.first().filter(|l| (picked || one) && l.rev.is_none()).map(|l| signal.locate(l)) {
+        Some((full, line, how)) if how != "lost" => at(full, line),
+        _ => name(),
+    }
+}
+
 /// A glossary pick uses the link rules even when the reader is switched off.
 /// Load the saved reference and check its location on a worker.
 pub enum Destination {

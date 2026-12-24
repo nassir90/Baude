@@ -113,6 +113,7 @@ pub fn run(launch: Launch) -> ExitCode {
                             gpui_theme::follow_appearance(window);
                         }
                         let view = cx.new(|cx| {
+                            link_hooks(window.window_handle().window_id(), cx.weak_entity(), cx);
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.scale = scale;
                             me.apply_sizes();
@@ -342,6 +343,8 @@ pub struct Record {
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
     /// the dropdown's hosts, each one's notebooks and Bots' docs through it.
     network: client_core::network::Network,
+    /// A link right-clicked: what its menu copies, and where it is.
+    link_menu: Option<(client_core::links::Copied, gpui::Point<gpui::Pixels>)>,
     /// The host picked's notebooks read at least once since it was picked; its first notebook to be opened once they
     /// are (picked from the dropdown), and now (they're in).
     read_once: bool,
@@ -530,6 +533,7 @@ impl Record {
             card_epoch: 0,
             feedback: Default::default(),
             fixes: Default::default(),
+            link_menu: None,
             res_views: Default::default(),
             res_settings,
             host_search: frontend_gpui::host_list::search(window, cx),
@@ -2780,7 +2784,7 @@ impl Record {
     fn copy_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::record::transcripts::plain_words;
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
-        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let picked = gpui_kit::text::selected_as_written(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
             let at = (0..c.records.items.len()).position(|i| said_view(&view, c, i))?;
@@ -4095,6 +4099,9 @@ impl Render for Record {
             use client_core::prefs::GeneralSettings as _;
             self.window_logo.sync("record", self.res_settings.accent(), window);
         }
+        frontend_gpui::link_pills::set_place(
+            self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())).zip(self.project.folder.clone()),
+        );
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         self.resume_meta_send(window, cx);
         if !self.project.loading && let Some(name) = self.project.pending.take() {
@@ -4135,6 +4142,20 @@ impl Render for Record {
             .name_card
             .as_ref()
             .map(|(item, at)| frontend_gpui::ref_list::card(&frontend_gpui::ref_list::Row { item: item.clone(), face: None }, *at, cx));
+        // (a link in a chat right-clicked: what it copies, and Copy where a passage is selected)
+        let link_menu = self.link_menu.clone().map(|(copied, at)| {
+            use frontend_gpui::ui::{press_item, press_menu};
+            let put = |text: String| move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.link_menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                cx.notify();
+            };
+            let mut items = vec![press_item("link-copy", copied.label(), cx, put(copied.text().to_owned()))];
+            if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
+                items.push(press_item("sel-copy", say("common.copy", &[]), cx, put(picked)));
+            }
+            press_menu(at, 180., |this: &mut Self| this.link_menu = None, items, cx)
+        });
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
@@ -4598,6 +4619,7 @@ impl Render for Record {
             .children(databases)
             .children(signal_pops)
             .children(name_card)
+            .children(link_menu)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
             .children(group_editor)
@@ -5561,12 +5583,49 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
-        client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect()
+        found_links(text)
     }
 
     fn signal_open_url(_this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
         cx.open_url(url);
     }
+
+    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, _: &mut Window, cx: &mut App) {
+        let copied = match link {
+            signal_ui::LinkAt::Url(url) => client_core::links::Copied::Link(url),
+            signal_ui::LinkAt::Name(copied) => copied,
+        };
+        let _ = this.update(cx, |this, cx| {
+            this.link_menu = Some((copied, at));
+            cx.notify();
+        });
+    }
+}
+
+/// Links in Record's Markdown as Baude's replies have them: addresses in plain text linked, pull requests' as pills (where
+/// they stand asked of this machine's host), a right-click's menu.
+fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App) {
+    gpui_kit::text::set_link_finder(found_links);
+    let reached = me.clone();
+    frontend_gpui::link_pills::install(
+        move |host, cx| Some((reached.upgrade()?.read(cx).network.client(host)?, bots_runtime().handle().clone())),
+        cx,
+    );
+    gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
+        in_window.window_handle().window_id() == window
+            && me
+                .update(cx, |this, cx| {
+                    this.link_menu = Some((client_core::links::Copied::Link(url.to_owned()), at));
+                    cx.notify();
+                })
+                .is_ok()
+    });
+}
+
+/// The web addresses in a chat's text, and the bare #12s that are its repository's pull requests.
+fn found_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let web = client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect();
+    frontend_gpui::link_pills::with_bare(text, web)
 }
 
 /// Record's Settings as the host of Baude's host pages (frontend_gpui::host_pages): their state and Record's host

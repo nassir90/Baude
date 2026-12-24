@@ -101,17 +101,32 @@ pub fn pill(url: &str, said: &str, bare: bool) -> Option<Pill> {
     let (repo, number) = pull_url(url)?;
     let bare = bare && said.starts_with('#');
     let edits = if pull_url(said).is_some() { vec![(0..said.len(), number.to_string())] } else { numbered(said, number) };
-    Some(pill_of(repo, number, edits, if bare { number.to_string() } else { url.to_owned() }))
-}
-
-/// A name Signal found to be a pull request (#12, PR #12, owner/name#12), as its pill.
-pub fn named(repo: &str, number: u64, said: &str, url: &str) -> Pill {
-    let bare = said.strip_prefix('#').is_some_and(|n| n.parse() == Ok(number));
-    pill_of(repo, number, numbered(said, number), if bare { number.to_string() } else { url.to_owned() })
-}
-
-fn pill_of(repo: &str, number: u64, edits: Vec<(Range<usize>, String)>, copied: String) -> Pill {
     let pull = read(repo, number).unwrap_or(Pull { number, ..Pull::default() });
+    Some(pill_of(repo, pull, edits, if bare { number.to_string() } else { url.to_owned() }))
+}
+
+/// A name Signal found to be a pull request (#12, PR #12, owner/name#12), with what it knows of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub repo: String,
+    pub pull: Pull,
+}
+
+impl Named {
+    /// Its pill; None for a bare #12 not known to be one (it may be an issue).
+    pub fn pill(&self, said: &str) -> Option<Pill> {
+        let number = self.pull.number;
+        let bare = said.strip_prefix('#').is_some_and(|n| n.parse() == Ok(number));
+        let read = read(&self.repo, number);
+        if bare && read.is_none() && self.pull.state.is_none() {
+            return None;
+        }
+        let copied = if bare { number.to_string() } else { self.pull.url.clone() };
+        Some(pill_of(&self.repo, read.unwrap_or_else(|| self.pull.clone()), numbered(said, number), copied))
+    }
+}
+
+fn pill_of(repo: &str, pull: Pull, edits: Vec<(Range<usize>, String)>, copied: String) -> Pill {
     Pill { edits, tip: pr_title(&pull, Some(repo)), state: pull.state, copied }
 }
 
@@ -151,35 +166,12 @@ pub enum Wanted {
     Own,
 }
 
-/// Whether it's time to ask (a repository's or a folder's, not read lately); true once, till it's due again.
-pub fn due(wanted: &Wanted, host: &str, folder: &str) -> bool {
-    let now = Instant::now();
-    let old = |at: Instant| now.duration_since(at) >= FRESH;
+/// Whether it's time to ask: a repository's not asked for lately, or a folder's own.
+pub fn stale(wanted: &Wanted, host: &str, folder: &str) -> bool {
+    let old = |at: Option<Instant>| at.is_none_or(|at| at.elapsed() >= FRESH);
     known(|k| match wanted {
-        Wanted::Repo(repo) => {
-            let entry = k.repos.entry(repo.to_lowercase()).or_default();
-            let due = entry.0.is_none_or(old);
-            if due {
-                entry.0 = Some(now);
-            }
-            due
-        }
-        Wanted::Own => {
-            let entry = k.own.entry((host.to_owned(), folder.to_owned()));
-            match entry {
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    let due = old(e.get().0);
-                    if due {
-                        e.get_mut().0 = now;
-                    }
-                    due
-                }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert((now, None));
-                    true
-                }
-            }
-        }
+        Wanted::Repo(repo) => old(k.repos.get(&repo.to_lowercase()).and_then(|(at, _)| *at)),
+        Wanted::Own => old(k.own.get(&(host.to_owned(), folder.to_owned())).map(|(at, _)| *at)),
     })
 }
 
@@ -189,6 +181,11 @@ pub async fn ask(wanted: Wanted, host: &str, client: &Client, folder: &str) -> b
         Wanted::Repo(repo) => Some(repo.as_str()),
         Wanted::Own => None,
     };
+    // (asked: not again till it's stale, whatever it says)
+    known(|k| match &wanted {
+        Wanted::Repo(repo) => k.repos.entry(repo.to_lowercase()).or_default().0 = Some(Instant::now()),
+        Wanted::Own => k.own.entry((host.to_owned(), folder.to_owned())).or_insert_with(|| (Instant::now(), None)).0 = Instant::now(),
+    });
     // (no gh there, signed out, or the host lost: what was read before is kept)
     let Ok((of, pulls)) = pulls_of(client, folder, repo).await else { return false };
     let mut changed = false;
@@ -277,17 +274,23 @@ mod tests {
         assert_eq!(found[0].1, "https://github.com/acme/links-c/pull/12");
         // (copied as its number: nobody wrote a link)
         assert_eq!(pill(&found[0].1, "#12", true).unwrap().copied, "12");
-        assert_eq!(named("acme/links-c", 12, "#12", &found[0].1).copied, "12");
-        assert_eq!(named("acme/links-c", 12, "PR #12", &found[0].1).copied, found[0].1);
+        let named = |number| Named {
+            repo: "acme/links-c".into(),
+            pull: Pull { number, url: format!("https://github.com/acme/links-c/pull/{number}"), ..Pull::default() },
+        };
+        assert_eq!(named(12).pill("#12").unwrap().copied, "12");
+        assert_eq!(named(12).pill("PR #12").unwrap().copied, found[0].1);
+        // (one not among those read: an issue, or an old one)
+        assert_eq!(named(3).pill("#3"), None);
+        assert_eq!(named(3).pill("PR #3").unwrap().state, None);
     }
 
     #[test]
-    fn asked_once_till_its_due() {
+    fn asked_again_once_its_old() {
         let repo = Wanted::Repo("acme/links-d".into());
-        assert!(due(&repo, "", ""));
-        assert!(!due(&repo, "another", "/folder"));
-        assert!(due(&Wanted::Own, "a", "/links-d"));
-        assert!(!due(&Wanted::Own, "a", "/links-d"));
-        assert!(due(&Wanted::Own, "b", "/links-d"));
+        assert!(stale(&repo, "", ""));
+        took("Acme/links-d", Vec::new());
+        assert!(!stale(&repo, "another", "/folder"));
+        assert!(stale(&Wanted::Own, "a", "/links-d"));
     }
 }

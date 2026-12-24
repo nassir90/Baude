@@ -44,6 +44,7 @@ pub struct PlacedPill {
     pub range: Range<usize>,
     words: usize,
     end: usize,
+    written: SharedString,
     pub pill: Pill,
 }
 
@@ -144,7 +145,7 @@ pub fn place_pills(
             words,
             cuts: cuts.into_iter().map(|(cut, to)| (cut, to.len())).collect(),
         });
-        placed.push(PlacedPill { range: start..out.len(), words, end, pill });
+        placed.push(PlacedPill { range: start..out.len(), words, end, written: said.to_owned().into(), pill });
         at = range.end;
     }
     out.push_str(&text[at..]);
@@ -152,6 +153,10 @@ pub fn place_pills(
 }
 
 impl PlacedPill {
+    pub(super) fn copies(&self) -> Copies {
+        Copies { range: self.range.clone(), copied: self.pill.copied.clone(), written: self.written.clone() }
+    }
+
     /// Its patch, a piece for each line it's on, and where on the first its words start.
     fn patches(&self, text: &str, layout: &TextLayout, font: Pixels) -> (Vec<Bounds<Pixels>>, Option<Pixels>) {
         let line = layout.line_height();
@@ -225,17 +230,34 @@ impl PlacedPill {
     }
 }
 
+/// A pill in a text, by what's copied for it, and the words of its link.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Copies {
+    range: Range<usize>,
+    copied: SharedString,
+    written: SharedString,
+}
+
+thread_local! {
+    static AS_WRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What's selected read (read) with pills in the words they're written in.
+pub(super) fn as_written<T>(read: impl FnOnce() -> T) -> T {
+    AS_WRITTEN.set(true);
+    let out = read();
+    AS_WRITTEN.set(false);
+    out
+}
+
 /// What's copied of text between two of its places: each pill any of which is in it as what it stands for.
-pub(super) fn copied(text: &str, selected: Range<usize>, pills: &[(Range<usize>, SharedString)]) -> String {
+pub(super) fn copied(text: &str, selected: Range<usize>, pills: &[Copies]) -> String {
     let mut out = String::new();
     let mut at = selected.start;
-    for (range, copied) in pills {
-        if range.end <= selected.start || range.start >= selected.end {
-            continue;
-        }
-        out.push_str(text.get(at..range.start).unwrap_or_default());
-        out.push_str(copied);
-        at = range.end;
+    for pill in pills.iter().filter(|p| p.range.end > selected.start && p.range.start < selected.end) {
+        out.push_str(text.get(at..pill.range.start).unwrap_or_default());
+        out.push_str(if AS_WRITTEN.get() { &pill.written } else { &pill.copied });
+        at = pill.range.end;
     }
     out.push_str(text.get(at..selected.end).unwrap_or_default());
     out
@@ -273,10 +295,11 @@ mod tests {
             assert_eq!(shown(11..14), "now");
             assert_eq!(shown(5..14), "12\u{a0}now");
             // (any of a pill copied is all of what it stands for)
-            let copies: Vec<_> = placed.iter().map(|p| (p.range.clone(), p.pill.copied.clone())).collect();
+            let copies: Vec<_> = placed.iter().map(PlacedPill::copies).collect();
             assert_eq!(copied(&out, 0..placed[0].range.start, &copies), "see ");
             assert_eq!(copied(&out, 2..placed[0].range.start + 2, &copies), "e https://example.org/12");
             assert_eq!(copied(&out, placed[1].range.start..out.len(), &copies), "https://example.org/12, done");
+            assert_eq!(as_written(|| copied(&out, 0..out.len(), &copies)), text);
         });
     }
 }

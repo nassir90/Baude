@@ -156,6 +156,7 @@ pub struct Model {
     reopened: RefCell<Option<String>>,
     /// Why it's going ("idle", "moved"), kept with its tabs for the next browser on its profile to tell its Bot.
     leaving: RefCell<Option<String>>,
+    interruption: std::sync::Arc<std::sync::OnceLock<&'static str>>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
     done: Cell<bool>,
@@ -483,6 +484,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                             let since = *unseen.get_or_insert_with(Instant::now);
                                             if since.elapsed() > Duration::from_secs(2) {
                                                 hub.borrow_mut().clear();
+                                                let _ = m.interruption.set("bot_browser.hidden_during_action");
                                                 m.let_go();
                                                 break;
                                             }
@@ -526,7 +528,12 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     });
                     let mut asked = asked;
                     if model.hosted {
-                        asked.on_cancel("The hosting window closed before the browser answered");
+                        let reason = model.interruption.clone();
+                        asked.on_cancel(move || {
+                            use client_core::copy::say;
+                            let reason = say(reason.get().copied().unwrap_or("bot_browser.cancelled_during_action"), &[]);
+                            say("bot_browser.interrupted", &[("reason", reason.into())])
+                        });
                     }
                     let mut reply = control.run(req).await;
                     if let Some(note) = note {
@@ -605,6 +612,7 @@ impl Model {
             note: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "note")).flatten()),
             reopened: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "reopen")).flatten()),
             leaving: RefCell::new(None),
+            interruption: Default::default(),
             open_said: RefCell::new(None),
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
@@ -620,6 +628,12 @@ impl Model {
     }
 
     fn release_pages(&self) {
+        let _ = self.interruption.set(match self.leaving.borrow().as_deref() {
+            Some("window_closed") => "bot_browser.closed_during_action",
+            Some("idle") => "bot_browser.idle_during_action",
+            Some("moved") => "bot_browser.moved_during_action",
+            _ => "bot_browser.cancelled_during_action",
+        });
         self.listener.take();
         self.cancel_waiting(None);
         let control = self.controller.take().upgrade();

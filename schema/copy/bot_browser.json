@@ -1,6 +1,12 @@
 {
   "description": "A Bot's browser on the side panel's Browser page (Baude's) and the Android app's (and the phone's notification while it's open): its bars, tabs, what a page asks, and why it isn't shown.",
   "messages": {
+    "interrupted": "{$reason} The action may already have happened. Check the page before repeating it.",
+    "closed_during_action": "The hosting window closed before the browser answered.",
+    "hidden_during_action": "Baude released the hidden browser so it could be watched elsewhere.",
+    "idle_during_action": "Baude released the idle browser before it answered.",
+    "moved_during_action": "The browser moved to another window before it answered.",
+    "cancelled_during_action": "The browser command was interrupted before it answered.",
     "title": "Browser",
     "host_said_no": "its host said no",
     "read_only": "Read-only",

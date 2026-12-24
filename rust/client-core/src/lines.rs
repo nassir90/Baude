@@ -39,7 +39,7 @@ struct JsonObject(#[allow(dead_code)] std::collections::HashMap<String, serde::d
 /// A request: its raw JSON line, answered once (dropped unanswered: the asker sees the socket close).
 pub struct Asked {
     pub raw: String,
-    cancelled: Option<&'static str>,
+    cancelled: Option<Box<dyn FnOnce() -> String + Send + Sync>>,
     #[cfg(unix)]
     stream: Option<tokio::net::UnixStream>,
     /// What came after the first line in the same read (a watch's next lines), not to be lost.
@@ -50,15 +50,15 @@ pub struct Asked {
 impl Drop for Asked {
     fn drop(&mut self) {
         if let Some(reason) = self.cancelled.take() {
-            self.send(&ErrorLine { error: reason.into() });
+            self.send(&ErrorLine { error: reason() });
         }
     }
 }
 
 impl Asked {
     /// Return an error if the handler is cancelled before answering or taking the stream.
-    pub fn on_cancel(&mut self, reason: &'static str) {
-        self.cancelled = Some(reason);
+    pub fn on_cancel(&mut self, reason: impl FnOnce() -> String + Send + Sync + 'static) {
+        self.cancelled = Some(Box::new(reason));
     }
 
     /// Parse the incoming request line into a typed serde struct.
@@ -278,7 +278,7 @@ mod tests {
         let mut call = runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap()
         });
-        call.on_cancel("closed");
+        call.on_cancel(|| "closed".into());
         drop(current);
         drop(call);
         assert_eq!(caller.join().unwrap().error, "closed");

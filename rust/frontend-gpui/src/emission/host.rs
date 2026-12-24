@@ -181,7 +181,7 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     if !client_core::wire::text::is_id(bot) {
         return Err("not a Bot".into());
     }
-    if !WINDOWS.with_borrow(|w| w.first().is_some_and(|shell| (shell.ours)(bot))) {
+    if !WINDOWS.with_borrow(|w| w.eligible(|shell| (shell.ours)(bot)).is_some()) {
         return Err("not a Bot of this Mac's".into());
     }
     // (off the main thread: bot_profile writes the profiles' list)
@@ -197,7 +197,7 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     };
     // Profile lookup can yield while the host closes or changes.
     let target = WINDOWS.with_borrow(|w| {
-        w.first().filter(|shell| (shell.ours)(bot)).map(|shell| Arc::downgrade(&shell.lifetime))
+        w.eligible(|shell| (shell.ours)(bot)).map(|shell| Arc::downgrade(&shell.lifetime))
     }).ok_or("Baude has no window for this Bot")?;
     if HERE.with_borrow(|h| h.contains_key(&pid)) {
         return Ok(());
@@ -246,7 +246,7 @@ async fn take_over(pid: &str, bot: &str, target: std::sync::Weak<()>, cx: &mut A
         return Ok(());
     }
     let profile = profiles().into_iter().find(|p| p.id == pid).map_or_else(|| "Bot".to_owned(), |p| p.name);
-    let Some(handle) = WINDOWS.with_borrow(|w| w.first().filter(|shell| (shell.ours)(bot)).map(|shell| shell.handle)) else {
+    let Some(handle) = WINDOWS.with_borrow(|w| w.eligible(|shell| (shell.ours)(bot)).map(|shell| shell.handle)) else {
         unlock_profile(pid);
         return Err("Baude has no window to show it in".into());
     };

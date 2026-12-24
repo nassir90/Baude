@@ -21,8 +21,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 
-/** Baude's colours (libadwaita's, as GTK resolves them, light and dark: theming.CSS's baude_frame, _inside, _rule and
- * _raised made of them; schema/tokens', Tokens.light and Tokens.dark), so the app looks as Baude does. */
+/** Baude's colours (libadwaita's, as GTK resolves them, light and dark; the frame, inside, rule and
+ * raised colours made of them; schema/tokens', Tokens.light and Tokens.dark), so the app looks as Baude does. */
 data class BaudeColors(
     val frame: Color,      // (sidebar_bg_color: the frame, where the chats are listed)
     val inside: Color,     // (view_bg_color: where a chat's read and written)

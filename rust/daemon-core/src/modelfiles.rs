@@ -1,5 +1,5 @@
-//! A model's files here, served read-only to another host in the mesh (mesh.Mesh.files with baudelib/modelfiles.py's
-//! serve): an HTTP-like request on the wire, answered as infer_head, then infer_data chunks, then infer_end.
+//! A model's files here, served read-only to another host in the mesh:
+//! an HTTP-like request on the wire, answered as infer_head, then infer_data chunks, then infer_end.
 //!
 //! Paths served:
 //!   /v2/<namespace>/<model>/manifests/<tag>       an Ollama model's manifest (registry.ollama.ai's)
@@ -60,7 +60,7 @@ fn file_re() -> &'static Regex {
     })
 }
 
-/// Why a path wasn't served: ValueError (404) or OSError (500), as modelfiles.serve's excepts.
+/// Why a path wasn't served: a bad one (404) or one that couldn't be read (500).
 enum Fault {
     Value(String),
     Os(String),

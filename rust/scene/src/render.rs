@@ -22,8 +22,8 @@ use crate::{
     tag,
 };
 
-/// GL_RENDERER's words for GL drawn by the CPU: no multisampling and at most half the size there, as in the Python
-/// app.
+/// GL_RENDERER's words for GL drawn by the CPU: no multisampling and at most half the size
+/// there.
 const SOFTWARE: [&str; 5] = [
     "llvmpipe",
     "softpipe",
@@ -32,7 +32,7 @@ const SOFTWARE: [&str; 5] = [
     "software renderer",
 ];
 
-/// Physics steps run at once when the things change, so they're drawn at rest (the Python app's three settled
+/// Physics steps run at once when the things change, so they're drawn at rest (three settled
 /// frames of 90).
 const SETTLE_STEPS: u32 = 270;
 
@@ -329,7 +329,7 @@ impl SceneRenderer {
         self.software
     }
 
-    /// The part of the area (in the px given to render) the shot's framed in, as the Python app frames it in the
+    /// The part of the area (in the px given to render) the shot's framed in: the
     /// chat's area, not behind the sidebar. None: the whole of it.
     pub fn set_stage(&mut self, stage: Option<Rect>) {
         self.stage = stage;
@@ -390,7 +390,7 @@ impl SceneRenderer {
     }
 
     /// The key of the present under (x, y) (the area's px, as last drawn), the nearest along the ray from the eye:
-    /// each body's box a little larger, as scenerender.press picks. None where there's none, or no physics.
+    /// each body's box a little larger. None where there's none, or no physics.
     pub fn present_at(&self, x: f32, y: f32) -> Option<String> {
         self.hit(x, y).map(|(slot, _)| self.slots[slot].key.clone())
     }

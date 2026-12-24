@@ -200,8 +200,8 @@ pub fn is_scratch(path: &str) -> bool {
     SCRATCH_MARKS.iter().any(|mark| path.contains(mark))
 }
 
-/// A folder group's key, the name its heading shows and its tooltip (sessionlist.session_group,
-/// short_group_label): no folder known is "?", Claude Desktop's scratch folders are "scratch".
+/// A folder group's key, the name its heading shows and its tooltip:
+/// no folder known is "?", Claude Desktop's scratch folders are "scratch".
 pub fn folder_group(cwd: Option<&str>, home: Option<&str>) -> (String, String, String) {
     match cwd.filter(|cwd| !cwd.is_empty()) {
         None => {
@@ -382,7 +382,7 @@ pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String>
     ))
 }
 
-/// The Groups filter's groups, as sessionsidebar.known_groups lists them: Desktop first while there are Claude
+/// The Groups filter's groups: Desktop first while there are Claude
 /// Desktop's chats (or the terminal's) here or on a host, then each group by name (those made, those chats are put
 /// in, those hosts' chats were started in), then No group ("").
 pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {
@@ -398,7 +398,7 @@ pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<S
     first.into_iter().chain(rest).chain([String::new()]).collect()
 }
 
-/// A chat's row's tooltip (sessionsidebar.session_row's and bot_row's): its name, its folder, the host it's on when
+/// A chat's row's tooltip: its name, its folder, the host it's on when
 /// that's another machine's (deactivated, or not reachable since when), the messages held for it, its group and the
 /// worktree it's in.
 pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {

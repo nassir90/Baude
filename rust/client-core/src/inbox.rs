@@ -437,8 +437,8 @@ pub fn gallery(inbox: &Inbox, now: f64) -> Vec<GalleryDay> {
 }
 
 /// After the ask at `was_at` in the list (`answered`) is answered: the next ask still waiting, as the Inbox is read
-/// NOW (asks: inbox's, fresh), never the one just answered nor one answered or stopped meanwhile (Python's AskPage
-/// moved on to a stale one). The first waiting from its place on, else the nearest before it; None: none's left.
+/// NOW (asks: inbox's, fresh), never the one just answered nor one answered or stopped
+/// meanwhile. The first waiting from its place on, else the nearest before it; None: none's left.
 pub fn next_open(asks: &[AskRef], answered: &HostItem, was_at: usize) -> Option<HostItem> {
     let open = |a: &&AskRef| a.ask.status == InboxAskStatus::Waiting && a.item() != *answered;
     asks.iter()

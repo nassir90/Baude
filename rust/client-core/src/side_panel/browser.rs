@@ -43,7 +43,7 @@ pub const ADDRESS_PX: i32 = 74;
 pub const IDLE_S: u64 = 5;
 /// A window's browser that stopped, the window in front: watched again after this long.
 pub const RETRY_S: u64 = 3;
-/// What the Python's bar says where schema/copy has no words for it (browserpane's own).
+/// What the bar says where schema/copy has no words for it.
 pub const MOVE_OUT: &str = "Move to Its Own Window";
 pub const PUT_BACK: &str = "Put Back in the Side Panel";
 pub const DISEMBODIED: &str = "Currently disembodied";
@@ -1580,7 +1580,7 @@ impl Pane {
         }
     }
 
-    /// A --scene ask for this page: `browser-state:<json>` (its state, as the Python scenes set it),
+    /// A --scene ask for this page: `browser-state:<json>` (its state),
     /// `browser-frame:<path>` (a picture shown as its page), `browser-acting` (the Bot at its tools: glow and
     /// pointer), `browser-read-only` (watched only), `browser-out` (out in a window of its own). True when it was one.
     pub fn scene(&mut self, ask: &str) -> bool {

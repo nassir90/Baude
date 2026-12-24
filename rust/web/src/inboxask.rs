@@ -1,4 +1,4 @@
-//! An ask (inboxview.py's AskView and AskPage, schema/ui/InboxAsk.page.json): drawn in the Inbox's list as a
+//! An ask (schema/ui/InboxAsk.page.json): drawn in the Inbox's list as a
 //! card, cut a few lines down, or opened in a tab of its own with who it's from and ⋯ (History, and Remove on a
 //! stopped one), the thread written under it, and a box that writes to whoever asked.
 

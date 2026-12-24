@@ -1,6 +1,6 @@
 //! A package's skin.json as typed values for renderers: the surfaces it dresses (glass, papers, foil, liquid-glass
 //! blobs, orbs, the shelf), the cards chats are drawn on, scrollbars, avatars, the greeting and working pictures, and
-//! the colours a scene stands on. Defaults are themeskin.py's, so a renderer draws what the Python desktop does.
+//! the colours a scene stands on. The defaults are the packages' format's own.
 //! See android/README-themes.md for the keys.
 
 use std::collections::BTreeMap;
@@ -200,7 +200,7 @@ impl Look {
     }
 }
 
-/// One of options, the same every time and in every app, by key (crc32, as themeskin.pick and the phone's Skin.pick).
+/// One of options, the same every time and in every app, by key (crc32, as the phone's Skin.pick).
 pub fn pick<'a, T>(key: &str, options: &'a [T]) -> &'a T {
     &options[crc32fast::hash(key.as_bytes()) as usize % options.len()]
 }

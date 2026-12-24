@@ -283,7 +283,7 @@ pub(crate) fn look_memories(dirs: &[std::path::PathBuf]) {
 }
 
 /// Bytes of a Bot's memory put in what its agent's told (an argument, 128 KiB at most on Linux; the rest it reads in
-/// the file): serverstate.BOT_MEMORY_TOLD.
+/// the file).
 const MEMORY_TOLD: usize = 32 << 10;
 
 /// A Bot as a chat of it names it: its id, its name in single spaces (60 at most, "Bot" if it has none), and its
@@ -406,7 +406,7 @@ fn memory_cut(memory: &str, most: usize) -> (String, bool) {
 }
 
 /// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
-/// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file): serverstate.bot_system.
+/// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file).
 pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String {
     let (told, cut) = memory_cut(memory, MEMORY_TOLD);
     let mut rest = String::new();
@@ -586,7 +586,7 @@ fn forebears_told(server: &Server, bot: &BotOf) -> String {
     told
 }
 
-/// What a chat's agent is told as it starts, after its own system prompt (serversessions.ensure_proc's told): a
+/// What a chat's agent is told as it starts, after its own system prompt: a
 /// Bot's, who it is and its memory (a sub-Bot's, its parent Bot's too); a Bot's chat's, child_told; then, every
 /// chat's but a side question's and a head's own tools', the Shared docs. And, for a Bot, the folder its memory's in
 /// (its agent's to edit).
@@ -687,8 +687,8 @@ pub(crate) fn child_finished(server: &mut Server, session: &mut Session, followe
 }
 
 /// Finished Bot children, ten minutes after they were last at work (at_work): their clock is off while they are, so
-/// they aren't shown fading meanwhile. One written in by its user, or spoken to, is kept (Python's
-/// archive_bot_children).
+/// they aren't shown fading meanwhile. One written in by its user, or spoken to, is
+/// kept.
 pub(crate) fn archive_children(server: &mut Server) {
     let now = now();
     let looked: Vec<(String, bool)> = server

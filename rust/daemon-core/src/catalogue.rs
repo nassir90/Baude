@@ -1,4 +1,4 @@
-//! The catalogue op: what @ lists for a session's folder, as lookup.py's Folder and items make it (Signal's
+//! The catalogue op: what @ lists for a session's folder (Signal's
 //! glossary of the names it looked up, the repository's files and branches, the Kubernetes objects its manifests and
 //! charts define, the kubeconfig's contexts and the clusters their tools made, the workloads running in local
 //! clusters, the tables of the databases running here, and its GitHub pull requests and issues). Made on a thread of
@@ -106,7 +106,7 @@ fn normpath(p: &str) -> String {
     }
 }
 
-/// Python's fnmatch.fnmatch (case-sensitive here, as on macOS and Linux Python's normcase leaves it).
+/// Whether a name matches a shell pattern (*, ?, [seq], [!seq]), case-sensitive.
 fn fnmatch(name: &str, pattern: &str) -> bool {
     // (* and ? match / too, and a leading dot, as fnmatch's do; a pattern glob can't read is taken as itself)
     let options = glob::MatchOptions {
@@ -1512,7 +1512,7 @@ impl Folder {
         }
     }
 
-    /// lookup.items: what ⌘K (and @) lists of it.
+    /// What ⌘K (and @) lists of it.
     fn items(&self) -> Vec<Item> {
         let root = self.root();
         let github = lookupgit::github().listed(&root).unwrap_or_default();

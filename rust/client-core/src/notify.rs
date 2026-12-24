@@ -1,7 +1,7 @@
 //! Desktop notifications (windowproc's left_remote and tell_desktop): a chat this window has
 //! had open, whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the desktop. Only
-//! chats opened here (not every chat on the mesh: other heads' are theirs to tell), as Python watched the ones it left
-//! mid-turn. The head posts them and takes one back once its chat's seen.
+//! chats opened here (not every chat on the mesh: other heads' are theirs to tell).
+//! The head posts them and takes one back once its chat's seen.
 
 #[path = "notify_picture.rs"]
 mod attachment;

@@ -1,6 +1,6 @@
-//! Emission from the host (baudelib/emissionlink.py and serverrun's emission ops): Emission's profiles and their
-//! sockets, a Bot's browser tools' requests carried to the Emission that has its profile (started for it, as Python
-//! starts it, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
+//! Emission from the host: Emission's profiles and their
+//! sockets, a Bot's browser tools' requests carried to the Emission that has its profile (started for
+//! it, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
 //! (emission_watch). Emission is an app of its own (rust/emission): this only talks to its sockets and starts it.
 
 #[cfg(unix)]
@@ -194,7 +194,7 @@ fn read_profiles() -> Vec<Profile> {
     out
 }
 
-/// profiles.json changed by one process at a time (flock on profiles.lock, as Python's _Changing).
+/// profiles.json changed by one process at a time (flock on profiles.lock).
 struct Changing(#[allow(dead_code)] fs::File);
 
 impl Changing {
@@ -408,7 +408,7 @@ fn usable_display() -> bool {
     if std::env::var_os("EMISSION_VIRTUAL_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return false;
     }
-    // (a session at its screen: CoreGraphics' CGSessionCopyCurrentDictionary, as Python asks it)
+    // (a session at its screen: CoreGraphics' CGSessionCopyCurrentDictionary)
     unsafe {
         let cg =
             CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").unwrap();

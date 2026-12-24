@@ -25,8 +25,8 @@ static BARE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// How far a match may backtrack before it's given up (fancy-regex's own limit is a million steps; Python's re has
-/// none, so this is set far past any line a transcript holds).
+/// How far a match may backtrack before it's given up (fancy-regex's own limit is a million steps;
+/// this is set far past any line a transcript holds).
 const BACKTRACK_LIMIT: usize = 100_000_000;
 
 fn re(pattern: &str) -> Regex {

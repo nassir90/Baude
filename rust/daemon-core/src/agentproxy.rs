@@ -38,7 +38,7 @@ pub(crate) struct Run {
     tx: Sender,
     token: String,
     pid: i32,
-    /// Lines for its program's stdin, written by a thread of the run's own (as Python writes from the run's thread), so
+    /// Lines for its program's stdin, written by a thread of the run's own, so
     /// a program that isn't reading never holds the server. Dropped: its stdin closed once what's queued is written.
     stdin: Option<mpsc::Sender<String>>,
     folder: PathBuf,
@@ -186,7 +186,7 @@ pub(crate) fn start(
         let _ = std::fs::remove_dir_all(&folder);
         return error(crate::wording::say("agent_proxy.pi_not_written", &[]));
     }
-    // (this binary's own mcp-relay: no Python)
+    // (this binary's own mcp-relay)
     let me = crate::state::own_exe();
     let servers: serde_json::Map<String, Value> = names
         .iter()

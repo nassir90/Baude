@@ -57,7 +57,7 @@ const PICTURE_ROW: usize = 3;
 const PICTURE_GAP: f32 = 12.;
 const PICTURE_TALL: f32 = 1.25;
 /// A cut ask's pictures in a row by its Show more: this tall, this many at most (four if they're all portrait), as
-/// wide as their shape cropped to these widths to height (inboxview.PREVIEW_*).
+/// wide as their shape cropped to these widths to height.
 const PREVIEW_TALL: f32 = 88.;
 /// A video that couldn't be made into its looping GIF tried again this long after.
 const VIDEO_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -867,7 +867,7 @@ impl Shell {
 
         let host = ask.host.clone();
         // (cut in the list, with pictures, Show more not pressed: its text without them, then a taste of them in a row
-        // by its Show more (inboxview.AskView.draw_body's tasting, Previews); its picture buttons plain, numbered)
+        // by its Show more ; its picture buttons plain, numbered)
         // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
         // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
         let cutting = listed || (in_chat && !ask.ask.question.as_ref().is_some_and(Option::is_some));
@@ -2283,7 +2283,7 @@ fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pict
 }
 
 impl Shell {
-    /// The Inbox's search and its Bots and Hosts filters (inboxview.InboxPage's SearchEntry, bots_filter, hosts):
+    /// The Inbox's search and its Bots and Hosts filters:
     /// what's typed narrows it to the asks and chats that say it; a filter picks the Bots or hosts shown (none: all;
     /// a click one alone, Shift/Ctrl/⌘ adds or takes out), as the sidebar's.
     fn close_inbox_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {

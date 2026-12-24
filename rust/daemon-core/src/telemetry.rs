@@ -4,10 +4,10 @@
 //! Kept in the host's state folder only: telemetry/<kind>/YYYY-MM-DD.jsonl (the day of each row's time, this
 //! machine's: a row of the wire's type a line), telemetry/errors.json and telemetry/state.json.
 //!
-//! This process isn't Python: there's nothing of its own to line-profile by name, trace or snapshot (lineprofile's,
-//! funccount's, memsnap's), so the host's row of profiling says what Python's would (its defaults, or what's named);
+//! There's nothing in this process to line-profile by name, trace or snapshot,
+//! so the host's row of profiling says what's named;
 //! while line profiling's on, its own code is sampled instead (crate::ownwatch, with its panics, ops and lock times);
-//! the apps (Baude's, Record's) still profile and send theirs, kept as Python keeps them.
+//! the apps (Baude's, Record's) send theirs, kept too.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -436,7 +436,7 @@ fn crumb_of(c: &wire::TelemetryCrumb) -> wire::TelemetryCrumb {
     }
 }
 
-/// wire.is_trace_id: lowercase hex of a trace's (32) or a span's (16) length, not all zeros.
+/// Whether it's a trace id: lowercase hex of a trace's (32) or a span's (16) length, not all zeros.
 fn is_trace_id(s: &str, span: bool) -> bool {
     let n = if span { 16 } else { 32 };
     s.len() == n
@@ -770,7 +770,7 @@ fn pick_kind(k: wire::TelemetryCountWithinItemKind) -> wire::TelemetryPickWithin
     }
 }
 
-/// aim.picks: what app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
+/// What app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
 fn aim_picks(app: &str, counted: &[wire::TelemetryCount], now: f64) -> Vec<wire::TelemetryPick> {
     let ours = |name: &str| {
         let (_, qual) = name.split_once(':').unwrap_or((name, ""));
@@ -1365,7 +1365,7 @@ fn summed<T: Changes>(lists: &[&[T]]) -> Vec<T> {
     out
 }
 
-/// memsnap.roll: snapshots rolled up, a row each span seconds a process (and each version of its code).
+/// Snapshots rolled up, a row each span seconds a process (and each version of its code).
 fn roll_memory(rows: &[wire::TelemetryMemory], span: i64) -> Vec<wire::TelemetryMemory> {
     let mut groups = grouped(rows, |r| {
         (

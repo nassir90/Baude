@@ -12,7 +12,7 @@ import org.json.JSONObject
 val Msg.SignalRef.found: JSONObject get() = data ?: JSONObject()
 val Msg.SignalRef.places: List<JSONObject> get() = locations.orEmpty()
 
-/** lookup.REF_KINDS' plurals: what a group of names is headed. */
+/** The kinds' plurals: what a group of names is headed. */
 val KINDS = mapOf("file" to Wording.Lookup.files, "commit" to Wording.Lookup.commits,
     "branch" to Wording.Lookup.branches, "pr" to Wording.Lookup.pullRequests, "env" to Wording.Lookup.envVars,
     "constant" to Wording.Lookup.constants, "symbol" to Wording.Lookup.codeSymbols, "config" to Wording.Lookup.configKeys,
@@ -21,7 +21,7 @@ val KINDS = mapOf("file" to Wording.Lookup.files, "commit" to Wording.Lookup.com
     "subagent" to Wording.Lookup.subagentTypes, "skill" to Wording.Lookup.skills, "route" to Wording.Lookup.httpRoutes,
     "db" to Wording.Signal.databaseTables)
 
-/** lookup.REF_KINDS' singulars. */
+/** The kinds' singulars. */
 val KIND_ONE = mapOf("file" to Wording.Lookup.file, "commit" to Wording.Lookup.commit, "branch" to Wording.Lookup.branch,
     "pr" to Wording.Lookup.pullRequest, "env" to Wording.Lookup.envVar, "constant" to Wording.Lookup.constant,
     "symbol" to Wording.Lookup.codeSymbol, "config" to Wording.Lookup.configKey, "service" to Wording.Lookup.service,
@@ -235,12 +235,12 @@ private fun refSymbolish(t: String): Boolean {
 
 private const val METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS"
 
-/** refkinds.ref_span's excerpt: code as it's written (a name with a value, a call, a subscript). */
+/** An excerpt: code as it's written (a name with a value, a call, a subscript). */
 private fun refExcerpt(t: String): Boolean = !refSymbolish(t) && Regex("[A-Za-z_]\\w").containsMatchIn(t) &&
     Regex("[=\\[\"'(]|->").containsMatchIn(t) && "://" !in t && !Regex("(?:-|\\$|(?:$METHODS)\\s).*").matches(t) &&
     t.replace(Regex("\\.\\.\\.|…|\\W"), "").length >= 3
 
-/** refkinds.ref_kind's command-line case: a flag, or a command with its flags. */
+/** A command line: a flag, or a command with its flags. */
 private fun refCli(t: String): Boolean {
     if (Regex("--[A-Za-z][\\w-]*").matches(t)) return true
     if (' ' !in t) return false

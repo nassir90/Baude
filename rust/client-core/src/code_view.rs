@@ -16,7 +16,7 @@ pub const LIMIT: u64 = 4 * 1024 * 1024;
 /// Matches found at most (FindInText.MATCH_LIMIT).
 pub const MATCH_LIMIT: usize = 5000;
 
-/// The code's text size, smallest to largest, and a step of it (widgets.ZOOM_*).
+/// The code's text size, smallest to largest, and a step of it.
 pub const ZOOM_MIN: f64 = 0.6;
 pub const ZOOM_MAX: f64 = 2.5;
 pub const ZOOM_STEP: f64 = 0.1;
@@ -33,7 +33,7 @@ pub enum Unreadable {
     Failed(String),
 }
 
-/// path's text, if it's a file to read here (markdownview.open_code / show_code's test); its bytes that aren't UTF-8
+/// path's text, if it's a file to read here; its bytes that aren't UTF-8
 /// replaced.
 pub fn read(path: &Path) -> Result<String, Unreadable> {
     use std::io::Read;

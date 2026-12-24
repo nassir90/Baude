@@ -34,7 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-/** Which compaction marks have their summary opened, by the mark's uuid (chatparts.CompactMark's fold), and where each
+/** Which compaction marks have their summary opened, by the mark's uuid, and where each
  * one's heading is in its item, in px (SummaryPin). */
 object CompactFolds {
     val open = mutableStateMapOf<String, Boolean>()

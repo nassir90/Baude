@@ -476,7 +476,7 @@ pub struct CompactMeta {
 }
 
 impl Compaction {
-    /// What its line says (chatparts.compact_text and CompactMark's states): "Conversation compacted automatically ·
+    /// What its line says: "Conversation compacted automatically ·
     /// 167k tokens of context → 18k · 41s"; "Compacting the conversation"; "Compaction failed: …".
     pub fn line(&self) -> String {
         match &self.state {
@@ -1925,7 +1925,7 @@ pub fn input_key(name: &str) -> &'static str {
 /// Whether a call's whole result is only that it went through (an edit or write made, a skill started): no Output
 /// to open, the card says it already.
 pub fn said_nothing(name: &str, output: &str, failed: bool) -> bool {
-    // (Python's, its lookaheads and all: a path with " (" after it is something more than the sentence)
+    // (a path with " (" after it is something more than the sentence)
     static FILE_WRITTEN: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
         fancy_regex::Regex::new(concat!(
             r"^(?:The file (?:(?! \()[^\n])+ has been updated successfully\.",
@@ -2448,7 +2448,7 @@ mod tests {
         );
         assert_eq!(summarize_tool("Read", &val(r#"{"file_path":"/a/b"}"#)), "/a/b");
         assert_eq!(tool_label("mcp__chat_tools__ask_user"), "Chat Tools / Ask user");
-        // (BaudeInternal#678: as pre-Sayonara's toolnames named them)
+        // (BaudeInternal#678)
         assert_eq!(tool_label("mcp__chat__ask_user"), "Chat / Ask user");
         assert_eq!(tool_label("mcp__mesh__call_op"), "Mesh / Call operation");
         assert_eq!(tool_label("mcp__emission__tabs_context"), "Emission / Tabs");

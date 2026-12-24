@@ -13,7 +13,7 @@ pub struct Crumb {
     pub line: usize,
 }
 
-/// The class a line belongs to (Python's dict of it).
+/// The class a line belongs to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub name: String,
@@ -30,7 +30,7 @@ pub struct Class {
     pub related: bool,
 }
 
-/// Whether path is Python's (python_context reads it).
+/// Whether path is a Python file (python_context reads it).
 pub fn is_python(path: &str) -> bool {
     path.ends_with(".py") || path.ends_with(".pyi")
 }
@@ -218,7 +218,7 @@ fn identifiers(node: Node, src: &[u8], out: &mut Vec<String>) {
     }
 }
 
-/// A class's members (Python's: its methods, its annotated fields, its other names assigned, its inner classes).
+/// A class's members (its methods, its annotated fields, its other names assigned, its inner classes).
 fn members(class: Node, src: &[u8]) -> Vec<Crumb> {
     let mut out = Vec::new();
     for item in body_children(class) {

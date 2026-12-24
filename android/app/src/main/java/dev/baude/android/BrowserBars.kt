@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.sp
 // strip (Adw.TabBar's: every tab, each as wide as the others, the one in front raised with its close), a page's
 // progress along its foot. The window's own close is the phone's back.
 
-/** The bar: emissiongtk.Chrome's bar, its parts in its order. go: the address typed (activated, as its entry is). */
+/** The bar: Emission's own, its parts in its order. go: the address typed (activated, as its entry is). */
 @Composable
 fun EmissionBar(b: Browser, profile: String, profileMenu: () -> Unit, exitNode: @Composable () -> Unit, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
     val c = LocalBaude.current

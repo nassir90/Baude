@@ -424,7 +424,7 @@ object PhoneAgent {
         .put("tool_use_id", id).put("content", text.take(PhoneTools.RESULT_MAX)).put("is_error", error)
 
     /** What the agent's told at each turn, before the conversation: where it is, what it can do, who it is (a Bot:
-     * its memory, as baudelib's bot_system tells a host's Bot). */
+     * its memory, as a host tells its Bot). */
     private fun system(s: PhoneSession): String {
         val bot = s.meta.optJSONObject("bot")
         val of = if (bot == null) PhoneHost.botOf(s) else null

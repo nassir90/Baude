@@ -144,8 +144,8 @@ pub fn fold(rows: Vec<Row>, clock: &Clock, now: Instant) -> Folded {
     folded
 }
 
-/// rows put in tree order: newest first at each level, each right after the one that started it (as the Python's
-/// lists insert them: a new top-level row at the top, a started one just under its starter). rows come oldest first.
+/// rows put in tree order: newest first at each level, each right after the one that started it
+/// (a new top-level row at the top, a started one just under its starter). rows come oldest first.
 pub fn tree_order(rows: Vec<Row>) -> Vec<Row> {
     let ids: std::collections::HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
     let mut children: BTreeMap<Option<String>, Vec<Row>> = BTreeMap::new();

@@ -66,7 +66,7 @@ impl Page {
         Page::Signal,
     ];
 
-    /// Its name in the Python app's stack (what --page and the scenes call it).
+    /// Its name (what --page and the scenes call it).
     pub fn key(self) -> &'static str {
         match self {
             Page::Memory => "memory",
@@ -173,7 +173,7 @@ pub fn default_page(subagents_running: bool) -> Page {
     }
 }
 
-/// The panel's width rules (baudewindow: its least, windowdrafts.place_split, split_dragged).
+/// The panel's width rules (its least, where it's placed, as it's dragged).
 pub mod width {
     /// The least a shown panel is (baudewindow's set_size_request: narrower than its pages' switcher, which scrolls;
     /// PR #748). A page that needs more holds it wider.

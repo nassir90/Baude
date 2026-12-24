@@ -2,7 +2,7 @@
 //! listed from records.json, changed through the Record running here if one is, else in the file
 //! itself; each Bot's docs (and the Shared notebook, where this host keeps it) listed and written as notebooks too;
 //! and the edits proposed to their pages, kept by the host (edits.json: edits.rs). The notes and edit ops run one at
-//! a time, in the order asked, off the host's lock (Python's _notes thread).
+//! a time, in the order asked, off the host's lock.
 
 use std::{
     fs,

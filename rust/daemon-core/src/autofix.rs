@@ -243,7 +243,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// gitread.github_repo: owner/name of the GitHub repository origin points at.
+/// The owner/name of the GitHub repository origin points at.
 fn github_repo(top: &Path) -> Option<String> {
     let url = git(top, &["remote", "get-url", "origin"]);
     let at = url.find("github.com")? + "github.com".len();

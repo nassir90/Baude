@@ -35,7 +35,7 @@ pub use crate::when::{now, time_ago as ago};
 pub const SIGNAL_CHATS: usize = 500;
 
 /// A chat's two switches, (on, links): its own if it has some, else a new chat's (not activated, links shown)
-/// (WindowSignal.chat_signal, settings' signal_chats, shared with the Python app).
+/// (settings' signal_chats).
 pub fn chat_switches(chat: Option<&str>) -> (bool, bool) {
     let kept = chat.and_then(|id| {
         files::settings()
@@ -514,7 +514,7 @@ fn static_kind(kind: &str) -> &'static str {
     }
 }
 
-/// The lines around a location's, as read when it was looked up (signaltools._anchor's snippet: three each side).
+/// The lines around a location's, as read when it was looked up (three each side).
 fn anchor(root: &str, loc: &mut Loc) {
     loc.resolved_at = Some(now());
     loc.state = Some("committed".into());

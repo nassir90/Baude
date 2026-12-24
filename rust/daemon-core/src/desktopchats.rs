@@ -1,5 +1,5 @@
-//! Claude Desktop's chats on this machine, as far as the host's folder checks need them (baudelib/desktopchats.py's
-//! desktop_index and DesktopChats.look): each chat of Desktop's own list with a transcript here that the host hasn't
+//! Claude Desktop's chats on this machine, as far as the host's folder checks need
+//! them: each chat of Desktop's own list with a transcript here that the host hasn't
 //! taken up, and its folder. A member may read the folder of one as of any chat here.
 //! Listing them to heads is the Desktop chats' port's.
 

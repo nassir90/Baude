@@ -87,7 +87,7 @@ private fun fullWidth(): MenuItem {
     }
 }
 
-/** A chat's ☰ (baudewindow.BaudeWindow's menu, in its sections): Find, Copy Transcript for an Issue, Read-only
+/** A chat's ☰, in its sections: Find, Copy Transcript for an Issue, Read-only
  * session (checked and greyed while the chat's archived: read-only till it's unarchived); Full-width text; Kubernetes…, Docker, Databases…, Terminal (each where a host takes it, greyed where the chat's host doesn't); Settings…, Changelog, Mesh, Send
  * Feedback…, Ongoing Feedback. screen opens one of "settings", "changelog", "mesh", "fixes", "databases", "kubernetes",
  * "docker" and "terminal" over the chat. */

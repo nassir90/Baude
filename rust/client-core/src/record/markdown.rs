@@ -173,7 +173,7 @@ static RULE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$").unwrap());
 static HEAD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})(\s+)").unwrap());
 
-/// The edges Python's look-arounds ask of an inline span: _x_ and __x__ not inside a word, *x* not next to a word
+/// The edges an inline span needs: _x_ and __x__ not inside a word, *x* not next to a word
 /// or another *.
 fn inline_ok(line: &str, look: Look, side: usize, from: usize, to: usize) -> bool {
     let before = line[..from].chars().next_back();

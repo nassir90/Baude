@@ -105,8 +105,8 @@ pub struct CodeView {
     wrapped: ListState,
     measured_size: Option<f32>,
     focus: FocusHandle,
-    /// A Python file's: the classes and functions around the marked line, and its class (code_context; Python's
-    /// CodePage crumbs and class expander), and whether that's open.
+    /// A Python file's: the classes and functions around the marked line, and its class (code_context),
+    /// and whether that's open.
     context: (Vec<client_core::code_context::Crumb>, Option<client_core::code_context::Class>),
     class_open: bool,
     /// A Python file's tree, read once as it's loaded (each line marked after asks it: no reading it again).

@@ -1,7 +1,7 @@
 //! The host's reads of this machine for a head anywhere (BaudeInternal#604): its folders (list_dir), git, Signal's
 //! names, Kubernetes, Docker and databases, a model's files, and agents' MCP relays. Each op is checked
-//! serverrun checks it (access.OPS' rule, then a member's managed chat or folder), then answered off the runtime's
-//! thread (spawn_blocking: kubectl, docker and git take a while), as Python answers each on a thread of its own.
+//! its op's rule is checked (access, then a member's managed chat or folder), then answered off the runtime's
+//! thread (spawn_blocking: kubectl, docker and git take a while).
 
 use std::path::Path;
 

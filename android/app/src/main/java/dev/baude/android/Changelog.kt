@@ -28,7 +28,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** A commit as update.changelog lists it: its short hash, when it was made (epoch seconds) and its subject. */
+/** A commit as Changelog lists it: its short hash, when it was made (epoch seconds) and its subject. */
 data class Change(val short: String, val made: Long, val subject: String)
 
 /** The version the app is running: the commit it was built from and when it was

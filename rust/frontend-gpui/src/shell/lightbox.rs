@@ -844,7 +844,7 @@ impl Shell {
                 button("lightbox-open", say("common.open", &[]), say("images.open_with_the_default_app", &[]))
                     .on_click(move |_, _, cx| open_outside(&s3, &shell, cx)),
             )
-            // (one fetched from the web: Open in Browser, its original there (lightbox.py's browser button))
+            // (one fetched from the web: Open in Browser, its original there)
             .when_some(shown.url.clone(), |bar, url| {
                 bar.child(
                     button("lightbox-browser", say("images.open_in_browser", &[]), say("images.open_original_in_browser", &[]))

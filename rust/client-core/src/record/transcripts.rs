@@ -783,7 +783,7 @@ pub fn rename_chat(path: &Path, title: &str) -> std::io::Result<()> {
 pub const CITE_SCHEME: &str = "baude-chat:";
 const CITE_WORDS: usize = 8;
 const CITE_BEFORE: usize = 4;
-/// What Python's urllib.parse.quote(safe="") leaves as it is, but "-" (a text fragment's own mark).
+/// What percent-encoding leaves as it is, but "-" (a text fragment's own mark).
 const QUOTE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'~');
 
 fn quote(text: &str) -> String {

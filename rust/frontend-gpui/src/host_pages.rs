@@ -1,7 +1,7 @@
 //! Settings' host pages, Baude's and Record's: Subscriptions (the ledger, Group By, Sort By, Add Subscription, the Hosts
 //! filter, each card's ⋮), Dependencies (with Deciders), Telemetry (every group, its year grid, the processes' table)
-//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's models as the Python pages
-//! are; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
+//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's
+//! models; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::{sync::Arc, time::Instant};
@@ -2747,7 +2747,7 @@ pub trait HostPagesOps: HostPagesHost {
             .items_center()
             .gap(px(4.))
             .flex_1()
-            // (theming.py's .access-field: an entry's fill, accent_color's ring while typed in, faded when locked)
+            // (an entry's fill, accent_color's ring while typed in, faded when locked)
             .min_h(px(28.))
             .px(px(4.))
             .py(px(3.))

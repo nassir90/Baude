@@ -289,8 +289,8 @@ pub(crate) struct Server {
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
-    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
-    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints,
+    /// written the first time the mesh changes and again only if what it says does.
     pub endpoints: PathBuf,
     pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
     pub stopped: bool,
@@ -1193,7 +1193,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
             if first {
                 server.setup.claude_lookup.notify_one();
-                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                // (this machine's providers looked at again for a head that's come, and the mesh told)
                 Mesh::changed(&mut server);
             }
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock. Their snapshots
@@ -1406,7 +1406,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         server.send(conn, result);
     }
     if server.inbox.woken {
-        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        // (an Inbox answer to tell its chat: at once)
         crate::inbox::deliver(&mut server);
     }
     Dispatch::Continue
@@ -1438,8 +1438,8 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
 const FETCH_S: Duration = Duration::from_secs(300);
 
 /// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
-/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
-/// Mesh.counted, retry, counting).
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last
+/// told.
 #[derive(Default)]
 struct Counts {
     counted: HashMap<(String, String), Option<u64>>,
@@ -1616,7 +1616,7 @@ where
                         Dispatch::Continue
                     };
                 }
-                // (counted with how long its handling took here, as Python's serverrun counts them)
+                // (counted with how long its handling took here)
                 crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                 match next {
                     Dispatch::Continue => {}
@@ -2043,7 +2043,7 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     }
 }
 
-/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+/// `quit`: this machine's host process stopped (its sessions kept).
 pub async fn quit_local(socket: &Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Ok(stream) = crate::platform::connect_local(socket).await else {

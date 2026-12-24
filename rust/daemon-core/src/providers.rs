@@ -233,7 +233,7 @@ pub(crate) enum Fetch {
     Value,
 }
 
-/// Why a request didn't get through, as Python's urllib says it (its URLError's reason).
+/// Why a request didn't get through.
 pub(crate) fn reason(e: &ureq::Error) -> String {
     match e {
         ureq::Error::Timeout(_) => "timed out".into(),

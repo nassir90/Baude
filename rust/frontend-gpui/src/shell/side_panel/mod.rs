@@ -84,8 +84,8 @@ pub fn icons(pages: &[Page]) -> Vec<gpui::SharedString> {
 }
 
 impl Shell {
-    /// The skin's presents dealt again over the pages shown when pages come or go (themeskin.dress_shelf,
-    /// BaudeInternal#592).
+    /// The skin's presents dealt again over the pages shown when pages come or go
+    /// (BaudeInternal#592).
     pub(super) fn deal_presents(&mut self) {
         let pages = core::pages(self.current());
         if pages != self.skin_pages {

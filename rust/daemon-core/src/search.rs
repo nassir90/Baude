@@ -1,4 +1,4 @@
-//! search_chats (with transcripts.search): the messages of this host's chats a
+//! search_chats: the messages of this host's chats a
 //! connection may read (Bots' only, if asked) that match a query, the newest first, read on a thread of its own.
 
 use std::{fs, path::PathBuf};

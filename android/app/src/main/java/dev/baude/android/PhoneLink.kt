@@ -29,7 +29,7 @@ class WireLine(input: InputStream, private val output: OutputStream, private val
     val waiting: Int get() = queue.size
 
     /** Till there's room for more to go out (BACKLOG at most waiting), or it's closed: what's passed on through the
-     * phone is read no faster than the link it goes on takes it, as mesh.py's tunnels are. */
+     * phone is read no faster than the link it goes on takes it, as the hosts' tunnels are. */
     fun room() {
         while (queue.size > BACKLOG && !closed) Thread.sleep(10)
     }
@@ -177,7 +177,7 @@ object PhoneLink {
         return true
     }
 
-    /** An open's signed and sig from here to member to (sender: open's), as mesh.Mesh.seal. */
+    /** An open's signed and sig from here to member to (sender: open's). */
     private fun seal(to: String, sender: JSONObject?): Pair<String, String> {
         val nonce = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val signed = JSONObject().put("to", to).put("from", PhoneHost.id).put("time", System.currentTimeMillis() / 1000)
@@ -185,7 +185,7 @@ object PhoneLink {
         return signed to java.util.Base64.getEncoder().encodeToString(Ed25519.sign(secret, signed.toByteArray(Charsets.UTF_8)))
     }
 
-    /** Who an open to here is from, as mesh.Mesh.opener tells it: (member, verified, sender), or null to close it. */
+    /** Who an open to here is from: (member, verified, sender), or null to close it. */
     private class Opener(val member: String, val verified: Boolean, val sender: JSONObject?)
 
     private fun opener(f: JSONObject): Opener? {

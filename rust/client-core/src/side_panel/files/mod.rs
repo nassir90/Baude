@@ -522,7 +522,7 @@ impl Copy {
     }
 }
 
-/// settings.json as it is now (what the Python app and this share), default settings where it can't be read.
+/// settings.json as it is now, default settings where it can't be read.
 pub fn settings() -> crate::state::Settings {
     crate::state::Settings::load_default().unwrap_or_default()
 }

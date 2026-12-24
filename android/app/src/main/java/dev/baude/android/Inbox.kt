@@ -1815,7 +1815,7 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 /** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
 fun inInbox(id: String) = Inbox.all().any { it.second.id == id && Inbox.open(it.second) }
 
-/** A chat's ask being answered in words from that chat's box (its card's Reply: inboxview.ReplyBar, BaudeInternal#499),
+/** A chat's ask being answered in words from that chat's box (its card's Reply, BaudeInternal#499),
  * by chat ("host/session"): what's sent there goes to the ask (inbox_say), not the chat, till × or it's sent. */
 object Replying {
     class To(val host: String, val ask: String, val subject: String)

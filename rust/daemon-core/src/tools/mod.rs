@@ -1,6 +1,6 @@
 //! The tools a chat's agent has of its host (BaudeInternal#604), each an MCP server on stdin and stdout that Claude
 //! Code starts from the chat's --mcp-config: `baude-daemon chat-tools|mesh-tools|emission-tools|multiplex-tools
-//! --socket <the host's socket>`. Each is a client of the host process's socket, as Python's were (the same wire
+//! --socket <the host's socket>`. Each is a client of the host process's socket (the same wire
 //! requests, the same hello `as`, the same relays through the mesh), in a process of this binary's a few MB big, not
 //! a Python interpreter each.
 
@@ -13,7 +13,7 @@ pub(crate) mod mesh;
 pub(crate) mod multiplex;
 pub(crate) mod notebooks;
 
-/// Each server's tools/list, as Python's servers list them (tools/*.json, written by tools/generate.py).
+/// Each server's tools/list (tools/*.json).
 pub(crate) mod lists {
     pub(crate) const CHAT: &str = include_str!("../../tools/chat.json");
     pub(crate) const MESH: &str = include_str!("../../tools/mesh.json");

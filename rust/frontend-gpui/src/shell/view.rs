@@ -1,5 +1,5 @@
 //! The window drawn: the header bar, the sessions sidebar, the chat (transcript, composer, status line) and the side
-//! panel, in the Python app's layout
+//! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
 #[allow(unused_imports)]
@@ -42,7 +42,7 @@ pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)>
     })
 }
 
-/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
+/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
@@ -895,7 +895,7 @@ fn tail() -> impl IntoElement {
 }
 
 impl Shell {
-    /// What the window shows, told to the theme's scene (themescene.py's Backdrop.look, BaudeWindow.scene_shot and
+    /// What the window shows, told to the theme's scene (
     /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
@@ -1757,7 +1757,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // IceWM's raised buttons, New session, the first box's, its Start button with its picture), else libadwaita's
         // flat rows)
         let nav_path = |first: bool, current: bool| {
-            // (GTK's: flat buttons, as pickers.sidebar_action made them, so a package's selectors match as they did there)
+            // (GTK's: flat buttons, so a package's selectors match)
             let classes: &'static [&'static str] = if current { &["flat", "sidebar-action", "current"] } else { &["flat", "sidebar-action"] };
             [
                 FRAME,
@@ -2007,7 +2007,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.deactivated).map(|(k, _)| k.clone()).collect());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key) && !searching;
-            // (the Bots have no heading of their own, as GTK's and the Python sidebar's: their pictures say it)
+            // (the Bots have no heading of their own: their pictures say it)
             if !group.bots {
                 rows = rows.child(self.group_heading(group, folded, first_header, dressed, folder_ink, metrics, skin, cx));
                 first_header = false;
@@ -2056,7 +2056,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         None => super::prefs_kit::avatar(&title, size),
                     }
                 };
-                // (its line: Title ··· [cloud] [zzz] [dot], pickers.row_line's; a Bot's picture and name in its place)
+                // (its line: Title ··· [cloud] [zzz] [dot]; a Bot's picture and name in its place)
                 let mut line = row()
                     .flex_1()
                     .min_w_0()
@@ -2123,7 +2123,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
                         )
                     })
-                    // (answers held for it (P314-1): a small "held" tag, dim, as the Python list's)
+                    // (answers held for it (P314-1): a small "held" tag, dim)
                     .when(client_core::held::has_held(&chat_row.chat) || (!self.scene_held.is_empty() && self.view.selected_chat.as_ref() == Some(chat)), |el| {
                         el.child(
                             div()
@@ -2150,7 +2150,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     .children(dot.map(|(colour, tip)| {
                         let colour = if chat_row.asleep { dim } else { colour };
-                        // (a working chat's pulsing, as Python's StatusDot: a view of its own, so its frames draw it
+                        // (a working chat's pulsing: a view of its own, so its frames draw it
                         // alone, not the window)
                         let pulsing = chat_row.dot == Dot::Working && !chat_row.asleep;
                         let drawn: AnyElement = if pulsing {
@@ -2212,7 +2212,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| {
                             this.drop_chats(drag, &target, &name, &ancestors, cx);
                         })))
-                    // (its menu, Python's whole: client_core::row_menu)
+                    // (its menu: client_core::row_menu)
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -2760,7 +2760,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
-        // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
+        // (the transcript's column as Adw.Clamp sizes one: its maximum, narrowing as the inside does)
         let mut metrics = metrics;
         let left = self.left_edge();
         let right = match self.panel_width_now() {
@@ -3635,7 +3635,7 @@ fn menu_button(
         .when(selected, |button| button.selected(true))
 }
 
-/// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face, GTK's sender_face), only when that
+/// The picture by a message from or to another chat , only when that
 /// chat's a Bot (owner, 2026-12-14: "ONLY BOTS GET ICONS"): 18 px round, its picture as the left bar has it, its initials
 /// till that's loaded, set into the page with the left bar's inset shade. Any other chat: none.
 pub(super) fn sender_face(
@@ -3772,8 +3772,8 @@ pub(super) fn transcript_item(
     transcript_item_beside(skin, item, index, key, disclosed, asks, shell, metrics, dark, None, window, cx)
 }
 
-/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its ⟳: pre-Sayonara's
-/// UserTurn), the bubble against the chat's right edge as every other's.
+/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its
+/// ⟳), the bubble against the chat's right edge as every other's.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item_beside(
     skin: &Skin,
@@ -3946,7 +3946,7 @@ pub(super) fn transcript_item_beside(
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
-        // (where Claude Code compacted the conversation, chatparts.CompactMark: a quiet line between two rules saying
+        // (where Claude Code compacted the conversation: a quiet line between two rules saying
         // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
         ChatBlock::Compaction(compaction) => {
             use client_core::history::CompactState;
@@ -4002,7 +4002,7 @@ pub(super) fn transcript_item_beside(
                     ))
                 }))
         }
-        // (a background task's ending: one quiet line, chatparts.task_note_line; red if it failed)
+        // (a background task's ending: one quiet line; red if it failed)
         ChatBlock::TaskNote(note) => div()
             .text_size(px(metrics.body * 0.85))
             .opacity(0.6)

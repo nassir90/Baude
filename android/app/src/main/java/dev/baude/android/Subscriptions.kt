@@ -199,7 +199,7 @@ class HostAccounts(val hostId: String) {
 fun subscriptionHosts(): List<String> =
     (Mesh.hosts.map { it.id } + Mesh.sessions.keys + Mesh.members.keys.map { "mesh:$it" }).distinct().filter { it != "phone" }
 
-/** Subscriptions' Hosts filter, Group By and Sort By, kept (subscriptionpage.Page's settings: subscription_hosts,
+/** Subscriptions' Hosts filter, Group By and Sort By, kept (settings' subscription_hosts,
  * subscription_view, subscription_sort):
  * hosts null, the host picked beside New session; "all", every one; else those picked. */
 object SubscriptionPrefs {

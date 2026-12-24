@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Usage alerts (BaudeInternal#543): each reached host's subscriptions at 95% or more of a
  * whole window, not dismissed; listed in the Inbox's Warnings, each new one said once in a toast (as Baude's
- * inboxview.usage_alerts and usage_alert_line). */
+ * the desktop's Inbox). */
 object UsageAlerts {
     private val said = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>()) // (said in a toast, this run: each once)
 

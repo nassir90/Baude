@@ -148,7 +148,7 @@ fn depth(lead: &str) -> usize {
     lead.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>() / 2
 }
 
-/// *italic* spans in a line (Python's (?<![\w*])\*(?!\s)[^*\n]+(?<!\s)\*(?![\w*]), its look-around by hand).
+/// *italic* spans in a line: (?<![\w*])\*(?!\s)[^*\n]+(?<!\s)\*(?![\w*]), its look-around by hand.
 fn italics(line: &str) -> Vec<Range<usize>> {
     let b = line.as_bytes();
     let word = |i: usize| line[i..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');

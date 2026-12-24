@@ -26,16 +26,16 @@ use crate::{
     ui::{Metrics, column, icon, row},
 };
 
-/// The panel's width before it's placed (the Python app's first width in the scenes' window).
+/// The panel's width before it's placed.
 pub const PANEL_WIDTH: f32 = 362.;
-/// The least the chat beside the panel can be (what the Python chat's column measures: its composer's least): the
+/// The least the chat beside the panel can be (its composer's least): the
 /// side bars stop there (P115).
 pub const CHAT_LEAST: f32 = 276.;
 /// The rule's grab: this far either side of it (GTK's paned handle).
 const GRIP: f32 = 6.;
 
-/// The panel's place in the window (baudewindow's split, panels.PaneSlide, windowdrafts.place_split and
-/// split_dragged): its width, the width a drag left it (saved), its slide open or shut, a drag of its rule.
+/// The panel's place in the window :
+/// its width, the width a drag left it (saved), its slide open or shut, a drag of its rule.
 #[derive(Default)]
 pub struct Frame {
     /// Its width while open (None: not placed yet, place_split's to say).

@@ -169,7 +169,7 @@ pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
 /// How long a stopping host gives its agents to go, its whole stop, before it kills them.
 pub(crate) const GRACE_S: u64 = 10;
 
-/// Where installers put commands, put after PATH's own as Python's baudelib does at import: a host started by
+/// Where installers put commands, put after PATH's own: a host started by
 /// launchd or over ssh has a short PATH.
 pub fn widened_path() -> Option<std::ffi::OsString> {
     #[cfg(unix)]
@@ -268,7 +268,7 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// The machine's name, as Python's socket.gethostname() says it (no `hostname` program: a PATH without one too).
+/// The machine's name (no `hostname` program: a PATH without one too).
 pub(crate) fn hostname() -> String {
     crate::platform::hostname()
 }
@@ -284,12 +284,12 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&data).ok()
 }
 
-/// value written as Python's json.dumps(value) writes it (links, pins, endpoints).
+/// value as JSON on one line, ", " and ": " between items, non-ASCII escaped (links, pins, endpoints).
 pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     atomic::write_json(path, value, None, atomic::Options::default()).map(drop)
 }
 
-/// value written as Python's json.dumps(value, indent=1) writes it (sessions, server.json, senders).
+/// value as JSON indented by one space, non-ASCII escaped (sessions, server.json, senders).
 pub(crate) fn write_json_indented(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     let value = serde_json::to_value(value).map_err(io::Error::other)?;
     atomic::write_json(path, &value, Some(1), atomic::Options::default()).map(drop)
@@ -849,7 +849,7 @@ pub(crate) fn context_kept(usage: &Value) -> Option<Value> {
     )
 }
 
-/// Python's truthiness, for fields a head may send as any JSON.
+/// Whether a value is truthy, for fields a head may send as any JSON.
 pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,

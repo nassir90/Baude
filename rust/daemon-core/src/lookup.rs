@@ -1,5 +1,5 @@
-//! The small sayings Kubernetes', Docker's and the databases' answers share with Baude's views (lookup.py,
-//! lookupkube.py): an age said short, a time in full, a path with its home as ~.
+//! The small sayings Kubernetes', Docker's and the databases' answers share with Baude's
+//! views: an age said short, a time in full, a path with its home as ~.
 
 
 use crate::{state::home, wording};

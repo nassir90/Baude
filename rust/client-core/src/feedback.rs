@@ -1,4 +1,4 @@
-//! Send Feedback (fixes.py's gh helpers) as both desktop frontends use it: a draft (the note,
+//! Send Feedback, as the desktop apps use it: a draft (the note,
 //! captures of the window with the text that was on screen and the regions marked on them, whether to attach the
 //! open chats' transcripts), saved to feedback/<time>/ under the app's data folder (capture-N.png,
 //! capture-N-marked.png, capture-N.txt, captures.json), then filed as a GitHub issue with gh (its captures put on

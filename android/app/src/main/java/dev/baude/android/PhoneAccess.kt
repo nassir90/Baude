@@ -119,7 +119,7 @@ object PhoneAccess {
         return rulesOf("manage").filter { a.has(it) }.associateWithTo(LinkedHashMap()) { clean(a.optJSONObject(it)) ?: nobody() }
     }
 
-    /** A chat's rules for managing it as they're checked (mine: own's; host: the host's, by name), access.chat_rules':
+    /** A chat's rules for managing it as they're checked (mine: own's; host: the host's, by name):
      * each side its own or the host's as it is now, write narrowed to those read lets in. */
     fun chatRules(mine: Map<String, JSONObject>, host: Map<String, JSONObject>): Map<String, JSONObject> {
         val read = mine["manage_read"] ?: host["manage_read"] ?: JSONObject().put("who", "everybody")

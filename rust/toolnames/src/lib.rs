@@ -131,7 +131,7 @@ pub fn split(name: &str) -> Option<(String, String)> {
     Some((server.to_owned(), tool.to_owned()))
 }
 
-/// Each word's first letter capitalised, as Python's w[:1].upper() + w[1:].
+/// Each word's first letter capitalised, the rest as it is.
 pub fn capitalized(word: &str) -> String {
     let mut chars = word.chars();
     chars

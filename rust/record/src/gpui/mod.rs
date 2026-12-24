@@ -207,7 +207,7 @@ enum Tab {
     Chat(Chat),
     /// ☰ → Ongoing Feedback: Baude's page (frontend_gpui::fixes_ui), in a tab of its own (B-70).
     Fixes,
-    /// A file's code (viewers.CodePage), from the Files page or Signal's names (P224-2).
+    /// A file's code, from the Files page or Signal's names (P224-2).
     Code(CodeTab),
 }
 
@@ -1296,7 +1296,7 @@ impl Record {
                 }
                 b.received(&id, now, wrote.is_ok(), &accepted);
             }
-            // (a failed write said once, its host by name, sent again with the next save (recordhosts.write's done))
+            // (a failed write said once, its host by name, sent again with the next save)
             match wrote {
                 Ok(()) => {
                     if let Some(ids) = self.save_failed.get_mut(&key) {
@@ -2302,7 +2302,7 @@ impl Record {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         let found: Entity<Vec<Recent>> = cx.new(|_| Vec::new());
         let f = found.clone();
-        // (a Bot's thread titled with its Bot's name, as recordstore.session_facts' bots)
+        // (a Bot's thread titled with its Bot's name)
         let bots = self.network.read(client_core::record::transcripts::bot_transcript_names);
         let task = cx
             .background_executor()
@@ -2777,7 +2777,7 @@ impl Record {
             // (this chat's own message: a selection left in another chat's names none of these)
             let at = (0..c.records.items.len()).position(|i| said_view(&view, c, i))?;
             let it = &c.records.items[at];
-            // (its words as Python's citation has them: any white space one space, the words before it found so too)
+            // (its words: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
             let text = plain_words(&it.text());
             let before = text.find(&passage).map(|at| text[..at].to_string()).unwrap_or_default();
@@ -3143,7 +3143,7 @@ impl Record {
                     .into_any_element()
             })
             .collect();
-        // (Send Feedback… and Ongoing Feedback, as recordwindow.Settings': Settings closed first, a capture being of
+        // (Send Feedback… and Ongoing Feedback: Settings closed first, a capture being of
         // the window, then Baude's own dialog or page: B-78)
         let feedback: Vec<gpui::AnyElement> = [(say("fixes.send_feedback", &[]), false), (say("window.ongoing_feedback", &[]), true)]
             .into_iter()
@@ -3171,9 +3171,9 @@ impl Record {
                     .into_any_element()
             })
             .collect();
-        // (Meta first, as recordwindow.Settings had it: meta.settings_group, Baude's own (frontend_gpui::settings_ui))
+        // (Meta first, Baude's own (frontend_gpui::settings_ui))
         let meta = frontend_gpui::settings_ui::meta_group(self, look, cx);
-        // (Baude's own General rows, as recordwindow.Settings had them: Code wrap, Code Font, Accent, Theme, Show in
+        // (Baude's own General rows: Code wrap, Code Font, Accent, Theme, Show in
         // Applications, Auto restart, Notifications (frontend_gpui::settings_ui, B-79, B-80))
         let shared = frontend_gpui::settings_ui::shared_rows(self, false, look, cx);
         let page = kit::column()
@@ -3198,7 +3198,7 @@ impl Record {
 
     /// The left bar, drawn as Baude's left bar is (frontend_gpui::sidebar_tree's measures, its group headings, its
     /// rows and tree lines): the notebook's pages, each sub-page under its parent; at the foot Notebooks and, while
-    /// this machine has any, Bots (pre-Sayonara's books tabs).
+    /// this machine has any, Bots.
     fn side_bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let me = cx.entity();

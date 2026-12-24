@@ -97,7 +97,7 @@ impl Wire for Claude {
     }
 }
 
-/// A line to the agent as Python's ClaudeProc writes it (json.dumps: its spacing, non-ASCII escaped).
+/// A line to the agent as JSON (", " and ": " between items, non-ASCII escaped).
 /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
 async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(
     writer: &mut W,
@@ -392,7 +392,7 @@ impl Agent {
                 if !io.emit.is_empty() {
                     if std::mem::take(&mut io.settle) {
                         // (a turn's end is read from its transcript's size: what claude writes in it as it says
-                        // it's done, written first, as Python's slower reader always sees it)
+                        // it's done, written first)
                         tokio::time::sleep(RESULT_SETTLE).await;
                     }
                     for value in io.emit.drain(..) {
@@ -558,7 +558,7 @@ pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
     let Ok(file) = fs::File::open(&path) else {
         return false;
     };
-    // (an empty file can't be mapped: Python's mmap says ValueError, so no)
+    // (an empty file can't be mapped, so no)
     let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else {
         return false;
     };

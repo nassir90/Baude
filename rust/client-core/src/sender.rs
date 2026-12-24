@@ -1,11 +1,11 @@
 //! A message to a chat from another than its user (a Bot, another chat, a subagent, a host): the line its host puts
-//! at the message's head for the agent (wire.said_by's `<baude-sender …>…</baude-sender>`), read back so the chat
-//! draws it as SenderTurn does (grey, "from <who>" at its top) and never shows the raw tag (BaudeInternal#639).
+//! at the message's head for the agent (`<baude-sender …>…</baude-sender>`), read back so the chat
+//! draws it so (grey, "from <who>" at its top) and never shows the raw tag (BaudeInternal#639).
 
 use baude_wire::text::unescape;
 use crate::copy::say;
 
-/// Who a message is from, as the tag's attributes say (wire.clean_sender's fields).
+/// Who a message is from, as the tag's attributes say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sender {
     /// bot, chat, subagent or host (another kind: a newer host's, said by its name).

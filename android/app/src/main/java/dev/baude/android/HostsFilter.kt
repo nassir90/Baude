@@ -44,7 +44,7 @@ object HostPicks {
     }
 }
 
-/** A Settings page's Hosts filter at its top (the desktop's hostfilter.HostsFilter, BaudeInternal#318): the hosts shown
+/** A Settings page's Hosts filter at its top (BaudeInternal#318): the hosts shown
  * (All hosts, or their names), the one host list to pick them (a tap: that host alone; a long-press adds one, the list
  * kept open; none picked, all of them); kept under key.
  * The hosts shown, for the page to draw a section for each. */

@@ -1,6 +1,6 @@
 //! The engine's GLSL (generated from it): GLSL ES 3.00, as package hooks are written, made
 //! desktop GLSL 3.30 core by [`desktop`]. `@HOOK@` is where a material's hook goes, `@SHADOW@` the shadow pass's
-//! define. See sceneshaders.py for what a hook sees.
+//! define.
 
 pub const MAX_LIGHTS: usize = 8;
 

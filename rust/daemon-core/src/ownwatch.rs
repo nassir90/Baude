@@ -2,7 +2,7 @@
 //! - a panic: an error ("exception" on the main thread, "thread" on another), with the stack of this code's frames,
 //!   written at once (the process may be about to end);
 //! - an exit it didn't shut down for (killed, out of memory, a crash outside Rust): a "crash" error as it next starts;
-//! - each wire op's handling: counted and timed (kind "op", as Python's serverrun counts them);
+//! - each wire op's handling: counted and timed (kind "op");
 //! - the server's lock: how long each place that takes it waited for it and held it (kind "function");
 //! - while line profiling's on (Unix): where this code spends its CPU, sampled, as profile rows every PROFILE_S.
 
@@ -259,7 +259,7 @@ pub(crate) fn stopped(state_dir: &Path) {
 
 // ---- ops
 
-/// A wire op handled, in seconds (ping isn't counted, as Python's isn't).
+/// A wire op handled, in seconds (ping isn't counted).
 pub(crate) fn op(name: &str, seconds: f64) {
     if name != "ping"
         && let Some(t) = telemetry()

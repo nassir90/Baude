@@ -50,7 +50,7 @@ val (appVersionCode, appVersionName) = version()
 val appCommitTime = if (findProperty("baudeVersionCode") != null) "0" else git("log", "-1", "--format=%ct") ?: "0"
 /** The commit it's built from, whole ("" outside a checkout): said in its hello, as Baude's is (Mesh Versions). */
 val appCommit = if (findProperty("baudeVersionCode") != null) "" else git("rev-parse", "HEAD") ?: ""
-/** The same commit, short, and what update.changelog reads of it: every commit it has but merges, newest first, as
+/** The same commit, short, and what Changelog lists of it: every commit it has but merges, newest first, as
  * short hash, time and subject on a line each (the phone's Changelog, from the asset changelog.txt). */
 val appShort = if (findProperty("baudeVersionCode") != null) "" else git("log", "-1", "--format=%h") ?: ""
 val appChangelog = if (findProperty("baudeVersionCode") != null) "" else
@@ -212,7 +212,7 @@ androidComponents {
     onVariants { variant -> variant.sources.res?.addGeneratedSourceDirectory(uiFontResTask, UiFontRes::outputDir) }
 }
 
-/** update.changelog's list for the commit the app's built from (asset changelog.txt): the phone's ☰ → Changelog. */
+/** Changelog's list for the commit the app's built from (asset changelog.txt): the phone's ☰ → Changelog. */
 abstract class AppChangelog : DefaultTask() {
     @get:Input abstract val log: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
@@ -802,7 +802,7 @@ abstract class BaudeIcons : DefaultTask() {
 
     private fun num(s: String?) = s?.takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
 
-    /** v as Python's repr says a float (a whole one with its ".0"), as the paths it's in were always written. */
+    /** v as text, a whole one with its ".0", as the paths it's in were always written. */
     private fun f(v: Double) = v.toString()
 
     /** v as %g says it: six significant figures, no trailing zeros. */
@@ -1192,8 +1192,8 @@ androidComponents {
 /** schema/types and schema/variables, the wire Baude's heads and hosts speak, as Kotlin (WireSchema.kt): Op's names,
  * WireConstants (the variables, the wire's version among them), Msg's classes, one for each message and entity (each
  * a file of schema/types, named for it: Name.json, or Name.kind.json for a message), built with their fields and made
- * JSON (json) or read from it (from), and WireCheck, what's sent and what a host's asked looked at as wire.py's check
- * and refusal do. The types themselves go in the app as a resource (wire-types.json, by name), for WireCheck's types. */
+ * JSON (json) or read from it (from), and WireCheck, what's sent and what a host's asked looked at before it goes
+ * or is answered. The types themselves go in the app as a resource (wire-types.json, by name), for WireCheck's types. */
 abstract class WireSchema : DefaultTask() {
     @get:InputDirectory abstract val typesDir: DirectoryProperty
     @get:InputDirectory abstract val variablesDir: DirectoryProperty
@@ -1279,7 +1279,7 @@ abstract class WireSchema : DefaultTask() {
         fail("$n: $e")
     }
 
-    /** What's wrong with a JSON text that JsonSlurper lets by, where wire.py's loader refuses it, if
+    /** What's wrong with a JSON text that JsonSlurper lets by, if
      * anything: a key twice in one object, and where (its path; JsonSlurper keeps the last one), a text cut short or
      * with more after its end, a } or ] that closes nothing or the other, a comma before one. */
     private fun lax(text: String): String? {
@@ -1403,7 +1403,7 @@ abstract class WireSchema : DefaultTask() {
             }}\n")
         }
         out.append("}\n\n")
-        // (WireCheck: what wire.check does, a field or op the schema hasn't, in what's sent; entities looked into)
+        // (WireCheck: a field or op the schema hasn't, in what's sent; entities looked into)
         fun closed(n: String) = defs[n]?.get("additionalProperties") == false
         fun nested(p: Map<String, Any?>): String? {
             ref(p)?.let { r -> return if ("array" in types(p) || !closed(r)) null else r }

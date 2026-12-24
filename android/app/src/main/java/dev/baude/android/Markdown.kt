@@ -309,7 +309,7 @@ private fun emphasis(text: String): String {
     }
     if ('_' in s) {
         // (from one name's to another's, __init__.py and obj.__dict__: not emphasis)
-        // (nor is __name__ alone: Python's far more often than bold)
+        // (nor is __name__ alone: Python code's far more often than bold)
         fun marked(m: MatchResult, whole: String) = if ("__" in m.groupValues[1] || DUNDER.matches(m.value)) m.value else whole
         s = UNDERSCORE_BOTH.replace(s) { marked(it, "<b><i>${it.groupValues[1]}</i></b>") }
         s = UNDERSCORE_BOLD.replace(s) { marked(it, "<b>${it.groupValues[1]}</b>") }

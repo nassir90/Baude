@@ -713,8 +713,8 @@ pub fn page_target(page: &str, target: &str, pages: &[String], aliases: &[(&str,
 }
 
 /// The page a [name](Other.md) link names, relative to here: None for a web URL, one
-/// leaving docs/, or one that isn't a .md file. (An absolute path is taken from its docs/ folder on, as the Python
-/// does for a path that isn't on this machine.)
+/// leaving docs/, or one that isn't a .md file. (An absolute path is taken from its docs/ folder
+/// on.)
 pub fn md_link_page(
     here: &str,
     uri: &str,

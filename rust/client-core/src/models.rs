@@ -161,7 +161,7 @@ impl ModelChoice {
         }
     }
 
-    /// Whether a chat's model (its value, or the model it resolves to) is this one, as windowdrafts.py matches them.
+    /// Whether a chat's model (its value, or the model it resolves to) is this one.
     pub fn is(&self, model: &str) -> bool {
         self.value.eq_ignore_ascii_case(model)
             || self

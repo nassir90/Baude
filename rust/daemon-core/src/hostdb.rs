@@ -1,5 +1,5 @@
-//! The running databases here, read for a head elsewhere (with schemadata.py and lookupkube.py's
-//! database finders): the Postgres and ArangoDB servers Docker and the local clusters have, and their databases
+//! The running databases here, read for a head elsewhere:
+//! the Postgres and ArangoDB servers Docker and the local clusters have, and their databases
 //! (servers); a database's tables and foreign keys (schema); a table's first rows (rows); a query's rows (query). Read
 //! with psql or arangosh inside each server's container (docker exec, kubectl exec), read-only, a secret-looking
 //! column's values masked.
@@ -64,7 +64,7 @@ macro_rules! regex {
     }};
 }
 
-/// What went wrong reading a database: Python's RuntimeError (or ValueError), said as it is.
+/// What went wrong reading a database, said as it is.
 type R<T> = Result<T, String>;
 
 fn say(key: &str) -> String {
@@ -1286,7 +1286,7 @@ mod tests {
         json!({"tables": tables.iter().map(|(_, t)| t).collect::<Vec<_>>(), "links": links})
     }
 
-    /// The schema and the masked rows as Python's schemadata makes them of the same answers (written by Python).
+    /// The schema and the masked rows made of recorded answers.
     #[test]
     fn normalized_as_expected() {
         let fixture: Value = serde_json::from_str(include_str!("hostdb_fixture.json")).unwrap();

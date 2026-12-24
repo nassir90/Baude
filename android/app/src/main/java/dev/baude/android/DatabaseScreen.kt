@@ -181,7 +181,7 @@ fun DatabaseScreen(hostId: String, back: () -> Unit, table: String? = null, colu
         }
     }
 
-    // (the host's local Kubernetes clusters followed while the page is open, schemaview.watch_clusters: its kubeconfig's
+    // (the host's local Kubernetes clusters followed while the page is open: its kubeconfig's
     // contexts whose API server is on it, as tools add and delete them; the connection dropped, followed again in a while)
     DisposableEffect(hostId) {
         var clusters: List<String>? = null

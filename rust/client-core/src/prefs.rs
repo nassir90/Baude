@@ -1,7 +1,7 @@
 //! Settings' General page as both desktop frontends draw it (theming's settings rows,
-//! update.settings_row / version_row): what each row shows, read from settings.json (shared with Record and the
-//! Python apps, followed live through `SettingsFile`), and what a change writes. Also the running version and its
-//! changelog (update.version / changelog), which ☰ → Changelog shows.
+//! the version's row): what each row shows, read from settings.json (shared with
+//! Record, followed live through `SettingsFile`), and what a change writes. Also the running version and its
+//! changelog, which ☰ → Changelog shows.
 
 use std::{
     path::{Path, PathBuf},
@@ -30,7 +30,7 @@ pub const CODE_FONTS: [&str; 8] = [
 pub const MACOS_CODE_FONTS: [&str; 2] = ["SF Mono", "Menlo"];
 pub const DEFAULT_CODE_FONT: &str = "JetBrains Mono";
 
-/// Text and icon scale (widgets.SCALE_MIN/MAX) and the chat zoom Global Scale sets (ZOOM_MIN/MAX/STEP).
+/// Text and icon scale and the chat zoom Global Scale sets.
 pub const SCALE_MIN: f64 = 0.7;
 pub const SCALE_MAX: f64 = 2.0;
 pub const ZOOM_MIN: f64 = 0.6;
@@ -335,7 +335,7 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// A size row's range: Global Scale's the chat zoom's, Text and Icon Scale's widgets.SCALE_MIN/MAX.
+/// A size row's range: Global Scale's the chat zoom's, Text and Icon Scale's SCALE_MIN/MAX.
 pub fn scale_range(scale: Scale) -> (f64, f64) {
     if scale == Scale::Zoom {
         (ZOOM_MIN, ZOOM_MAX)

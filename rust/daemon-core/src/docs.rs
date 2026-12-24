@@ -1,4 +1,4 @@
-//! A Bot's docs (Python's serverrun bot_docs, bot_memory, docs_folder and version_docs, and docsreview): a folder of
+//! A Bot's docs: a folder of
 //! UTF-8 pages under its own folder (docs/), its memory their Home (docs/Home.md), kept in the folder's git history,
 //! and what its person's accepted of each (docs.seen.json; memory.seen.md for Home), its changes shown against them.
 //! The Shared notebook's laid out and answered the same way (its folder state_dir/shared: bot_dir).
@@ -21,10 +21,10 @@ pub(crate) const MEMORY: &str = "Home.md";
 const OLD_MEMORY: &str = "memory.md";
 const MAX_BYTES: usize = 1 << 20;
 
-/// An error as Python's str(e) of it says it: a ValueError's words, an OSError's errno line.
+/// An error's text: its own words, or a system error's errno line.
 pub(crate) type Said = String;
 
-/// Bots' docs worked on one at a time (their files and git), as Python's host lock had them; never the host's own.
+/// Bots' docs worked on one at a time (their files and git); never the host's own.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn one_at_a_time<T>(work: impl FnOnce() -> T) -> T {
@@ -346,7 +346,7 @@ pub(crate) fn local_read(docs: &Path, path: &str) -> Result<String, Said> {
 
 /// The current pages and their accepted copies. An unambiguous rename keeps its page as one
 /// change.
-/// A Bot's docs reviewed from as they are now (docsreview.Review(docs), as a chat's made a Bot: docs.seen.json made
+/// A Bot's docs reviewed from as they are now (as a chat's made a Bot: docs.seen.json made
 /// if there's none).
 pub(crate) fn reviewed_from_now(docs: &Path) -> Result<(), Said> {
     Review::new(docs).map(|_| ())

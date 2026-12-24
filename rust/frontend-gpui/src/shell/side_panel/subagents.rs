@@ -44,7 +44,7 @@ fn rows_of(rows: &[Row], live: bool, metrics: Metrics, cx: &mut Context<Shell>) 
                 prefix.push(lists::tree_indent(r.depth, &passing, &theme));
             }
             prefix.insert(0, lists::mark(r.mark, &theme));
-            // (the indent before the mark, as the Python's later prefix goes further left)
+            // (the indent before the mark)
             if r.depth > 0 {
                 prefix.swap(0, 1);
             }

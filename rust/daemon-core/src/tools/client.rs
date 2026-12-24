@@ -41,7 +41,7 @@ impl Where {
         }
     }
 
-    /// Its key, as Python's json.dumps(where, sort_keys=True) tells two apart.
+    /// Its key, telling two apart: its JSON with keys sorted.
     pub fn key(&self) -> String {
         format!("{self:?}")
     }
@@ -76,7 +76,7 @@ pub(crate) struct Channel {
     closed: Arc<AtomicBool>,
 }
 
-/// What Python's str() of an OSError says.
+/// A system error's text, with its errno.
 pub(crate) fn os_said(e: &std::io::Error, path: Option<&Path>) -> String {
     if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock {
         return "timed out".into();

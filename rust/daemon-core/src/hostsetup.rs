@@ -1,7 +1,7 @@
 //! The host's own ops of BaudeInternal#603's modules (accounts, providers, models, telemetry, themes, deps,
 //! updates, trust_folder), routed from server.rs's dispatch. Each op is checked against its access rule first, as
-//! Python's access.OPS has it, then answered at once or on a blocking task of its own (where Python's handler takes a
-//! thread: a CLI run, the network, a scan), its reply sent on the connection when it's ready.
+//! access has it, then answered at once or on a blocking task of its own
+//! (a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
 use baude_wire::types as wire;
 use serde_json::Value;
@@ -10,7 +10,7 @@ use baude_wire::{Outgoing, Request};
 
 use crate::server::{Host, Req, Sender, Server, denied, failed};
 
-/// The access rule a request's checked for, as Python's access.OPS has it for these modules' ops.
+/// The access rule a request's checked for.
 fn rule(request: &Request) -> Option<&'static str> {
     Some(match request {
         Request::TrustFolder(_) => "shell",
@@ -506,7 +506,7 @@ impl Asked {
 }
 
 /// An error answered on a connection, kept as the host's own (telemetry's errors) with the op it answered and its
-/// request's trace (who sent it: its trace's from, else the connection's own), as Python's wire_errored keeps it.
+/// request's trace (who sent it: its trace's from, else the connection's own).
 // (msg: the line as it's written to the head, the wire's: its error's fields read)
 pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
     if msg["op"] != "error" {
@@ -579,7 +579,7 @@ fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> wire::Trace
     }
 }
 
-/// errorbook.plain: text's first line, as an error's message says it.
+/// Text's first line, as an error's message says it.
 fn errorbook_plain(text: &str) -> String {
     let text = str::trim(text);
     crate::text::splitlines(text)
@@ -588,7 +588,7 @@ fn errorbook_plain(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// errorbook.shape: the first line with numbers, addresses and ids each a #.
+/// The first line with numbers, addresses and ids each a #.
 fn errorbook_shape(text: &str) -> String {
     static NUMBERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = NUMBERS.get_or_init(|| {
@@ -600,7 +600,7 @@ fn errorbook_shape(text: &str) -> String {
         .collect()
 }
 
-/// A chat's agent on a program that isn't claude (serversessions.py's ensure_proc for them): Codex's App Server
+/// A chat's agent on a program that isn't claude: Codex's App Server
 /// Said to the session as claude's stream-json. Why it can't start, said.
 pub(crate) fn spawn_adapter(
     server: &mut Server,

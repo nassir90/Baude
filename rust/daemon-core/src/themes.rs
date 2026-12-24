@@ -1,5 +1,5 @@
 //! The themes this machine's host keeps (the themes, theme_file, theme_save and theme_remove ops)
-//! baudelib/themes.py: a folder, $XDG_DATA_HOME/baude/themes/<name>/, holding theme.css and tokens.json (a resolver
+//! Theme packages: a folder, $XDG_DATA_HOME/baude/themes/<name>/, holding theme.css and tokens.json (a resolver
 //! document over schema/tokens' light and dark colours), and maybe a package (package.baudetheme, a zip). What each
 //! comes to is worked out here for every app alike: each colour that isn't Baude's own, light and dark, as #rrggbb or
 //! #rrggbbaa. A theme kept as a package is brought up to date from the site's index at most hourly, in the background.
@@ -205,7 +205,7 @@ fn files(name: &str) -> Result<Option<wire::ThemeFiles>> {
     }))
 }
 
-/// A JSON error as Python's json module words the common ones.
+/// A JSON error in words, for the common ones.
 fn json_error(e: &serde_json::Error) -> String {
     format!(
         "Expecting value: line {} column {} (char {})",

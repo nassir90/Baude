@@ -1,6 +1,6 @@
 //! The Git page (schema/ui/Git.panel.json): a branch's history as a log with lanes, what the branch
 //! tracks and came from, the pull requests the chat touches, and a commit's card. Everything is read through the
-//! chat's host (its git op: hostfiles.git, the whole page), so a chat on any host reads its
+//! chat's host (its git op, the whole page), so a chat on any host reads its
 //! own folder. GitView is the page's state for one window; both frontends draw it and send the Asks it makes.
 
 pub mod avatars;
@@ -177,7 +177,7 @@ pub struct PullLink {
     pub number: u64,
 }
 
-/// The page's whole read (git page: gitread.gather as the host answers it).
+/// The page's whole read (git page), as the host answers it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageRead {

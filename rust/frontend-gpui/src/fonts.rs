@@ -4,7 +4,7 @@
 //! and added beside it under the same family, as a theme package ships static weights. macOS draws a variable
 //! font's weights itself.
 //!
-//! The desktop's fonts are GTK's (org.gnome.desktop.interface), the ones the Python app's text is in.
+//! The desktop's fonts are GTK's (org.gnome.desktop.interface).
 
 use std::borrow::Cow;
 

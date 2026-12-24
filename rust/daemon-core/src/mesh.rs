@@ -857,7 +857,7 @@ impl Mesh {
         self.straight_to(member).into_iter().chain(by_name).collect()
     }
 
-    /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
+    /// The members reached now, nearest first (by hops, then id).
     pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
         let mut members: Vec<(usize, String)> = self
             .routes(local)
@@ -2509,8 +2509,8 @@ impl Mesh {
         }
     }
 
-    /// Requests to member to's host, sent in turn on one tunnel past hello, as Python's mesh.channel and
-    /// Shared._ask_all have it: their answers in order (an error answer's text as Err in its place); Err if it can't
+    /// Requests to member to's host, sent in turn on one tunnel past
+    /// hello: their answers in order (an error answer's text as Err in its place); Err if it can't
     /// be reached, or the tunnel's lost before they're answered.
     pub(crate) async fn ask_all<M: baude_wire::Message + Clone>(
         host: &Host,

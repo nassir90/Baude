@@ -28,7 +28,7 @@ pub enum Target {
 
 impl Target {
     /// As a link's href: a web address as it is; a file as its path, :line after it (what a terminal or an editor
-    /// takes, as Python's file_href).
+    /// takes).
     pub fn href(&self) -> String {
         match self {
             Target::Web(url) => url.clone(),
@@ -51,7 +51,7 @@ pub const FILE: &str = "baude-file:";
 static URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:https?|file)://[^\s<>()\[\]`*\x00]+[^\s<>()\[\]`*.,;:!?'"\x00]"#).unwrap()
 });
-// (markdownview._PATH without its lookarounds, which this regex has none of: checked by hand, `bounded`)
+// (no lookarounds in this regex: what's round a match is checked by hand, `bounded`)
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"((?:~|\.{1,2})?/(?:[\w.@+-]+/)*[\w.@+-]*",

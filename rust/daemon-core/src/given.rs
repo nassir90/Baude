@@ -174,7 +174,7 @@ pub(crate) fn truthy_as<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     }
 }
 
-/// A value: None, True and False as Python spells them.
+/// A value: spelled None, True and False.
 /// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_str(value: &Value) -> String {
     match value {
@@ -217,7 +217,7 @@ pub(crate) fn read_as<T: DeserializeOwned>(v: &Value) -> Result<T, String> {
 }
 
 /// One value as it's given where the host takes any of several (a flag, an integer, a number, a text) and reads it as
-/// Python's int() and str() do; anything else (a list, an object, null) is said not to be one.
+/// Numbers and text are; anything else (a list, an object, null) is said not to be one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Kind {
     List,
@@ -302,7 +302,7 @@ impl Default for Scalar {
 }
 
 impl Scalar {
-    /// As Python's int() takes it, or what it says to one it doesn't.
+    /// A whole number read from it, or what's said to one that isn't.
     /// (any JSON: what another program or a head gave, read here)
     pub fn py_int(&self) -> Result<i64, String> {
         match self {
@@ -318,7 +318,7 @@ impl Scalar {
         }
     }
 
-    /// As Python's str() says it.
+    /// It as text.
     /// (any JSON: what another program or a head gave, read here)
     pub fn py_str(&self) -> String {
         match self {

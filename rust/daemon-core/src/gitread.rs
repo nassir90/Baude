@@ -1,4 +1,4 @@
-//! What the Git page reads with git and gh (and lookupgit.py's git runner and pull request states): the
+//! What the Git page reads with git and gh: the
 //! log, the branches to choose from and their order, a branch's parent, a commit's card, what a chat's commands did
 //! to git, the pull requests its replies name, where each pull request stands (PULLS) and whether gh is signed in.
 
@@ -939,7 +939,7 @@ pub(crate) fn avatar_list(repo: &str) -> BTreeMap<String, String> {
     known.unwrap_or_default()
 }
 
-/// Python's datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp(), or None.
+/// An ISO time in epoch seconds, or None.
 fn ref_epoch(iso: Option<&str>) -> Option<f64> {
     let iso = iso.filter(|s| !s.is_empty())?;
     iso.replace('Z', "+00:00").parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond() as f64 / 1000.0)

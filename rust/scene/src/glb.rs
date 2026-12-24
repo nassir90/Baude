@@ -238,7 +238,7 @@ fn material(m: gltf::Material) -> Material {
     }
 }
 
-/// Python's bool() of a JSON value, as the extras are read there.
+/// Whether a JSON value is truthy, as the extras are read.
 fn truthy(v: &Value) -> bool {
     match v {
         Value::Bool(b) => *b,
@@ -281,7 +281,7 @@ fn primitive(p: &gltf::Primitive, blob: Option<&[u8]>) -> Option<Primitive> {
     })
 }
 
-/// An accessor read as floats (normalised integers made 0..1 or -1..1), as sceneglb.py's _accessor reads one.
+/// An accessor read as floats (normalised integers made 0..1 or -1..1).
 fn floats(a: &gltf::Accessor, blob: Option<&[u8]>) -> Option<Vec<f32>> {
     let n = a.dimensions().multiplicity();
     let count = a.count();

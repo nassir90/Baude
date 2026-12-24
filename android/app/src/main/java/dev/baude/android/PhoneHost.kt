@@ -1407,7 +1407,7 @@ object PhoneHost {
         return arrayOf("path" to path, "entries" to entries, "more" to (all.size > DIR_LIMIT))
     }
 
-    /** What @ lists for one of its agents' folders, as a host's catalogue (lookup.items' shape): its files. */
+    /** What @ lists for one of its agents' folders, as a host's catalogue : its files. */
     private fun catalogue(cwd: String): Array<Pair<String, Any?>> {
         val dir = File(cwd).takeIf { cwd.startsWith("/") }?.canonicalFile
         val ok = dir != null && synchronized(lock) { sessions.values.any { it.folder.canonicalFile == dir } }
@@ -1499,7 +1499,7 @@ object PhoneHost {
     }
 
     /** The Bot this chat belongs to ({id, name, host}): its own, a Bot's; else stored bot_of or spawned_by chain;
-     * null for a chat of no Bot's or an ephemeral side question (mirroring Python Session.bot_of). */
+     * null for a chat of no Bot's or an ephemeral side question. */
     fun botOf(s: PhoneSession): JSONObject? = synchronized(lock) {
         if (s.meta.optBoolean("ephemeral")) return@synchronized null
         val hostId = id.ifBlank { null }

@@ -198,7 +198,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     // (the commands in ~/.local/bin written again from this app's programs as it starts: Emission and the others
-    // always found, never said not to be installed; pre-Sayonara's bins.refresh)
+    // always found, never said not to be installed)
     std::thread::spawn(|| {
         if let Err(e) = client_core::app_list::refresh_bins() {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
@@ -570,7 +570,7 @@ struct Shell {
     /// Temporary bottom padding and the scroll offset before a card closed.
     collapse_room: Option<wells::CollapseRoom>,
     aside: Option<Aside>,
-    /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
+    /// What Ctrl+M left to show Meta: whether the Inbox was shown, and
     /// what had the keys; closing Meta with it goes back there.
     meta_back: Option<(bool, Option<gpui::FocusHandle>)>,
     /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop_tell).
@@ -1569,7 +1569,7 @@ impl Shell {
                 id,
             });
         }
-        // (Archived folded till it's opened, as GTK's and the Python sidebar's)
+        // (Archived folded till it's opened)
         view.folded_groups.insert("archived".to_owned());
         shell.view = view;
         if shell.scene_provider {
@@ -2214,7 +2214,7 @@ impl Shell {
         let grew = apply(&mut self.history);
         let now = self.history.blocks.len();
         if fresh {
-            // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
+            // (opened at its newest, and kept there as it grows and as it's read again,
             // till it's scrolled up: back at its end, followed again; the list's tail following)
             self.reshape(None);
             self.list.set_follow_mode(gpui::FollowMode::Tail);

@@ -1,6 +1,6 @@
 //! A theme package's skin drawn in GPUI: the scene's sky behind the window, glass, the cards chats are drawn on
 //! (papers, liquid-glass blobs), the Inbox's foil, the side panel's shelf of presents or orbs, and 3-slice art.
-//! What it draws comes from baude_theme::Look; how, from themeskin.py's CSS.
+//! What it draws comes from baude_theme::Look; how is here.
 
 use std::sync::Arc;
 
@@ -198,7 +198,7 @@ impl Skin {
     }
 
     /// What the package's own CSS paints on the widget at the end of `path` (from under the window, as GTK's
-    /// widget tree in the Python app has it), in the window's light or dark; empty where it says nothing.
+    /// widget tree has it), in the window's light or dark; empty where it says nothing.
     pub fn css(&self, path: &[Node<'_>]) -> Style {
         let sheet = if self.dark.get() {
             &self.css_dark

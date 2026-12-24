@@ -197,7 +197,7 @@ object Telemetry {
 private val APP_NAMES = linkedMapOf("host" to { Wording.Telemetry.hostProcess }, "baude" to { Wording.MeshVersions.baude },
     "record" to { Wording.MeshVersions.record }, "emission" to { Wording.MeshVersions.emission },
     "multiplex" to { Wording.Deps.multiplex }, "phone" to { Wording.MeshVersions.baude })
-/** Each process's app's logo (schema/icons/baude's baude-app-<logo>-symbolic), as telemetryview.APP_LOGOS. */
+/** Each process's app's logo (schema/icons/baude's baude-app-<logo>-symbolic). */
 private val APP_LOGOS = mapOf("host" to Adwaita.AppBaude, "baude" to Adwaita.AppBaude, "record" to Adwaita.AppRecord,
     "emission" to Adwaita.AppEmission, "multiplex" to Adwaita.AppMultiplex, "phone" to Adwaita.AppBaude)
 private val PROFILED = listOf("host", "baude", "record")

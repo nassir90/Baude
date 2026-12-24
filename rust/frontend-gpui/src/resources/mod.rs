@@ -1018,7 +1018,7 @@ pub trait ResCore: ResourcesHost {
                 bar_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
-            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out; none where the window has no
+            // (out to a window of its own, as ☰ → Terminal's goes; none where the window has no
             // windows of its own to move it to: Record's)
             .when(self.res_can_move_out(), |el| {
                 el.child(

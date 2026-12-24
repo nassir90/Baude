@@ -808,7 +808,7 @@ private fun Controls(st: KubeState) {
     }
 }
 
-/** The context button (pickers.ContextPicker's face): the context shown, or "Choose a context", dim, when none is
+/** The context button: the context shown, or "Choose a context", dim, when none is
  * (the one shown was removed); tapped, the contexts to pick from, in the page (ContextsLevel). */
 @Composable
 private fun ContextButton(st: KubeState, centred: Boolean = false) {
@@ -823,7 +823,7 @@ private fun ContextButton(st: KubeState, centred: Boolean = false) {
     }
 }
 
-/** The contexts to pick from, in the page (pickers.ContextPicker's list): by name (numbers by their value), the one
+/** The contexts to pick from, in the page: by name (numbers by their value), the one
  * shown ticked; past CONTEXTS_SEARCHED of them, a search over them and their groups' names over them (context_groups).
  * It keeps up as tools add and delete clusters: a row is added or taken out where it is. */
 @Composable

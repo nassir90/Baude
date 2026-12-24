@@ -1,6 +1,6 @@
 //! Feedback and its fixes, as the host does them for a head with no gh of its own (a phone's): a note filed as an
 //! issue, and Ongoing Feedback read and acted on (with the parts of
-//! the app's fixes.py it uses): the issues and where each stands (list), a fix's image (shot), and what's done
+//! the app uses): the issues and where each stands (list), a fix's image (shot), and what's done
 //! (merge, discard, reopen, reply, fix, stop). A fix's round is a process of its own, `baude-daemon fix N` (round, below). Everything that runs gh or git runs off the host's lock.
 
 use std::{
@@ -49,7 +49,7 @@ static SEEN: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
 /// The notes being filed now, each once.
 static FILING: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
 
-/// The checkout fixes are made from (BAUDE_FIX_ROOT: a test's clone), and the one fixes.py is in.
+/// The checkout fixes are made from (BAUDE_FIX_ROOT: a test's clone), and this checkout.
 #[derive(Clone)]
 pub(crate) struct Where {
     root: PathBuf,
@@ -126,7 +126,7 @@ fn gh_fix() -> &'static str {
     }
 }
 
-/// What's said with no gh for feature (deps.say's words for it; the deps port, #603/#604, will say it in one place).
+/// What's said with no gh for feature.
 pub(crate) fn gh_missing(feature: &str) -> String {
     let name = say(feature, &[]).trim_end_matches('…').to_owned();
     let fix = gh_fix();
@@ -184,7 +184,7 @@ fn gh(args: &[&str], body: Option<&str>, timeout: u64, feature: &str) -> (bool, 
     (ok, str::trim(&String::from_utf8_lossy(said)).to_owned())
 }
 
-/// The child's output, or the error Python's subprocess.run gives once its timeout's past (the child killed).
+/// The child's output, or an error once its timeout's past (the child killed).
 pub(crate) fn wait_output(
     mut child: std::process::Child,
     timeout: Duration,
@@ -1506,7 +1506,7 @@ fn file(
 
 const NOTE_PICTURES_BRANCH: &str = "feedback-shots";
 
-/// fixes.upload_note_pictures: a note's captures (each one's marked picture if it has one) put on repo's
+/// A note's captures (each one's marked picture if it has one) put on repo's
 /// NOTE_PICTURES_BRANCH under its mark, never on the code's own (public) repo: {capture number: its address}.
 fn upload_note_pictures(
     root: &Path,

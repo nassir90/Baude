@@ -210,7 +210,7 @@ struct Kept {
     acted: Option<String>,
     /// Input waiting its turn, and the one being done.
     queue: InputQueue,
-    /// What the Bot last did with the mouse, numbered (emissionpointer.BotPointer's log: watchers play it).
+    /// What the Bot last did with the mouse, numbered (watchers play it).
     pointer: VecDeque<PointerEvent>,
     pointer_seq: u64,
 }
@@ -250,7 +250,7 @@ impl Drop for InputTicket<'_> {
 /// The Bot's pointer's moves kept for watchers.
 const POINTER_KEPT: usize = 8;
 
-/// Input (what changes a page) done in the order it came, one at a time (emissioncontrol.Control's queue): each a
+/// Input (what changes a page) done in the order it came, one at a time: each a
 /// ticket, its turn once those before it are done, or let go of (go_on) once what was asked is done and only its
 /// answer waits on the page (settle): a page loading never holds up the input after it (a streamed tab's switch).
 #[derive(Debug, Default)]
@@ -498,7 +498,7 @@ impl<B: Browser + 'static> Control<B> {
         })
     }
 
-    /// The tab a Bot's tools last acted in (its tab glows, as pre-Sayonara's tab-agent-glow, BaudeInternal#483).
+    /// The tab a Bot's tools last acted in (its tab glows, BaudeInternal#483).
     pub fn acted(&self) -> Option<String> {
         self.kept.borrow().acted.clone()
     }

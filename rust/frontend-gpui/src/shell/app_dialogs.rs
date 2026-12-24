@@ -1,4 +1,4 @@
-//! The dialogs over the GPUI window (as the Python app's): Changelog, Mesh (Update, Rename, Remove), Waiting For,
+//! The dialogs over the GPUI window: Changelog, Mesh (Update, Rename, Remove), Waiting For,
 //! Send Feedback (its Capture bar and Mark regions), Bot Settings, a chat's Access, Add Subscription and the account
 //! forms with their sign-in card, the alerts; ☰'s app section (Restart Baude, Restart Daemon, Quit Baude, Copy
 //! Transcript for an Issue, Open in Record, Read-only session); the toasts.
@@ -880,7 +880,7 @@ impl Shell {
             .unwrap_or_default();
         let name = bot_settings::first_name(bot.as_ref(), title);
         let entry = self.input(&say("common.name", &[]), &name, window, cx);
-        // (the name focused as it opens, as Python's entry.grab_focus())
+        // (the name focused as it opens)
         entry.update(cx, |s, cx| s.focus(window, cx));
         let has_picture = bot
             .as_ref()

@@ -1,4 +1,4 @@
-//! Settings' rows as Baude draws them (baudewindow.SettingsDialog's General page), for Baude's window and Record's:
+//! Settings' rows as Baude draws them (the General page), for Baude's window and Record's:
 //! a switch, a drop-down and a spin row over settings.json (client_core::prefs' Flag, Pick, Scale), and the rows both
 //! apps' General pages share (Code wrap, Code Font, Accent Colour, Theme, Show in Applications, Auto restart,
 //! Notifications). What each row shows and writes is client-core's; the window applies what's picked.

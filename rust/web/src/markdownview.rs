@@ -85,7 +85,7 @@ fn parse(source: &str) -> Vec<Node> {
                 }
             }
             Event::Code(code) => top.push(Node::Code(code.to_string())),
-            // (a line break inside a paragraph kept, as Python's paragraphs joined their lines with one)
+            // (a line break inside a paragraph kept)
             Event::SoftBreak => top.push(Node::Break),
             Event::HardBreak => top.push(Node::Break),
             Event::Rule => top.push(Node::Rule),

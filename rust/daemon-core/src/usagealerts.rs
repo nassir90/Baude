@@ -3,7 +3,7 @@
 //! window's reset is ahead; with how many of its chats are running on it. Every head lists them in its Inbox's
 //! Warnings (info's usage_alerts), each dismissed for everyone till that window resets (usage_alert_dismiss).
 //!
-//! Worked out again as the host's health is looked at (as Python's health watch does) and as one's dismissed, from the
+//! Worked out again as the host's health is looked at and as one's dismissed, from the
 //! subscriptions accounts.rs knows the chats here are on.
 
 use std::collections::BTreeMap;

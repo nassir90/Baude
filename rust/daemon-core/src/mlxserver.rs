@@ -30,7 +30,7 @@ pub(crate) fn pid_alive(pid: i32) -> bool {
     pid > 0 && crate::platform::pid_alive(pid as u32)
 }
 
-/// server.json: who keeps the server, on which port (the Python keeper's file too).
+/// server.json: who keeps the server, on which port.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Kept {
     pid: i32,

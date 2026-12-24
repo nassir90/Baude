@@ -1,6 +1,6 @@
-//! What Signal asks the chat's host (the Python host, over the wire, as the phone and other heads do): the running
-//! databases' tables and columns (databases: signalrefs.db_named, db_locate, db_prefetch), and the name catalogue
-//! (catalogue: lookup.items, what @ and ⌘K list: the folder's files, branches, Kubernetes objects, your contexts,
+//! What Signal asks the chat's host (over the wire, as the phone and other heads do): the running
+//! databases' tables and columns (databases), and the name catalogue
+//! (catalogue: what @ and ⌘K list: the folder's files, branches, Kubernetes objects, your contexts,
 //! the workloads running in your clusters, the databases' tables, the GitHub pull requests and issues). Asked from
 //! Signal's worker (blocking on the frontend's runtime), kept a while (CATALOGUE_TTL).
 

@@ -1,5 +1,5 @@
 //! The names' list over a box as an @word's typed: Baude's chat box and
-//! Record's pages (B-52), and the one row every list of names draws (ref_row: widgets.RefRow, ⌘K's too), so they
+//! Record's pages (B-52), and the one row every list of names draws (ref_row, ⌘K's too), so they
 //! never drift apart. What's searched and where the box is are the host's (AtHost); the list is the same everywhere.
 
 use std::{rc::Rc, sync::Arc};
@@ -23,7 +23,7 @@ use crate::ui::row;
 
 /// A row's logo and face: this many px.
 pub const ICON_PX: f32 = 18.;
-/// A row's height: as compact as pre-Sayonara's PickList (its 3 px above and below a line), GTK's ref-list rows'.
+/// A row's height: compact (3 px above and below a line).
 pub const ROW_H: f32 = 24.;
 /// The @ list's rows at most (its foot still counts them all).
 pub const PICK_LIMIT: usize = 100;

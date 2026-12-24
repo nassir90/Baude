@@ -571,7 +571,7 @@ impl DockerView {
         self.pages = sections.iter().flat_map(|s| s.pages.iter().flatten().cloned()).collect();
         let known = self.page.as_ref().is_some_and(|p| self.pages.iter().any(|q| q.key == p.key));
         if !known {
-            // (Running, the first, as Python opens on)
+            // (Running, the first)
             self.page = self.pages.iter().find(|p| p.key == "running").cloned().or(first);
         }
         self.frame.page = self.page.as_ref().map(|p| p.key.clone()).unwrap_or_default();

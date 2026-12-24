@@ -1,7 +1,7 @@
 //! Record's notebooks as records.json keeps them: this machine's, each with its pages, and what
 //! the window had open (its chats' tabs, the notes' markup, full width…). Written whole in place of the file (never
 //! half-written), the file as it was copied to backups/ first at most every 10 minutes; each page mirrored, read-only,
-//! as a file of its own under pages/ for an agent to read. Python's Record reads and writes the same file: what this
+//! as a file of its own under pages/ for an agent to read. What this
 //! doesn't know is kept as it was.
 
 use std::{

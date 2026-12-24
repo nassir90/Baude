@@ -1,5 +1,5 @@
-//! A tool call's card and a run of calls folded into a line, as the Python chat draws them (toolcards.ToolCard,
-//! ToolGroup, tool_input_view): what each kind of input and output reads as is client_core::tool_view's; this draws it.
+//! A tool call's card and a run of calls folded into a line:
+//! what each kind of input and output reads as is client_core::tool_view's; this draws it.
 
 use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
@@ -509,7 +509,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
             }
         })
     };
-    // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
+    // (the ask in its card: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
     // card's header names the tool, so no line asks it again)
     ask_actions()
         .pt(px(8.))
@@ -910,7 +910,7 @@ fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Rang
 /// what it put in.
 fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
     // (the theme's red and green at the diff.*-line alphas, light or dark, each line's the box's width: as GTK's
-    // .diff-del / .diff-add rows, Python's diff_block)
+    // .diff-del / .diff-add rows)
     let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
     let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
     let theme = cx.theme().clone();

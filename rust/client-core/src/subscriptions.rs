@@ -497,7 +497,7 @@ pub fn limit_lines(read: Option<&Read>, as_of: Option<f64>, columns: usize) -> L
     Lines::Bars { columns, groups, notes }
 }
 
-/// A number as Python's {:g} says it: 25, 12.5.
+/// A number with no trailing zeros: 25, 12.5.
 pub fn fmt_g(n: f64) -> String {
     if n.fract() == 0.0 {
         format!("{n:.0}")

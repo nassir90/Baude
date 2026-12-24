@@ -246,7 +246,7 @@ fn names(schema: &Value, value: &Value) -> Option<String> {
     None
 }
 
-/// What of a message isn't the schema's (its op, a field), or None: what Python's Channel.send refuses to send.
+/// What of a message isn't the schema's (its op, a field), or None.
 pub fn check(msg: &Value) -> Option<String> {
     let Some(map) = msg.as_object() else {
         return Some("not an object".into());

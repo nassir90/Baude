@@ -1,4 +1,4 @@
-//! The main area's tabs (panels.MainTabs as Baude's chat view had them, P224-2): the chat, pinned first and never
+//! The main area's tabs (P224-2): the chat, pinned first and never
 //! closed; a file's code each in a tab of its own (a file link in a reply, a file clicked on
 //! the Files page, a name in Signal); ☰ → Ongoing Feedback's page. The bar shows only while there's more than the chat.
 //! What's been shown is kept as a browser keeps its history (a file's code at each line it was shown at): ⌥⌘← and ⌥⌘→

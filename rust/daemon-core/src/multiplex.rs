@@ -26,7 +26,7 @@ const START: Duration = Duration::from_secs(20);
 const OPS: [&str; 7] = ["list", "open", "read", "type", "key", "wait", "close"];
 const WAIT_MOST_S: f64 = 120.0;
 
-/// What went wrong asking: Python's OSError (said as it says it) or ValueError (what the process said).
+/// What went wrong asking: a system error or what the process said.
 pub(crate) enum Failed {
     Gone(io::Error),
     Os(String),
@@ -64,7 +64,7 @@ fn say(e: &io::Error) -> String {
 }
 
 /// A line of JSON to a process listening at path, its answer read (an object, its error said as one): the same as
-/// Python's socket ask.
+/// One request on its socket, and its answer.
 #[cfg(unix)]
 pub(crate) fn line_call<A: DeserializeOwned>(
     path: &Path,

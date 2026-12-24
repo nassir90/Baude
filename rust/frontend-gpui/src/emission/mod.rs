@@ -1736,7 +1736,7 @@ impl Render for EmissionView {
             .end(menu);
         let tabs = self.model.tabs.borrow().clone();
         let selected = self.model.selected.borrow().clone();
-        // (the tab a Bot's tools last acted in: glowing in the accent, as pre-Sayonara's tab-agent-glow)
+        // (the tab a Bot's tools last acted in: glowing in the accent)
         let acted = self.control.acted();
         let accent = cx.theme().primary;
         let strip = (tabs.len() > 1).then(|| {
@@ -2047,7 +2047,7 @@ pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
-    /// The banner taken away 8 s after it's told something new (pre-Sayonara's banner, revealed for a while).
+    /// The banner taken away 8 s after it's told something new.
     fn banner_timer(&mut self, cx: &mut Context<Self>) {
         let now = self.told.as_ref().map(|(t, p)| format!("{t}\u{0}{}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
         if now == self.told_seen {

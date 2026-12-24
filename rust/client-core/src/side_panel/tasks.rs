@@ -965,7 +965,7 @@ pub fn form_fields(rows: &[(String, String, String, String)]) -> Vec<Field> {
         .collect()
 }
 
-/// The binding Bind saves (taskspage.bind's done): what's picked, if what's typed is still what it shows; else a
+/// The binding Bind saves: what's picked, if what's typed is still what it shows; else a
 /// choice whose label or value is what's typed; else what's typed; a model's effort beside it.
 pub fn binding_for(
     typed: &str,

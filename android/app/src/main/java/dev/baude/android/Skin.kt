@@ -187,7 +187,7 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
         /** #rrggbb or #aarrggbb (Android's), else fallback. */
         fun color(hex: String?, fallback: Color): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
 
-        /** One of options picked by key, the same every time and in every app (crc32, as the desktop's themeskin.pick):
+        /** One of options picked by key, the same every time and in every app (crc32):
          * a chat's short card or tint by its id, an ask's card by its Bot's. */
         fun <T> pick(key: String?, options: List<T>): T =
             options[(java.util.zip.CRC32().apply { update((key ?: "").toByteArray()) }.value % options.size).toInt()]

@@ -1,5 +1,5 @@
-//! What the Signal page, a name's card and its popovers show (refpopovers.RefPopover and
-//! LookupPopover), and what a click or a hover on a link does (hover_link): worked out once
+//! What the Signal page, a name's card and its popovers show,
+//! and what a click or a hover on a link does (hover_link): worked out once
 //! here, drawn by both frontends. Rich lines are Pango markup (<b>, <tt>, <a href>, <span alpha>), which gtk-rs draws
 //! as it is and GPUI reads with runs().
 
@@ -731,7 +731,7 @@ pub fn facts(r: &Ref) -> Vec<String> {
 pub enum Click {
     /// Nothing to do (an unknown name).
     Nothing,
-    /// The file at its line (a code tab in the Python app).
+    /// The file at its line.
     Open { path: String, line: Option<i64> },
     /// Not looked up yet: the lookup popover.
     Lookup,

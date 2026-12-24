@@ -24,7 +24,7 @@ const val LEEWAY_MS = 30_000L // (a host not reached this long, the app on scree
 const val HOLD_MS = 10_000L   // (a request made while its link's being made: held this long for it, then not connected)
 const val PROBE_MS = 1_500L   // (the app brought back: a link that's up has this long to answer, or it's made again)
 const val STUCK_MS = 2_000L   // (a try that's heard nothing this long is cut short by a kick, and made again at once)
-/** msg as it goes, as wire.py's Channel.send has it: its nulls left out where its fields can't be null
+/** msg as it goes: its nulls left out where its fields can't be null
  * (WireCheck.unnulled). One the wire's schema hasn't (an op, a field: WireCheck.problem) is said in the log and not
  * sent (null); a host's answer (answer true) goes as its request's INVALID refusal instead, if it has a req. */
 fun checked(msg: JSONObject, answer: Boolean = false): JSONObject? {
@@ -35,7 +35,7 @@ fun checked(msg: JSONObject, answer: Boolean = false): JSONObject? {
     return if (answer) WireCheck.refused(WireCheck.INVALID, req, bad) else null
 }
 
-/** Traces, as wire.py's: a request's W3C ids (a trace id for what set it going, a span of its own, the span of the
+/** Traces: a request's W3C ids (a trace id for what set it going, a span of its own, the span of the
  * request it was made handling, if any) and who sent it, carried to a host whose hello says it takes them (Info's
  * traces); one that doesn't is sent none. */
 object Traces {
@@ -73,7 +73,7 @@ fun ownRefusal(msg: JSONObject): JSONObject? {
 }
 
 /** Every message sent and read type-checked against the schema (WireCheck.problems), what's wrong logged under the
- * wire tag, each once, as $BAUDE_WIRE_STRICT has wire.py do: on if the app's external files folder has a file
+ * wire tag, each once, as $BAUDE_WIRE_STRICT has the hosts do: on if the app's external files folder has a file
  * wire-strict in it as it starts (adb shell touch /sdcard/Android/data/dev.baude.android/files/wire-strict). */
 object WireStrict {
     @Volatile var on = false

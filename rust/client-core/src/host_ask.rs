@@ -14,7 +14,7 @@ use crate::{
     rt,
 };
 
-/// How long a page's request waits for its answer (wire.SILENT_S's role).
+/// How long a page's request waits for its answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Map a connection error to the host-status copy shown on pages.

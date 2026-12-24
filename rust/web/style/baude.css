@@ -1,4 +1,4 @@
-/* Baude for the Web's stylesheet: the desktop's look (theming.py's CSS over libadwaita) for the browser. Every
+/* Baude for the Web's stylesheet: the desktop's look for the browser. Every
    colour and measure is a design token from schema/tokens, as a custom property style.rs defines (a token's dotted
    path with dashes: --libadwaita-view_bg_color, --radius-card). */
 

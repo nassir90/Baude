@@ -395,7 +395,7 @@ fn label(name: &str) -> String {
     }
 }
 
-/// str(v or ""), as Python says a value it was given.
+/// v as text, "" if it's empty.
 /// (a tool call's input: any JSON, each tool's own shape)
 fn said_or_empty(v: Option<&Value>) -> String {
     v.filter(|v| crate::state::truthy(v))

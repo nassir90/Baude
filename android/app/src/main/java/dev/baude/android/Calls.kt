@@ -187,7 +187,7 @@ fun summary(rawName: String, rawInput: JSONObject?): String {
     return ""
 }
 
-/** Python's str.splitlines for the breaks that matter. */
+/** Text's lines, split at the breaks that matter. */
 fun splitLines(s: String): List<String> {
     if (s.isEmpty()) return emptyList()
     val out = ArrayList<String>()

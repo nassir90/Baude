@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * op's events), its links' drops, failed tries and comebacks and what the phone did (its links), its own turns' ends, samples of the phone and this app's process every SAMPLE_S while it's on, read
  * back over a stretch by telemetry_read and switched by telemetry_set; what the app holds (MemorySnap's snapshots) with its
  * process's samples. Kept in the app's folder, phone/telemetry/
- * <events|metrics|counters|links|memory>/YYYY-MM-DD.jsonl (this phone's time) and phone/telemetry/state.json. The phone has no Python: it
+ * <events|metrics|counters|links|memory>/YYYY-MM-DD.jsonl (this phone's time) and phone/telemetry/state.json. The phone
  * profiles nothing. Nothing here is sent anywhere. */
 object TelemetryStore {
     private const val SAMPLE_S = 5L

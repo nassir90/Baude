@@ -1,12 +1,12 @@
 //! A Bot's tasks (docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of
 //! their triggers fires (a schedule; a git push to a branch of a repo on the host, seen by polling its head), each run
 //! given its form filled, its Bot asked over the wire when the script can't decide or fails (task_ask), and kept
-//! with its log. Scripts stay Python (sdk/python/baudetask.py): the daemon starts them.
+//! with its log. Scripts are Python (sdk/python/baudetask.py): the daemon starts them.
 //!
 //! Kept in the Bot's folder (bot_dir), tasks/: tasks.json, scripts/<version>.<ext>, runs/<id>.json and runs/<id>.log
-//! (JSON lines), the latest RUNS_KEPT of them, as Python keeps them, byte for byte.
+//! (JSON lines), the latest RUNS_KEPT of them.
 //!
-//! Concurrency: a run is a tokio task; its script's output read by two more. Python's threads waiting on Events
+//! Concurrency: a run is a tokio task; its script's output read by two more. What waits
 //! (an ask of a Bot, its turn, a chat's reports) are tasks looking at the state under the one lock every 0.25 s, as
 //! Python's waits did.
 
@@ -98,7 +98,7 @@ fn not_as_asked(wrong: &str) -> String {
     say_with("tasks.not_as_asked", &[("wrong", wrong.into())])
 }
 
-// ---------------------------------------------------------------------------------------------------- Python's ways
+// ---------------------------------------------------------------------------------------------------- small conversions
 
 /// An agent's result (any JSON its agent said), for other modules.
 pub(crate) fn text_of(value: &Value) -> String {
@@ -250,7 +250,7 @@ fn valid_at(at: &str) -> bool {
         && m.as_bytes()[1].is_ascii_digit()
 }
 
-/// A trigger as a head gives it (each field read as Python's int() and str() took it).
+/// A trigger as a head gives it (each field read as a number or text, whichever way it's sent).
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct GivenTrigger {

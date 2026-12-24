@@ -1,4 +1,4 @@
-//! What's attached to the message being written (GTK's attachments.rs, chatinput.Attachment and attachment_widget):
+//! What's attached to the message being written:
 //! its chips over the box (an image's thumbnail, a PDF's icon and name, each with ✕), filled by the box's + (a file
 //! dialog), by pasting an image or files, and by dropping files on the box. Sent with the message (Shell::send). A file
 //! that isn't an image or a PDF goes as its path, put in what's written. What a file is made into (an image scaled to
@@ -53,7 +53,7 @@ impl Held {
 }
 
 /// Whose box a tray is: a chat's (the open one, or None: a new chat's), or an Inbox ask's box (its host's, its id),
-/// whose replies take images and PDFs as the chat's box does (inboxview.AskPage's AttachTray, P837-1).
+/// whose replies take images and PDFs as the chat's box does (P837-1).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Tray {
     Chat(Option<HostItem>),

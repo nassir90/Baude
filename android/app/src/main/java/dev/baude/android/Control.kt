@@ -13,10 +13,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** What a Bot's browser tools ask of its browser here: emission.py's Control, op for op, its answers the same (the
+/** What a Bot's browser tools ask of its browser here: Emission's control, op for op, its answers the same (the
  * same ops and arguments, the same fields back), so a Bot's tools work unchanged with its browser on the phone. Input's
  * real (a mouse moved to a place, then pressed; keys one at a time), as Android delivers a mouse's and a keyboard's; a
- * page's text comes from the page itself through emission.py's own PAGE_JS (built in as an asset), and what's on it is
+ * page's text comes from the page itself through Emission's own page script (built in as an asset), and what's on it is
  * named by the refs read_page and find give. Where the phone can't do as a desktop does, the answer says so. */
 class Control(private val b: Browser, private val pageJs: String, private val replRun: String,
               private val frameRun: String, private val framePage: String, val pointer: BotPointer,
@@ -841,7 +841,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     configurable: false});
 }"""
         const val SEARCH = "https://duckduckgo.com/?q="
-        // (emissioncontrol.py's frame scripts' names and words: the same)
+        // (Emission's frame scripts' names and words: the same)
         const val FRAME_REF = "id = __fr + '.' + (++n)"
         const val FRAME_CROSS = "\u2063cross"
         const val FRAME_AT = "\u2063at"

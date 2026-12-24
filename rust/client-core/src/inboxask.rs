@@ -1,4 +1,4 @@
-//! An ask, as every head draws it (inboxview.py's AskView and AskPage, schema/ui/InboxAsk.page.json): its pictures
+//! An ask, as every head draws it (schema/ui/InboxAsk.page.json): its pictures
 //! (fetched from its host by name, a cut ask's previews, the numbers tying a preview to its picture button), its
 //! body as drawn (a stopped ask's first heading struck through), what was written to its latest version, its
 //! thread (each earlier version and what was written between, oldest first), the Bots Forward… offers, and what it

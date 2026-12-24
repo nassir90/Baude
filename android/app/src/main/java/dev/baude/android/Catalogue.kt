@@ -58,7 +58,7 @@ object Catalogue {
     }
 }
 
-/** One thing @ can name: a chat, or a name the chat's folder has (lookup.items' shape). */
+/** One thing @ can name: a chat, or a name the chat's folder has. */
 class Ref(
     val surface: String, val label: String?, val canonical: String, val icon: String, val what: String,
     val summary: String, val where: String?, val at: Double?, val faint: Boolean, val later: Boolean,

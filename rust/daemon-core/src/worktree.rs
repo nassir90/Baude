@@ -89,7 +89,7 @@ pub(crate) fn missing(path: &str) -> Gone {
     }
 }
 
-/// git in root, as selfupdate.git runs it: what it printed, stripped, or None if it failed.
+/// git in root: what it printed, stripped, or None if it failed.
 fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")

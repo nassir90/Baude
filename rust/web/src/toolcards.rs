@@ -1,4 +1,4 @@
-//! A tool call as toolcards.ToolCard draws it: one line, its name in bold, the toggles that open what it was
+//! A tool call's card: one line, its name in bold, the toggles that open what it was
 //! given and what came back (Output once there's some, Error for a failed one), a line on what it's for, and a
 //! spinner while it runs; what the toggles open goes under it. A failed one's border is red.
 

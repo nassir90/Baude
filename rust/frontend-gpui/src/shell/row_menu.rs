@@ -147,7 +147,7 @@ impl Shell {
         }
     }
 
-    /// An op on a chat by its host; a refusal said in the status line with Python's words.
+    /// An op on a chat by its host; a refusal said in the status line.
     pub(super) fn host_does<F, Fut, T>(&mut self, item: HostItem, op: &'static str, cx: &mut Context<Self>, run: F)
     where
         F: FnOnce(client_core::connection::Client, String) -> Fut,

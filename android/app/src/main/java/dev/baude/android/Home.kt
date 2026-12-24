@@ -320,7 +320,7 @@ fun sections(query: String): List<Section> {
     // (one pulled in whose agent isn't listed after all (not found by the search, say): nor is it)
     spread({ it.kept && it.pulled && !it.agent!!.kept }) { it.kept = false }
     // (archived chats — including a Bot's archived subchats and forks — go in the archived section, along with any
-    // subchats spawned by an archived session, matching Baude's sessionsidebar.py)
+    // subchats spawned by an archived session, as Baude's sidebar has them)
     // (the chat last open, archived, and those up its spawned_by chain that are too: where they'd be, greyed, till
     // another's opened, as Baude's open_archived)
     Mesh.lastOpen?.let { (h, sid) ->

@@ -190,7 +190,7 @@ fun chatColumn(w: Dp): Dp {
     }
 }
 
-/** An icon's size, given in Baude's px, at Icon Scale (widgets.set_scale's icon_scale: 16 px at 1.0). Baude draws its icons
+/** An icon's size, given in Baude's px, at Icon Scale (16 px at 1.0). Baude draws its icons
  * beside its 12 px system text (GTK on macOS: 12 pt at 72 dpi); the phone's text is Tokens.Font.body, so its icons
  * grow by the same ratio and keep their size against the words beside them. */
 val Dp.icon: Dp get() = this * (Tokens.Font.body.value / BAUDE_TEXT_PX) * Settings.iconScale.value
@@ -485,7 +485,7 @@ fun SwitchRow(title: String, subtitle: String?, on: Boolean, enabled: Boolean = 
     }
 }
 
-/** A row ticked on or off by a check before its name (widgets.field_row's bool: a list of things to tick, not a
+/** A row ticked on or off by a check before its name (a list of things to tick, not a
  * setting switched): the whole row ticks it. */
 @Composable
 fun CheckRow(title: String, on: Boolean, enabled: Boolean = true, titleLines: Int = 1, set: (Boolean) -> Unit) {

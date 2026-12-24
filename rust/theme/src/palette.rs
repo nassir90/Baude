@@ -337,7 +337,7 @@ fn resolve_alias<'a>(
     Ok(rgba)
 }
 
-/// A CSS template with each `{group.token}` in it the token's CSS value, as `baudelib.tokens.css` makes it:
+/// A CSS template with each `{group.token}` in it the token's CSS value:
 /// libadwaita's colours by name (`@view_bg_color`), other colours as their GTK extension writes them, dimensions and
 /// durations with their unit, numbers and weights as they are. Read from the resolver's default context.
 pub fn css_template(template: &str) -> Result<String, Error> {

@@ -1,4 +1,4 @@
-//! Codex's App Server (with rpcsession.py's JSON-RPC): a chat's Codex thread spoken to over stdio
+//! Codex's App Server: a chat's Codex thread spoken to over stdio
 //! and said as Claude Code's stream-json (CodexWire, an agent.rs Wire), its model list (list_models, the catalog
 //! hello lists), and a ChatGPT plan's quota (rate_limits: usage, and when a limit that stopped a turn resets).
 
@@ -800,7 +800,7 @@ fn user_input(content: &UserContent) -> Result<Vec<UserInput>, String> {
                 url: format!("data:{media_type};base64,{data}"),
             });
         } else {
-            // (its type as Python's f-string says it: a string's text, anything else its JSON)
+            // (its type: a string's text, anything else its JSON)
             let kind = kind.unwrap_or("None");
             return Err(format!(
                 "Codex does not support {kind} attachments in Baude"
@@ -1283,7 +1283,7 @@ struct IdOf {
     id: Option<Said>,
 }
 
-/// A field that must be there, said as a Python dict's KeyError says it if it isn't.
+/// A field that must be there, or an error naming it.
 fn need<T>(v: Option<T>, key: &str) -> Result<T, String> {
     v.ok_or_else(|| format!("missing field {key:?}"))
 }
@@ -1488,7 +1488,7 @@ fn mcp_output(item: &Item) -> ToolContent {
     })
 }
 
-// ---- the model catalog (models.py's codex_choices and codex_effort)
+// ---- the model catalog
 
 #[derive(Deserialize)]
 struct ServiceTier {
@@ -2474,7 +2474,7 @@ pub(crate) fn servers(
     Some(McpServers(out))
 }
 
-/// What a chat's Codex thread starts with (serversessions.py's CodexProc call).
+/// What a chat's Codex thread starts with.
 pub(crate) struct Start {
     pub cwd: String,
     pub model: String,
@@ -3625,7 +3625,7 @@ fn reset_of(said_limit: bool, fresh: Option<&RateLimits>) -> Option<f64> {
     fresh.and_then(RateLimits::reset)
 }
 
-/// A picture's type by its name, as Python's mimetypes guesses it; else PNG.
+/// A picture's type by its name; else PNG.
 fn image_type(path: &str) -> &'static str {
     let ext = Path::new(path)
         .extension()
@@ -3678,7 +3678,7 @@ impl Wire for CodexWire {
         };
         if let Err(e) = done {
             self.fail(io, &format!("Invalid Codex response: {e}"));
-            self.broken = true; // (as Python's reader stops: its stdin closed, its end waited for)
+            self.broken = true; // (its stdin closed, its end waited for)
             io.close = true;
         }
     }
@@ -3785,7 +3785,7 @@ mod tests {
         choices(&entries).iter().map(|c| json!(c)).collect()
     }
 
-    // (each expected value is codex.py's own answer for the same input)
+    // (each expected value was recorded from an earlier version, for the same input)
     #[test]
     fn restricted_denial_declines_the_codex_request() {
         let mut adapter = wire(start("codex/default", None));

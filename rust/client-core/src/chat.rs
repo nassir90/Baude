@@ -28,7 +28,7 @@ pub struct ChildOf {
     pub spawned_by: String,
     pub bot_of: Option<crate::wire::types::StartBotOf>,
     pub group: Option<String>,
-    /// The parent's model, effort and subscription, taken by the child as Python's draft took them.
+    /// The parent's model, effort and subscription, taken by the child.
     pub model: Option<String>,
     pub effort: Option<String>,
     pub account: Option<String>,
@@ -422,7 +422,7 @@ fn only_a_failed_live_attach_blocks_sending() {
 
 impl Client {
     /// A new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
-    /// windowremote.py starts one when a window opens (what's typed is sent once it's there: send_chat).
+    /// One is started when a window opens (what's typed is sent once it's there: send_chat).
     /// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
     /// says is missed; None, the window attaches itself later.
     pub async fn start_chat(
@@ -856,7 +856,7 @@ fn setting_reply_matches_the_agent_request_even_without_a_payload() {
     assert!(host.mode_requests.0.is_empty());
 }
 
-/// How a background_tasks request went, once the agent's answered (windowdrafts.send_to_background's done/refused):
+/// How a background_tasks request went, once the agent's answered:
 /// Ok, moved; Err(None), nothing to move (it ended, or isn't a task yet: `backgrounded: false`); Err(Some(why)),
 /// refused. None: no answer yet.
 pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> Option<Result<(), Option<String>>> {
@@ -1038,8 +1038,8 @@ pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
 /// The context bar as it's shown: its count, its fill and its tooltip. From get_context_usage's
 /// answer: "24k / 200k", the share used, "Context window usage: 12%" and what the tokens are; the window it says is
 /// remembered for its model. Before a session's said: the window its model last had, "— / 200k" (P286-1); else "—".
-/// A line said at a chat's end, after its conversation, till something's sent to it (baudewindow.show_cut,
-/// show_resume).
+/// A line said at a chat's end, after its conversation, till something's sent to
+/// it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EndLine {
     /// A restart cut its last turn short: "Cut short by a restart", and Continue.
@@ -1062,7 +1062,7 @@ pub fn end_lines(chat: &crate::wire::types::Session) -> Vec<EndLine> {
 
 /// What's said of the subscription a chat runs on while it's out on its host (P765, P805): disabled, or exhausted
 /// (with when its limit resets, while that's ahead); None while it's usable. What's sent meanwhile waits in the
-/// chat's queue on its host and goes once it's back. As windowremote.banner_text's "disabled".
+/// chat's queue on its host and goes once it's back.
 /// (Said till its reset: next_reset says when to look again.)
 pub fn subscription_out(chat: &crate::wire::types::Session) -> Option<String> {
     let name = chat
@@ -1110,7 +1110,7 @@ pub fn context_exhausted(usage: Option<&ContextUsage>, model: Option<&str>, busy
 }
 
 pub fn context_shown(usage: Option<&ContextUsage>, model: Option<&str>) -> (String, f64, String) {
-    // (claude's own default, no model picked: "default", as models.said_window keys it)
+    // (claude's own default, no model picked: "default")
     let model = Some(model.filter(|m| !m.is_empty()).unwrap_or("default"));
     if let Some(usage) = usage
         && let Some((count, fill)) = context_count(usage)

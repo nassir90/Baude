@@ -24,7 +24,7 @@ fn string(text: &[char]) -> String {
     text.iter().collect()
 }
 
-/// text[a:b] as Python slices it (out of range: cut to the text).
+/// text's characters a to b (out of range: cut to the text).
 fn slice(text: &[char], a: usize, b: usize) -> &[char] {
     let b = b.min(text.len());
     &text[a.min(b)..b]

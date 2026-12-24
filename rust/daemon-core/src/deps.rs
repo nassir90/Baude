@@ -1,4 +1,4 @@
-//! The programs a host's features need that aren't Baude's own (schema/deps), as baudelib/deps.py finds them:
+//! The programs a host's features need that aren't Baude's own (schema/deps):
 //! `program` (where one is), `info` (the wire's Dep) and `missing` (its Dep if it isn't here). A way is an env var
 //! (`decides`: set, even empty, it's the only answer), `which` (on PATH, but not `not`), a `glob`, a `run` that
 //! succeeds (its answer kept 30 s), or a shared library's file (`lib`), or a probe.
@@ -91,7 +91,7 @@ fn detect(d: &Entry) -> &[Way] {
     d.detect.get(SYSTEM).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// Python's shutil.which: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
+/// Where a program is: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
@@ -261,7 +261,7 @@ fn needed(d: &Entry) -> bool {
     d.detect.contains_key(SYSTEM) && !(d.no_display && has_display())
 }
 
-/// Which install command is this machine's (by /etc/os-release on Linux), as deps.platform.
+/// Which install command is this machine's (by /etc/os-release on Linux).
 fn platform() -> Option<&'static str> {
     if SYSTEM == "macos" {
         return Some("macos");
@@ -439,7 +439,7 @@ const GROUPS: [&str; 8] = [
 ];
 
 /// Every dependency of this platform's (the deps op's answer), in Settings → Dependencies' order: by GROUPS, then by
-/// name, each check after its program (a check of a program that isn't here left out), as deps.report.
+/// name, each check after its program (a check of a program that isn't here left out).
 pub(crate) fn report() -> Vec<wire::Dep> {
     let t = table();
     let group = |k: &str| {

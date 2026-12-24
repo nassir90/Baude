@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 
 /** The tools an agent on this phone has: files in the agent's folder (Read, Write, Edit, Glob, named and shaped as Claude Code's so heads show them as they show
  * claude's); the user, with a question (AskUserQuestion, answered as claude's is); and a Bot's, the mesh, through this
- * phone's own connections to it (mcp__mesh__*, as baudelib.meshtools names a host's): every host this phone reaches,
+ * phone's own connections to it (mcp__mesh__*, as a host's are named): every host this phone reaches,
  * their chats, a chat read or sent a message. Each runs as the chat's permission mode has it (need). */
 object PhoneTools {
     const val RESULT_MAX = 40_000 // (characters of a tool's result given back to the model)
@@ -51,7 +51,7 @@ object PhoneTools {
                             .put("label", prop("string", "What's picked")).put("description", prop("string", "What it means"))))))))),
     )
 
-    /** A Bot's besides (baudelib.meshtools': only a Bot's agent has them). */
+    /** A Bot's besides (only a Bot's agent has them). */
     private val MESH: List<Triple<String, String, JSONObject>> = listOf(
         Triple("mcp__mesh__hosts", "The mesh's hosts this phone reaches (this phone first): each one's id, name, " +
             "whether it's connected now, and the models it runs.", schema(emptyList())),

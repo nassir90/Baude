@@ -807,7 +807,7 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
 /// One `settings.json` key: its field, typed, and its name in the file (the field's own).
 macro_rules! settings {
     ($( $(#[doc = $doc:literal])* $field:ident: $ty:ty, )*) => {
-        /// settings.json, which Baude, Record and the Python apps share: the keys these apps read, each typed and
+        /// settings.json, which Baude and Record share: the keys these apps read, each typed and
         /// None while unset; every other key kept as it is.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Settings {
@@ -842,7 +842,7 @@ macro_rules! settings {
     };
 }
 
-/// Keys the Python app had under older names (its Signal page was the Referencer), taken up under the new.
+/// Keys older versions had under other names (the Signal page was the Referencer), taken up under the new.
 const RENAMED: [(&str, &str); 10] = [
     ("referencer", "signal"),
     ("referencer_agent", "signal_reader"),
@@ -905,7 +905,7 @@ settings! {
     chat_groups: std::collections::BTreeMap<String, String>,
     /// The groups made (New Group…), empty or not.
     group_names: Vec<String>,
-    /// Chats of hosts not there, taken off the list (Delete), by id: as Python keeps them.
+    /// Chats of hosts not there, taken off the list (Delete), by id.
     hidden_remote: std::collections::BTreeMap<String, HiddenChat>,
     /// How a file's link opens in the person's editor: a command with {path} and {line}.
     editor: String,
@@ -913,7 +913,7 @@ settings! {
     sidebar_group: SidebarGrouping,
     /// Explicit filter picks, including groups on hosts still connecting.
     sidebar_groups: BTreeSet<String>,
-    /// The host New session starts a chat on, by its key ("" or Python's "here": this machine), kept across restarts
+    /// The host New session starts a chat on, by its key ("" or "here": this machine), kept across restarts
     /// and while it's gone or deactivated.
     new_session_host: String,
     /// Its name as it was picked, said while it isn't known.
@@ -1022,7 +1022,7 @@ impl<'de> Deserialize<'de> for SignalChats {
 }
 
 impl Settings {
-    /// Claude models saved by General settings or the legacy Python app.
+    /// Claude models saved by General settings or an older version.
     pub fn claude_models(&self) -> Option<Vec<crate::models::RawModel>> {
         Vec::deserialize(self.rest.get("claude_models")?).ok()
     }
@@ -1032,7 +1032,7 @@ impl Settings {
         self.full_width.unwrap_or(false)
     }
 
-    /// Where the Python desktop keeps settings.json, which Baude and Record share.
+    /// Where settings.json is, which Baude and Record share.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn default_path() -> io::Result<PathBuf> {
         use etcetera::BaseStrategy;

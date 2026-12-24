@@ -1,4 +1,4 @@
-//! Find in the chat (⌘F/Ctrl+F), as pre-Sayonara's: a bar over the chat with
+//! Find in the chat (⌘F/Ctrl+F): a bar over the chat with
 //! the words looked for, its count ("3 of 12", "No matches"), previous, next and ×; the matching's client-core's
 //! (find). Each match is marked where it is in the found.match tint, the current one in found.current's (the views
 //! mark them: gpui-kit's set_find), and its message scrolled to. Enter steps on, wrapping; Esc or × closes it.

@@ -1,4 +1,4 @@
-//! The fonts the apps bundle (fontsetup.py's fonts/): Symbols Nerd Font Mono, which every terminal draws Nerd Font
+//! The fonts the apps bundle (fonts/): Symbols Nerd Font Mono, which every terminal draws Nerd Font
 //! icons from where its own font has none, and JetBrains Mono, the default code font. Built into the binary, so a
 //! release draws them with nothing installed: GPUI is handed their bytes ([`BUNDLED`]).
 

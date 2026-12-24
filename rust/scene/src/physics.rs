@@ -1,5 +1,5 @@
 //! Boxes that fall, tumble and rest on the ground (presents under the tree), or float about a home of their own
-//! (bubbles, with scene.json's physics.hover): scenephysics.py, ported. Impulses at the boxes' corners, friction, a
+//! (bubbles, with scene.json's physics.hover). Impulses at the boxes' corners, friction, a
 //! pillar (the tree's trunk) and walls; boxes push each other apart, round bodies as balls do. Pulling one about on a
 //! string isn't ported yet: the scene's drawn at rest.
 

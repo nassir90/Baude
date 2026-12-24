@@ -1,6 +1,6 @@
 //! What ⌘K and the @ list search, and how: every
 //! host's chats by their titles (the open chat's host's first), then the names the open chat's folder's glossary has,
-//! ranked as Python ranked them as you type. One list of rows for both, drawn by one row (the heads' RefRow), so
+//! ranked as you type. One list of rows for both, drawn by one row (the heads' RefRow), so
 //! the two never drift apart.
 
 use crate::{copy::say, state::AppState, state::HostItem, when};
@@ -322,7 +322,7 @@ pub fn at_starts_word(text: &str, at: usize) -> bool {
         && text[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c))
 }
 
-/// The names the open chat's folder's glossary has looked up (lookup.items' refs: found ones only).
+/// The names the open chat's folder's glossary has looked up (found ones only).
 pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
     let mut glossary = crate::side_panel::signal::glossary::Glossary::new(crate::side_panel::signal::glossary::place(folder));
     if !glossary.exists() {

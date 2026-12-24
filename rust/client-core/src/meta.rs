@@ -23,7 +23,7 @@ pub use baude_mcp::server::{RpcId, result_line};
 
 /// The app's tool server's name, as the chat's claude knows it (mcp__app__*).
 pub const SERVER: &str = "app";
-/// Its tools (tools/meta.json: Meta's own, as metaagent.py's and baudemeta.py's said them).
+/// Its tools (tools/meta.json: Meta's own).
 const TOOLS: &str = include_str!("../tools/meta.json");
 /// The most of a chat read_chat gives, from its end.
 const READ_MOST: usize = 12_000;

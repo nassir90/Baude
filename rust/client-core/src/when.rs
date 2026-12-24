@@ -1,4 +1,4 @@
-//! Times said as the apps say them (subscriptionparts.resets_in / clock_24h): how long ago, how
+//! Times said as the apps say them: how long ago, how
 //! long till, a time of day on the viewer's clock, a day's name.
 
 //! Local time comes from rt::local (the system's zone natively, the browser's in the page), so the page carries no

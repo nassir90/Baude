@@ -264,7 +264,7 @@ impl Said {
         }
     }
 
-    /// A result's text, as Python's str() says it ("" if it's falsy).
+    /// A result as text ("" if it's falsy).
     pub fn result_text(&self) -> String {
         if self.result.truthy() { self.result.py_str() } else { String::new() }
     }

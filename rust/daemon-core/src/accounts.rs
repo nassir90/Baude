@@ -1,5 +1,5 @@
-//! This host's subscription accounts for a head anywhere in the mesh (the accounts op: Python's hostaccounts), claude
-//! auth login run here for a head elsewhere (login, login_code: hostlogin), and a chat's sign-in (ChatLogin), kept by
+//! This host's subscription accounts for a head anywhere in the mesh (the accounts op), claude
+//! auth login run here for a head elsewhere (login, login_code), and a chat's sign-in (ChatLogin), kept by
 //! the host and told every head attached to it. The store itself is baude-accounts' (profiles.sqlite). Each request
 //! runs on a blocking task of its own (claude and codex are run for some), its answer sent on its connection.
 
@@ -328,7 +328,7 @@ pub(crate) fn heard(server: &mut Server, sid: &str, said: &AgentSaid) {
 
 // ---- running a sign-in's program
 
-/// cmd started with its stdout and stderr on one pipe (Python's stderr=STDOUT), and that pipe's reading end.
+/// cmd started with its stdout and stderr on one pipe , and that pipe's reading end.
 fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, std::io::PipeReader)> {
     let (read, write) = std::io::pipe()?;
     let write2 = write.try_clone()?;
@@ -339,7 +339,7 @@ fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, std::
     Ok((child, read))
 }
 
-/// Lines as Python's text mode reads them (universal newlines), each without its line break.
+/// Lines split at \n, \r\n or \r, each without its line break.
 fn lines(reader: impl Read, mut each: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -357,7 +357,7 @@ fn lines(reader: impl Read, mut each: impl FnMut(String)) {
     }
 }
 
-/// A process's exit code as Python's returncode says it (-N for signal N).
+/// A process's exit code (-N for signal N).
 fn returncode(status: std::process::ExitStatus) -> i64 {
     i64::from(crate::platform::exit_code(status).unwrap_or(0))
 }
@@ -720,7 +720,7 @@ fn tempfile_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// A child's stdout, waited for till timeout (then killed: Python's TimeoutExpired, an error).
+/// A child's stdout, waited for till timeout (then killed, an error).
 pub(crate) fn wait_output(mut child: Child, timeout: Duration) -> Result<Vec<u8>, StoreError> {
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
@@ -957,7 +957,7 @@ fn sent(a: &wire::Accounts, said: Said) -> Said {
     Said { req: a.req.clone(), what, ..said }
 }
 
-/// An accounts request, answered on a blocking task of its own (Python answers it on its connection's thread).
+/// An accounts request, answered on a blocking task of its own.
 pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, a: &wire::Accounts) -> Option<Outgoing> {
     let tx: Sender = server.connections[&conn].tx.clone();
     match a.what {
@@ -2165,7 +2165,7 @@ pub(crate) fn tell_parent(server: &mut Server, sid: &str, title: Option<String>,
     crate::reports::add(server, parent, &text, sender, Some(format!("child-stopped:{sid}")));
 }
 
-/// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.
+/// When the limit a Claude Code message says refused its request resets, or None.
 fn claude_limit(said: &AgentSaid) -> Option<f64> {
     let info = if said.is("rate_limit_event") {
         said.rate_limit_info.as_ref()

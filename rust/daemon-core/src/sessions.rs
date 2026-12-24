@@ -227,7 +227,7 @@ fn listed(server: &Server, model: &str) -> bool {
     server.claude_models().iter().any(|m| m.value == model)
 }
 
-/// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
+/// Whether a model's program takes a message mid-turn.
 pub(crate) fn steers(model: Option<&str>) -> bool {
     program(model) != "apple"
 }
@@ -241,7 +241,7 @@ fn failure_said(issue: Failure) -> String {
     }
 }
 
-/// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
+/// What the host itself gives a chat: value, from sender.
 pub(crate) fn take_input(
     server: &mut Server,
     sid: &str,
@@ -264,7 +264,7 @@ pub(crate) fn take_input(
     result.map_err(failure_said)
 }
 
-/// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
+/// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
 pub(crate) fn start_from_host(server: &mut Server, s: &wire::Start) -> Result<(), String> {
     let msg = serde_json::to_value(s).unwrap_or_default();
     start(server, 0, s, &msg).map(drop).map_err(failure_said)
@@ -1541,7 +1541,7 @@ fn save_draft(
 static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// What linked_files kept for chats that are gone, let go of (Python's went with its Session).
+/// What linked_files kept for chats that are gone, let go of.
 pub(crate) fn forget_linked(sessions: &BTreeMap<String, Session>) {
     LINKED
         .lock()
@@ -3216,7 +3216,7 @@ fn peek_cached(
             },
         );
     }
-    // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
+    // (the entry let go of even if peek panics, then the panic goes on)
     let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         peek(peeks, browser, checkout)
     }));

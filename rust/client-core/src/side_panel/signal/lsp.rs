@@ -484,8 +484,8 @@ impl Server {
                 let (lock, ready) = &*inbox;
                 match (msg.id, msg.method.as_deref()) {
                     (Some(id), Some(method)) => {
-                        // (its requests: configuration as the Python's settings say nothing, progress tokens made)
-                        // (pyright's analysis as Python's Signal set it: no type checking, open files only)
+                        // (its requests: configuration has nothing set, progress tokens made)
+                        // (pyright's analysis: no type checking, open files only)
                         if let Some(w) = &answers {
                             if method == "workspace/configuration" {
                                 let cfg: ConfigParams = params_of(&body);
@@ -817,7 +817,7 @@ fn col(text: &str, byte: usize) -> u32 {
 }
 
 impl Signal {
-    /// Where a language server for path starts (_python, signal_place's scope): the nearest package of path's
+    /// Where a language server for path starts: the nearest package of path's
     /// within the chat's folder (a pyproject.toml, setup.py or setup.cfg; a package.json or tsconfig.json), else the
     /// chat's folder only when it's a git checkout that isn't the home folder. None: no server at all, as one started
     /// on a folder like the home folder indexes everything under it (gigabytes of memory and disk).

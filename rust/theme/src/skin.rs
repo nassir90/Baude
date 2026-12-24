@@ -34,7 +34,7 @@ const BOT_ORNAMENTS: [&str; 4] = ["bauble", "holly", "star", "none"];
 /// A Bot card's (paper, trim, ornament).
 pub type BotLook = (&'static str, &'static str, &'static str);
 
-/// Every Bot look, in themeskin.BOT_LOOKS's order (so a Bot's pick is the same in every app).
+/// Every Bot look (in the phone's order, so a Bot's pick is the same in every app).
 pub fn bot_looks() -> Vec<BotLook> {
     let mut out = Vec::new();
     for orn in BOT_ORNAMENTS {
@@ -146,7 +146,7 @@ impl Look {
     }
 }
 
-/// A colour as themeskin.rgba writes it: rgb(r,g,b), or rgba(r,g,b,a) with a in three places.
+/// A colour as CSS: rgb(r,g,b), or rgba(r,g,b,a) with a in three places.
 pub fn rgba(color: Color) -> String {
     let [r, g, b, a] = color.0;
     if a == 255 {
@@ -230,7 +230,7 @@ fn url(path: &Path) -> String {
     )
 }
 
-/// A float as Python's str() writes it (14.0, 1.45): CSS takes either, and the Python app's CSS reads the same.
+/// A float with at least one decimal (14.0, 1.45).
 fn num(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{v:.1}")

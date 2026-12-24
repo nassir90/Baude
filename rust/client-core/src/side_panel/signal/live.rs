@@ -348,6 +348,20 @@ impl Signal {
         cat
     }
 
+    /// Palette rows from the same cached snapshot used for picking. A running
+    /// table needs its database coordinates as well as the catalogue entry.
+    pub(crate) fn palette_refs(&self) -> Vec<Ref> {
+        let state = self.live.lock().unwrap();
+        let Some((_, entries)) = &state.catalogue else { return Vec::new() };
+        let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
+        let by_name: BTreeMap<_, _> = tables.iter().rev().map(|t| (t.name.as_str(), t)).collect();
+        entries.iter().filter_map(|(name, entry)| {
+            let table = by_name.get(name.as_str()).map_or(&[][..], |t| std::slice::from_ref(*t));
+            (!table.is_empty() || matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr"))
+                .then(|| catalogue_ref(name, entry, table))
+        }).collect()
+    }
+
     /// The catalogue as it was last read (nothing asked: the main loop's).
     pub fn catalogue_now(&self) -> BTreeMap<String, Entry> {
         self.live
@@ -456,6 +470,9 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     {
         r.data.kind = Some(w.trim_end_matches(" running").to_owned());
         r.data.name = Some(surface.to_owned());
+    }
+    if kind == "file" && locs.is_empty() && let Some(path) = entry.path.as_deref().filter(|s| !s.is_empty()) {
+        locs.push(super::refs::Loc::new("file", path, None));
     }
     if kind == "branch" {
         r.data.git_ref = Some(surface.to_owned());

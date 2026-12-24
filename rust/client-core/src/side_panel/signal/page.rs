@@ -283,6 +283,10 @@ pub fn db_target(
         }
     }
     let r = signal.with(|s| s.refs.get(surface).cloned())?;
+    db_reference(&r, name)
+}
+
+fn db_reference(r: &Ref, name: String) -> Option<(Option<String>, Option<String>)> {
     if r.status == "pending" || r.data.has_context() {
         return None;
     }
@@ -831,17 +835,34 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
 /// A glossary pick uses the link rules even when the reader is switched off.
 /// Load the saved reference and check its location on a worker.
 pub enum Destination {
-    Kubernetes { resource: String, name: String },
+    Kubernetes { context: Option<String>, namespace: Option<String>, resource: String, name: String },
+    Context(String),
+    Database(crate::db_view::Target),
+    Folder(String),
     Link(Click),
 }
 
 pub fn destination(folder: &str, surface: &str) -> Destination {
     let place = super::glossary::place(folder);
     let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
-    let live = Signal::cached(&place).and_then(|signal| {
+    let signal = Signal::cached(&place);
+    let mut context = None;
+    let mut namespace = None;
+    let live = signal.as_ref().and_then(|signal| {
         let state = signal.live.lock().unwrap();
         let entry = state.catalogue.as_ref()?.1.get(surface)?;
-        Some(super::live::catalogue_ref(surface, entry, &[]))
+        if entry.kind == "k8s" {
+            if let Some((_, at)) = entry.sources.iter().find(|(what, _)| what.ends_with(" running")) {
+                let (cluster, ns) = at.split_once(" · ").unwrap_or((at, ""));
+                context = (!cluster.is_empty()).then(|| cluster.to_owned());
+                namespace = (!ns.is_empty()).then(|| ns.to_owned());
+            } else if entry.hint.as_deref() == Some("context") {
+                context = Some(entry.sources.iter().find(|(_, at)| !at.is_empty())
+                    .map_or_else(|| surface.to_owned(), |(_, at)| at.clone()));
+            }
+        }
+        let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
+        Some(super::live::catalogue_ref(surface, entry, tables))
     });
     let saved = super::glossary::Glossary::new(place).load(surface).filter(|r| r.found());
     let selected = match live {
@@ -851,16 +872,53 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
     let Some(r) = selected else {
         return Destination::Link(Click::Nothing);
     };
-    if r.kind == "k8s" && r.data.catalogue == Some(true) && r.status == "resolved"
-        && let Some(kind) = r.data.kind.as_deref().filter(|s| !s.is_empty())
-        && let Some(name) = r.data.name.clone().filter(|s| !s.is_empty())
-    {
-        return Destination::Kubernetes { resource: crate::kube_view::resource_of(kind), name };
+    if r.kind == "k8s" && r.status == "resolved" {
+        if r.data.catalogue == Some(true)
+            && let Some(kind) = r.data.kind.as_deref().filter(|s| !s.is_empty())
+            && let Some(name) = r.data.name.clone().filter(|s| !s.is_empty())
+        {
+            return Destination::Kubernetes { context: context.or(r.data.context), namespace: namespace.or(r.data.namespace),
+                resource: crate::kube_view::resource_of(kind), name };
+        }
+        if let Some(cluster) = context.or(r.data.context.clone()).filter(|s| !s.is_empty()) {
+            return Destination::Context(cluster);
+        }
     }
-    Destination::Link(click_ref(surface, &r, || {
+    let click = click_ref(surface, &r, || {
         let (path, line, how) = super::locate(&root, r.locations.first()?);
         (how != "lost").then_some((path, line))
-    }))
+    });
+    if let Click::Open { path, .. } = &click && std::path::Path::new(path).is_dir() {
+        return Destination::Folder(path.clone());
+    }
+    if matches!(&click, Click::Schema) {
+        let mut target = crate::db_view::Target::default();
+        if let Some(db) = &r.data.db {
+            target.container = db.container.clone();
+            target.database = db.database.clone();
+            target.table = db.table.clone();
+        } else if let Some((table, column)) = db_reference(&r, surface.rsplit('.').next().unwrap_or(surface).to_owned()) {
+            target.table = table;
+            target.column = column;
+        }
+        if target.table.is_some() || target.column.is_some() || !target.database.is_empty() {
+            if let Some(signal) = signal {
+                let state = signal.live.lock().unwrap();
+                if let Some(t) = state.databases.as_ref().and_then(|(_, tables, _)| tables.iter().find(|t|
+                    (target.container.is_empty() || target.container == t.container)
+                    && (target.database.is_empty() || target.database == t.database)
+                    && target.table.as_ref().is_none_or(|n| n == &t.name)
+                    && target.column.as_ref().is_none_or(|n| t.columns.contains(n)))) {
+                    target.container = t.container.clone();
+                    target.database = t.database.clone();
+                    target.schema = t.schema.clone();
+                    target.table = Some(t.name.clone());
+                }
+            }
+            return Destination::Database(target);
+        }
+    }
+    Destination::Link(click)
 }
 
 fn click_ref(surface: &str, r: &Ref, location: impl FnOnce() -> Option<(String, Option<i64>)>) -> Click {
@@ -1126,7 +1184,7 @@ mod tests {
         drop(glossary);
         let signal = Signal::for_folder(folder, true);
         let entry = crate::side_panel::signal::live::Entry {
-            kind: "k8s".into(), sources: vec![("Deployment running".into(), "cluster".into())],
+            kind: "k8s".into(), sources: vec![("Deployment running".into(), "cluster · shop".into())],
             ..Default::default()
         };
         signal.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), [("queue-worker".into(), entry.clone()), ("batch".into(), entry)].into()));
@@ -1137,10 +1195,62 @@ mod tests {
         assert!(matches!(destination(folder, "config"), Destination::Link(Click::Open { .. })));
         assert!(matches!(destination(folder, "run"), Destination::Link(Click::Open { path: p, line: Some(1) })
             if std::fs::canonicalize(&p).unwrap() == path.canonicalize().unwrap()));
-        assert!(matches!(destination(folder, "queue-worker"), Destination::Kubernetes { resource, name }
-            if resource == "deployments" && name == "queue-worker"));
+        assert!(matches!(destination(folder, "queue-worker"), Destination::Kubernetes { resource, name, context, namespace }
+            if context.as_deref() == Some("cluster") && namespace.as_deref() == Some("shop") && resource == "deployments" && name == "queue-worker"));
         std::fs::remove_file(path).unwrap();
         assert!(matches!(destination(folder, "run"), Destination::Link(Click::Popover)));
+    }
+
+    #[test]
+    fn palette_opens_catalogued_context_and_table_in_their_viewers() {
+        use super::super::live::{Entry, Table};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, true);
+        let now = std::time::Instant::now();
+        let context = Entry {
+            kind: "k8s".into(), hint: Some("context".into()),
+            sources: vec![("Cluster".into(), "kind-studio".into())], ..Default::default()
+        };
+        let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
+            schema: "sales".into(), name: "orders".into(), columns: vec!["id".into()] };
+        {
+            let mut state = signal.live.lock().unwrap();
+            state.catalogue = Some((now, [("studio".into(), context), ("orders".into(), Entry {
+                kind: "symbol".into(), ..Default::default()
+            })].into()));
+            state.databases = Some((now, vec![table], Vec::new()));
+        }
+        let rows = crate::ref_search::palette_names(folder, "local");
+        assert!(rows.iter().any(|r| r.surface == "orders"));
+        assert!(rows.iter().any(|r| r.surface == "studio"));
+        assert!(matches!(destination(folder, "studio"), Destination::Context(name) if name == "kind-studio"));
+        assert!(matches!(destination(folder, "orders"), Destination::Database(t)
+            if t.container == "pg" && t.database == "shop" && t.schema == "sales" && t.table.as_deref() == Some("orders")));
+    }
+
+    #[test]
+    fn record_viewers_resolve_saved_names_without_a_reader() {
+        use super::super::glossary::{Glossary, place};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let mut glossary = Glossary::new(place(folder));
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        let mut docs = Ref::new("docs", "file", "resolved");
+        docs.locations.push(refs::Loc::new("file", "docs", None));
+        let mut branch = Ref::new("rainfall", "branch", "resolved");
+        branch.data.git_ref = Some("refs/heads/rainfall".into());
+        let mut table = Ref::new("orders", "symbol", "resolved");
+        table.data.db = Some(refs::RefDb { table: Some("orders".into()), database: "shop".into(), container: "store".into(), ..Default::default() });
+        let mut issue = Ref::new("#42", "pr", "resolved");
+        issue.data.url = Some("https://example.org/issues/42".into());
+        for r in [docs, branch, table, issue] { glossary.save(&r, true, None); }
+        drop(glossary);
+        assert!(matches!(destination(folder, "docs"), Destination::Folder(path) if path.ends_with("/docs")));
+        assert!(matches!(destination(folder, "rainfall"), Destination::Link(Click::Git { rev: Some(r), .. }) if r == "rainfall"));
+        assert!(matches!(destination(folder, "#42"), Destination::Link(Click::Url(url)) if url.ends_with("/42")));
+        assert!(matches!(destination(folder, "orders"), Destination::Database(t)
+            if t.container == "store" && t.database == "shop" && t.table.as_deref() == Some("orders")));
     }
 
     #[test]

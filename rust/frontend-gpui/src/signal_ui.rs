@@ -47,6 +47,15 @@ pub trait SignalHost: Sized + 'static {
     /// The chat shown, and its folder (the chat's own, else the window's).
     fn signal_chat(&self) -> Option<HostItem>;
     fn signal_cwd(&self) -> Option<String>;
+    fn signal_selection(&self) -> u64 { 0 }
+    fn signal_focus_git(&mut self, rev: Option<String>, sha: Option<String>, folder: Option<String>, cx: &mut Context<Self>) {
+        if let Some(git) = self.signal_git() {
+            git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
+        }
+    }
+    fn signal_unresolved(&mut self, surface: &str, cx: &mut Context<Self>) {
+        show_ref(self, surface, cx);
+    }
     fn signal_place(&self) -> Option<core::glossary::Place> { None }
     /// How long the chat's history is, and the history as Signal's reader reads it (chat_events).
     fn signal_history_len(&self) -> usize;
@@ -202,13 +211,13 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
         let weak = cx.entity().downgrade();
         OPEN_KUBE.with(|f| {
             f.borrow_mut().insert(me, Box::new(move |r: core::resolve::Running, cx: &mut App| {
-                let _ = weak.update(cx, |this, _| {
-                    this.signal_open_kubernetes(
+                let _ = weak.update(cx, |this, cx| {
+                    if this.signal_open_kubernetes(
                         &r.context,
                         Some(&r.namespace),
                         Some(&r.kind),
                         Some(&r.name),
-                    );
+                    ) { cx.notify(); }
                 });
             }))
         });
@@ -1237,9 +1246,51 @@ pub fn show_git<H: SignalHost>(
     cx: &mut Context<H>,
 ) {
     shell.signal_show_page(Page::Git, cx);
-    if let Some(git) = shell.signal_git() {
-        git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
-    }
+    shell.signal_focus_git(rev, sha, folder, cx);
+}
+
+/// A project name from either palette. A saved name does not require the reader to be on.
+pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
+    shell: &mut H, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<H>,
+) {
+    use crate::resources::{databases::DatabasesOps, kube::{KubeOps, KubeScene}};
+    use page::Destination;
+    let Some(folder) = shell.signal_cwd() else { return };
+    let (chat, selection) = (shell.signal_chat(), shell.signal_selection());
+    let surface = item.surface.clone();
+    let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
+    let lookup = cx.background_executor().spawn(async move {
+        let pick = page::destination(&folder, &surface);
+        (folder, surface, pick)
+    });
+    cx.spawn_in(window, async move |weak, cx| {
+        let (folder, surface, pick) = lookup.await;
+        let _ = weak.update_in(cx, |this, window, cx| {
+            if this.signal_selection() != selection || this.signal_chat() != chat || this.signal_cwd().as_ref() != Some(&folder) {
+                return;
+            }
+            enter(cx.entity_id());
+            match pick {
+                Destination::Kubernetes { context, namespace, resource, name } => {
+                    this.open_kube(host, Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
+                }
+                Destination::Context(context) => this.open_kube(host, Some(KubeScene::target(Some(context), None, None)), window, cx),
+                Destination::Database(target) => this.open_diagram(host, false, Some(target), window, cx),
+                Destination::Folder(path) => {
+                    this.signal_show_page(Page::Files, cx);
+                    if let Some(files) = this.signal_files() {
+                        files.update(cx, |files, _| files.go_to(&path, true));
+                    }
+                }
+                Destination::Link(Click::Open { path, line }) => this.signal_open_code(&path, line, cx),
+                Destination::Link(Click::Git { rev, sha, folder }) => show_git(this, rev, sha, folder, cx),
+                Destination::Link(Click::Url(url)) if url.starts_with("https://") || url.starts_with("http://") => cx.open_url(&url),
+                Destination::Link(Click::Schema) => open_name(this, &surface, cx),
+                _ => this.signal_unresolved(&surface, cx),
+            }
+            cx.notify();
+        });
+    }).detach();
 }
 
 /// A name opened where it is, as its link opens it (⌘K's pick in Record): its file on the Code page, a branch on Git, a

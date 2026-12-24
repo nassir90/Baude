@@ -295,18 +295,15 @@ pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
 
 /// Record also retains the resolved checkout for the Signal reader.
 pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
-    use crate::side_panel::signal::{Signal, glossary, live};
+    use crate::side_panel::signal::{Signal, glossary};
     let signal = Signal::cached(&place);
     let saved = glossary::Glossary::new(place).load_all();
     let mut names: std::collections::BTreeMap<_, _> = saved.into_iter()
         .filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
     if let Some(signal) = signal {
-        for (surface, entry) in signal.catalogue_now() {
-            if matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr") {
-                let active = live::catalogue_ref(&surface, &entry, &[]);
-                let saved = names.remove(&surface);
-                names.insert(surface, preferred_name(saved, active));
-            }
+        for active in signal.palette_refs() {
+            let saved = names.remove(&active.surface);
+            names.insert(active.surface.clone(), preferred_name(saved, active));
         }
     }
     names_from(names.into_values(), host)

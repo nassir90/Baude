@@ -49,6 +49,19 @@ pub struct KubeScene {
     page: Option<String>,
     then: Option<String>,
     workload: Option<(String, String)>,
+    namespace: Option<String>,
+}
+
+impl KubeScene {
+    pub fn target(context: Option<String>, namespace: Option<String>, workload: Option<(String, String)>) -> Self {
+        Self {
+            context: context.filter(|s| !s.is_empty()),
+            namespace: namespace.filter(|s| !s.is_empty()),
+            page: workload.as_ref().map(|(resource, _)| resource.clone()),
+            workload,
+            ..Default::default()
+        }
+    }
 }
 
 pub struct KubeView {
@@ -84,6 +97,7 @@ pub struct KubeView {
     contexts_follow: Option<tokio::task::AbortHandle>,
     /// Which contexts follow is the live one (an aborted one's queued answers aren't its).
     contexts_seq: u64,
+    request_seq: u64,
     pub open_list: Option<KubeList>,
     scene: Option<KubeScene>,
     /// Home's samples, summary and what's drawn of it.
@@ -131,6 +145,7 @@ pub trait KubeOps: ResCore {
                 watch_fails: 0,
                 contexts_follow: None,
                 contexts_seq: 0,
+                request_seq: 0,
                 open_list: None,
                 scene: None,
                 home: Default::default(),
@@ -155,19 +170,11 @@ pub trait KubeOps: ResCore {
         cx.notify();
     }
 
-    /// Open a glossary workload on the chat host and narrow its table to the object.
-    fn kube_name(&mut self, host: String, resource: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_kube(Some(host), Some(KubeScene {
-            page: Some(resource.clone()),
-            workload: Some((resource, name)),
-            ..Default::default()
-        }), window, cx);
-    }
-
     fn kube_closed(&mut self, _cx: &mut Context<Self>) {
         if let Some(k) = self.views_mut().kube.as_mut() {
             k.stop_all_watches();
             k.contexts_seq += 1;
+            k.request_seq += 1;
             k.generation += 1;
             k.open_list = None;
             k.host = None;
@@ -215,10 +222,12 @@ pub trait KubeOps: ResCore {
         let Some(host) = k.host.clone() else { return };
         let name = k.host_name.clone();
         k.frame.reading(false, false, &say("kube.connecting", &[("context", name.as_str().into())]));
+        k.request_seq += 1;
+        let seq = k.request_seq;
         let h = host.clone();
         self.res_call_host::<_, KubeReply>(&host, kube_view::contexts(), cx, move |this, reply, cx| {
             let Some(k) = this.views_mut().kube.as_mut() else { return };
-            if k.host.as_deref() != Some(h.as_str()) {
+            if k.host.as_deref() != Some(h.as_str()) || k.request_seq != seq {
                 return;
             }
             match reply {
@@ -251,6 +260,11 @@ pub trait KubeOps: ResCore {
         // (the one shown was removed: no other is picked for you)
         if asked.is_none() && let Some(gone) = k.removed.clone() {
             return k.frame.say(say("kube.removed_status", &[("context", gone.as_str().into())]));
+        }
+        // Never narrow another cluster to the name picked in a missing context.
+        if let Some(context) = asked.as_ref().filter(|c| !k.contexts.iter().any(|x| &x.name == *c)) {
+            k.scene = None;
+            return k.frame.say(say("kube.removed_status", &[("context", context.as_str().into())]));
         }
         let last = if here { last_ctx.map(|c| (c, last_server.unwrap_or_default())) } else { k.host.as_ref().and_then(|h| k.last_context.get(h).cloned()) };
         // (the context shown, if there is one and it's still there: kept)
@@ -1120,8 +1134,10 @@ pub trait KubeOps: ResCore {
             && let Some((resource, name)) = scene.workload.take()
         {
             if k.page.as_ref().is_some_and(|p| page_key(p) == resource && p.served != Some(false)) {
+                let namespace = scene.namespace.take();
                 k.frame.clear_filter = false;
                 k.frame.filter.update(cx, |input, cx| input.set_value(name, window, cx));
+                self.kube_show_namespaces(namespace.map(|ns| vec![ns]), cx);
                 self.res_refilter(Which::Kube, cx);
             } else {
                 self.res_note(Which::Kube, &say("kube.no_page", &[("kind", resource.into()), ("name", name.into())]), cx);
@@ -1347,5 +1363,5 @@ impl KubeView {
 /// The scene's asks from `kube[:<context>[,<page resource>[,<then>]]]`'s argument.
 pub fn scene_ask(arg: Option<&str>) -> KubeScene {
     let mut parts = arg.unwrap_or_default().split(',').map(str::to_owned);
-    KubeScene { context: parts.next().filter(|c| !c.is_empty()), page: parts.next().filter(|p| !p.is_empty()), then: parts.next(), workload: None }
+    KubeScene { context: parts.next().filter(|c| !c.is_empty()), page: parts.next().filter(|p| !p.is_empty()), then: parts.next(), ..Default::default() }
 }

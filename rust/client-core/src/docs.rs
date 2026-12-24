@@ -1360,7 +1360,19 @@ impl DocsView {
             }
             let page = v.doc.clone();
             ((&text, &seen) != (&base_text, &base_seen)).then_some(Unsaved {
-                host: target.host, session: target.session, page, text, seen, base_text, base_seen, mtime, revision,
+                host: target.host,
+                session: target.session,
+                page,
+                text,
+                seen,
+                base_text,
+                base_seen,
+                mtime,
+                revision,
+                sent: match v.doc {
+                    Some(_) => v.doc_sent.clone(),
+                    None => v.sent.iter().map(|text| (text.clone(), text.clone())).collect(),
+                },
             })
         };
         std::iter::once(self).chain(&self.left).filter_map(of).collect()
@@ -1383,6 +1395,7 @@ impl DocsView {
                 ..Default::default()
             };
             if let Some(page) = p.page {
+                v.doc_sent = p.sent;
                 (v.doc, v.doc_dirty, v.doc_save_due) = (Some(page), true, due);
                 v.doc_base = Some(BotDocsReply {
                     op: BotDocsReplyOp::Value,
@@ -1398,6 +1411,7 @@ impl DocsView {
                     from: None,
                 });
             } else {
+                v.sent = p.sent.into_iter().map(|(text, _)| text).collect();
                 (v.dirty, v.save_due) = (true, due);
                 v.base = Some(Base { text: p.base_text, seen: p.base_seen, mtime: p.mtime, theirs: None });
             }
@@ -1419,6 +1433,9 @@ pub struct Unsaved {
     base_seen: String,
     mtime: Option<serde_json::Number>,
     revision: Option<String>,
+    /// What was sent of it without a word back (each its text, what was accepted): its host may have that.
+    #[serde(default)]
+    sent: Vec<(String, String)>,
 }
 
 /// Where unsaved pages are kept between one run of the app and the next: this process's own file.
@@ -1427,6 +1444,16 @@ fn unsaved_path() -> Option<std::path::PathBuf> {
     let strategy = etcetera::choose_base_strategy().ok()?;
     let dir = strategy.state_dir().unwrap_or_else(|| strategy.data_dir()).join("baude");
     Some(dir.join(format!("unsaved-pages-{}.json", std::process::id())))
+}
+
+/// A file of a person's notes: theirs alone to read.
+fn write_own(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(path)?.write_all(bytes)
 }
 
 /// This process's unsaved pages kept (as it quits; each page view adds its own).
@@ -1440,7 +1467,7 @@ pub fn keep_unsaved(pages: Vec<Unsaved>) {
         return;
     }
     let _ = path.parent().map(std::fs::create_dir_all);
-    if let Err(why) = serde_json::to_vec(&*kept).map_err(std::io::Error::from).and_then(|json| std::fs::write(&path, json)) {
+    if let Err(why) = serde_json::to_vec(&*kept).map_err(std::io::Error::from).and_then(|json| write_own(&path, &json)) {
         eprintln!("baude: unsaved pages {}: {why}", path.display());
     }
 }
@@ -1476,7 +1503,7 @@ pub fn take_unsaved() -> Vec<Unsaved> {
         if !all.is_empty()
             && let Ok(json) = serde_json::to_vec(&all)
         {
-            let _ = std::fs::write(&own, json);
+            let _ = write_own(&own, &json);
         }
     });
     all
@@ -1849,6 +1876,22 @@ mod tests {
             assert_eq!(next.unsaved(), view.unsaved());
             let save = a_save(next.tick(later));
             assert_eq!((save.host.as_str(), sent(&save).0.as_str()), ("h", "a first second\n"));
+            // (its host has the save that was under way as the app quit: not a conflict with it)
+            let save = if page == HOME {
+                let refused = DocsReply::Error(Box::new(WireError {
+                    text: Some("a first\n".into()),
+                    mtime: Some(Some(2.into())),
+                    ..said("changed")
+                }));
+                a_save(next.took(save.token, Ok(refused), later))
+            } else {
+                let refused = DocsReply::Error(Box::new(said(&say("host_errors.doc_changed", &[]))));
+                let read = next.took(save.token, Ok(refused), later).pop().unwrap().token;
+                next.took(read, doc("a first\n", "2"), later);
+                a_save(next.tick(later + Duration::from_secs(5)))
+            };
+            assert_eq!(sent(&save), ("a first second\n".into(), "a first second\n".into()));
+            assert!(next.take_toasts().is_empty());
             next.took(save.token, saved(page, "a first second\n", "a first second\n", 3), later);
             assert!(next.unsaved().is_empty() && next.due().is_none());
             // (or shown, unsaved as it is)

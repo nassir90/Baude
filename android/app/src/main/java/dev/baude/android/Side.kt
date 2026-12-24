@@ -306,9 +306,9 @@ internal class SubagentFeed(val agent: Subagent) {
         return more || (discoveredNow && !parsedTarget)
     }
 
-    /** Lines to display: the subagent's prompt first (replacing the duplicate first user record in its file). */
     private var prompt: Line? = null
 
+    /** Lines to display: the subagent's prompt first (replacing the duplicate first user record in its file). */
     fun shownLines(): List<Line> {
         val parsed = lines.toList()
         val first = parsed.indexOfFirst { it.kind == "you" } // (the file's first user record: the task's prompt, drawn instead)

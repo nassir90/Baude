@@ -126,6 +126,7 @@ pub mod record_launch;
 pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
+pub mod revert;
 pub mod row_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod review;

@@ -84,6 +84,7 @@ pub fn run(launch: Launch) -> ExitCode {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            frontend_gpui::chat_find::bind_keys(cx);
             frontend_gpui::picture::init(cx);
             frontend_gpui::markdown_style::colour_code();
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
@@ -229,6 +230,8 @@ pub struct Record {
     zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
+    /// Find in the chat read, while its bar's open: over the chat it was opened in.
+    chat_find: Option<(PathBuf, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
     project: Reading,
     catalogue_loading: Option<u64>,
@@ -469,6 +472,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
+            chat_find: None,
             cited: None,
             project: Reading::default(),
             catalogue_loading: None,
@@ -941,6 +945,14 @@ impl Record {
                             });
                         })
                         .detach();
+                    }
+                    // (find:WORDS: the chat read's find bar open, the words in it; meta-find:WORDS: Meta's)
+                    act if act.starts_with("find:") || act.starts_with("meta-find:") => {
+                        let (which, words) = act.split_once(':').unwrap_or_default();
+                        let find = if which == "find" { this.find_in_chat(window, cx) } else { Some(this.meta_find(window, cx)) };
+                        if let Some(find) = find {
+                            find.update(cx, |find, cx| find.look_for(words, window, cx));
+                        }
                     }
                     // (palette[:WORDS]: ⌘K open, the words typed in its search)
                     act if act == "palette" || act.starts_with("palette:") => {
@@ -3933,6 +3945,16 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
+                // (its find bar, told what the chat says as it's drawn; another chat's let go of)
+                let find = self.chat_find.as_ref().filter(|(path, _)| *path == c.chat.path).map(|(_, find)| find.clone());
+                if let Some(find) = &find {
+                    let said = c.records.items.iter().map(|it| match it {
+                        Said::User { text, .. } | Said::Assistant { text, .. } | Said::Start { text, .. }
+                        | Said::Note { text, .. } | Said::Compact { text, .. } => text.as_str().into(),
+                    });
+                    let scroller = frontend_gpui::chat_find::Scroller::Page(self.chat_scroll.clone());
+                    find.update(cx, |find, cx| find.read(scroller, said, false, window, cx));
+                }
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
@@ -3988,14 +4010,19 @@ impl Record {
                             } else {
                                 theme.muted_foreground
                             })
-                            .child(text.clone())
+                            .child(gpui_kit::text::findable(said_id(c, i), text.clone()))
                             .into_any_element(),
                         Said::Compact { text, .. } => div()
                             .text_sm()
                             .text_center()
                             .text_color(theme.muted_foreground)
-                            .child(text.clone())
+                            .child(gpui_kit::text::findable(said_id(c, i), text.clone()))
                             .into_any_element(),
+                    })
+                    .enumerate()
+                    .map(|(i, item)| match &find {
+                        Some(find) => find.read(cx).mark(i, item, cx),
+                        None => item,
                     })
                     .collect();
                 // (nothing said in it yet: said so, as GTK's reader's status page)
@@ -4019,7 +4046,7 @@ impl Record {
                 {
                     self.chat_scroll.scroll_to_top_of_item(ix);
                 }
-                div()
+                let page = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
                         this.meta.reading = Some(ev.position);
@@ -4029,7 +4056,9 @@ impl Record {
                     .capture_any_mouse_up(cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.chat_scroll)
                     .flex()
@@ -4045,8 +4074,8 @@ impl Record {
                             |_, _, _| (),
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
                         ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
-                    }))
-                    .into_any_element()
+                    }));
+                div().size_full().flex().flex_col().children(find).child(page).into_any_element()
             }
             None => div()
                 .size_full()
@@ -4518,6 +4547,9 @@ impl Render for Record {
                         };
                         this.zoom_reading(step, cx);
                     }
+                    // (find in the conversation with the keys: Meta's, else the chat read; a page's or a file's own
+                    // is its view's)
+                    ("f", false) if this.find_here(window, cx) => {}
                     ("n", false) => this.new_notebook(window, cx),
                     // (⌘K: every name, the notes' too, opened where it is)
                     ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),
@@ -4551,6 +4583,15 @@ impl Render for Record {
                     _ => return,
                 }
                 cx.stop_propagation();
+            }))
+            // (Esc, once what has the keys has had it)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && ev.keystroke.modifiers == gpui::Modifiers::default() && !ev.is_held
+                    && !gpui_kit::WindowExt::has_active_dialog(window, cx)
+                    && this.escape_conversation(window, cx)
+                {
+                    cx.stop_propagation();
+                }
             }))
             .flex()
             .flex_col()
@@ -4614,6 +4655,40 @@ impl Render for Record {
 }
 
 impl Record {
+    /// ⌘F in a conversation: Meta's if it has the keys, else the chat read's. false: neither's here.
+    fn find_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.right_open && self.right_page == 0 && self.meta.focus.contains_focused(window, cx) {
+            self.meta_find(window, cx);
+            return true;
+        }
+        self.find_in_chat(window, cx).is_some()
+    }
+
+    /// The chat read's find bar opened.
+    fn find_in_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<frontend_gpui::chat_find::ChatFind>> {
+        use frontend_gpui::chat_find::{ChatFind, Scroller};
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
+        let path = c.chat.path.clone();
+        let open = self.chat_find.as_ref().filter(|(of, _)| *of == path).map(|(_, find)| find);
+        let selected = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx).map(|(_, text)| text);
+        let find = ChatFind::open(open, Scroller::Page(self.chat_scroll.clone()), selected, window, cx, |this: &mut Self, gone| {
+            this.chat_find.take_if(|(_, find)| find == gone);
+        });
+        self.chat_find = Some((path, find.clone()));
+        Some(find)
+    }
+
+    /// Esc in a conversation: Meta's find or its revert, else the chat read's find.
+    fn escape_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let in_meta = self.meta.focus.contains_focused(window, cx);
+        let find = if in_meta { self.meta.find.clone() } else { self.chat_find.as_ref().map(|(_, find)| find.clone()) };
+        if let Some(find) = find {
+            find.update(cx, |find, cx| find.close(window, cx));
+            return true;
+        }
+        in_meta && self.meta_cancel_revert(window, cx)
+    }
+
     /// The chat read beside the notes: the tab shown if it's a chat, else the one read last.
     fn chat_read(&self) -> Option<&OpenChat> {
         match self.tabs.get(self.selected) {

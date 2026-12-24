@@ -1364,12 +1364,7 @@ impl Shell {
                 self.ask_update(ready, cx)
             }
             "find" => {
-                self.on_open_find(&super::main_menu::OpenFind, window, cx);
-                if let Some(input) = self.find_input() {
-                    let words = arg.clone().unwrap_or_default();
-                    input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
-                    self.find_look(&words, cx);
-                }
+                self.find_words(arg.as_deref().unwrap_or_default(), window, cx);
             }
             "inbox" => {
                 self.inbox_inputs.scene_host_away = arg.as_deref() == Some("away");

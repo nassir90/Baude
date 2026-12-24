@@ -10,8 +10,11 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     meta::{self, Link, LinkOut},
     record::meta::{self as record_meta, Ask, PagesChange, Ran},
+    revert::{self, Reverting},
     state::HostItem,
+    wire::types::SessionState,
 };
+use frontend_gpui::chat_find::{ChatFind, Scroller};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_kit::{
     ActiveTheme, Sizable,
@@ -74,6 +77,20 @@ pub(super) struct MetaPanel {
     /// The pages Meta pointed at (highlight_pages), till the next message.
     pub(super) lit: Vec<String>,
     scroll: gpui::ScrollHandle,
+    /// The panel's keys, and its find bar while it's open.
+    pub(super) focus: gpui::FocusHandle,
+    pub(super) find: Option<Entity<ChatFind>>,
+    /// Your messages that can be reverted (the block, its uuid), the one being, and the quote that was in the box
+    /// before it.
+    own: std::collections::BTreeMap<usize, String>,
+    reverting: Option<Reverting>,
+    held: record_meta::Passages,
+    /// The message taken back last, till its transcript hasn't it either.
+    gone: Option<String>,
+    /// The first message was taken back, and what it told of the notebook with it: told again with the next.
+    untold: bool,
+    /// What each message sent asked, and the passages quoted with it, by its uuid (the first's: none), to put back.
+    sent: std::collections::BTreeMap<Option<String>, (String, record_meta::Passages)>,
     /// The host picked when the conversation began: the notebooks it's about (its tools change no other host's).
     about: Option<String>,
     notebook: record_meta::NotebookContext,
@@ -121,6 +138,14 @@ impl MetaPanel {
             undone: false,
             lit: Vec::new(),
             scroll: gpui::ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            find: None,
+            own: Default::default(),
+            reverting: None,
+            held: Default::default(),
+            gone: None,
+            untold: false,
+            sent: Default::default(),
             about: None,
             notebook: Default::default(),
         }
@@ -452,7 +477,7 @@ impl Record {
 
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.meta.input.read(cx).value().trim().to_owned();
-        if (text.is_empty() && self.meta.passages.label().is_none()) || self.meta.starting {
+        if (text.is_empty() && self.meta.passages.label().is_none()) || self.meta.starting || revert::asked(&self.meta.reverting) {
             return;
         }
         let input = self.meta.input.clone();
@@ -464,6 +489,12 @@ impl Record {
             input.update(cx, |i, cx| i.set_value("", window, cx));
             self.meta.marks.clear();
             self.meta.passages = Default::default();
+            // (a revert not made: the box as it was before it)
+            self.meta_cancel_revert(window, cx);
+            self.meta.reverting = None;
+            self.meta.own.clear();
+            self.meta.sent.clear();
+            self.meta.untold = false;
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
             self.meta.drawn = u64::MAX;
@@ -486,6 +517,12 @@ impl Record {
         if self.network.client(&host).is_none() {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             return cx.notify();
+        }
+        // (a revert waiting: made first, then this again)
+        if let (Some(chat), Some(rev)) = (&chat, self.meta.reverting.as_mut()) {
+            rev.asked = true;
+            let uuid = rev.uuid.clone();
+            return self.meta_commit_revert(chat.clone(), uuid, window, cx);
         }
         let question = text;
         let page = self.meta.passages.page.clone();
@@ -534,12 +571,15 @@ impl Record {
         } else {
             self.meta.blocks.push(ChatBlock::User(record_meta::said_of(&text)));
         }
+        let id = client_core::meta::new_id();
+        self.meta.sent.insert(start.is_none().then(|| id.clone()), (question.clone(), passages.clone()));
+        let untold = std::mem::take(&mut self.meta.untold);
         let previous_notebook = self.meta.notebook.clone();
         let same_host = self.meta.about.as_ref() == Some(&self.store.host);
         let mut outgoing = text;
         if same_host && start.is_some() {
             self.meta.notebook.sent(self.current.clone());
-        } else if same_host && self.meta.notebook.changed(self.current.as_deref()) {
+        } else if same_host && (untold || self.meta.notebook.changed(self.current.as_deref())) {
             let (full, brief) = self.meta_told();
             let prompt = record_meta::first_message(&self.res_settings, &outgoing, &full, &brief);
             // If even the brief context did not fit, retry on the next message.
@@ -549,7 +589,7 @@ impl Record {
             outgoing = prompt;
         }
         let network = self.network.clone();
-        let task = bots_runtime().spawn(client_core::meta::say_to(network, host.clone(), None, start, chat, outgoing));
+        let task = bots_runtime().spawn(client_core::meta::say_to(network, host.clone(), Some(id), start, chat, outgoing));
         cx.spawn_in(window, async move |weak, cx| {
             let done = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {
@@ -565,6 +605,7 @@ impl Record {
                         this.meta.failed.push((source, passages, question, marks, source_chat));
                     }
                     this.meta.notebook = previous_notebook;
+                    this.meta.untold |= untold;
                 }
                 if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
                     this.meta.turn = previous;
@@ -582,6 +623,90 @@ impl Record {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Whether a message of yours can be reverted now: not while Meta's answering, and not on Codex's models, whose
+    /// program has no rewind.
+    fn meta_can_revert(&self) -> bool {
+        let Some(chat) = self.meta.chat() else { return false };
+        !self.meta.starting && !revert::asked(&self.meta.reverting)
+            && self.network.read(|app| app.session(&chat).is_some_and(|s| {
+                !matches!(s.state, Some(SessionState::Working | SessionState::Waiting))
+                    && client_core::models::runs_on(s.model.as_ref().and_then(Option::as_deref).unwrap_or_default()) != "codex"
+            }))
+    }
+
+    /// ⟳ on a message of yours, as Baude's Meta's: it and what's after it hidden, what it said in the box and the
+    /// passages it quoted with it (what was there kept for Esc). What its replies changed of the pages stays changed.
+    pub(super) fn meta_revert(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(uuid), Some(ChatBlock::User(said))) = (self.meta.own.get(&index).cloned(), self.meta.blocks.get(index)) else { return };
+        if !self.meta_can_revert() { return; }
+        let first = self.meta.own.keys().next() == Some(&index);
+        let sent = self.meta.sent.get(&Some(uuid.clone())).or_else(|| self.meta.sent.get(&None).filter(|_| first)).cloned();
+        // (sent before Record was opened again: its quote as it reads)
+        let (text, passages) = sent.unwrap_or_else(|| (said.clone(), Default::default()));
+        let before = std::mem::replace(&mut self.meta.passages, passages);
+        if self.meta.reverting.is_none() { self.meta.held = before; }
+        self.meta.restored = true;
+        self.meta.input.update(cx, |input, cx| {
+            revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Esc on a revert not sent: what it hid shown again, the box as it was, its quote too. false: none.
+    pub(super) fn meta_cancel_revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = revert::cancel(&mut self.meta.reverting) else { return false };
+        self.meta.passages = std::mem::take(&mut self.meta.held);
+        self.meta.input.update(cx, |input, cx| input.set_value(draft, window, cx));
+        cx.notify();
+        true
+    }
+
+    /// Meta's agent asked to take the message and all after it back, the edits it proposed there with them (what
+    /// it changed stays); then what's in the box is sent. If it won't, that's said, the revert still waiting.
+    fn meta_commit_revert(&mut self, chat: HostItem, uuid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (network, to, target) = (self.network.clone(), chat.clone(), uuid.clone());
+        let task = bots_runtime().spawn(async move { revert::rewind(&network, &to, &target).await });
+        cx.spawn_in(window, async move |weak, cx| {
+            let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if this.meta.chat().as_ref() != Some(&chat) {
+                    this.meta.reverting = None;
+                    return cx.notify();
+                }
+                if let Err(why) = done {
+                    if let Some(rev) = this.meta.reverting.as_mut() { rev.asked = false; }
+                    this.meta.note = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+                    return cx.notify();
+                }
+                this.meta.reverting = None;
+                this.meta.held = Default::default();
+                if let Some(from) = this.meta.own.iter().find(|(_, u)| **u == uuid).map(|(i, _)| *i) {
+                    this.meta.untold |= this.meta.own.keys().next() == Some(&from);
+                    let gone = this.meta.blocks.split_off(from.min(this.meta.blocks.len()));
+                    this.meta.own.retain(|i, _| *i < from);
+                    let cards = record_meta::EditCards::for_blocks(&gone);
+                    let proposed: Vec<_> = this.edits.iter().filter(|e| cards.proposed().any(|id| id == e.id)).cloned().collect();
+                    for edit in proposed { this.decide_edit(&edit, false, window, cx); }
+                }
+                this.meta.gone = Some(uuid);
+                this.meta_send(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// ⌘F in Meta: its bar opened.
+    pub(super) fn meta_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChatFind> {
+        let selected = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx).map(|(_, text)| text);
+        let find = ChatFind::open(self.meta.find.as_ref(), Scroller::Page(self.meta.scroll.clone()), selected, window, cx, |this: &mut Self, _| this.meta.find = None);
+        self.meta.find = Some(find.clone());
+        find
     }
 
     /// What Meta's told of where you are: the notebook open (its pages, the chat read's folder), or the notebooks
@@ -632,6 +757,7 @@ impl Record {
             return false;
         };
         self.meta.drawn = size;
+        let uuids = history.user_uuids();
         let mut blocks: Vec<ChatBlock> = history
             .blocks
             .into_iter()
@@ -647,6 +773,19 @@ impl Record {
                 blocks.insert(0, ChatBlock::User(first));
             }
         }
+        let mut own = match self.meta.first_said {
+            None => client_core::history::revert_targets(&uuids, &blocks),
+            Some(_) => Default::default(),
+        };
+        // (one taken back, still in what's read of its transcript)
+        match own.iter().find(|(_, u)| Some(*u) == self.meta.gone.as_ref()).map(|(i, _)| *i) {
+            Some(from) => {
+                blocks.truncate(from);
+                own.retain(|i, _| *i < from);
+            }
+            None => self.meta.gone = None,
+        }
+        self.meta.own = own;
         self.meta.blocks = blocks;
         self.meta.scroll.scroll_to_bottom();
         true
@@ -684,20 +823,48 @@ impl Record {
         let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
         let reading_size = px(self.body * self.reading_zoom());
         let mut items: Vec<gpui::AnyElement> = Vec::new();
-        let shown: Vec<ChatBlock> = match &self.meta.first_said {
+        let mut shown: Vec<ChatBlock> = match &self.meta.first_said {
             Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
             _ => self.meta.blocks.clone(),
         };
+        // (one being reverted: it and what's after it hidden)
+        if let Some(from) = self.meta.reverting.as_ref().and_then(|r| self.meta.own.iter().find(|(_, u)| **u == r.uuid)).map(|(i, _)| *i) {
+            shown.truncate(from);
+        }
+        let own = if self.meta_can_revert() { self.meta.own.clone() } else { Default::default() };
+        let find = self.meta.find.clone();
+        if let Some(find) = &find {
+            // (what's drawn of each: your messages and its replies as text, an error; its calls' lines aren't looked in)
+            let said = shown.iter().map(|block| match block {
+                ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::ApiError(t) => t.as_str().into(),
+                _ => "".into(),
+            });
+            find.update(cx, |find, cx| find.read(Scroller::Page(self.meta.scroll.clone()), said, false, window, cx));
+        }
         let mut edits = record_meta::EditCards::for_blocks(&shown);
         for (i, block) in shown.iter().enumerate() {
             let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
             let el = match block {
-                ChatBlock::User(text) => div().flex().justify_end().child(
-                    div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
-                        .bg(theme.foreground.opacity(0.06))
-                        .child(TextView::markdown(id, text.clone(), window, cx)
-                            .selectable(true)),
-                ).into_any_element(),
+                ChatBlock::User(text) => {
+                    let fill = theme.foreground.opacity(0.06);
+                    let bubble = |button: Option<gpui::AnyElement>, window: &mut Window, cx: &mut gpui::App| {
+                        div().flex().justify_end().items_end().gap(px(6.)).children(button).child(
+                            div().max_w(px(280.)).px_3().py_2().rounded(px(14.)).bg(fill)
+                                .child(TextView::markdown(id, text.clone(), window, cx).selectable(true)),
+                        ).into_any_element()
+                    };
+                    match own.get(&i) {
+                        Some(uuid) => {
+                            let weak = cx.entity().downgrade();
+                            let revert = move |window: &mut Window, cx: &mut gpui::App| {
+                                let _ = weak.update(cx, |this, cx| this.meta_revert(i, window, cx));
+                            };
+                            frontend_gpui::own_turn::own_turn(format!("meta-turn-{uuid}").into(), f32::from(reading_size), revert, window, cx,
+                                |button, window, cx| bubble(Some(button), window, cx))
+                        }
+                        None => bubble(None, window, cx),
+                    }
+                }
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
                 }
@@ -721,10 +888,13 @@ impl Record {
                     }
                     group.into_any_element()
                 }
-                ChatBlock::ApiError(text) => div().text_sm().text_color(theme.danger).child(text.clone()).into_any_element(),
+                ChatBlock::ApiError(text) => div().text_sm().text_color(theme.danger).child(gpui_kit::text::findable(id, text.clone())).into_any_element(),
                 _ => continue,
             };
-            items.push(el);
+            items.push(match &find {
+                Some(find) => find.read(cx).mark(i, el, cx),
+                None => el,
+            });
         }
         if self.meta.starting || self.meta.chat().is_some_and(|c| self.network.read(|app| app.session(&c).and_then(|s| s.state)).is_some_and(|s| matches!(s, client_core::wire::types::SessionState::Working))) {
             items.push(quiet(&theme, "•••".to_owned()));
@@ -784,8 +954,10 @@ impl Record {
         let note = self.meta.note.clone().map(|n| div().px(px(12.)).text_sm().text_color(theme.danger).child(n));
         div()
             .size_full()
+            .track_focus(&self.meta.focus)
             .flex()
             .flex_col()
+            .children(find)
             .child(conversation)
             .children(changes)
             .children(note)

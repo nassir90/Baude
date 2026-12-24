@@ -1,174 +1,77 @@
-//! Find in the chat (⌘F/Ctrl+F): a bar over the chat with
-//! the words looked for, its count ("3 of 12", "No matches"), previous, next and ×; the matching's client-core's
-//! (find). Each match is marked where it is in the found.match tint, the current one in found.current's (the views
-//! mark them: gpui-kit's set_find), and its message scrolled to. Enter steps on, wrapping; Esc or × closes it.
+//! Find in a conversation (⌘F/Ctrl+F): which of the window's it's for, and what each says for it (the bar itself, its
+//! matching and its scrolling: frontend_gpui::chat_find, one for them all). It's the one with the keys: a side
+//! question's thread or a subagent's page in the side panel; Meta's while its page is shown; else the chat's.
 
-use gpui::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
-};
-use gpui_kit::{
-    ActiveTheme,
-    input::{Input, InputEvent, InputState},
-};
+use std::borrow::Cow;
 
-use client_core::{copy::say, find};
+use client_core::history::ChatBlock;
+use frontend_gpui::chat_find::{ChatFind, Scroller};
+use gpui::{Context, Entity, Window};
 
-use super::{Shell, main_menu::OpenFind};
-
-pub(super) struct Find {
-    input: Entity<InputState>,
-    matches: Vec<(usize, usize)>,
-    at: Option<usize>,
-    _changes: Subscription,
-}
+use super::{Shell, chat_select::SelPane, main_menu::OpenFind, side_panel};
 
 impl Shell {
     pub(super) fn on_open_find(&mut self, _: &OpenFind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("find.placeholder", &[])));
-            let changes = cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
-                InputEvent::Change => {
-                    let words = input.read(cx).value().to_string();
-                    this.find_look(&words, cx);
-                }
-                InputEvent::PressEnter { .. } => this.find_step(true, cx),
-                _ => {}
-            });
-            self.find = Some(Find { input, matches: Vec::new(), at: None, _changes: changes });
+        if !side_panel::lists::open_find(self, window, cx) {
+            self.open_find(window, cx);
         }
-        if let Some(f) = &self.find {
-            let input = f.input.clone();
-            input.update(cx, |s, cx| s.focus(window, cx));
-            let words = input.read(cx).value().to_string();
-            self.find_look(&words, cx);
-        }
-        cx.notify();
     }
 
-    pub(super) fn find_look(&mut self, words: &str, cx: &mut Context<Self>) {
-        let blocks = std::rc::Rc::clone(&self.shown);
-        if let Some(f) = &mut self.find {
-            // (counted in the text as it's drawn (Markdown's words, not its marks), as the views mark them)
-            f.matches = blocks
-                .iter()
-                .enumerate()
-                .flat_map(|(i, b)| (0..find::occurrences(&drawn_text(find::block_text(b)), words).len()).map(move |n| (i, n)))
-                .collect();
-            f.at = f.matches.len().checked_sub(1);
-        }
-        self.find_show(cx);
-    }
-
-    pub(super) fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(f) = &mut self.find {
-            f.at = find::step(f.at, f.matches.len(), forward);
-        }
-        self.find_show(cx);
-    }
-
-    fn find_show(&mut self, cx: &mut Context<Self>) {
-        if let Some(block) = self.find_current() {
-            self.list.pause_following_tail();
-            self.list.scroll_to_reveal_item(block);
-            // (drawn again once it's laid out where it's scrolled to: the current match's place is read a frame on)
-            cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
-                let _ = weak.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    pub(super) fn find_close(&mut self, cx: &mut Context<Self>) {
-        self.find = None;
-        cx.notify();
-    }
-
-    /// The bar's input, while it's open.
-    pub(super) fn find_input(&self) -> Option<Entity<InputState>> {
-        self.find.as_ref().map(|f| f.input.clone())
-    }
-
-    /// The block of the current match.
-    pub(super) fn find_current(&self) -> Option<usize> {
-        let f = self.find.as_ref()?;
-        f.matches.get(f.at?).map(|(b, _)| *b)
-    }
-
-    /// What the views mark this frame: the words looked for in found.*'s tints (light or dark), the current match's
-    /// block (where it's drawn) and which of its matches it is; none while find's closed or looks for nothing.
-    pub(super) fn find_marks(&self, cx: &gpui::App) -> Option<gpui_kit::text::FindMarks> {
-        let f = self.find.as_ref()?;
-        let words = f.input.read(cx).value().to_string();
-        if words.trim().is_empty() {
-            return None;
-        }
-        let at = f.at.and_then(|at| f.matches.get(at).copied());
-        Some(gpui_kit::text::FindMarks {
-            words,
-            found: frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx),
-            current: frontend_gpui::theme::token_or("found.current", gpui::hsla(0.1, 1., 0.5, 0.7), cx),
-            current_in: at.and_then(|(block, _)| self.list.bounds_for_item(block)),
-            current_n: at.map_or(usize::MAX, |(_, n)| n),
-        })
-    }
-
-    /// The bar, while it's open.
-    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let f = self.find.as_ref()?;
-        let theme = cx.theme().clone();
-        let words = f.input.read(cx).value().to_string();
-        let count = find::count(f.at, f.matches.len(), &words);
-        // (↑ ↓ and × alike, as GTK's find bar has them: flat buttons of one size, each an icon, in line; they were three
-        // characters, each its own size and height (BaudeInternal#683))
-        let fg = theme.foreground;
-        let button = |id: &'static str, icon: &'static str, tip: String| {
-            super::view::flat(id).tooltip(tip).child(super::view::icon(icon).text_color(fg))
+    /// The bar over the conversation in the main area (the chat's, or Meta's), given the keys.
+    pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChatFind> {
+        let selected = self.chat_sel_text();
+        let (slot, list) = match self.pane() {
+            SelPane::Chat => (self.find.as_ref(), self.list.clone()),
+            SelPane::Meta => (self.meta.find.as_ref(), self.meta.list().clone()),
         };
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(12.))
-                .py(px(6.))
-                .w_full()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().flex_1().child(Input::new(&f.input)))
-                .child(div().text_color(theme.muted_foreground).text_size(px(12.)).child(count))
-                .child(button("find-prev", "adwaita/go-up-symbolic.svg", say("find.previous", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
-                .child(button("find-next", "adwaita/go-down-symbolic.svg", say("find.next", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
-                .child(button("find-close", "adwaita/window-close-symbolic.svg", say("common.close", &[])).on_click(cx.listener(|this, _, _, cx| this.find_close(cx))))
-                .when(f.matches.is_empty() && !words.trim().is_empty(), |el| el)
-                .into_any_element(),
-        )
-    }
-}
-
-/// Markdown's text as it's drawn: its words and code, not its marks, links' targets or fences (each paragraph, item
-/// and block a line of its own), so a match counted here is one a view marks.
-fn drawn_text(markdown: &str) -> String {
-    use pulldown_cmark::{Event, Parser, TagEnd};
-    let mut out = String::new();
-    for event in Parser::new(markdown) {
-        match event {
-            Event::Text(t) | Event::Code(t) => out.push_str(&t),
-            Event::SoftBreak | Event::HardBreak => out.push('\n'),
-            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push('\n'),
-            _ => {}
+        let find = ChatFind::open(slot, Scroller::List(list), selected, window, cx, |this: &mut Self, gone| {
+            // (whichever well it's in by now)
+            let slots = this.wells.iter_mut().map(|w| &mut w.find).chain([&mut this.find, &mut this.meta.find]);
+            for slot in slots {
+                slot.take_if(|f| f == gone);
+            }
+        });
+        match self.pane() {
+            SelPane::Chat => self.find = Some(find.clone()),
+            SelPane::Meta => self.meta.find = Some(find.clone()),
         }
+        find
     }
-    out
+
+    /// words looked for in the main area's conversation, its bar opened.
+    pub(super) fn find_words(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx));
+    }
+
+    /// The chat as it's drawn this frame told to its bar, but what a revert hides from hidden on.
+    pub(super) fn find_read(&mut self, hidden: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = self.find.clone() else { return };
+        let more = self.view.selected_chat.as_ref().is_some_and(|c| {
+            self.network.read(|app| app.hosts.remotes.get(&c.host)?.transcripts.get(&c.id)?.held()).is_some_and(|(first, _)| first > 0)
+        });
+        let shown = std::rc::Rc::clone(&self.shown);
+        let said = shown.iter().enumerate().map(|(i, block)| {
+            if hidden.is_some_and(|from| i >= from) { Cow::Borrowed("") } else { said(block, &self.disclosed) }
+        });
+        find.update(cx, |find, cx| find.read(Scroller::List(self.list.clone()), said, more, window, cx));
+    }
+
+    /// Esc: a bar with the keys closed.
+    pub(super) fn escape_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let focused = [self.find.clone(), self.meta.find.clone()].into_iter().flatten().find(|f| f.read(cx).focused(window, cx));
+        let Some(find) = focused else { return false };
+        find.update(cx, |find, cx| find.close(window, cx));
+        true
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_links_target_and_marks_arent_counted() {
-        let drawn = super::drawn_text("see [docs](https://x/login) then **login**");
-        assert_eq!(client_core::find::occurrences(&drawn, "login").len(), 1);
+/// What a block shows of its text as it's drawn (transcript_item), for find to look in: a fold's only while it's open.
+pub(super) fn said<'a>(block: &'a ChatBlock, disclosed: &std::collections::BTreeSet<(String, bool)>) -> Cow<'a, str> {
+    let open = |key: String| disclosed.contains(&(key, false));
+    match block {
+        ChatBlock::User(text) => Cow::Borrowed(client_core::sender::said_by(text).map_or(text.as_str(), |(_, said)| said)),
+        ChatBlock::Compaction(c) if !c.summary.as_deref().is_some_and(|s| open(super::view::compaction_key(s))) => Cow::Borrowed(""),
+        ChatBlock::Fold { title, text } if !open(super::view::fold_key(title, text)) => Cow::Borrowed(""),
+        _ => Cow::Borrowed(client_core::find::block_text(block)),
     }
 }

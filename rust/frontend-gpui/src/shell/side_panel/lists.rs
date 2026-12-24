@@ -28,6 +28,7 @@ use gpui::{
 use gpui_kit::{ActiveTheme, Theme, input::InputState};
 
 pub use frontend_gpui::ui::{inside, mark};
+use frontend_gpui::chat_find::{ChatFind, Scroller};
 use super::super::{
     Shell,
     view::{Metrics, column, flat, icon, row},
@@ -51,6 +52,78 @@ pub struct ChatWork {
     pub scened: HashSet<String>,
     /// Each side question's own box.
     pub inputs: HashMap<u64, Entity<InputState>>,
+    /// The conversations its pages have shown.
+    pub threads: HashMap<Whose, Thread>,
+}
+
+/// Whose conversation a page shows: a side question's (its key), or a subagent's.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Whose {
+    Question(u64),
+    Agent(String),
+}
+
+/// A conversation shown in the panel: whether it has the keys, its scroll while it fills the page, its find bar while
+/// that's open.
+#[derive(Clone)]
+pub struct Thread {
+    pub focus: gpui::FocusHandle,
+    pub scroll: gpui::ScrollHandle,
+    pub find: Option<Entity<ChatFind>>,
+}
+
+/// The open chat's conversation, as its page keeps it.
+pub fn thread(shell: &mut Shell, item: &HostItem, whose: &Whose, cx: &mut Context<Shell>) -> Thread {
+    let threads = &mut shell.side.lists.chats.entry(item.clone()).or_default().threads;
+    threads
+        .entry(whose.clone())
+        .or_insert_with(|| Thread { focus: cx.focus_handle(), scroll: gpui::ScrollHandle::new(), find: None })
+        .clone()
+}
+
+/// The open chat's conversation in the panel that has the keys.
+fn focused(shell: &Shell, window: &Window, cx: &Context<Shell>) -> Option<(HostItem, Whose, Thread)> {
+    let item = chat_item(shell)?;
+    let threads = &shell.side.lists.chats.get(&item)?.threads;
+    let (whose, thread) = threads.iter().find(|(_, t)| t.focus.contains_focused(window, cx))?;
+    Some((item, whose.clone(), thread.clone()))
+}
+
+/// ⌘F in one of the panel's conversations: its bar opened. false: none has the keys.
+pub fn open_find(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+    let Some((item, whose, thread)) = focused(shell, window, cx) else { return false };
+    find_in(shell, &item, &whose, &thread, window, cx);
+    true
+}
+
+/// A conversation's find bar opened (the scene's too: whether it has the keys or not).
+pub fn find_in(
+    shell: &mut Shell, item: &HostItem, whose: &Whose, thread: &Thread, window: &mut Window, cx: &mut Context<Shell>,
+) -> Entity<ChatFind> {
+    let selected = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx).map(|(_, text)| text);
+    let find = ChatFind::open(thread.find.as_ref(), Scroller::Page(thread.scroll.clone()), selected, window, cx, |shell: &mut Shell, gone| {
+        for thread in shell.side.lists.chats.values_mut().flat_map(|c| c.threads.values_mut()) {
+            thread.find.take_if(|f| f == gone);
+        }
+    });
+    if let Some(kept) = shell.side.lists.chats.get_mut(item).and_then(|c| c.threads.get_mut(whose)) {
+        kept.find = Some(find.clone());
+    }
+    find
+}
+
+/// Esc in one of the panel's conversations: its find closed, else what's being reverted put back, else its answer
+/// stopped. false: none has the keys, or nothing's left of that to do.
+pub fn escape(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+    let Some((item, whose, thread)) = focused(shell, window, cx) else { return false };
+    if let Some(find) = thread.find {
+        find.update(cx, |find, cx| find.close(window, cx));
+        return true;
+    }
+    match whose {
+        Whose::Question(key) => super::side_questions::escape(shell, &item, key, cx),
+        Whose::Agent(_) => false,
+    }
 }
 
 impl ChatWork {
@@ -84,6 +157,8 @@ pub struct Lists {
     pub moving: Option<Move>,
     /// The box over Side questions' list.
     pub ask: Option<Entity<InputState>>,
+    /// The side questions' list's scroll (a thread open under its line is in it).
+    pub page: gpui::ScrollHandle,
     /// The chat whose draft the ask box holds.
     pub ask_chat: Option<HostItem>,
     polling: bool,
@@ -485,54 +560,67 @@ pub fn icon_button(
 }
 
 
-/// A transcript's blocks drawn as the main chat draws them (view::transcript_item), from base on in its disclosure
-/// keys (so they're its own, not the main chat's), width wide.
-pub fn transcript(
-    shell: &Shell,
-    transcript: &Transcript,
-    base: usize,
-    width: f32,
-    metrics: Metrics,
-    window: &mut Window,
-    cx: &mut Context<Shell>,
-) -> Vec<AnyElement> {
-    let history = ChatHistory::read(transcript);
-    let blocks: Vec<Arc<ChatBlock>> = history.blocks.into_iter().map(Arc::new).collect();
-    transcript_blocks(shell, &client_core::history::grouped(&blocks, &[]), base, width, metrics, window, cx)
+/// A transcript's blocks, as they're drawn.
+pub fn blocks_of(transcript: &Transcript) -> Vec<Arc<ChatBlock>> {
+    let blocks: Vec<Arc<ChatBlock>> = ChatHistory::read(transcript).blocks.into_iter().map(Arc::new).collect();
+    client_core::history::grouped(&blocks, &[])
 }
 
-/// As transcript, of blocks read (and grouped) already.
+/// What's done with a message of yours in a conversation: which can be reverted (the block, its uuid), and how.
+pub struct Reverts {
+    pub own: std::collections::BTreeMap<usize, String>,
+    pub revert: std::rc::Rc<dyn Fn(&mut Shell, &str, &mut Window, &mut Context<Shell>)>,
+}
+
+/// A conversation's blocks drawn as the main chat draws them (view::transcript_item), from base on in its disclosure
+/// keys (so they're its own, not the main chat's), width wide. find: its bar, if it's open, and what scrolls it.
+#[allow(clippy::too_many_arguments)]
 pub fn transcript_blocks(
     shell: &Shell,
     blocks: &[Arc<ChatBlock>],
     base: usize,
     width: f32,
     metrics: Metrics,
+    find: Option<(&Entity<ChatFind>, &gpui::ScrollHandle)>,
+    reverts: Option<Reverts>,
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> Vec<AnyElement> {
     let entity = cx.entity().downgrade();
     let dark = cx.theme().mode.is_dark();
+    if let Some((find, scroll)) = find {
+        let said = blocks.iter().map(|block| super::super::find::said(block, &shell.disclosed));
+        find.update(cx, |find, cx| find.read(Scroller::Page(scroll.clone()), said, false, window, cx));
+    }
     blocks
         .iter()
         .enumerate()
         .map(|(i, block)| {
+            let draw = |button: Option<AnyElement>, window: &mut Window, cx: &mut gpui::App| {
+                super::super::view::transcript_item_beside(
+                    &shell.skin, block, base + i, base + i, &shell.disclosed, &Default::default(), &entity, metrics, dark,
+                    button, window, cx,
+                )
+            };
+            let item = match reverts.as_ref().and_then(|r| Some((r, r.own.get(&i)?.clone()))) {
+                Some((reverts, uuid)) => {
+                    let (weak, revert) = (entity.clone(), std::rc::Rc::clone(&reverts.revert));
+                    let id = gpui::SharedString::from(format!("side-turn-{uuid}"));
+                    let pressed = move |window: &mut Window, cx: &mut gpui::App| {
+                        let _ = weak.update(cx, |shell, cx| revert(shell, &uuid, window, cx));
+                    };
+                    frontend_gpui::own_turn::own_turn(id, metrics.body, pressed, window, cx, |button, window, cx| draw(Some(button), window, cx))
+                }
+                None => draw(None, window, cx),
+            };
+            let item = match find {
+                Some((find, _)) => find.read(cx).mark(i, item, cx),
+                None => item,
+            };
             // (each as wide as the box it's in, said outright: its text measured unbounded wouldn't wrap)
             div()
                 .w(px(width.max(1.)))
-                .child(super::super::view::transcript_item(
-                    &shell.skin,
-                    block,
-                    base + i,
-                    base + i,
-                    &shell.disclosed,
-                    &Default::default(),
-                    &entity,
-                    metrics,
-                    dark,
-                    window,
-                    cx,
-                ))
+                .child(item)
                 .into_any_element()
         })
         .collect()

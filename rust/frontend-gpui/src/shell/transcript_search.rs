@@ -295,11 +295,7 @@ impl Shell {
                             if this.shown.is_empty() && tries < 60 {
                                 return false;
                             }
-                            this.on_open_find(&super::main_menu::OpenFind, window, cx);
-                            if let Some(input) = this.find_input() {
-                                input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
-                                this.find_look(&words, cx);
-                            }
+                            this.find_words(&words, window, cx);
                             true
                         })
                         .unwrap_or(true)

@@ -13,12 +13,32 @@ use super::rows::Mark;
 use crate::{
     connection::{Client, Error},
     copy::say,
+    revert::{self, Reverting},
     state::{HostItem, LiveMessage, Transcript},
 };
 
 /// What a side question's first message is put after: so it answers from what it knows.
 pub const PREFACE: &str = "(This is a side question, asked while you work on the conversation above. Answer it \
 briefly from what you already know; don't continue the task or use tools.)\n\n";
+
+/// Something asked of a side question's session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Asked {
+    pub text: String,
+    /// The uuid it was sent with: what a revert names.
+    pub uuid: String,
+    /// How far its session's live messages were as it was asked.
+    pub at: usize,
+    /// How far they were when what came after it was taken back (a revert): nothing past that is its answer.
+    pub end: Option<usize>,
+}
+
+impl Asked {
+    /// Something asked now, at so many live messages.
+    pub fn new(text: String, at: usize) -> Self {
+        Self { text, uuid: uuid::Uuid::new_v4().to_string(), at, end: None }
+    }
+}
 
 /// One side question.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,9 +49,13 @@ pub struct SideQuestion {
     pub question: String,
     /// Its session on the chat's host, once it's started.
     pub session: Option<HostItem>,
-    /// What was asked of it, and how far its session's live messages were at each ask (the first is its question,
-    /// sent after PREFACE; its row's title says it, so its thread doesn't).
-    pub asks: Vec<(String, usize)>,
+    /// What was asked of it (the first is its question, sent after PREFACE; its row's title says it, so its thread
+    /// doesn't).
+    pub asks: Vec<Asked>,
+    /// A follow-up of its being reverted.
+    pub reverting: Option<Reverting>,
+    /// Its agent's program takes back a message (Codex's has no rewind).
+    pub rewinds: bool,
     /// Stopped by hand (Esc, the box's stop): marked stopped, not failed, as its answer ends.
     pub stopped: bool,
     /// Its thread open under its line.
@@ -54,6 +78,8 @@ pub struct Said {
     pub mark: Option<Mark>,
     /// Its thread, for the transcript drawing.
     pub thread: Transcript,
+    /// The follow-ups its thread shows, each its uuid and what it said, in order.
+    pub follow_ups: Vec<(String, String)>,
     /// Its meter's count and fill, once its agent's said (get_context_usage).
     pub context: Option<(String, f64)>,
     /// How many answers it's had (its meter's asked again after each).
@@ -112,6 +138,38 @@ struct SyntheticText {
 }
 
 impl SideQuestion {
+    /// Whether a follow-up of its can be reverted now: its session's there and not answering, its agent's program can,
+    /// and one isn't being made.
+    pub fn can_revert(&self, busy: bool) -> bool {
+        self.session.is_some() && !busy && self.rewinds && !revert::asked(&self.reverting)
+    }
+
+    /// A follow-up reverted, tentatively: what it said put in the box. One being reverted already is let go of, the box
+    /// from before either kept for Esc.
+    pub fn revert(&mut self, uuid: &str) -> bool {
+        let Some(asked) = self.asks.iter().skip(1).find(|a| a.uuid == uuid) else { return false };
+        let before = std::mem::replace(&mut self.draft, asked.text.clone());
+        revert::begin(&mut self.reverting, uuid, before);
+        true
+    }
+
+    /// Esc on a revert not made: what it hid shown again, the box as it was. false: there's none.
+    pub fn cancel_revert(&mut self) -> bool {
+        revert::cancel(&mut self.reverting).map(|draft| self.draft = draft).is_some()
+    }
+
+    /// Its agent took it back: the follow-up and what came after it gone.
+    pub fn reverted(&mut self) {
+        let Some(r) = self.reverting.take() else { return };
+        let Some(n) = self.asks.iter().position(|a| a.uuid == r.uuid) else { return };
+        let end = self.asks[n].at;
+        self.asks.truncate(n);
+        if let Some(last) = self.asks.last_mut() {
+            last.end = Some(last.end.map_or(end, |was| was.min(end)));
+        }
+        self.stopped = false;
+    }
+
     /// What its session's said so far (live: raw agent stream-json frames as the host relayed them).
     pub fn said(&self, live: &[LiveMessage]) -> Said {
         let parsed: Vec<LiveFrame> = live
@@ -123,10 +181,12 @@ impl SideQuestion {
             .enumerate()
             .filter(|(_, f)| f.kind.as_deref() == Some("result"))
             .collect();
-        let last_ask = self.asks.last().map(|(_, at)| *at);
+        let last_ask = self.asks.last().map(|a| a.at);
         let answered = last_ask.is_none_or(|at| results.iter().any(|(i, _)| *i >= at));
         let busy = self.session.is_some() && !answered;
-        let last = results.last().map(|(_, f)| *f);
+        // (not the answer to one that's been taken back)
+        let cut = self.asks.last().and_then(|a| a.end).unwrap_or(usize::MAX);
+        let last = results.iter().rfind(|(i, _)| *i < cut).map(|(_, f)| *f);
         let mark = if busy {
             Some(Mark::Running)
         } else if self.refused.is_some() {
@@ -140,8 +200,15 @@ impl SideQuestion {
         };
         // (the thread: each follow-up as the chat's user turns are, then what came of it; never its echoed messages)
         let mut thread: Vec<LiveMessage> = Vec::new();
-        for (n, (text, at)) in self.asks.iter().enumerate() {
-            let end = self.asks.get(n + 1).map_or(live.len(), |(_, next)| *next);
+        let mut follow_ups = Vec::new();
+        for (n, Asked { text, uuid, at, end }) in self.asks.iter().enumerate() {
+            if self.reverting.as_ref().is_some_and(|r| r.uuid == *uuid) {
+                break;
+            }
+            let end = end.unwrap_or_else(|| self.asks.get(n + 1).map_or(live.len(), |next| next.at));
+            if n > 0 {
+                follow_ups.push((uuid.clone(), text.clone()));
+            }
             if n > 0
                 && let Ok(v) = serde_json::to_value(SyntheticUser {
                     kind: "user",
@@ -208,6 +275,7 @@ impl SideQuestion {
             mark,
             context,
             answers: results.len(),
+            follow_ups,
             thread: Transcript {
                 live: thread,
                 ..Transcript::default()
@@ -311,14 +379,14 @@ pub async fn start(
         .ok_or_else(|| Error::Protocol("host started no session".into()))
 }
 
-/// text asked of a side question's session (first: its first question, after PREFACE).
-pub async fn ask(client: &Client, session: &str, text: &str, first: bool) -> Result<(), Error> {
+/// text asked of a side question's session, by uuid (first: its first question, after PREFACE).
+pub async fn ask(client: &Client, session: &str, uuid: &str, text: &str, first: bool) -> Result<(), Error> {
     let text = if first {
         format!("{PREFACE}{text}")
     } else {
         text.to_owned()
     };
-    client.send_chat(session, &text).await.map(drop)
+    client.send_chat_as(session, uuid, &text, &[]).await
 }
 
 /// Its answer stopped.
@@ -383,7 +451,8 @@ mod tests {
             host: "h".into(),
             id: "s".into(),
         });
-        q.asks.push(("why?".into(), 0));
+        let asked = |text: &str, at| Asked { text: text.into(), uuid: format!("u{at}"), at, end: None };
+        q.asks.push(asked("why?", 0));
         let frame = |s: &str| LiveMessage::from(&serde_json::from_str::<serde_json::Value>(s).unwrap());
         let mut live = vec![frame(r#"{"type": "user", "message": {"content": "echo"}}"#)];
         assert_eq!(q.said(&live).mark, Some(Mark::Running));
@@ -395,12 +464,30 @@ mod tests {
         assert!(!said.busy);
         assert_eq!(said.mark, None);
         assert_eq!(said.thread.live.len(), 2);
-        q.asks.push(("and?".into(), live.len()));
+        q.asks.push(asked("and?", live.len()));
         live.push(frame(
             r#"{"type": "result", "is_error": true, "result": "no"}"#,
         ));
         let said = q.said(&live);
         assert_eq!(said.mark, Some(Mark::Failed));
         assert_eq!(said.thread.live.len(), 5);
+        // the follow-up taken back: hidden at once, the box its words; Esc puts both back
+        q.rewinds = true;
+        assert!(q.can_revert(false) && !q.can_revert(true));
+        assert_eq!(said.follow_ups, [("u3".to_owned(), "and?".to_owned())]);
+        q.draft = "half written".into();
+        assert!(!q.revert("u0"), "its first question isn't a follow-up");
+        assert!(q.revert("u3"));
+        assert_eq!((q.draft.as_str(), q.said(&live).thread.live.len()), ("and?", 2));
+        assert!(q.cancel_revert());
+        assert_eq!((q.draft.as_str(), q.said(&live).thread.live.len()), ("half written", 5));
+        // made: its failed answer no longer its row's mark, nor in the thread of the one asked in its place
+        assert!(q.revert("u3"));
+        q.reverted();
+        let said = q.said(&live);
+        assert_eq!((said.mark, said.busy, said.thread.live.len()), (None, false, 2));
+        q.asks.push(asked("or?", live.len()));
+        assert!(q.said(&live).busy);
+        assert_eq!(q.said(&live).thread.live.len(), 3);
     }
 }

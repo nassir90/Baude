@@ -16,6 +16,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     meta::{self, Journal, Link, LinkOut},
     panes::LayoutSpec,
+    revert::{self, Reverting},
     state::{HostItem, Settings},
 };
 use gpui::{
@@ -27,6 +28,9 @@ use gpui_kit::{
     ActiveTheme,
     input::{InputEvent, InputState},
 };
+
+use client_core::wire::types::SessionState;
+use frontend_gpui::chat_find::Scroller;
 
 use super::{
     Shell,
@@ -83,6 +87,15 @@ pub(super) struct MetaPage {
     first_said: Option<String>,
     pub(super) pending: meta::PendingPrompt,
     shown_hint: String,
+    /// Its find bar, while it's open.
+    pub(super) find: Option<Entity<frontend_gpui::chat_find::ChatFind>>,
+    /// Your messages in it that can be reverted (the block, its uuid), and the one being.
+    own: Rc<std::collections::BTreeMap<usize, String>>,
+    reverting: Option<Reverting>,
+    /// The message taken back last, till its transcript hasn't it either.
+    gone: Option<String>,
+    /// Its first message was taken back, and what the app told Meta of itself with it: told again with the next.
+    untold: bool,
 }
 
 thread_local! {
@@ -148,6 +161,11 @@ impl MetaPage {
             scene_ask: None,
             pending: Default::default(),
             shown_hint: String::new(),
+            find: None,
+            own: Rc::default(),
+            reverting: None,
+            gone: None,
+            untold: false,
             first_said: None,
         }
     }
@@ -361,8 +379,113 @@ impl Shell {
         // (its prompt being sent, its changes bar and the forms it left open: the last conversation's)
         self.meta.pending = Default::default();
         self.meta.journal = Rc::default();
+        self.meta.own = Rc::default();
+        self.meta.untold = false;
+        // (a revert not made: the box as it was before it)
+        if let Some(draft) = revert::cancel(&mut self.meta.reverting) { self.meta_box(draft, cx); }
         self.meta_forms_drop_open();
         cx.notify();
+    }
+
+    /// Meta's box holding text, as the window's next drawn.
+    fn meta_box(&mut self, text: String, cx: &mut Context<Self>) {
+        let (input, handle) = (self.meta.input.clone(), self.window);
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| input.update(cx, |i, cx| i.set_value(text, window, cx)));
+        });
+    }
+
+    /// Whether a message of yours to Meta can be reverted now: not while it's answering or there's one on its way to
+    /// it, and not on Codex's models, whose program has no rewind.
+    fn meta_can_revert(&self) -> bool {
+        let Some(chat) = self.meta.chat() else { return false };
+        !self.meta.starting && !self.meta.resuming && !revert::asked(&self.meta.reverting)
+            && self.meta.pending.text().is_empty() && self.outgoing_meta().is_none()
+            && self.network.read(|app| app.session(&chat).is_some_and(|s| {
+                !matches!(s.state, Some(SessionState::Working | SessionState::Waiting))
+                    && client_core::models::runs_on(s.model.as_ref().and_then(Option::as_deref).unwrap_or_default()) != "codex"
+            }))
+    }
+
+    /// ⟳ on a message of yours to Meta: it and what's after it hidden, what it said in its box (the box's text kept
+    /// for Esc). What its replies changed stays changed.
+    pub(super) fn meta_revert(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(uuid), Some(ChatBlock::User(text))) = (self.meta.own.get(&index).cloned(), self.meta.blocks.get(index).map(|b| b.as_ref())) else { return };
+        if !self.meta_can_revert() { return; }
+        let text = text.clone();
+        self.meta.input.update(cx, |input, cx| {
+            revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+        });
+        self.meta.list.remeasure();
+        cx.notify();
+    }
+
+    /// Whether Meta's agent's been asked to take a message back, and hasn't: what's sent to it waits.
+    pub(super) fn meta_revert_going(&self) -> bool {
+        revert::asked(&self.meta.reverting)
+    }
+
+    /// Esc on a revert not sent: what it hid shown again, the box as it was. false: none.
+    pub(super) fn meta_cancel_revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = revert::cancel(&mut self.meta.reverting) else { return false };
+        self.meta.input.update(cx, |input, cx| input.set_value(draft, window, cx));
+        self.meta.list.remeasure();
+        cx.notify();
+        true
+    }
+
+    /// Sending with a revert waiting: Meta's agent asked to take the message and all after it back, what's sent held
+    /// (pump) till it has; back in the box, and why said, if it won't. false: it couldn't be asked.
+    pub(super) fn meta_commit_revert(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(chat) = self.meta.chat() else { return true };
+        let first = self.meta.own.values().next().cloned();
+        let Some(rev) = self.meta.reverting.as_mut().filter(|r| !r.asked) else { return true };
+        if self.network.client(&chat.host).is_none() {
+            let why = say("chat_tile.host_away", &[("host", chat.host.as_str().into())]);
+            self.meta.note = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+            cx.notify();
+            return false;
+        }
+        rev.asked = true;
+        let uuid = rev.uuid.clone();
+        let (network, to, target) = (self.network.clone(), chat.clone(), uuid.clone());
+        let task = self.runtime.spawn(async move { revert::rewind(&network, &to, &target).await });
+        cx.spawn(async move |weak, cx| {
+            let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                // (rotated meanwhile: another conversation's)
+                if this.meta.chat().as_ref() != Some(&chat) {
+                    this.meta.reverting = None;
+                } else if let Err(why) = done {
+                    if let Some(rev) = this.meta.reverting.as_mut() { rev.asked = false; }
+                    this.meta.note = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+                    this.give_back_waiting(&client_core::outbox::To::Meta, cx);
+                } else {
+                    // (its transcript says so too, about now: cut here at once, so none of it shows again meanwhile)
+                    let from = this.meta.own.iter().find(|(_, u)| **u == uuid).map_or(this.meta.blocks.len(), |(i, _)| *i);
+                    this.meta.reverting = None;
+                    this.meta.untold |= first.as_ref() == Some(&uuid);
+                    this.meta.gone = Some(uuid);
+                    this.meta_cut(from);
+                }
+                this.pump(&client_core::outbox::To::Meta, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Meta's conversation shown up to a block, and no further.
+    fn meta_cut(&mut self, from: usize) {
+        let n = self.meta.blocks.len();
+        if from < n {
+            Rc::make_mut(&mut self.meta.blocks).truncate(from);
+            Rc::make_mut(&mut self.meta.own).retain(|i, _| *i < from);
+            self.meta.list.splice(from..n, 0);
+        }
     }
 
     /// What couldn't be said to Meta back in its box, after what's there (a call's turns aren't: its microphone hears
@@ -422,6 +545,8 @@ impl Shell {
             Some(Ok(start)) => Some(start),
             None => None,
         };
+        // (its first message taken back, the app's index with it: this one's its first now)
+        let untold = chat.is_some() && std::mem::take(&mut self.meta.untold);
         let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
         let sequence = self.meta.pending.begin(&text, replies);
         // (an agent that never starts: looked at again once it's been given up on, so the message waiting in the box
@@ -440,12 +565,14 @@ impl Shell {
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
+        let text = if untold { network.read(|app| meta::first_message(&self.area.settings, app, &text)) } else { text };
         let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
+                    this.meta.untold |= untold;
                     this.meta.pending.failed(sequence);
                 }
                 match done {
@@ -560,6 +687,7 @@ impl Shell {
         self.meta.drawn = size;
         self.meta.spent = history.cost;
         self.meta.call_running = history.has_unanswered_call();
+        let uuids = history.user_uuids();
         // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
         let blocks: Vec<Arc<ChatBlock>> = history
             .blocks
@@ -581,7 +709,21 @@ impl Shell {
             }
         }
         let old = Rc::clone(&self.meta.blocks);
-        let grouped = client_core::history::grouped(&blocks, &old);
+        let mut grouped = client_core::history::grouped(&blocks, &old);
+        // (none while the first's shown as said only: the transcript hasn't it, so they don't line up)
+        let mut own = match self.meta.first_said {
+            None => client_core::history::revert_targets(&uuids, grouped.iter().map(|b| b.as_ref())),
+            Some(_) => Default::default(),
+        };
+        // (one taken back, still in what's read of its transcript)
+        match own.iter().find(|(_, u)| Some(*u) == self.meta.gone.as_ref()).map(|(i, _)| *i) {
+            Some(from) => {
+                grouped.truncate(from);
+                own.retain(|i, _| *i < from);
+            }
+            None => self.meta.gone = None,
+        }
+        self.meta.own = Rc::new(own);
         // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
         let same = old.iter().zip(&grouped).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
         self.meta.list.splice(same..old.len(), grouped.len() - same);
@@ -699,9 +841,34 @@ impl Shell {
         let dark = theme.mode.is_dark();
         // (its selection, as window points for its views to shade this frame)
         self.share_selection(window);
+        // (your own messages, each with its ⟳, as the chat's; one being reverted: it and what's after it hidden)
+        let own = if self.meta_can_revert() { Rc::clone(&self.meta.own) } else { Rc::default() };
+        let hidden = self.meta.reverting.as_ref().and_then(|r| self.meta.own.iter().find(|(_, u)| **u == r.uuid)).map(|(i, _)| *i);
+        let find = self.meta.find.clone();
+        if let Some(find) = &find {
+            let said = blocks.iter().enumerate().map(|(i, block)| {
+                if hidden.is_some_and(|from| i >= from) { "".into() } else { super::find::said(block, &disclosed) }
+            });
+            find.update(cx, |find, cx| find.read(Scroller::List(self.meta.list.clone()), said, false, window, cx));
+        }
         let conversation = list(self.meta.list.clone(), move |index, window, cx| {
-            let Some(block) = blocks.get(index) else { return div().into_any_element() };
-            super::view::transcript_item(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, window, cx)
+            let Some(block) = blocks.get(index).filter(|_| hidden.is_none_or(|from| index < from)) else { return div().into_any_element() };
+            let item = match own.get(&index) {
+                Some(uuid) => {
+                    let weak = entity.clone();
+                    let revert = move |window: &mut Window, cx: &mut gpui::App| {
+                        let _ = weak.update(cx, |this, cx| this.meta_revert(index, window, cx));
+                    };
+                    frontend_gpui::own_turn::own_turn(format!("meta-turn-{uuid}").into(), metrics.body, revert, window, cx, |button, window, cx| {
+                        super::view::transcript_item_beside(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, Some(button), window, cx)
+                    })
+                }
+                None => super::view::transcript_item(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, window, cx),
+            };
+            match &find {
+                Some(find) => find.read(cx).mark(index, item, cx),
+                None => item,
+            }
         })
         .flex_1()
         .min_h_0()
@@ -874,6 +1041,7 @@ impl Shell {
             .when(self.quad.is_none(), |el| el.rounded(px(4.)).border_1().border_color(theme.border))
             .bg(theme.list)
             .overflow_hidden()
+            .children(self.meta.find.clone())
             // (a selection across its text, as the chat's: chat_select.rs, on Meta's while its page is shown)
             .child(
                 div()

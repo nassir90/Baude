@@ -903,6 +903,11 @@ impl EditCards {
         cards
     }
 
+    /// The edits proposed in the blocks it was made for (for_blocks).
+    pub fn proposed(&self) -> impl Iterator<Item = &str> {
+        self.latest.keys().map(String::as_str)
+    }
+
     fn result_id(call: &crate::history::ToolCall) -> Option<&str> {
         call.output.as_deref()?.strip_prefix("Edit ")?.split_once(" to ").map(|(id, _)| id)
     }

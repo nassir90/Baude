@@ -169,6 +169,9 @@ impl Shell {
         let text = input.read(cx).value().to_string();
         let speaking = self.voice.dictating_into(None, true);
         if text.trim().is_empty() && !speaking { return; }
+        // (a revert waiting: made first, as the chat's; "clear" begins a new conversation, nothing to take back in it)
+        let clear = matches!(text.trim().to_lowercase().as_str(), "clear" | "/clear");
+        if !clear && !self.meta_commit_revert(cx) { return; }
         let words = speaking.then(|| self.dictation_leaves(&text, false, cx)).flatten();
         input.update(cx, |i, cx| i.set_value("", window, cx));
         self.put_out(To::Meta, text, words, false, Parts::default(), cx);
@@ -282,7 +285,7 @@ impl Shell {
     pub(super) fn pump(&mut self, to: &To, cx: &mut Context<Self>) {
         loop {
             match to {
-                To::Meta if self.meta.starting || self.meta.resuming => return,
+                To::Meta if self.meta.starting || self.meta.resuming || self.meta_revert_going() => return,
                 // (another chat's start under way: this one's after it)
                 To::New if self.pending => return,
                 To::Chat(chat) if self.revert_going(chat) => return,
@@ -651,8 +654,8 @@ impl Shell {
     }
 
     /// Everything waiting to go to a chat given back (its revert was refused, or let go of).
-    pub(super) fn give_back_waiting(&mut self, chat: &HostItem, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.outbox.iter().filter(|m| matches!(&m.to, To::Chat(c) if c == chat) && m.waiting()).map(|m| m.id.clone()).collect();
+    pub(super) fn give_back_waiting(&mut self, to: &To, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.outbox.iter().filter(|m| m.to == *to && m.waiting()).map(|m| m.id.clone()).collect();
         for id in ids {
             if let Some(m) = self.outbox.take(&id) { self.give_back(m, None, cx); }
         }

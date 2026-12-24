@@ -445,12 +445,12 @@ impl CodeBlock {
                                                 && ((dy > px(0.) && at < px(0.)) || (dy < px(0.) && -at < most)),
                                         );
                                     })
-                                    .child(Inline::new(
+                                    .child(super::found::scrolling_box(handle.clone(), Inline::new(
                                         "code",
                                         self.state.clone(),
                                         vec![],
                                         self.styles.clone(),
-                                    )),
+                                    ))),
                             ),
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)

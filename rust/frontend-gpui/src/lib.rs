@@ -84,6 +84,10 @@ pub mod settings_ui;
 pub mod model_palette;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+/// Find in a conversation (⌘F), Baude's and Record's.
+pub mod chat_find;
+/// A message of yours with its ⟳.
+pub mod own_turn;
 /// ⌘K, Baude's and Record's.
 pub mod palette;
 /// What a picture's bytes are, for gpui to read.

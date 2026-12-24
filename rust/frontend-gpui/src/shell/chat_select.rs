@@ -84,7 +84,7 @@ impl ChatSel {
 
 impl Shell {
     /// The conversation shown now: Meta's while its page is in the chat's place, else the chat's.
-    fn pane(&self) -> SelPane {
+    pub(super) fn pane(&self) -> SelPane {
         if self.aside == Some(super::Aside::Meta) { SelPane::Meta } else { SelPane::Chat }
     }
 

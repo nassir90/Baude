@@ -150,6 +150,18 @@ pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collecti
     latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
 }
 
+/// Which of the blocks shown are messages of yours that can be reverted, and by which uuid (user_uuids: each of yours in
+/// order, those shown the same ones however the calls between them are folded).
+pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Item = &'a ChatBlock>) -> BTreeMap<usize, String> {
+    let visible = shown.into_iter().enumerate().filter_map(|(i, b)| match b {
+        ChatBlock::User(text) => Some((i, text)),
+        _ => None,
+    });
+    uuids.iter().zip(visible).filter_map(|(uuid, (row, text))| {
+        crate::sender::said_by(text).is_none().then(|| Some((row, uuid.clone()?))).flatten()
+    }).collect()
+}
+
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
 /// so it's seen unchanged and not drawn again.
@@ -942,22 +954,13 @@ impl ChatHistory {
     /// Revert buttons belong to committed user rows. Grouping tools changes
     /// row indices but preserves user order, including uncommitted echoes.
     pub fn revert_targets(&self, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, String> {
-        let users = self.blocks.iter().enumerate().filter(|(_, b)| matches!(b, ChatBlock::User(_)));
-        let visible = shown.iter().enumerate().filter_map(|(i, b)| match b.as_ref() {
-            ChatBlock::User(text) => Some((i, text)),
-            _ => None,
-        });
-        users.zip(visible).filter_map(|((at, _), (row, text))| {
-            let uuid = self.user_marks.get(&at)?;
-            crate::sender::said_by(text).is_none().then(|| (row, uuid.clone()))
-        }).collect()
+        revert_targets(&self.user_uuids(), shown.iter().map(|b| b.as_ref()))
     }
 
     pub fn has_user_turn(&self, uuid: &str) -> bool {
         self.user_marks.values().any(|id| id == uuid)
     }
 
-    #[cfg(test)]
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {

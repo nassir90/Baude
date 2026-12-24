@@ -55,16 +55,18 @@ pub fn matches(blocks: &[Arc<ChatBlock>], query: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The bar's count: "3 of 12", or "No matches" (nothing looked for: nothing).
-pub fn count(at: Option<usize>, total: usize, query: &str) -> String {
+/// The bar's count: "3 of 12", or "No matches" (nothing looked for: nothing). more: an earlier part of the chat
+/// isn't held, so there may be more in it ("3 of 12+"; none in what's held, Enter looks there).
+pub fn count(at: Option<usize>, total: usize, query: &str, more: bool) -> String {
     if query.trim().is_empty() {
         return String::new();
     }
-    match (at, total) {
-        (_, 0) => say("find.no_matches", &[]),
-        (Some(at), total) => say("find.match_of", &[("at", (at + 1).to_string().into()), ("total", total.to_string().into())]),
-        (None, total) => say("find.match_of", &[("at", "0".into()), ("total", total.to_string().into())]),
+    if total == 0 {
+        return say(if more { "find.earlier" } else { "find.no_matches" }, &[]);
     }
+    let at = at.map_or(0, |at| at + 1);
+    let key = if more { "find.match_of_more" } else { "find.match_of" };
+    say(key, &[("at", at.to_string().into()), ("total", total.to_string().into())])
 }
 
 /// The next match from at (forward, or back), wrapping round.
@@ -95,8 +97,10 @@ mod tests {
         assert_eq!(occurrences("Fix the Login bug", "LOGIN"), [(8, 13)]);
         assert_eq!(step(Some(2), 3, true), Some(0));
         assert_eq!(step(Some(0), 3, false), Some(2));
-        assert_eq!(count(Some(0), 3, "login"), "1 of 3");
-        assert_eq!(count(None, 0, "zz"), say("find.no_matches", &[]));
+        assert_eq!(count(Some(0), 3, "login", false), "1 of 3");
+        assert_eq!(count(Some(0), 3, "login", true), "1 of 3+");
+        assert_eq!(count(None, 0, "zz", false), say("find.no_matches", &[]));
+        assert_eq!(count(None, 0, "zz", true), say("find.earlier", &[]));
         assert!(matches(&blocks, "  ").is_empty());
     }
 }

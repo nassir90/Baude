@@ -578,12 +578,15 @@ impl Element for Inline {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
         }
 
-        // (the words looked for (find), each match in found's tint, the current one's stronger: hooks::set_find)
-        if let Some(marks) = super::hooks::find_marks(window.window_handle().window_id()) {
-            let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
-            for (start, end) in occurrences(&self.text, &marks.words) {
-                let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
-                self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
+        // (the words looked for (find), each match in found's tint, the current one's stronger: found.rs)
+        if let Some(words) = super::found::words() {
+            for (start, end) in occurrences(&self.text, &words) {
+                let line = text_layout.line_height();
+                let top = text_layout.position_for_index(start).unwrap_or(bounds.origin);
+                let foot = text_layout.position_for_index(end).unwrap_or(top);
+                let at = Bounds::from_corners(top, point(foot.x.max(top.x), foot.y + line));
+                let tint = super::found::paint_match(at);
+                self.paint_range(start, end, tint, &text_layout, &bounds, window);
             }
         }
         if let Some(selection) = &state.selection {

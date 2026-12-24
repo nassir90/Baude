@@ -178,11 +178,54 @@ type Found = Vec<(std::ops::Range<usize>, String)>;
 type Key = (Option<Base>, String);
 type Job = (Key, Vec<client_core::links::Found>);
 thread_local! {
-    static FOUND: RefCell<std::collections::HashMap<Key, Found>> = RefCell::default();
+    static FOUND: RefCell<Cache> = RefCell::default();
     static CHECKS: RefCell<Option<futures::channel::mpsc::Sender<Job>>> = const { RefCell::new(None) };
     static RETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The file links find made: the only ones opened (a reply writing its own baude-file: link opens nothing).
     static MADE: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// How much text's links are kept for. A reply being written is found in again at each word, all of it so far: by a
+/// count of texts alone, one long reply kept hundreds of copies of itself.
+const FOUND_BYTES: usize = 1024 * 1024;
+
+/// What find found, by text and folder, those drawn longest ago let go of first (they're found again as they're drawn).
+#[derive(Default)]
+struct Cache {
+    /// (the links, and when they were last asked for)
+    found: std::collections::HashMap<Key, (Found, u64)>,
+    asks: u64,
+    bytes: usize,
+}
+
+impl Cache {
+    fn get(&mut self, key: &Key) -> Option<Found> {
+        self.asks += 1;
+        let (found, asked) = self.found.get_mut(key)?;
+        *asked = self.asks;
+        Some(found.clone())
+    }
+
+    fn keep(&mut self, key: Key, found: Found) {
+        self.asks += 1;
+        self.bytes += key.1.len();
+        if self.found.insert(key.clone(), (found, self.asks)).is_some() {
+            self.bytes -= key.1.len();
+        }
+        if self.bytes > FOUND_BYTES {
+            // (down to half: not one let go of at every word)
+            let mut oldest: Vec<(u64, Key)> = self.found.iter().map(|(k, (_, asked))| (*asked, k.clone())).collect();
+            oldest.sort_unstable_by_key(|(asked, _)| *asked);
+            oldest.pop();
+            for (_, key) in oldest {
+                if self.bytes <= FOUND_BYTES / 2 {
+                    break;
+                }
+                self.bytes -= key.1.len();
+                self.found.remove(&key);
+            }
+        }
+    }
 }
 
 fn address(link: &client_core::links::Found) -> (std::ops::Range<usize>, String) {
@@ -212,7 +255,7 @@ fn start_checks(cx: &mut App) {
             let mut changed = RETRY.with(|retry| retry.replace(false));
             FOUND.with_borrow_mut(|cache| {
                 for (key, links) in batch {
-                    if let Some(old) = cache.get_mut(&key) && *old != links {
+                    if let Some((old, _)) = cache.found.get_mut(&key) && *old != links {
                         register(&links);
                         *old = links;
                         changed = true;
@@ -233,7 +276,7 @@ fn register(found: &Found) {
 pub(super) fn find(text: &str) -> Found {
     let base = BASE.with_borrow(Clone::clone);
     let key = (base, text.to_owned());
-    if let Some(found) = FOUND.with_borrow(|f| f.get(&key).cloned()) {
+    if let Some(found) = FOUND.with_borrow_mut(|f| f.get(&key)) {
         return found;
     }
     let found: Found = match &key.0 {
@@ -263,13 +306,7 @@ pub(super) fn find(text: &str) -> Found {
             .collect(),
         None => client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect(),
     };
-    FOUND.with_borrow_mut(|f| {
-        // (a long session's texts let go of now and then: they're found again as they're drawn)
-        if f.len() > 4000 {
-            f.clear();
-        }
-        f.insert(key, found.clone());
-    });
+    FOUND.with_borrow_mut(|f| f.keep(key, found.clone()));
     register(&found);
     found
 }
@@ -385,5 +422,27 @@ impl super::Shell {
             .with_priority(4)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_being_written_leaves_no_pile_of_itself() {
+        let mut cache = Cache::default();
+        let shown: Key = (None, "see https://example.com".into());
+        cache.keep(shown.clone(), vec![(4..23, "https://example.com".into())]);
+        let mut reply = String::new();
+        for _ in 0..3000 {
+            reply.push_str("another word ");
+            cache.keep((None, reply.clone()), Vec::new());
+            // (the row over it's drawn each frame too)
+            assert!(cache.get(&shown).is_some());
+            assert!(cache.get(&(None, reply.clone())).is_some());
+            assert!(cache.bytes <= FOUND_BYTES);
+        }
+        assert_eq!(cache.bytes, cache.found.keys().map(|(_, text)| text.len()).sum::<usize>());
     }
 }

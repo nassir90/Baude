@@ -1784,10 +1784,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .font_weight(FontWeight::NORMAL)
                             .text_color(dim)
                             .text_size(px(metrics.caption))
-                            .child(filter_label(
-                                &say("sidebar.all_groups", &[]),
-                                self.view.sidebar_groups.len(),
-                            ))
+                            .child(if self.view.sidebar_groups.is_empty() {
+                                say("sidebar.all_groups", &[])
+                            } else {
+                                filter_label(&say("sidebar.groups", &[]), self.view.sidebar_groups.len())
+                            })
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
                     .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
@@ -2457,7 +2458,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     match menu {
                         Menu::Host => this.pick_new_host(key),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
-                        _ => desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive),
+                        _ => {
+                            desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
+                            this.save_group_filter();
+                        }
                     }
                     if !additive {
                         this.menu = None;

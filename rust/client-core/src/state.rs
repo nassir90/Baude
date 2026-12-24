@@ -810,6 +810,8 @@ settings! {
     editor: String,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
+    /// Explicit filter picks, including groups on hosts still connecting.
+    sidebar_groups: BTreeSet<String>,
     /// The host New session starts a chat on, by its key ("" or Python's "here": this machine), kept across restarts
     /// and while it's gone or deactivated (sidebarmenu.pick_host).
     new_session_host: String,

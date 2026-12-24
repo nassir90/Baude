@@ -76,8 +76,6 @@ pub fn run(launch: Launch) -> ExitCode {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
-            client_core::app_list::show_logo("record");
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
@@ -291,6 +289,8 @@ pub struct Record {
     /// Settings' open drop-down, installed themes and the theme Record started with.
     settings_list: Option<String>,
     themes: Option<client_core::wire::types::ThemesReply>,
+    #[cfg(target_os = "linux")]
+    window_logo: frontend_gpui::accent::WindowLogo,
     started_theme: Option<String>,
     /// Settings → Meta's model palette's search (frontend_gpui::model_palette, Baude's).
     model_search: Entity<InputState>,
@@ -470,6 +470,8 @@ impl Record {
             name_card: None,
             settings_list: None,
             themes: None,
+            #[cfg(target_os = "linux")]
+            window_logo: Default::default(),
             started_theme: None,
             host_pages: Default::default(),
             settings_ticking: false,
@@ -543,7 +545,7 @@ impl Record {
         // (settings.json followed, Baude's: the accent applied as it's picked (cross-faded, as Baude's), the theme
         // Record started with kept, for Theme's row to say a new one's from the next start)
         me.started_theme = me.res_settings.theme().map(str::to_owned);
-        frontend_gpui::accent::apply(me.res_settings.accent(), cx);
+        frontend_gpui::accent::apply_with_logo("record", me.res_settings.accent(), cx);
         if let Some(file) = me.settings.as_ref() {
             let mut changes = file.subscribe();
             cx.spawn(async move |this, cx| {
@@ -553,7 +555,7 @@ impl Record {
                         .update(cx, |this, cx| {
                             this.res_settings = settings;
                             this.apply_sizes();
-                            frontend_gpui::accent::apply(this.res_settings.accent(), cx);
+                            frontend_gpui::accent::apply_with_logo("record", this.res_settings.accent(), cx);
                             cx.notify();
                         })
                         .is_err()
@@ -3447,6 +3449,11 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        {
+            use client_core::prefs::GeneralSettings as _;
+            self.window_logo.sync("record", self.res_settings.accent(), window);
+        }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)

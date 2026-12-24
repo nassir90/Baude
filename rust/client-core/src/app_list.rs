@@ -1138,10 +1138,17 @@ mod tests {
 
     #[test]
     fn logo_takes_the_accent() {
-        let red = logo("baude", Some("red"));
-        assert!(red.contains("#e62d42"), "{}", &red[..red.len().min(300)]);
-        assert_eq!(logo("baude", Some("nope")), logo("baude", None));
-        assert!(icon_png(&red, 64, true).is_some());
+        for app in &APPS {
+            let original = app_logo(app, None);
+            let red = app_logo(app, Some("red"));
+            assert_eq!(red != original, app.follows_accent, "{}", app.name);
+            if app.follows_accent {
+                assert!(red.contains("#e62d42"), "{}", app.name);
+                assert!(icon_png(&red, 64, true).is_some());
+                assert!(icon_png(&red, 128, false).is_some());
+            }
+            assert_eq!(app_logo(app, Some("nope")), original);
+        }
     }
 
     #[test]

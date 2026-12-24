@@ -191,21 +191,28 @@ impl Shell {
         {
             return true;
         }
+        if self.escape_chat(modifiers, window, cx) {
+            return true;
+        }
+        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+            return true;
+        }
+        false
+    }
+
+    /// Escape in the active chat, whichever window it's in: its selection let go of, its find closed, else what's being
+    /// dictated into its box.
+    pub(super) fn escape_chat(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
         if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
-        } else if modifiers != gpui::Modifiers::default() {
-            return false;
-        } else if self.escape_dictation(window, cx) {
-            return true;
-        } else if self.chat_busy() && !self.read_only().0
-            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
-        {
-            self.stop_turn(cx);
         } else {
-            return false;
+            return modifiers == gpui::Modifiers::default() && self.escape_dictation(window, cx);
         }
         true
     }
@@ -655,8 +662,8 @@ impl Render for Shell {
             .children(databases)
             .children(self.lightbox_view(false, window, cx))
             .children(self.row_menu_view(cx))
-            .children(self.link_menu_view(cx))
-            .children(self.sel_menu_view(cx))
+            .children(self.link_menu_view(window, cx))
+            .children(self.sel_menu_view(window, cx))
             .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
@@ -3415,8 +3422,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .flex_col()
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             // (a passage selected and right-clicked: its menu, Copy and Bookmark… (BaudeInternal#621))
-                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                if this.chat_sel_menu_at(ev.position, cx) {
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                if this.chat_sel_menu_at(ev.position, window, cx) {
                                     cx.stop_propagation();
                                 }
                             }))
@@ -3931,7 +3938,7 @@ pub(super) fn transcript_item_beside(
                     let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                         markdown_as((id, key).into(), md, window, cx).into_any_element()
                     };
-                    super::side_panel::signal::reply(piece, key, shell, metrics, &draw, window, cx)
+                    super::side_panel::signal::reply(piece, key, shell, metrics, None, &draw, window, cx)
                         .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
                 },
                 cx,
@@ -3939,7 +3946,7 @@ pub(super) fn transcript_item_beside(
             if let Some(pieces) = pieces {
                 column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
             } else {
-                match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
+                match super::side_panel::signal::reply(text, key, shell, metrics, None, &draw, window, cx) {
                     Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
                     None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
                 }

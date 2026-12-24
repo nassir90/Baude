@@ -69,7 +69,7 @@
         "boolean",
         "null"
       ],
-      "description": "True: what app's process profiles is its defaults again (Baude's own pick, lineprofile.DEFAULTS), what was named in their place dropped."
+      "description": "True: what app's process profiles is picked by its counts again, what was named for it dropped."
     },
     "machine": {
       "type": "boolean",

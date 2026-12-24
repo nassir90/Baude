@@ -16,18 +16,18 @@
       "items": {
         "type": "string"
       },
-      "description": "What's profiled: functions (module.function, module.Class.method) and modules (every function in it): what telemetry_set named for it, else what its counts picked (picked), else Baude's developers' pick (lineprofile.DEFAULTS) till there are counts."
+      "description": "What's profiled: functions (module.function, module.Class.method) and modules (every function in it): what telemetry_set named for it, else what its counts picked (picked), none till there are counts."
     },
     "default": {
       "type": "boolean",
-      "description": "Nothing's named for it by telemetry_set: what it profiles is picked by its counts (or the developers' pick, before there are any)."
+      "description": "Nothing's named for it by telemetry_set: what it profiles is picked by its counts (nothing, before there are any)."
     },
     "error": {
       "type": [
         "string",
         "null"
       ],
-      "description": "Why it isn't profiling what it's told to (a name not found; line_profiler not installed)."
+      "description": "Why it isn't profiling what it's told to (a name not found)."
     },
     "picked": {
       "type": "array",

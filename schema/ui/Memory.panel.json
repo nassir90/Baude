@@ -7,15 +7,6 @@
     "the 'Memory' tab (document-edit icon) in the side panel's switcher, visible only while the open chat is a Bot",
     "it is read again whenever a turn of the Bot ends (the Bot may have written in it)"
   ],
-  "code": [
-    "botmemory.py:BotMemory",
-    "botmemory.py:changes",
-    "botmemory.py:merge",
-    "panels.py:PaneSlide",
-    "sidepanel.py:SidePanel.bot_changed",
-    "diaryeditor.py:DiaryEditor",
-    "recordui.py:EditControls"
-  ],
   "copy": [
     "bot_memory",
     "edit_review"

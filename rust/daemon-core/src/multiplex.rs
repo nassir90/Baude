@@ -187,11 +187,10 @@ pub(crate) fn call(
     msg: &Free,
     bot: Option<&baude_wire::types::BotRef>,
     checkout: &Path,
-    python: &str,
 ) -> Result<Free, String> {
     #[cfg(not(unix))]
     {
-        let _ = (msg, bot, checkout, python);
+        let _ = (msg, bot, checkout);
         return Err("Multiplex isn't on Windows yet".into());
     }
     #[cfg(unix)]
@@ -219,7 +218,7 @@ pub(crate) fn call(
             return Ok(Free::from([("terminals".to_owned(), Value::Array(terminals))]));
         }
         if op == "open" {
-            return opened(&msg, checkout, python).map_err(Failed::said);
+            return opened(&msg, checkout).map_err(Failed::said);
         }
         let tid = msg.get("terminal").unwrap_or(&Value::Null);
         if !crate::state::truthy(tid) {
@@ -258,7 +257,7 @@ pub(crate) fn call(
 }
 
 /// A new terminal in Multiplex's window here, started (and shown) if none's running: what it said.
-fn opened(msg: &Free, checkout: &Path, python: &str) -> Result<Free, Failed> {
+fn opened(msg: &Free, checkout: &Path) -> Result<Free, Failed> {
     let found = |list: Vec<(PathBuf, Info)>| list.into_iter().find(|(_, info)| info.opens);
     if let Some((path, _)) = found(processes()) {
         return ask(&path, msg, Duration::from_secs(30));
@@ -270,7 +269,6 @@ fn opened(msg: &Free, checkout: &Path, python: &str) -> Result<Free, Failed> {
         .create(true)
         .open(&log_path)
         .map_err(|e| Failed::Os(say(&e)))?;
-    let _ = python;
     let Some(exe) = crate::state::companion("multiplex") else {
         return Err(Failed::Value(
             "Multiplex isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)"

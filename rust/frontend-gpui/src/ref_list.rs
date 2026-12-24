@@ -81,7 +81,7 @@ pub fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
     let item = &r.item;
     let bot = matches!(&item.target, RefTarget::Chat { .. }) && item.what == say("sidebar.bot", &[]);
     let logo: AnyElement = match (&r.face, &item.target) {
-        (Some(face), RefTarget::Chat { .. }) => crate::side_pages::git::shaded(
+        (Some(face), RefTarget::Chat { .. }) => crate::faces::shaded(
             gpui::StyledImage::object_fit(img(face.clone()).size_full().rounded_full(), gpui::ObjectFit::Cover),
             ICON_PX,
         ),

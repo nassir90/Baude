@@ -22,7 +22,6 @@ use std::{
 };
 
 use crate::{assets::Assets, theme as gpui_theme};
-use baude_theme::Theme;
 use client_core::{
     copy::say,
     emission::{
@@ -38,7 +37,6 @@ use client_core::{
         protocol::{ControlRequest, DownloadInfo, ErrorReply, InfoReply, OkReply, OpenRequest, PhoneNoteRequest, RequestHead},
     },
     lines::{self, Asked},
-    wire::constants,
 };
 use gpui::{
     App, AppContext, AsyncApp, Bounds, Context, Entity, InteractiveElement, IntoElement,
@@ -181,7 +179,7 @@ pub struct Model {
 
 pub fn run(launch: Launch) -> ExitCode {
     crate::log_to_stderr();
-    let package = match load_theme(launch.theme.as_deref()) {
+    let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
             eprintln!("emission: the theme: {error}");
@@ -326,14 +324,6 @@ pub fn run(launch: Launch) -> ExitCode {
             .detach();
         });
     ExitCode::SUCCESS
-}
-
-fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
 }
 
 /// The profile's socket: each request answered on the app's thread.
@@ -1401,7 +1391,7 @@ impl Render for EmissionView {
         self.banner_timer(cx);
         let theme = cx.theme().clone();
         let ink = theme.foreground;
-        let gap = frontend_px("gap.inside");
+        let gap = gpui_theme::px("gap.inside");
         let viewport = window.viewport_size();
         if let Some(b) = self.backdrop.as_mut() {
             b.show(crate::scene::View {
@@ -1902,12 +1892,6 @@ impl Render for EmissionView {
     }
 }
 
-fn frontend_px(path: &str) -> f32 {
-    baude_theme::css_template(&format!("{{{path}}}"))
-        .ok()
-        .and_then(|v| v.strip_suffix("px").and_then(|n| n.parse::<f32>().ok()))
-        .unwrap_or(0.)
-}
 
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}

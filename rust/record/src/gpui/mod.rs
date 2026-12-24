@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use baude_theme::Theme;
 use client_core::prefs::GeneralSettings as _;
 use client_core::{
     copy::say,
@@ -25,7 +24,6 @@ use client_core::{
             Reader as Records, Recent, Said, chat_text, citation_link, rename_chat, session_facts,
         },
     },
-    wire::constants,
 };
 use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
@@ -66,7 +64,7 @@ pub fn run(launch: Launch) -> ExitCode {
     let theme_path = launch.theme.clone().or_else(|| {
         client_core::state::Settings::load_default().ok().and_then(|s| client_core::themes::picked_in(&s))
     });
-    let package = match load_theme(theme_path.as_deref()) {
+    let package = match gpui_theme::load(theme_path.as_deref()) {
         Ok(package) => package,
         Err(error) => {
             eprintln!("record: the theme: {error}");
@@ -148,14 +146,6 @@ pub fn run(launch: Launch) -> ExitCode {
             .detach();
         });
     ExitCode::SUCCESS
-}
-
-fn load_theme(path: Option<&Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
 }
 
 /// The left bar's width (the pages and the notebooks).
@@ -3822,7 +3812,7 @@ impl Render for Record {
             Some(_) if !open => (gpui::transparent_black(), gpui::transparent_black()),
             Some(glass) => (
                 theme.list.opacity(glass.pane),
-                frontend_gpui::scene::hsla(glass.edge),
+                frontend_gpui::skin::hsla(glass.edge),
             ),
             None => (theme.list, theme.border),
         };

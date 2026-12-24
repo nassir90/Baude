@@ -4,6 +4,7 @@
 //! its own (GitPage), given the chat it's for and a way to its host: Baude's side panel's open chat over the network,
 //! Record's right panel's chat read beside the notes, on this machine's host.
 
+use crate::faces::{self, hex};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
@@ -162,12 +163,6 @@ impl Render for GitPage {
 /// The count GitChat.went_on wants, from what changes as a chat goes on.
 pub fn went_on(what: impl Hash) -> u64 {
     hash(what)
-}
-
-fn hex(c: &str) -> Hsla {
-    gpui::Rgba::try_from(c)
-        .map(Into::into)
-        .unwrap_or(gpui::black())
 }
 
 fn hash(what: impl Hash) -> u64 {
@@ -569,19 +564,9 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
 /// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
 pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElement {
     match picture {
-        Some(picture) => shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
-        None => initials(name, size_px),
+        Some(picture) => faces::shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
+        None => faces::initials(name, size_px),
     }
-}
-
-/// Someone's or a Bot's initials on their colour, in the round, set into the page (frontend_gpui::faces).
-pub fn initials(name: &str, size_px: f32) -> AnyElement {
-    crate::faces::initials(name, size_px)
-}
-
-/// A picture (or initials) in the round, set into the page (frontend_gpui::faces).
-pub fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
-    crate::faces::shaded(inside, size_px)
 }
 
 /// Someone's picture's file, if it's been read.

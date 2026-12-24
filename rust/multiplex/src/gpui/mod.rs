@@ -10,10 +10,8 @@ use std::{
     time::Duration,
 };
 
-use baude_theme::Theme;
 use client_core::{
     copy::say,
-    wire::constants,
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
@@ -31,7 +29,7 @@ use crate::Launch;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
-    let package = match load_theme(launch.theme.as_deref()) {
+    let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
             eprintln!("multiplex: the theme: {error}");
@@ -75,14 +73,6 @@ pub fn run(launch: Launch) -> ExitCode {
         std::mem::forget(app);
     });
     ExitCode::SUCCESS
-}
-
-fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
 }
 
 /// The app: its terminals, its one window, and Bots' requests.
@@ -253,7 +243,7 @@ impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
-        let gap = frontend_px("gap.inside");
+        let gap = gpui_theme::px("gap.inside");
         let bar_h = 34.;
         self.app.update(cx, |app, _| {
             if let Some(b) = app.backdrop.as_mut() {
@@ -342,9 +332,3 @@ impl Render for WindowView {
     }
 }
 
-fn frontend_px(path: &str) -> f32 {
-    baude_theme::css_template(&format!("{{{path}}}"))
-        .ok()
-        .and_then(|v| v.strip_suffix("px").and_then(|n| n.parse().ok()))
-        .unwrap_or(6.0)
-}

@@ -8,7 +8,7 @@
 
 use client_core::markdown_box as md;
 use gpui::{Context, Entity, Window};
-use gpui_kit::input::{InputState, Styler};
+use gpui_kit::input::InputState;
 use super::Shell;
 
 pub(super) fn indent_message(input: &Entity<InputState>, step: i32, window: &mut Window, cx: &mut Context<Shell>) {
@@ -26,11 +26,6 @@ pub(super) fn indent_message(input: &Entity<InputState>, step: i32, window: &mut
         });
         cx.stop_propagation();
     }
-}
-
-/// The styler every message box is given (InputState::styled): the library's, a page's line written in has it too.
-pub(super) fn styler() -> Styler {
-    frontend_gpui::markdown_style::styler()
 }
 
 impl super::Shell {

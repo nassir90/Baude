@@ -1475,7 +1475,7 @@ impl Shell {
             });
         let avatar = if let Some(picture) = picture {
             use gpui::StyledImage;
-            super::side_panel::git::shaded(
+            frontend_gpui::faces::shaded(
                 gpui::img(picture)
                     .size_full()
                     .rounded_full()

@@ -22,7 +22,7 @@ use client_core::{
     models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
-    wire::{constants, types::{Session, SessionState}},
+    wire::types::{Session, SessionState},
 };
 use gpui::{
     App, AppContext, Bounds, Context, Entity, ListAlignment, ListState,
@@ -197,7 +197,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     // (text drawn as GTK's is: not thickened)
     frontend_gpui::fonts::plain_glyphs();
-    let package = load_theme(launch.theme.as_deref())?;
+    let package = frontend_gpui::theme::load(launch.theme.as_deref())?;
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -268,7 +268,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel;
             // opened after the first, so it's still the one that answers Meta's tools)
             for (n, other) in others.into_iter().enumerate() {
-                let Ok(package) = load_theme(theme_path.as_deref()) else { continue };
+                let Ok(package) = frontend_gpui::theme::load(theme_path.as_deref()) else { continue };
                 let (w, h) = other.size.map_or((width, height), |(w, h)| (w as f32, h as f32));
                 let step = px(28. * (n + 1) as f32);
                 let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
@@ -461,14 +461,6 @@ fn open_shell(
             cx.new(|cx| Root::new(shell, window, cx))
         },
     )
-}
-
-fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
-    match path {
-        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
-        Some(path) => Theme::load(path, constants::VERSION as i64),
-        None => Theme::from_files("Default", None, None),
-    }
 }
 
 
@@ -907,7 +899,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(markdown_input::styler()));
+        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
         // (the Git page's requests, to the open chat's host over the network; a commit the chat made shown in it)
         let git_link: side_panel::git::Link = {
             let (network, runtime) = (network.clone(), runtime.clone());
@@ -4091,7 +4083,7 @@ impl Shell {
                 && let Some(path) = paths.first()
             {
                 let _ = weak.update_in(cx, |this, window, cx| {
-                    match load_theme(Some(path)) {
+                    match frontend_gpui::theme::load(Some(path)) {
                         Ok(package) => {
                             this.set_theme(package, window, cx);
                             this.backdrop = None;
@@ -4222,7 +4214,7 @@ impl Shell {
     /// A window of the app's own for a view moved out of this one (Move out): the whole Docker or Kubernetes view,
     /// on the same host, over it.
     pub(super) fn open_view_window(&mut self, kind: resources::ResourceWindow, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let package = load_theme(None).map_err(|e| e.to_string())?;
+        let package = frontend_gpui::theme::load(None).map_err(|e| e.to_string())?;
         let here = window.bounds();
         let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
         let launch = Launch { view_out: Some((kind, host.clone())), ..Launch::default() };
@@ -4250,7 +4242,7 @@ impl Shell {
     }
 
     pub(super) fn on_new_window(&mut self, _: &main_menu::NewWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let package = match load_theme(None) {
+        let package = match frontend_gpui::theme::load(None) {
             Ok(package) => package,
             Err(error) => {
                 self.failure = Some(error.to_string());

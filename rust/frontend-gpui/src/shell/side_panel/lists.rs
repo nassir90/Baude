@@ -30,7 +30,7 @@ use gpui_kit::{ActiveTheme, Theme, input::InputState};
 pub use frontend_gpui::ui::{inside, mark};
 use super::super::{
     Shell,
-    view::{Metrics, column, icon, row},
+    view::{Metrics, column, flat, icon, row},
 };
 
 /// One chat's background work and what its pages keep for it.
@@ -462,11 +462,7 @@ pub fn icon_button(
     tip: String,
     theme: &Theme,
 ) -> gpui_kit::button::Button {
-    use gpui_kit::Sizable;
-    use gpui_kit::button::{Button, ButtonVariants};
-    Button::new(id)
-        .ghost()
-        .small()
+    flat(id)
         .tooltip(tip)
         .child(icon(path).text_color(theme.foreground))
 }

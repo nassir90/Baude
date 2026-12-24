@@ -78,45 +78,81 @@ impl Shell {
                 self.new_host = Some(there.clone());
                 if draft.is_some() {
                     // (a draft already on a host that doesn't offer it: begun again on one that does, with it,
-                    // what's typed carried over)
+                    // what's typed and attached carried over)
                     self.menu = None;
-                    self.draft_options.model = Some(value);
-                    let typed = self.composer.read(cx).value().to_string();
-                    self.start(self.cwd.clone(), cx);
-                    self.draft_put = Some(typed);
-                    cx.notify();
-                    return;
+                    self.draft_options.model = Some(value.clone());
+                    let mut options = self.moved_options();
+                    options.apply(client_core::chat::ChatSetting::Model(value));
+                    options.mode = Some(options.mode_or_default());
+                    return self.replace_draft(None, self.new_chat_cwd(there, self.cwd.clone()), options, there.clone(), cx);
                 }
             }
         }
         self.setting(client_core::chat::ChatSetting::Model(value), cx);
     }
 
+    /// The open New session begun again on host, as it's set up, what's typed and attached carried over.
+    pub(super) fn move_draft(&mut self, host: String, cx: &mut Context<Self>) {
+        let Some(chat) = self.view.selected_chat.clone() else { return };
+        if let Some((parent, next)) = self.child_drafts.moved(&chat) {
+            return self.replace_child(parent, next, host, cx);
+        }
+        let (cwd, options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.moved_options());
+        self.replace_draft(None, cwd, options, host, cx);
+    }
+
+    /// The options of the open New session, as its host has them, for one begun again elsewhere.
+    fn moved_options(&self) -> client_core::chat::ChatOptions {
+        let mut options = self.new_chat_options();
+        if let Some(chat) = self.current() {
+            options.model = chat.model.clone().flatten();
+            options.effort = chat.effort.clone().flatten();
+            options.mode = chat.mode.clone().flatten().or(options.mode);
+            options.fast = chat.fast == Some(true);
+        }
+        options
+    }
+
     /// A different host, or a draft its host expired after the last viewer left.
-    /// Keep the original usable until the destination accepts the start.
     pub(super) fn replace_child(
         &mut self,
         parent: client_core::state::HostItem,
-        mut next: client_core::chat::ChildDraft,
+        next: client_core::chat::ChildDraft,
+        host: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (cwd, options) = (next.cwd.clone(), next.options.clone());
+        self.replace_draft(Some((parent, next)), cwd, options, host, cx);
+    }
+
+    /// The draft open (or child's, one under its parent) begun again on host.
+    /// Keep the original usable until the destination accepts the start.
+    fn replace_draft(
+        &mut self,
+        child: Option<(client_core::state::HostItem, client_core::chat::ChildDraft)>,
+        cwd: Option<String>,
+        options: client_core::chat::ChatOptions,
         host: String,
         cx: &mut Context<Self>,
     ) {
         if self.pending { return; }
-        let Some(client) = self.network.client(&host) else { return };
         let from = self.view.selected_chat.clone();
+        let Some(old) = child.as_ref().map(|(_, next)| next.chat.clone()).or_else(|| from.clone()) else { return };
         let fallback = self.remote_cwd.get(&host).cloned();
-        let request = next.clone();
+        let start = |cwd: Option<&str>| client_core::chat::start_request(cwd, &options, "", None, child.as_ref().map(|(_, c)| &c.child));
+        let (request, at_home) = (start(cwd.as_deref()), start(fallback.as_deref()));
+        let (network, to, named) = (self.network.clone(), host.clone(), self.new_host_name(&host));
         self.pending = true;
         self.failure = None;
         let window = self.window.clone();
         let task = self.runtime.spawn(async move {
-            let result = client.start_chat_of(request.cwd.as_deref(), &request.options, "", None, Some(&request.child)).await;
+            let retry = request.cwd.is_some() && request.cwd != at_home.cwd;
+            let result = network.start_session(&to, &named, request).await;
             // Hosts may have different home directories. Only a folder refusal
             // proves the start never happened and is safe to retry.
-            if request.cwd.is_some() && request.cwd != fallback
-                && result.as_ref().is_err_and(|e| e.to_string().starts_with("not a folder here: "))
+            if retry && result.as_ref().is_err_and(|e| e.to_string().starts_with("not a folder here: "))
             {
-                return client.start_chat_of(fallback.as_deref(), &request.options, "", None, Some(&request.child)).await;
+                return network.start_session(&to, &named, at_home).await;
             }
             result
         });
@@ -132,8 +168,7 @@ impl Shell {
                         Ok(Err(e)) => { this.failure = Some(e.to_string()); return; }
                         Err(e) => { this.failure = Some(e.to_string()); return; }
                     };
-                    let old = next.chat.clone();
-                    if this.child_drafts.parent(&old).as_ref() != Some(&parent) { return; }
+                    if let Some((parent, _)) = &child && this.child_drafts.parent(&old).as_ref() != Some(parent) { return; }
                     let chat = client_core::state::HostItem { host, id: session.id };
                     let text = if this.view.selected_chat.as_ref() == Some(&old) {
                         this.draft_put.clone().map(Into::into).unwrap_or_else(|| this.composer.read(cx).value())
@@ -142,13 +177,21 @@ impl Shell {
                     };
                     this.carried_children.remove(&old);
                     this.carried_children.insert(chat.clone());
-                    next.chat = chat.clone();
-                    this.child_drafts.remember(parent.clone(), next);
+                    let parent = child.map(|(parent, mut next)| {
+                        next.chat = chat.clone();
+                        this.child_drafts.remember(parent.clone(), next);
+                        parent
+                    });
                     client_core::chat::transfer_draft(&mut this.drafts, &mut this.attachments, &old, &chat, text);
                     if this.view.selected_chat == from {
-                        this.pending_parent = Some(parent);
-                        this.pending_chat = Some(chat.clone());
+                        if parent.is_some() {
+                            this.pending_parent = parent;
+                            this.pending_chat = Some(chat.clone());
+                        }
+                        // (the chat open moved: a page over it, the Inbox or an aside, stays)
+                        let over = (from.as_ref() == Some(&old)).then(|| (this.view.inbox_open, this.aside));
                         this.open_chat(chat, window, cx);
+                        if let Some(over) = over { (this.view.inbox_open, this.aside) = over; }
                         this.drafts.remove(&old);
                     }
                 });

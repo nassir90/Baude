@@ -705,7 +705,8 @@ impl Shell {
                 To::Meta => None,
             };
             let Some(client) = host.as_ref().and_then(|h| self.network.client(h)) else { continue };
-            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options()));
+            let network = self.network.clone();
+            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options(), self.new_host_name(&host), host));
             self.runtime.spawn(async move {
                 let mut chat = match &to {
                     To::Chat(item) => Some(item.id.clone()),
@@ -718,10 +719,11 @@ impl Shell {
                         let _ = client.inbox_say(&ask.id, &text, &attached).await;
                         continue;
                     }
-                    if chat.is_none() && let Some((cwd, options)) = &new {
+                    if chat.is_none() && let Some((cwd, options, named, host)) = &new {
                         // (its words with the request that starts it: one trip to its host, not two)
                         let prompt = if attached.is_empty() { text.as_str() } else { "" };
-                        let Ok(started) = client.start_chat_of(cwd.as_deref(), options, prompt, None, None).await else { return };
+                        let request = client_core::chat::start_request(cwd.as_deref(), options, prompt, None, None);
+                        let Ok(started) = network.start_session(host, named, request).await else { return };
                         chat = Some(started.id);
                         if !prompt.is_empty() { continue; }
                     }

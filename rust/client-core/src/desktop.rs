@@ -466,6 +466,30 @@ pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
     }
 }
 
+/// What becomes of the New session open, once another host's picked beside it (draft_move).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftMove {
+    /// Nothing to move: it's there already, or something's been sent in it.
+    Stay,
+    /// Not yet: its own host hasn't listed it, or the host picked isn't reached.
+    Wait,
+    /// Begun again on the host picked.
+    Move,
+}
+
+/// Whether the chat open moves to the host picked beside New session: only one with nothing sent in it yet.
+pub fn draft_move(app: &AppState, open: &HostItem, host: &str) -> DraftMove {
+    if open.host == host {
+        return DraftMove::Stay;
+    }
+    let listed = app.hosts.remotes.get(&open.host).and_then(|r| r.chats.iter().find(|c| c.id == open.id));
+    match listed {
+        Some(chat) if chat.draft != Some(true) => DraftMove::Stay,
+        Some(_) if app.hosts.remotes.get(host).is_some_and(crate::hosts::Remote::alive) => DraftMove::Move,
+        _ => DraftMove::Wait,
+    }
+}
+
 /// A chat's group as the sidebar has it: the one it's been put in, else the one it was started in, else its host's.
 fn group_of<'a>(app: &'a AppState, view: &'a ViewState, host: &str, chat: &'a Session) -> &'a str {
     view.chat_groups
@@ -882,6 +906,25 @@ pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsent_new_session_follows_the_host_picked_beside_it() {
+        use crate::{hosts::{FoundBy, Remote}, state::LinkState, wire::types::Where};
+        let mut app = AppState::default();
+        for (slot, key) in [(0, "here"), (1, "there")] {
+            app.hosts.remotes.insert(key.into(), Remote::new(slot, key.into(), Where::default(), FoundBy::Mesh));
+        }
+        let open = HostItem { host: "here".into(), id: "new".into() };
+        app.hosts.remotes.get_mut("there").unwrap().link = LinkState::Connected;
+        assert_eq!(draft_move(&app, &open, "there"), DraftMove::Wait, "not listed yet");
+        app.hosts.remotes.get_mut("here").unwrap().chats = vec![Session { id: "new".into(), draft: Some(true), ..Default::default() }];
+        assert_eq!(draft_move(&app, &open, "there"), DraftMove::Move);
+        assert_eq!(draft_move(&app, &open, "here"), DraftMove::Stay, "it's there");
+        app.hosts.remotes.get_mut("there").unwrap().link = LinkState::Connecting;
+        assert_eq!(draft_move(&app, &open, "there"), DraftMove::Wait, "not reached yet");
+        app.hosts.remotes.get_mut("here").unwrap().chats[0].draft = None;
+        assert_eq!(draft_move(&app, &open, "there"), DraftMove::Stay, "something's been sent in it");
+    }
 
     #[test]
     fn the_groups_filter_has_the_groups_made_too() {

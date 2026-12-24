@@ -71,6 +71,8 @@ mod meta_page;
 mod meta_forms;
 mod frames;
 mod model_palette;
+#[cfg(feature = "snapshot")]
+mod new_host_scene;
 mod permission_mode;
 mod markdown_input;
 mod md_links;
@@ -560,6 +562,10 @@ struct Shell {
     cwd: Option<String>,
     home: Option<String>,
     new_host: Option<String>,
+    /// The host the open New session, nothing sent in it yet, is to move to: the one picked beside it (follow_pick).
+    draft_to: Option<String>,
+    /// Baude was started in a folder of this machine's (--cwd): its own new chat stays here.
+    folder_given: bool,
     frame: Frame,
     history: Rc<ChatHistory>,
     /// The chat history is of.
@@ -1053,6 +1059,7 @@ impl Shell {
             side_panel_open: launch.panel,
             ..Default::default()
         };
+        let folder_given = launch.cwd.is_some();
         let resource_window = launch.view_out.is_some() || launch.scene.iter().any(|s| s == "database-window-sample");
         let start_draft = launch.chat.is_none() && !resource_window
             && !launch.scene.iter().any(|s| s == "host-hold")
@@ -1093,6 +1100,8 @@ impl Shell {
             }),
             home: std::env::var("HOME").ok(),
             new_host: None,
+            draft_to: None,
+            folder_given,
             frame: Frame::default(),
             history: Rc::new(ChatHistory::default()),
             history_key: None,
@@ -1460,6 +1469,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
+            shell.scene_new_host(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {
@@ -1979,13 +1992,15 @@ impl Shell {
                 .any(|host| host.remote == local && host.alive)
         {
             self.start_draft = false;
-            // (the launch's own new chat, here, the host picked beside New session left as it's kept)
+            // (the launch's own new chat, here at once; to the host kept picked beside New session as that's reached)
             let picked = self.new_host.replace(local);
             // (the launch's own new chat: a page opened meanwhile (Ongoing Feedback, Meta) stays where it is)
             self.launch_start = true;
             self.start(self.cwd.clone(), cx);
             self.new_host = picked;
+            self.draft_to = self.picked_new_host().filter(|_| !self.folder_given);
         }
+        self.follow_pick(cx);
         self.finish_provider_moves(cx);
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
@@ -2443,8 +2458,9 @@ impl Shell {
         Some((key, name))
     }
 
-    /// A host picked beside New session: new chats start on it, kept across restarts.
-    pub(super) fn pick_new_host(&mut self, key: String) {
+    /// A host picked beside New session: new chats start on it, kept across restarts, and a New session open with
+    /// nothing sent in it yet moves there.
+    pub(super) fn pick_new_host(&mut self, key: String, cx: &mut Context<Self>) {
         let local = self.frame.local.as_ref() == Some(&key);
         // (its name; one not listed yet keeps the name it was kept with)
         let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string())
@@ -2455,7 +2471,33 @@ impl Shell {
             s.new_session_host = Some(kept);
             s.new_session_host_name = Some(name);
         });
-        self.new_host = Some(key);
+        self.new_host = Some(key.clone());
+        self.draft_to = Some(key);
+        self.follow_pick(cx);
+    }
+
+    /// The open New session moved to the host picked for it, once it can be: listed by its own host, no other start
+    /// under way, that host reached. Something sent in it, or another chat opened: it stays where it is.
+    fn follow_pick(&mut self, cx: &mut Context<Self>) {
+        use client_core::outbox::To;
+        let Some(host) = self.draft_to.clone() else { return };
+        if self.pending { return; }
+        let what = match &self.view.selected_chat {
+            Some(chat) if !self.outbox.iter().any(|m| m.to == To::Chat(chat.clone())) => {
+                self.network.read(|app| desktop::draft_move(app, chat, &host))
+            }
+            _ => desktop::DraftMove::Stay,
+        };
+        if what == desktop::DraftMove::Wait { return; }
+        self.draft_to = None;
+        if what == desktop::DraftMove::Move { self.move_draft(host, cx); }
+    }
+
+    /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
+    pub(super) fn new_host_name(&self, key: &str) -> String {
+        self.network.read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
+            .or_else(|| self.kept_host().filter(|(k, _)| k == key).map(|(_, n)| n))
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.
@@ -3435,12 +3477,10 @@ impl Shell {
         // (a right-click → New session's, its chat's own there, kept)
         let cwd = if parent.is_none() { self.new_chat_cwd(&host, cwd) } else { cwd };
         let remote = !self.is_here(&host);
-        let Some(client) = self.network.client(&host) else {
-            return;
-        };
         // A child is selected only after the start succeeds. Ordinary starts
         // still allow their caller to supply replacement text via draft_put.
         // (one a message starts: what's in the box by now is written after it)
+        let left_open = self.view.selected_chat.clone().filter(|_| parent.is_none() && sent.is_none());
         if parent.is_none() && sent.is_none() {
             self.save_box_before_switch(cx);
             self.draft_put = Some(String::new());
@@ -3474,9 +3514,9 @@ impl Shell {
             options.mode = Some(if options.model.is_some() { options.mode_or_default() } else { self.new_mode() });
         }
         let child_context = child.clone().map(|child| (child, cwd.clone(), options.clone()));
-        let task = self
-            .runtime
-            .spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, child.as_ref()).await });
+        let request = client_core::chat::start_request(cwd.as_deref(), &options, "", None, child.as_ref());
+        let (network, to, named) = (self.network.clone(), host.clone(), self.new_host_name(&host));
+        let task = self.runtime.spawn(async move { network.start_session(&to, &named, request).await });
         let voice_epoch = self.voice.starting();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -3545,6 +3585,10 @@ impl Shell {
                         if left(this) { this.toast(why, cx); } else {
                             this.failure = Some(why);
                             this.pending_parent = None;
+                            // (the chat still open: what was in its box back in it)
+                            if left_open.is_some() && left_open == this.view.selected_chat && this.composer.read(cx).value().is_empty() {
+                                this.draft_put = left_open.as_ref().and_then(|c| this.drafts.get(c)).map(|t| t.to_string());
+                            }
                         }
                         this.voice.failed_start(voice_epoch);
                         if parent.is_none() { this.new_not_started(well, cx); }

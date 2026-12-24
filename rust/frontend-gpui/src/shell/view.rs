@@ -2500,7 +2500,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.pick_new_host(key),
+                        Menu::Host => this.pick_new_host(key, cx),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => {
                             desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);

@@ -10,28 +10,10 @@
     "A turn whose result is an error that signing in again would fix, or whose reply claude wrote in its place saying so (error authentication_failed, or text matching hostlogin.NEEDS_LOGIN: \"Please run /login\", \"claude auth login\", \"Invalid API key\", \"OAuth token has expired\", \"Failed to authenticate\", \"Not logged in\", \"login … time limit / cannot be renewed\", authentication_error, API Error: 401…); once a turn; a host's chat's when its host says the chat's sign-in is needed (one opened later too: its history's error line gives way to the card), Baude's own chat's live only (an old one in history keeps its red line); a Codex or pi chat's keeps its own error"
   ],
   "code": [
-    "chatinput.py:LoginCard",
-    "chatinput.py:_HereLogin",
-    "chatinput.py:_HostLogin",
-    "baudelib/hostlogin.py:login_error",
-    "baudelib/hostlogin.py:start",
-    "metachat.py:MetaChat.login_card",
-    "metaagent.py:Agent",
     "Logins.kt:Login",
     "Logins.kt:LoginCard",
-    "windowremote.py:WindowRemote.sign_in",
-    "windowremote.py:WindowRemote.login_prompt",
-    "windowremote.py:WindowRemote.send_again",
-    "windowremote.py:WindowRemote.restart_claude",
-    "windowremote.py:WindowRemote.sign_out",
-    "baudelib/hostlogin.py:asked",
-    "baudelib/hostlogin.py:heard",
-    "baudelib/hostlogin.py:tell",
-    "chatinput.py:LoginCard.show",
-    "windowremote.py:WindowRemote.h_login",
-    "windowremote.py:WindowRemote.drop_login_line",
     "Logins.kt:Login.hostSaid",
-    "Logins.kt:Logins.hostSaid", "baudelib/hostlogin.py:began", "baudelib/hostlogin.py:ended", "baudelib/hostaccounts.py:_for_chat"
+    "Logins.kt:Logins.hostSaid"
   ],
   "copy": [
     "sign_in",

@@ -1,5 +1,5 @@
-//! The names' list over a box as an @word's typed (metalook.RefCompleter, widgets.PickList): Baude's chat box and
-//! Record's pages (B-52), and the one row every list of names draws (ref_row: widgets.RefRow, ⌘K's too), so they
+//! The names' list over a box as an @word's typed: Baude's chat box and
+//! Record's pages (B-52), and the one row every list of names draws (ref_row, ⌘K's too), so they
 //! never drift apart. What's searched and where the box is are the host's (AtHost); the list is the same everywhere.
 
 use std::{rc::Rc, sync::Arc};
@@ -23,7 +23,7 @@ use crate::ui::row;
 
 /// A row's logo and face: this many px.
 pub const ICON_PX: f32 = 18.;
-/// A row's height: as compact as pre-Sayonara's PickList (its 3 px above and below a line), GTK's ref-list rows'.
+/// A row's height: compact (3 px above and below a line).
 pub const ROW_H: f32 = 24.;
 /// The @ list's rows at most (its foot still counts them all).
 pub const PICK_LIMIT: usize = 100;
@@ -75,7 +75,7 @@ pub fn lit(text: &str, words: &[String], letters: bool) -> StyledText {
     StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights)
 }
 
-/// One name as every list shows it (widgets.RefRow): its logo, or a Bot's face in its place; its name; a dim line on
+/// One name as every list shows it: its logo, or a Bot's face in its place; its name; a dim line on
 /// where it is, never its kind (the logo says it); what was typed lit in both.
 pub fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
     let theme = cx.theme();
@@ -279,7 +279,7 @@ pub fn accept<H: AtHost>(this: &mut H, input: &Entity<InputState>, at: usize, wi
 
 /// A box's keys while its @ list is up (for a box with no / list: Record's pages): Up/Down/Page move the pick, Tab or
 /// Enter take it, Esc leaves it; ⌘Enter / Ctrl+Enter always passes, and Enter's the box's own while what's typed
-/// after the @ is more than a word, till the arrows move to a pick (chatinput.ChatRefCompleter). Otherwise Enter
+/// after the @ is more than a word, till the arrows move to a pick. Otherwise Enter
 /// continues a list, as a page's box does.
 pub fn keys<H: AtHost>(el: gpui::Stateful<gpui::Div>, input: &Entity<InputState>, cx: &mut Context<H>) -> gpui::Stateful<gpui::Div> {
     let (i1, i2, i3) = (input.clone(), input.clone(), input.clone());
@@ -364,7 +364,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
     Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, |pop| pop.on_mouse_move(moved), cx))
 }
 
-/// A name's card (recordhosts.ref_card), the pointer over it in a page: its row as the lists draw it (logo, name,
+/// A name's card, the pointer over it in a page: its row as the lists draw it (logo, name,
 /// where it is) and what it is, just under the pointer.
 pub fn card(row: &Row, at: Point<Pixels>, cx: &App) -> AnyElement {
     let theme = cx.theme();

@@ -169,7 +169,7 @@ pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
 /// How long a stopping host gives its agents to go, its whole stop, before it kills them.
 pub(crate) const GRACE_S: u64 = 10;
 
-/// Where installers put commands, put after PATH's own as Python's baudelib does at import: a host started by
+/// Where installers put commands, put after PATH's own: a host started by
 /// launchd or over ssh has a short PATH.
 pub fn widened_path() -> Option<std::ffi::OsString> {
     #[cfg(unix)]
@@ -268,7 +268,7 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// The machine's name, as Python's socket.gethostname() says it (no `hostname` program: a PATH without one too).
+/// The machine's name (no `hostname` program: a PATH without one too).
 pub(crate) fn hostname() -> String {
     crate::platform::hostname()
 }
@@ -284,12 +284,12 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&data).ok()
 }
 
-/// value written as Python's json.dumps(value) writes it (links, pins, endpoints).
+/// value as compact JSON (links, pins, endpoints).
 pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     atomic::write_json(path, value, None, atomic::Options::default()).map(drop)
 }
 
-/// value written as Python's json.dumps(value, indent=1) writes it (sessions, server.json, senders).
+/// value as indented JSON (sessions, server.json, senders).
 pub(crate) fn write_json_indented(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     let value = serde_json::to_value(value).map_err(io::Error::other)?;
     atomic::write_json(path, &value, Some(1), atomic::Options::default()).map(drop)
@@ -393,7 +393,7 @@ pub(crate) struct Session {
     /// The running adapter was launched with an older MCP server set.
     pub tools_changed: bool,
     pub busy: bool,
-    /// When its turn going on began (Python's turn_began: autofix's).
+    /// When its turn going on began.
     pub turn_began: Option<f64>,
     /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
     /// (sessions::interrupts_overdue).
@@ -413,14 +413,14 @@ pub(crate) struct Session {
     pub queue_held: bool,
     /// Reconsider these messages on the idle watch when their writers regain access.
     pub queue_access_held: BTreeSet<String>,
-    /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
+    /// Its queue kept past a turn a revert stopped: sent at the next turn's end or a send-now.
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
     pub sent_at_turn: bool,
     /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
     pub remote_bot_memory: Option<String>,
     /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,
-    /// else a subagent's Agent call id): serverstate's acting, acting_by.
+    /// else a subagent's Agent call id).
     pub acting: bool,
     pub acting_by: BTreeMap<Option<String>, bool>,
     /// Its agent streams what it writes (text come whole after is what was streamed already).
@@ -583,7 +583,7 @@ impl Session {
     }
 
     /// The per-session state needed to build a wire::Session, captured under the host lock so the listing assembly and
-    /// cross-module reads (accounts, tasks, hostresume, phones) can happen off the lock.
+    /// cross-module reads (accounts, tasks, resumed chats, phones) can happen off the lock.
     pub(crate) fn listing_snapshot(
         &self,
         bot_of: Option<wire::BotOf>,
@@ -849,7 +849,7 @@ pub(crate) fn context_kept(usage: &Value) -> Option<Value> {
     )
 }
 
-/// Python's truthiness, for fields a head may send as any JSON.
+/// Whether a value is truthy, for fields a head may send as any JSON.
 pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -1034,7 +1034,7 @@ pub(crate) struct TranscriptInfo {
 }
 
 impl TranscriptInfo {
-    /// Its title as Python's transcripts.scan_session gives it: a rename, else an agent name, else a summary, else
+    /// Its title: a rename, else an agent name, else a summary, else
     /// its first (or last) prompt's words.
     pub(crate) fn title(&self) -> Option<String> {
         if let Some(t) = self
@@ -1127,7 +1127,7 @@ const NOT_TYPED: &[&str] = &[
     STOPPED,
 ];
 
-/// The parts of a user message the person wrote (Python's _prompt_texts): text blocks, leading reminders taken off,
+/// The parts of a user message the person wrote: text blocks, leading reminders taken off,
 /// injected text left out.
 fn prompt_texts(content: &Value) -> Vec<String> {
     let texts: Vec<&str> = match content {
@@ -1151,7 +1151,7 @@ fn prompt_texts(content: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A user record the person typed (Python's _is_prompt).
+/// A user record the person typed.
 pub(crate) fn is_prompt(rec: &Value) -> bool {
     if rec["type"] != "user"
         || truthy(&rec["isMeta"])
@@ -1190,7 +1190,7 @@ fn titled(typed: &str) -> String {
     baude_plaintext::title(&clean_prompt(typed))
 }
 
-/// Paste wrappers taken off (Python's clean_prompt).
+/// Paste wrappers taken off.
 fn clean_prompt(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;

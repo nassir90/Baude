@@ -51,7 +51,7 @@ class PhoneSession(val meta: JSONObject) {
 
 /** This phone as a host of the mesh: agents, each a Bot (a name, and a memory in its folder), whose loop and tools run
  * here (PhoneAgent, PhoneTools) and whose model calls go to a member of the mesh that has the model (the API proxy:
- * its host process's infer). Heads talk to it in the wire's own lines (wire.py), as to any host process: this app's
+ * its host process's infer). Heads talk to it in the wire's own lines, as to any host process: this app's
  * own (connection, in the app), and the mesh's, through the phone's link (PhoneLink), so Baude and the other members
  * list its agents and read them as any host's. Its hello names the ops it takes (ops), and claims no version. Kept in
  * the app's own folder: phone/sessions (each one's meta), phone/transcripts (each one's, as Claude Code writes one,
@@ -247,7 +247,7 @@ object PhoneHost {
     fun leftDraft(meta: JSONObject) = meta.optBoolean("draft") && meta.optJSONObject("bot") == null
 
     /** (a draft nobody's on: its head left it, or never opened it) Gone in DRAFT_S, unless a head's on it by then or
-     * it's been written in (serverstate.DRAFT_S). */
+     * it's been written in. */
     private fun dropSoon(s: PhoneSession) {
         work.schedule({
             if (synchronized(lock) { sessions[s.id] === s && s.viewers.isEmpty() && leftDraft(s.meta) && !s.busy }) {
@@ -277,7 +277,7 @@ object PhoneHost {
         }
     }
 
-    private const val DRAFT_S = 30L // (serverstate.DRAFT_S)
+    private const val DRAFT_S = 30L
     private const val ASK_TOOL = "AskUserQuestion" // (never allowed without asking: its ask is the question)
 
     private fun handle(head: Head, msg: JSONObject) {
@@ -536,7 +536,7 @@ object PhoneHost {
                 reply(Op.DRAFT_SAVED, "session" to s.id, "draft" to draft)
             }
             Op.QUEUE -> { // (what's written while its turn runs: kept here for every head, and sent by this phone as the
-                // turn ends, as a host's is: hostqueue)
+                // turn ends, as a host's is)
                 var refused = false
                 val kept = synchronized(lock) {
                     if (s.deleted) null else {
@@ -619,7 +619,7 @@ object PhoneHost {
 
     /** A new agent: its folder made, a Bot if it's named, its prompt sent. Its model's one the mesh serves this phone
      * (Inference's value; none given, the first of them, as a host runs its own default). ask_timeout, ask_default and
-     * spawned_by as a host's start has them (a subagent: Auto at most, meshtools.SUBAGENT_MODES). */
+     * spawned_by as a host's start has them (a subagent: Auto at most). */
     private fun start(head: Head, msg: JSONObject, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
         val r = Msg.Start.from(msg)
         if (r.adopt != null)
@@ -809,7 +809,7 @@ object PhoneHost {
         for (h in s.live) if (h !== by) h.send(said)
     }
 
-    // ---- a chat's queue (ChatQueue), as a host keeps it (hostqueue): the messages written while its turn runs, the same
+    // ---- a chat's queue (ChatQueue), as a host keeps it: the messages written while its turn runs, the same
     // on every head; this phone leads it, sending it as the turn ends (ended), or at once if none's going
 
     private fun queueOf(s: PhoneSession): JSONObject =
@@ -919,7 +919,7 @@ object PhoneHost {
             val uuid = record(s, kind, message, null, apiError) ?: return
             if (kind == "assistant") {
                 val content = message.optJSONArray("content")
-                // (at its browser's tools: a call of Emission's in it, as baudelib/serverstate.py's turn_acting has it)
+                // (at its browser's tools: a call of Emission's in it)
                 s.acting = (0 until (content?.length() ?: 0)).mapNotNull { content!!.optJSONObject(it) }
                     .any { it.optString("type") == "tool_use" && it.optString("name").startsWith("mcp__emission__") }
                 s.meta.put("said", now())
@@ -1251,13 +1251,13 @@ object PhoneHost {
 
     private fun picture(s: PhoneSession) = File(root, "pictures/${s.id}")
 
-    // ---- who a message is from, if not its user (wire.py's Senders)
+    // ---- who a message is from, if not its user
 
     private fun sendersFile(s: PhoneSession) = if (s.meta.optBoolean("ephemeral")) File(root, "ephemeral/${s.id}.senders.json")
         else File(root, "senders/${s.id}.json")
 
     /** Its sender store, {uuid: sender} (read the first time it's wanted); null if it's there and can't be read (read
-     * again the next time, and never written over meanwhile), as server.senders has it. */
+     * again the next time, and never written over meanwhile). */
     private fun senders(s: PhoneSession): JSONObject? = synchronized(lock) {
         s.senders ?: run {
             val f = sendersFile(s)
@@ -1281,7 +1281,7 @@ object PhoneHost {
         changed()
     }
 
-    /** Who a request passing a message in (input, start) is from, as server.sent_by has it: through a tunnel, the
+    /** Who a request passing a message in (input, start) is from: through a tunnel, the
      * chat its relay named (else the one its as names) on the member it came from; here, the agent of this phone's its
      * as names; null for the agent's user. */
     private fun sentBy(head: Head, asked: String?): JSONObject? {
@@ -1407,7 +1407,7 @@ object PhoneHost {
         return arrayOf("path" to path, "entries" to entries, "more" to (all.size > DIR_LIMIT))
     }
 
-    /** What @ lists for one of its agents' folders, as a host's catalogue (lookup.items' shape): its files. */
+    /** What @ lists for one of its agents' folders, as a host's catalogue: its files. */
     private fun catalogue(cwd: String): Array<Pair<String, Any?>> {
         val dir = File(cwd).takeIf { cwd.startsWith("/") }?.canonicalFile
         val ok = dir != null && synchronized(lock) { sessions.values.any { it.folder.canonicalFile == dir } }
@@ -1486,11 +1486,11 @@ object PhoneHost {
 
     private const val NL: Byte = 10 // (a newline)
     private const val LONGEST = 64 shl 20 // (of one line, read whole)
-    private const val FILE_LIMIT = 4 shl 20 // (serverstate.FILE_LIMIT)
-    private const val TAKEN = 64 // (serverstate.TAKEN)
+    private const val FILE_LIMIT = 4 shl 20
+    private const val TAKEN = 64
     private const val CATALOGUE_LIMIT = 5000
-    private const val DIR_LIMIT = 2000 // (hostfiles.DIR_LIMIT)
-    private val SUBAGENT_MODES = setOf("auto", "acceptEdits", "default", "plan") // (meshtools.SUBAGENT_MODES)
+    private const val DIR_LIMIT = 2000
+    private val SUBAGENT_MODES = setOf("auto", "acceptEdits", "default", "plan")
     fun cleanBotOf(raw: JSONObject?, defaultHost: String? = null): JSONObject? {
         val bid = raw?.optString("id").orEmpty().takeIf(::isId) ?: return null
         val bname = raw?.optString("name").orEmpty().trim().replace(Regex("\\s+"), " ").take(60).ifBlank { "Bot" }
@@ -1499,7 +1499,7 @@ object PhoneHost {
     }
 
     /** The Bot this chat belongs to ({id, name, host}): its own, a Bot's; else stored bot_of or spawned_by chain;
-     * null for a chat of no Bot's or an ephemeral side question (mirroring Python Session.bot_of). */
+     * null for a chat of no Bot's or an ephemeral side question. */
     fun botOf(s: PhoneSession): JSONObject? = synchronized(lock) {
         if (s.meta.optBoolean("ephemeral")) return@synchronized null
         val hostId = id.ifBlank { null }
@@ -1530,7 +1530,7 @@ object PhoneHost {
     fun memory(s: PhoneSession): File = File(s.folder, MEMORY).also { foldMemory(s.folder) }
 
     /** A Bot's memory where it was (memory.md, in its folder) folded into its Home (Home.md) and taken away, as
-     * docsreview.fold_memory does a host's: Home becomes it if Home's blank, or is it, a blank line, then what Home
+     * a host does its own: Home becomes it if Home's blank, or is it, a blank line, then what Home
      * had. Whether it did. */
     fun foldMemory(folder: File): Boolean {
         val old = File(folder, OLD_MEMORY)

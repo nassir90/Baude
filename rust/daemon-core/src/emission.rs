@@ -1,6 +1,6 @@
-//! Emission from the host (baudelib/emissionlink.py and serverrun's emission ops): Emission's profiles and their
-//! sockets, a Bot's browser tools' requests carried to the Emission that has its profile (started for it, as Python
-//! starts it, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
+//! Emission from the host: Emission's profiles and their
+//! sockets, a Bot's browser tools' requests carried to the Emission that has its profile (started for
+//! it, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
 //! (emission_watch). Emission is an app of its own (rust/emission): this only talks to its sockets and starts it.
 
 #[cfg(unix)]
@@ -34,7 +34,7 @@ const PROFILE_SPACE: uuid::Uuid = uuid::uuid!("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2
 const DEFAULT: &str = "Default";
 const START: Duration = Duration::from_secs(30);
 const WINDOW_START: Duration = Duration::from_secs(20);
-/// The host's wait on Emission's answer (emissiontools.HOST_WAIT_S): a page's load is 30 s of it at most.
+/// The host's wait on Emission's answer: a page's load is 30 s of it at most.
 pub(crate) const HOST_WAIT: Duration = Duration::from_secs(85);
 const HOST_OPS: [&str; 29] = [
     "tabs",
@@ -194,7 +194,7 @@ fn read_profiles() -> Vec<Profile> {
     out
 }
 
-/// profiles.json changed by one process at a time (flock on profiles.lock, as Python's _Changing).
+/// profiles.json changed by one process at a time (flock on profiles.lock).
 struct Changing(#[allow(dead_code)] fs::File);
 
 impl Changing {
@@ -618,7 +618,7 @@ fn call_bot<A: DeserializeOwned>(
     }
 }
 
-/// What the phones' notes tell a Bot's Emission here (phonebrowser.noted): blocking.
+/// What the phones' notes tell a Bot's Emission here: blocking.
 pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
     let pid = bot_profile_id(bot);
     let said = match why {
@@ -652,7 +652,7 @@ pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
     phone_note(&pid, &said);
 }
 
-/// Where a phone's PDF is written on this host (emissionlink.pdf_path): asked, a file or folder; else Downloads.
+/// Where a phone's PDF is written on this host: asked, a file or folder; else Downloads.
 pub(crate) fn pdf_path(asked: &str, title: &str, url: &str) -> Result<PathBuf, String> {
     let asked = crate::state::expand(asked)
         .display()

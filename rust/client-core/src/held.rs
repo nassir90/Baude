@@ -1,4 +1,4 @@
-//! A chat's held answers (windowproc.show_held, chatparts.HeldTurn): what its host kept for it rather than send (a
+//! A chat's held answers: what its host kept for it rather than send (a
 //! subagent's or chat's answer that came after the chat's host restarted, which doesn't start its agent), listed on
 //! its session, there till one's sent (held {send: true}: given its agent as its user's input would be) or dropped
 //! (P314-1). What a person's shown of each is its `shown` (the answer itself, or one line on how its wait ended), else

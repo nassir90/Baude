@@ -1,11 +1,11 @@
 //! A message to a chat from another than its user (a Bot, another chat, a subagent, a host): the line its host puts
-//! at the message's head for the agent (wire.said_by's `<baude-sender …>…</baude-sender>`), read back so the chat
-//! draws it as SenderTurn does (grey, "from <who>" at its top) and never shows the raw tag (BaudeInternal#639).
+//! at the message's head for the agent (`<baude-sender …>…</baude-sender>`), read back so the chat
+//! draws it so (grey, "from <who>" at its top) and never shows the raw tag (BaudeInternal#639).
 
 use baude_wire::text::unescape;
 use crate::copy::say;
 
-/// Who a message is from, as the tag's attributes say (wire.clean_sender's fields).
+/// Who a message is from, as the tag's attributes say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sender {
     /// bot, chat, subagent or host (another kind: a newer host's, said by its name).
@@ -31,7 +31,7 @@ fn tag() -> &'static regex::Regex {
     })
 }
 
-/// A message's sender and its words without the tag, if its host put one at its head (wire.unsaid).
+/// A message's sender and its words without the tag, if its host put one at its head.
 pub fn said_by(text: &str) -> Option<(Sender, &str)> {
     let found = tag().captures(text)?;
     let mut sender = Sender { kind: "host".into(), ..Sender::default() };
@@ -62,7 +62,7 @@ impl Sender {
         Some(crate::state::HostItem { host: self.host.clone()?, id: self.session.clone()? })
     }
 
-    /// Who it is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List”" (wire.sender_name).
+    /// Who it is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List”".
     pub fn name(&self) -> String {
         let name = self.name.as_deref().unwrap_or("");
         let named = |key: &str, unnamed: &str| {
@@ -87,7 +87,7 @@ impl Sender {
     }
 
     /// Its from line: "from <who>", then a task's run's " · <task> run" and how its turn ended when that wasn't
-    /// simply finishing (wire.sender_about), each a part (the first opens its chat, the second its run).
+    /// simply finishing, each a part (the first opens its chat, the second its run).
     pub fn from_line(&self) -> Vec<String> {
         let mut parts = vec![say("common.from_who", &[("author", self.name().into())])];
         if let (Some(task), Some(_)) = (&self.task_name, &self.run) {

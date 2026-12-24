@@ -879,7 +879,7 @@ private fun Choice(on: Boolean, multi: Boolean, label: String, about: String, to
     }
 }
 
-/** Who a message is from, as its bubble's head says it (wire.sender_name): "Ada, a Bot on lab-mac". */
+/** Who a message is from, as its bubble's head says it: "Ada, a Bot on lab-mac". */
 fun senderName(s: Msg.Sender): String = senderName(s.kind, s.name, s.hostName)
 
 /** The same of a sender as its host's sender store keeps it. */
@@ -967,7 +967,7 @@ fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx
     }
 }
 
-/** A chat's list taken to its end (livefeed.FollowEnd's): a line or two, or a whole chat, there at once; between, a
+/** A chat's list taken to its end: a line or two, or a whole chat, there at once; between, a
  * glide over 200 ms, easing out (not glide: there at once, as a chat opening is). */
 suspend fun toEnd(list: androidx.compose.foundation.lazy.LazyListState, glide: Boolean) {
     val info = list.layoutInfo
@@ -983,7 +983,7 @@ suspend fun toEnd(list: androidx.compose.foundation.lazy.LazyListState, glide: B
         easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 1f, 0.68f, 1f)))
 }
 
-/** A message's text without the line its host put at its head for its agent (wire.said_by), for one its sender
+/** A message's text without the line its host put at its head for its agent, for one its sender
  * store says is another's. */
 val SAID_BY = Regex("""\A<baude-sender(?: [a-z_]+="[^"<>]*")*>[^<]*</baude-sender>(?:\n\n|\n|\z)""")
 
@@ -1048,7 +1048,7 @@ fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Com
 
 /** A message's from line (SenderTurn's): "from <who>", a link to that chat if it names one (a task's: to its run);
  * a chat a task's run started, then " · <task> run" (a link to the run, on its Bot's Tasks page) and " · finished"
- * (or stopped, failed), as wire.sender_about says it; a task's ask whose run waits for its answer (waits), then
+ * (or stopped, failed); a task's ask whose run waits for its answer (waits), then
  * " · its run is waiting for this answer" (a link to the run), while it waits. */
 @Composable
 fun FromLine(from: Msg.StoredSender, waits: Boolean = false) {

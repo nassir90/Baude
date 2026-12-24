@@ -1,4 +1,4 @@
-//! The Bot's pointer over its page (emissionpointer.BotPointer): what its tools do with the mouse, played in turn
+//! The Bot's pointer over its page: what its tools do with the mouse, played in turn
 //! (a glide there, a click's press and rings, a drag pressed along its path, a scroll's chevrons), and the glow round
 //! the page's edges while the Bot's at Emission's tools. Sizes and times from schema/tokens' pointer group. Both
 //! frontends draw what look() says; the shapes (arrow_at, hint_at, chevrons) and the glow's pixels (glow_frame) are

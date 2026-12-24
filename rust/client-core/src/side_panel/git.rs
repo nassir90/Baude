@@ -1,6 +1,6 @@
-//! The Git page (gitview.py, schema/ui/Git.panel.json): a branch's history as a log with lanes, what the branch
+//! The Git page (schema/ui/Git.panel.json): a branch's history as a log with lanes, what the branch
 //! tracks and came from, the pull requests the chat touches, and a commit's card. Everything is read through the
-//! chat's host (its git op: hostfiles.git, the whole page as gitread.gather reads it), so a chat on any host reads its
+//! chat's host (its git op, the whole page), so a chat on any host reads its
 //! own folder. GitView is the page's state for one window; both frontends draw it and send the Asks it makes.
 
 pub mod avatars;
@@ -37,7 +37,7 @@ fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> R
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// A commit in the log (gitread.git_log).
+/// A commit in the log.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Commit {
@@ -115,7 +115,7 @@ pub struct Parent {
     pub behind: u64,
 }
 
-/// A pull request (lookupgit.pull_info): its state open, draft, changes, merged or closed.
+/// A pull request: its state open, draft, changes, merged or closed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pull {
@@ -177,7 +177,7 @@ pub struct PullLink {
     pub number: u64,
 }
 
-/// The page's whole read (git page: gitread.gather as the host answers it).
+/// The page's whole read (git page), as the host answers it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageRead {
@@ -2045,7 +2045,7 @@ impl GitView {
     }
 }
 
-/// What a commit's called (gitread.git_title): a pull request GitHub merged by #78 and its name (the merge's body's
+/// What a commit's called: a pull request GitHub merged by #78 and its name (the merge's body's
 /// first line), else its subject.
 pub fn title_of(subject: &str, body: &str) -> String {
     use std::sync::OnceLock;

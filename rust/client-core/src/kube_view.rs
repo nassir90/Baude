@@ -1,4 +1,4 @@
-//! ☰ → Kubernetes with no toolkit (kubeview.KubeView's): its asks of the host (the kube and kube_follow ops: contexts,
+//! ☰ → Kubernetes with no toolkit: its asks of the host (the kube and kube_follow ops: contexts,
 //! connect, list, yaml, owner, delete; contexts, watch and logs followed), a pod's row as the frame shows it, the
 //! namespaces shown in a few words, the context it opens on, deleting a pod asked first, a shell's command.
 

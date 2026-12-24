@@ -7,14 +7,6 @@
   "opens": [
     "Always present; the bar is shown according to the rules below"
   ],
-  "code": [
-    "panels.py:MainTabs",
-    "panels.py:TabBody",
-    "windowsignal.py:WindowSignal.show_code",
-    "windowsignal.py:WindowSignal.open_fixes",
-    "windowsignal.py:WindowSignal.reopen_tab",
-    "record.py:RecordWindow.__init__"
-  ],
   "copy": [
     "tabs"
   ],
@@ -115,8 +107,5 @@
       "name": "code open beside the chat",
       "shows": "The bar with the Chat tab (icon only) and one tab per file; the selected one's page below it."
     }
-  ],
-  "scenes": [
-    "38b-code-view"
   ]
 }

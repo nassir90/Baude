@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-/** Meta's forms as its conversation has them (metachat.MetaChat.form_card): each a card in the reply that brought it
+/** Meta's forms as its conversation has them: each a card in the reply that brought it
  * up, filled live by Meta (fill_form), submitted only by you; the one whose place has scrolled up past the top hovers
  * there, pinned, till its place is back in view. */
 object MetaForms {

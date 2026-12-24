@@ -61,7 +61,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-/** Who in the mesh may use what of a host's (accessview.py's, the same rows): a capability's name, then its rule's field
+/** Who in the mesh may use what of a host's (the same rows): a capability's name, then its rule's field
  * as an email's To (ToField): who may as pills, each with ×, Everybody one pill, none Nobody; typing lists who may be
  * added. One split into read and write (PhoneAccess.SPLIT) has a line for each, Read and Write, each with its rule's
  * field. Sent at once (set: the rule's name and the rule, null for Same as Host); the host's answer is what's shown.
@@ -122,7 +122,7 @@ private fun matches(typed: String, names: Map<String, String>): List<String> {
     return first + names.filter { it.key !in first && t in it.value.lowercase() }.keys
 }
 
-/** One rule's field (label: the rule's name, as it's told apart), as an email's To (accessview.RuleField): who it lets
+/** One rule's field (label: the rule's name, as it's told apart), as an email's To: who it lets
  * in as pills, one line of them, as many as fit, and "<n> more" for the rest (desktop's, C-657), which opens it out to
  * every one, wrapped (and takes typing, where it's editable); none is Nobody, said in it. Tapped, it takes typing, and lists who may be added under it (Same as Host for a chat's, Everybody, then
  * the members, but those it has), matched as it's typed: a tap, or the keyboard's Done once something is typed, adds one (Everybody or Same as
@@ -280,7 +280,7 @@ private fun took(reply: JSONObject, last: JSONObject?): JSONObject? {
     return last?.let { JSONObject(it.toString()) } ?: reply
 }
 
-/** Settings → Access (accessview.Page): the host picked beside New session, then each capability's rule. */
+/** Settings → Access: the host picked beside New session, then each capability's rule. */
 @Composable
 fun AccessPage() {
     val c = LocalBaude.current
@@ -292,7 +292,7 @@ fun AccessPage() {
     }
 }
 
-/** A host's access rules (accessview.HostAccess): under its name (named), a row for each capability. */
+/** A host's access rules: under its name (named), a row for each capability. */
 @Composable
 private fun HostAccess(hostId: String, named: Boolean) {
     val c = LocalBaude.current
@@ -314,7 +314,7 @@ private fun HostAccess(hostId: String, named: Boolean) {
     }
 }
 
-/** A chat's Access… (accessview.chat_dialog): its own rules for who in the mesh may read and write it, on its host. */
+/** A chat's Access…: its own rules for who in the mesh may read and write it, on its host. */
 @Composable
 fun ChatAccess(item: Item, done: () -> Unit) {
     val c = LocalBaude.current

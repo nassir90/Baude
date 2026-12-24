@@ -1,4 +1,4 @@
-//! The Browser page (schema/ui/Browser.panel.json, browserpane.BrowserPane): the open chat's browser streamed from its
+//! The Browser page (schema/ui/Browser.panel.json): the open chat's browser streamed from its
 //! host, drawn and driven here. What it is and does is client_core::side_panel::browser::Pane's; BrowserPane draws it
 //! (the bar, Emission's tab strip while there are two tabs or more, the prompt cards, the page with the Bot's pointer
 //! and glow over it, the line under it), as the side panel's page and in a window of its own when the browser's moved

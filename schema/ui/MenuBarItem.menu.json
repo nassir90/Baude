@@ -2,7 +2,6 @@
   "description": "The host process's item in macOS's menu bar (baude-daemon serve): a few words of what it is doing, its running sessions, and Quit. Only this user's own host has one, at the Mac's screen: not one ssh started, nor one on a state folder of its own (a test's). BAUDE_MENU_BAR=0 keeps it out.",
   "apps": ["baude"],
   "opens": ["click the item in the menu bar"],
-  "code": ["rust/daemon-core/src/menubar.rs:said"],
   "copy": ["host_menu"],
   "parts": [
     {

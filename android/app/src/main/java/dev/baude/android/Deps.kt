@@ -30,7 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** What a page shows in its place when its host lacks a program it needs (depsview.Missing; schema/deps): its icon,
+/** What a page shows in its place when its host lacks a program it needs (schema/deps): its icon,
  * "Kubernetes needs kubectl", the command that installs it there with Copy (or, with none for that host's platform,
  * its install page), and Try again. feature: the page's name. */
 @Composable
@@ -57,7 +57,7 @@ fun MissingDep(dep: Msg.Dep, feature: String, again: () -> Unit) {
     }
 }
 
-/** What a feature without dep says of it (deps.title): "Kubernetes needs kubectl", or "Codex CLI isn't installed" where
+/** What a feature without dep says of it: "Kubernetes needs kubectl", or "Codex CLI isn't installed" where
  * the feature's name is in the dependency's. feature: the feature's name. */
 fun depTitle(dep: Msg.Dep, feature: String): String {
     val name = feature.removeSuffix("…")
@@ -65,7 +65,7 @@ fun depTitle(dep: Msg.Dep, feature: String): String {
     else Wording.Deps.needs(feature = name, dep = dep.name.orEmpty())
 }
 
-/** A dependency's row (depsview.row): its name (or title, where a feature's page lists it), then what's said of it while it's there (Installed, Signed in,
+/** A dependency's row: its name (or title, where a feature's page lists it), then what's said of it while it's there (Installed, Signed in,
  * Running, 3 models), or the command that installs or readies it with Copy (else its install page; a check with no command, its status only). */
 @Composable
 fun DepRow(dep: Msg.Dep, title: String? = null) {
@@ -90,7 +90,7 @@ fun DepRow(dep: Msg.Dep, title: String? = null) {
     })
 }
 
-/** Settings → Dependencies (depsview.Page), Settings' third page: the host picked beside New session (a computer host:
+/** Settings → Dependencies, Settings' third page: the host picked beside New session (a computer host:
  * the phone runs none of them), then what its features and its machine's apps need and whether it's there, under a
  * heading for each thing that needs them (Providers, Git and GitHub, Kubernetes, …), as its deps answer says, then its
  * deciders (DecidersGroup). */
@@ -106,7 +106,7 @@ fun DepsPage() {
     }
 }
 
-/** A host's dependencies (depsview.HostDeps): under its name (named), a heading for each thing that needs them. */
+/** A host's dependencies: under its name (named), a heading for each thing that needs them. */
 @Composable
 private fun HostDeps(hostId: String, named: Boolean) {
     val c = LocalBaude.current

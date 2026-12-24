@@ -1,4 +1,4 @@
-//! Opening a line channel to a host: its socket or ssh natively (`wire.reach` in Python), or the server it dials
+//! Opening a line channel to a host: its socket or ssh natively, or the server it dials
 //! out to, over a WebSocket, in the browser. Whatever the way, the channel carries Baude's newline-delimited JSON
 //! frames one line at a time, so the connection above it is the same everywhere.
 

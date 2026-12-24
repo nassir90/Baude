@@ -1,4 +1,4 @@
-//! Settings → Meta (meta.settings_group, Baude's and Record's; Meta's own page shows the same rows): Model, Provider,
+//! Settings → Meta (Baude's and Record's; Meta's own page shows the same rows): Model, Provider,
 //! Effort, Run commands and Code mode, kept in settings.json (meta_model, meta_effort, meta_commands,
 //! meta_code_mode) and followed live by every app here.
 
@@ -11,9 +11,9 @@ use crate::{
     state::{AppState, Settings},
 };
 
-/// Meta's model unless one's picked (meta.MODEL).
+/// Meta's model unless one's picked.
 pub const DEFAULT_MODEL: &str = "haiku";
-/// What Model offers till claude has listed its own (claude.MODELS, reversed).
+/// What Model offers till claude has listed its own.
 const OFFERED: [(&str, &str); 4] = [
     ("haiku", "Haiku"),
     ("sonnet", "Sonnet"),

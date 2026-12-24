@@ -358,7 +358,7 @@ pub(crate) fn detach_session_tokio(
     cmd
 }
 
-/// Exit code as Python's `returncode` reports it (`-signal` on Unix when killed by a signal).
+/// Exit code (`-signal` on Unix when killed by a signal).
 pub(crate) fn exit_code(status: ExitStatus) -> Option<i32> {
     #[cfg(unix)]
     {

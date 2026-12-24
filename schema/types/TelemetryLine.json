@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A line of code line_profiler timed.",
+  "description": "A line of code the line profiler timed.",
   "properties": {
     "file": {
       "type": "string",

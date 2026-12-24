@@ -1,4 +1,4 @@
-//! Real input given to a page on macOS (emissionmac.MacWeb's): AppKit's own events made and sent to its view (a
+//! Real input given to a page on macOS: AppKit's own events made and sent to its view (a
 //! WKWebView, or any NSView), so a site sees what a person's mouse and keys do (isTrusted), not events a script made.
 //! A mouse's (moved, pressed, dragged), a key's (named, or a character typed), a wheel's. Both Emissions' (GTK's
 //! mac.rs, GPUI's web.rs). On the main thread.

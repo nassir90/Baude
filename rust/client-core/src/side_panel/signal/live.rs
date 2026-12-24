@@ -10,7 +10,7 @@ use std::{
 };
 
 use baude_wire::types::{
-    Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesOp, DatabasesReply,
+    Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesReply,
 };
 use serde::Deserialize;
 // Signal schema-open `item` map decoded into RawCatalogueItem.

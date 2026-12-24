@@ -5227,6 +5227,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
     }
 
     fn palette_open(&mut self, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         use client_core::{record::pages::NoteRef, ref_search::RefTarget};
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         match client_core::record::pages::note_of(item, &books, self.current.as_deref()) {
@@ -5338,8 +5339,10 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
 
     fn signal_unresolved(&mut self, surface: &str, detail: Option<client_core::side_panel::signal::Ref>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = detail {
-            if !frontend_gpui::signal_ui::show_definition(self, &r, cx) {
-                self.toast(client_core::side_panel::signal::page::detail_notice(&r), window, cx);
+            if r.kind == "file" && r.status == "resolved" && r.locations.len() == 1 {
+                self.toast(say("references.source_gone", &[("name", surface.into())]), window, cx);
+            } else {
+                frontend_gpui::signal_ui::show_definition(self, r, window, cx);
             }
         } else {
             self.missing_reference(surface, self.project.folder.as_deref(), window, cx);

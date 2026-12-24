@@ -53,13 +53,12 @@ pub trait SignalHost: Sized + 'static {
             git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
         }
     }
-    fn signal_unresolved(&mut self, surface: &str, detail: Option<core::Ref>, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(r) = detail.filter(|r| r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column")))
-            && show_definition(self, &r, cx)
-        {
-            return;
+    fn signal_unresolved(&mut self, surface: &str, detail: Option<core::Ref>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = detail.filter(|r| r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column"))) {
+            show_definition(self, r, window, cx);
+        } else {
+            show_ref(self, surface, cx);
         }
-        show_ref(self, surface, cx);
     }
     fn signal_place(&self) -> Option<core::glossary::Place> { None }
     /// How long the chat's history is, and the history as Signal's reader reads it (chat_events).
@@ -102,7 +101,9 @@ pub struct Pop {
     lookup: bool,
     at: Point<Pixels>,
     /// What the reader says it is (not in the code, an outside tool), when that's what it shows.
-    explain: Option<client_core::side_panel::signal::Ref>,
+    explain: Option<core::Ref>,
+    // Explicit palette choices work independently of automatic links in chat text.
+    project: Option<String>,
 }
 
 #[derive(Default)]
@@ -201,6 +202,8 @@ fn chat_id() -> String {
 /// What the page keeps while another is shown: its filter, the card shown, the scenes' asks done.
 #[derive(Default)]
 pub struct State {
+    picks: client_core::ref_search::Picks,
+    looking: Option<String>,
     search: Option<Entity<InputState>>,
     card: Option<String>,
     scened: BTreeSet<String>,
@@ -251,6 +254,7 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
         changed
     });
     if changed {
+        cancel_pick(shell, cx);
         set_signal(shell, None, None, false, cx);
     }
     for ask in shell.signal_scene() {
@@ -338,6 +342,7 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
                                 surface: name.to_owned(),
                                 lookup: false,
                                 at,
+                                project: None,
                                 explain: None,
                             });
                         });
@@ -1172,6 +1177,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                 surface: surface.to_owned(),
                 lookup: true,
                 at,
+                project: None,
                 explain: None,
             })
         }),
@@ -1180,6 +1186,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                 surface: surface.to_owned(),
                 lookup: false,
                 at,
+                project: None,
                 explain: None,
             })
         }),
@@ -1193,6 +1200,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                     surface: surface.to_owned(),
                     lookup: true,
                     at,
+                    project: None,
                     explain: None,
                 })
             }),
@@ -1233,6 +1241,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
                         surface: name.clone(),
                         lookup: false,
                         at,
+                        project: None,
                         explain: None,
                     })
                 });
@@ -1254,6 +1263,15 @@ pub fn show_git<H: SignalHost>(
     shell.signal_focus_git(rev, sha, folder, cx);
 }
 
+/// A note or chat choice supersedes a pending viewer just as a name does.
+pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
+    enter(cx.entity_id());
+    let state = shell.signal_state();
+    state.picks.invalidate();
+    state.looking = None;
+    with(|w| w.pop = None);
+}
+
 /// A project name from either palette. A saved name does not require the reader to be on.
 pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     shell: &mut H, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<H>,
@@ -1266,6 +1284,18 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
     let connection = host.as_deref().and_then(|h| shell.signal_client(h))
         .map(|client| core::live::Host { client, runtime: shell.signal_runtime() });
+    let id = shell.signal_state().picks.begin();
+    let name = surface.clone();
+    cx.spawn(async move |weak, cx| {
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        let _ = weak.update(cx, |this, cx| {
+            let state = this.signal_state();
+            if state.picks.waiting(id) {
+                state.looking = Some(say("references.looking_for", &[("name", name.into())]));
+                cx.notify();
+            }
+        });
+    }).detach();
     let lookup = cx.background_executor().spawn(async move {
         let pick = page::destination_on(&folder, &surface, connection);
         (folder, surface, pick)
@@ -1273,6 +1303,10 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     cx.spawn_in(window, async move |weak, cx| {
         let (folder, surface, pick) = lookup.await;
         let _ = weak.update_in(cx, |this, window, cx| {
+            let state = this.signal_state();
+            if !state.picks.finish(id) { return; }
+            state.looking = None;
+            cx.notify();
             if this.signal_selection() != selection || this.signal_chat() != chat || this.signal_cwd().as_ref() != Some(&folder) {
                 return;
             }
@@ -1282,6 +1316,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
                     this.open_kube(host, Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
                 }
                 Destination::Context(context) => this.open_kube(host, Some(KubeScene::target(Some(context), None, None)), window, cx),
+                Destination::Problem(reason) => this.signal_state().toast = Some((reason, false, std::time::Instant::now())),
                 Destination::Database(target) => this.open_diagram(host, false, Some(target), window, cx),
                 Destination::Folder(path) => {
                     this.signal_show_page(Page::Files, cx);
@@ -1300,21 +1335,16 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     }).detach();
 }
 
-/// Keep the usual location picker for ambiguous names. Cards and lost
-/// definitions can still use the saved reference before the reader catches up.
-pub fn show_definition<H: SignalHost>(shell: &mut H, r: &core::Ref, cx: &mut Context<H>) -> bool {
-    let Some(signal) = current() else { return false };
-    if signal.with(|state| state.refs.get(&r.surface).is_some_and(|known| known.status == "ambiguous"))
-        && matches!(page::click(&signal, &r.surface), Click::Popover)
-    {
-        open_name(shell, &r.surface, cx);
-    } else {
-        with(|w| w.pop = Some(Pop {
-            surface: r.surface.clone(), lookup: false, at: Point::default(), explain: Some(r.clone()),
-        }));
-        cx.notify();
-    }
-    true
+/// A palette choice is explicit. Give it its own reference and project
+/// so the popover and its location buttons need no running Signal reader.
+pub fn show_definition<H: SignalHost>(shell: &mut H, r: core::Ref, window: &mut Window, cx: &mut Context<H>) {
+    let root = shell.signal_place().and_then(|p| p.top).or_else(|| shell.signal_cwd()).unwrap_or_default();
+    let width = if r.locations.is_empty() { 320. } else { 520. };
+    let at = gpui::point((window.viewport_size().width - px(width)) / 2. + px(40.), px(88.));
+    with(|w| w.pop = Some(Pop {
+        surface: r.surface.clone(), lookup: false, at, project: Some(root), explain: Some(r),
+    }));
+    cx.notify();
 }
 
 /// A name opened where it is, as its link opens it (⌘K's pick in Record): its file on the Code page, a branch on Git, a
@@ -1334,15 +1364,19 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 /// The popover open now over the window, and the toast (the shell's top layer draws them).
 pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) -> Vec<AnyElement> {
     let mut out = Vec::new();
-    if let Some(pop) = with(|w| w.pop.clone())
-        && let Some(signal) = current()
-    {
-        let body = if pop.lookup {
-            lookup_popover(&signal, &pop.surface, cx)
-        } else if let Some(r) = &pop.explain {
-            names_popover_of(shell, &signal, page::card_of(r, &signal.root), cx)
+    if let Some(pop) = with(|w| w.pop.clone()) {
+        let body = if let (Some(root), Some(r)) = (pop.project, pop.explain.as_ref()) {
+            names_popover_of(shell, page::card_of(r, &root), Some((root, r)), cx)
         } else {
-            names_popover(shell, &signal, &pop.surface, cx)
+            current().and_then(|signal| {
+                if pop.lookup {
+                    lookup_popover(&signal, &pop.surface, cx)
+                } else if let Some(r) = &pop.explain {
+                    names_popover_of(shell, page::card_of(r, &signal.root), None, cx)
+                } else {
+                    names_popover(shell, &signal, &pop.surface, cx)
+                }
+            })
         };
         if let Some(body) = body {
             out.push(
@@ -1357,7 +1391,9 @@ pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Conte
             );
         }
     }
-    if let Some((text, show, at)) = shell.signal_state().toast.clone() {
+    let looking = shell.signal_state().looking.clone();
+    let message = looking.clone().map(|text| (text, false, std::time::Instant::now())).or_else(|| shell.signal_state().toast.clone());
+    if let Some((text, show, at)) = message {
         if at.elapsed() < Duration::from_secs(4) {
             let theme = cx.theme().clone();
             out.push(
@@ -1394,7 +1430,8 @@ pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Conte
                     )
                     .into_any_element(),
             );
-            let left = Duration::from_secs(4) - at.elapsed();
+            if looking.is_some() { return out; }
+            let left = Duration::from_secs(4).saturating_sub(at.elapsed());
             cx.spawn(async move |weak, cx| {
                 cx.background_executor().timer(left).await;
                 let _ = weak.update(cx, |_, cx| cx.notify());
@@ -1436,18 +1473,17 @@ fn names_popover<H: SignalHost>(
     cx: &mut Context<H>,
 ) -> Option<AnyElement> {
     let card = page::card(signal, surface)?;
-    names_popover_of(shell, signal, card, cx)
+    names_popover_of(shell, card, None, cx)
 }
 
 fn names_popover_of<H: SignalHost>(
     shell: &mut H,
-    signal: &Arc<Signal>,
     card: page::Card,
+    project: Option<(String, &core::Ref)>,
     cx: &mut Context<H>,
 ) -> Option<AnyElement> {
     let surface = card.surface.clone();
     let surface = surface.as_str();
-    let _ = signal;
     let theme = cx.theme().clone();
     let mono = theme.mono_font_family.clone();
     let _ = shell;
@@ -1481,46 +1517,48 @@ fn names_popover_of<H: SignalHost>(
             })),
         );
     }
-    if card.schema {
-        let (name, at) = (surface.to_owned(), with(|w| w.pointer));
-        head = head.child(
-            icon_btn(
-                "pop-db",
-                "links/db.svg",
-                "Show it in its database's schema diagram".into(),
+    if project.is_none() {
+        if card.schema {
+            let (name, at) = (surface.to_owned(), with(|w| w.pointer));
+            head = head.child(
+                icon_btn(
+                    "pop-db",
+                    "links/db.svg",
+                    "Show it in its database's schema diagram".into(),
+                )
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    with(|w| w.pop = None);
+                    open_schema(this, &name, at, cx);
+                })),
+            );
+        }
+        head = head
+            .child(
+                icon_btn(
+                    "pop-again",
+                    "adwaita/view-refresh-symbolic.svg",
+                    card.again_tip.clone(),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(s) = current() {
+                        s.refresh(std::slice::from_ref(&surface_a));
+                    }
+                    with(|w| w.pop = None);
+                    cx.notify();
+                })),
             )
-            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                with(|w| w.pop = None);
-                open_schema(this, &name, at, cx);
-            })),
-        );
+            .child(
+                icon_btn(
+                    "pop-open",
+                    "baude/baude-open-symbolic.svg",
+                    say("common.open", &[]),
+                )
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    with(|w| w.pop = None);
+                    show_ref(this, &surface_b, cx);
+                })),
+            );
     }
-    head = head
-        .child(
-            icon_btn(
-                "pop-again",
-                "adwaita/view-refresh-symbolic.svg",
-                card.again_tip.clone(),
-            )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                if let Some(s) = current() {
-                    s.refresh(std::slice::from_ref(&surface_a));
-                }
-                with(|w| w.pop = None);
-                cx.notify();
-            })),
-        )
-        .child(
-            icon_btn(
-                "pop-open",
-                "baude/baude-open-symbolic.svg",
-                say("common.open", &[]),
-            )
-            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                with(|w| w.pop = None);
-                show_ref(this, &surface_b, cx);
-            })),
-        );
     let mut body = column()
         .id("signal-pop")
         .occlude()
@@ -1542,6 +1580,11 @@ fn names_popover_of<H: SignalHost>(
                 .child(status.clone()),
         );
     }
+    if project.is_some() {
+        for fact in &card.facts {
+            body = body.child(markup(fact, &theme, &mono));
+        }
+    }
     if !card.places.is_empty() {
         let mut table = column()
             .id("pop-places")
@@ -1549,6 +1592,7 @@ fn names_popover_of<H: SignalHost>(
             .overflow_y_scroll();
         for (i, place) in card.places.iter().enumerate() {
             let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
+            let saved = project.as_ref().and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
             table = table.child(
                 row()
                     .id(SharedString::from(format!("place:{i}")))
@@ -1588,7 +1632,11 @@ fn names_popover_of<H: SignalHost>(
                     )
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
-                        open_place(this, &s, index, was, cx);
+                        if let Some((root, loc)) = saved.clone().filter(|_| !was) {
+                            open_saved_location(this, root, loc, s.clone(), cx);
+                        } else {
+                            open_place(this, &s, index, was, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -1686,6 +1734,24 @@ fn link_icon(name: &str) -> SharedString {
         "issue_closed" | "issue" => "links/issue.svg".into(),
         other => format!("links/{other}.svg").into(),
     }
+}
+
+fn open_saved_location<H: SignalHost>(shell: &mut H, root: String, loc: core::Loc, surface: String, cx: &mut Context<H>) {
+    let id = shell.signal_state().picks.begin();
+    let task = cx.background_executor().spawn(async move { core::locate(&root, &loc) });
+    cx.spawn(async move |weak, cx| {
+        let (path, line, how) = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            if !this.signal_state().picks.finish(id) { return; }
+            if how == "lost" {
+                let text = say("references.source_gone", &[("name", surface.into())]);
+                this.signal_state().toast = Some((text, false, std::time::Instant::now()));
+            } else {
+                this.signal_open_code(&path, line, cx);
+            }
+            cx.notify();
+        });
+    }).detach();
 }
 
 fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<H>) {

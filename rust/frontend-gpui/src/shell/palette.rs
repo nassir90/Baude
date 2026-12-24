@@ -69,6 +69,7 @@ impl PaletteHost for Shell {
     }
 
     fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         self.open_ref_item(item, window, cx);
     }
 

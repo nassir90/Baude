@@ -375,13 +375,17 @@ impl Record {
                 let keystroke=gpui::Keystroke{key:"=".into(),modifiers:gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()},..Default::default()};
                 cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
                 for _ in 0..5 { frame(cx).await; }
-                weak.update(cx, |this,_|assert_eq!(this.reading_zoom(),1.4)).unwrap();
+                let space=weak.update(cx, |this,_|{
+                    assert_eq!(this.reading_zoom(),1.4);
+                    this.body*this.reading_zoom()*frontend_gpui::page_looks::LINE_SPACE
+                }).unwrap();
                 cx.update(|_,c| {
                     let state=input.read(c);
                     let (table,_)=state.table_layout_at(start).unwrap();
                     let gap=state.bounds_for_offset(below).unwrap().top()-table.bottom();
                     let h=state.bounds_for_offset(start).unwrap().size.height;
-                    assert!((gap-h).abs()<px(1.),"gap {gap:?} line {h:?}");
+                    // One blank line, with the space over it and over the paragraph after it.
+                    assert!((gap-h-px(2.*space)).abs()<px(1.),"gap {gap:?} line {h:?} space {space}");
                 }).unwrap();
             } else if mode=="wheel" {
                 let old=scroll.offset().y;

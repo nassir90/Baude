@@ -368,6 +368,9 @@ impl RenderOnce for Input {
                 MouseButton::Left,
                 window.listener_for(&self.state, InputState::on_mouse_up),
             )
+            .when(state.text_wrapper.page_layout.is_some(), |this| {
+                this.on_mouse_up_out(MouseButton::Left, window.listener_for(&self.state, InputState::on_mouse_up_out))
+            })
             .on_mouse_up(
                 MouseButton::Right,
                 window.listener_for(&self.state, InputState::on_mouse_up),

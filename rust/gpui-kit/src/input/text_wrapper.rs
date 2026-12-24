@@ -1,10 +1,10 @@
-use std::ops::Range;
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
-use gpui::{App, Font, LineFragment, Pixels, Point, ShapedLine, Size, Window, point, px, size};
+use gpui::{App, Bounds, Font, FontWeight, LineFragment, Pixels, Point, ShapedLine, SharedString, Size, Window, point, px, size};
 use ropey::Rope;
 use smallvec::SmallVec;
 
-use crate::input::{PageLine, RopeExt};
+use crate::input::{DisplayMap, PageLayout, PageLine, RopeExt, Side};
 
 /// A line with soft wrapped lines info.
 #[derive(Debug, Clone)]
@@ -16,6 +16,19 @@ pub(super) struct LineItem {
     ///
     /// Not contains the line end `\n`.
     pub(super) wrapped_lines: Vec<Range<usize>>,
+    /// A page's line that isn't a plain one: how it's drawn.
+    pub(super) page: Option<Box<PageItem>>,
+}
+
+/// A page's line as it's laid out.
+#[derive(Debug, Clone)]
+pub(super) struct PageItem {
+    /// Its rows' height against the box's line height.
+    scale: f32,
+    above: Pixels,
+    below: Pixels,
+    /// What it draws other than its source, and each row's bytes of that (wrapped_lines are their source's).
+    pub(super) map: Option<(Rc<DisplayMap>, Vec<Range<usize>>)>,
 }
 
 impl LineItem {
@@ -33,7 +46,14 @@ impl LineItem {
 
     /// Get the height of this line item with given line height.
     pub(super) fn height(&self, line_height: Pixels) -> Pixels {
-        self.preview.unwrap_or_else(|| self.lines_len() as f32 * line_height)
+        self.preview.unwrap_or_else(|| {
+            let rows = self.lines_len() as f32 * line_height;
+            self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below)
+        })
+    }
+
+    fn map(&self) -> Option<&(Rc<DisplayMap>, Vec<Range<usize>>)> {
+        self.page.as_ref()?.map.as_ref()
     }
 }
 
@@ -45,11 +65,20 @@ pub(super) struct LongestRow {
     pub len: usize,
 }
 
+/// A page's line's font, where it isn't the box's.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Face {
+    family: Option<SharedString>,
+    weight: Option<FontWeight>,
+}
+
 /// Used to prepare the text with soft wrap to be get lines to displayed in the Editor.
 ///
 /// After use lines to calculate the scroll size of the Editor.
 pub(super) struct TextWrapper {
-    pub(super) page_layout: Option<fn(&str, &App) -> Vec<PageLine>>,
+    pub(super) page_layout: Option<PageLayout>,
+    /// The lines whose markup shows: the caret's.
+    pub(super) revealed: BTreeSet<usize>,
     pub(super) blocks: Vec<PageLine>,
     pub(super) tables: Vec<super::page_tables::Preview>,
     text: Rope,
@@ -69,6 +98,10 @@ pub(super) struct TextWrapper {
     corner: Option<(Pixels, usize, usize)>,
     full_rows: Vec<(usize, Vec<Range<usize>>)>,
     pub(super) footer: bool,
+    /// The font of the line being wrapped (update_wrapped's wrapper reads it).
+    face: Rc<RefCell<Face>>,
+    /// hiding's, and the text it's of.
+    unshown: Option<(Rope, Vec<PageLine>)>,
     _initialized: bool,
 }
 
@@ -77,6 +110,7 @@ impl TextWrapper {
     pub(super) fn new(font: Font, font_size: Pixels, wrap_width: Option<Pixels>) -> Self {
         Self {
             page_layout: None,
+            revealed: BTreeSet::new(),
             blocks: Vec::new(),
             tables: Vec::new(),
             text: Rope::new(),
@@ -89,6 +123,8 @@ impl TextWrapper {
             corner: None,
             full_rows: Vec::new(),
             footer: false,
+            face: Rc::default(),
+            unshown: None,
             _initialized: false,
         }
     }
@@ -229,22 +265,20 @@ impl TextWrapper {
         new_text: &Rope,
         cx: &mut App,
     ) {
-        if let Some(layout) = self.page_layout {
+        if let Some(layout) = self.page_layout.clone() {
             let raw = changed_text.to_string();
             self.restore_rows();
             // Reflowing an unchanged page does not need another Markdown parse.
             if self.blocks.is_empty() || &self.text != changed_text {
                 self.tables = super::page_tables::reparse(&raw, &self.tables);
             }
-            let blocks = layout(&raw, cx);
+            let blocks = layout(&raw, &self.revealed, cx);
             // A changed fence may restyle lines beyond the edited range.
             let old_end = self.text.offset_to_point(range.end.min(self.text.len())).row + 1;
             let new_end = changed_text.offset_to_point(range.start + new_text.len()).row + 1;
             let first = self.text.offset_to_point(range.start.min(self.text.len())).row;
             let unchanged = self.blocks.get(..first) == blocks.get(..first)
-                && self.blocks.get(old_end..).zip(blocks.get(new_end..)).is_some_and(|(a, b)| {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.scale() == b.scale() && a.inset() == b.inset())
-            });
+                && self.blocks.get(old_end..).zip(blocks.get(new_end..)).is_some_and(|(a, b)| a == b);
             self.blocks = blocks;
             if !unchanged && (range.start > 0 || range.end < self.text.len()) {
                 let whole = 0..self.text.len();
@@ -254,15 +288,65 @@ impl TextWrapper {
         self.update_wrapped(changed_text, range, new_text, cx);
     }
 
+    /// The page laid out again with its text as it was: other lines' markup shown, or what its layout reads changed.
+    /// Only the lines that come out otherwise are wrapped again.
+    pub(super) fn relayout(&mut self, cx: &mut App) {
+        let Some(layout) = self.page_layout.clone().filter(|_| self._initialized) else { return };
+        let text = self.text.clone();
+        let blocks = layout(&text.to_string(), &self.revealed, cx);
+        if blocks.len() != self.blocks.len() || blocks.len() != self.lines.len() {
+            return self.update_all(&text, cx);
+        }
+        let changed: Vec<usize> = (0..blocks.len()).filter(|n| blocks[*n] != self.blocks[*n]).collect();
+        self.blocks = blocks;
+        if changed.len() > 8 {
+            return self.update_wrapped(&text, &(0..text.len()), &text, cx);
+        }
+        for row in changed {
+            let range = text.line_start_offset(row)..text.line_end_offset(row);
+            let line = Rope::from(text.slice(range.clone()));
+            self.update_wrapped(&text, &range, &line, cx);
+        }
+    }
+
+    /// What each line hides with no line's markup shown, kept until the text changes.
+    pub(super) fn hiding(&mut self, cx: &App) -> &[PageLine] {
+        if let Some(layout) = &self.page_layout
+            && self.unshown.as_ref().is_none_or(|(of, _)| *of != self.text)
+        {
+            self.unshown = Some((self.text.clone(), layout(&self.text.to_string(), &BTreeSet::new(), cx)));
+        }
+        self.unshown.as_ref().map_or(&[], |(_, lines)| lines)
+    }
+
     fn update_wrapped(&mut self, changed_text: &Rope, range: &Range<usize>, new_text: &Rope, cx: &mut App) {
-        let mut line_wrapper = cx
-            .text_system()
-            .line_wrapper(self.font.clone(), self.font_size);
+        let text_system = cx.text_system().clone();
+        let mut line_wrapper = text_system.line_wrapper(self.font.clone(), self.font_size);
+        // (a heading's words and a code block's measured in the font they're drawn in, the last one kept)
+        let face = self.face.clone();
+        let (font, font_size) = (self.font.clone(), self.font_size);
+        let mut other: Option<(Face, gpui::LineWrapperHandle)> = None;
         self._update(
             changed_text,
             range,
             new_text,
             &mut |line_str, wrap_width| {
+                let face = face.borrow();
+                let line_wrapper = if *face == Face::default() {
+                    &mut line_wrapper
+                } else {
+                    if other.as_ref().is_none_or(|(of, _)| *of != *face) {
+                        let mut font = font.clone();
+                        if let Some(family) = &face.family {
+                            font.family = family.clone();
+                        }
+                        if let Some(weight) = face.weight {
+                            font.weight = weight;
+                        }
+                        other = Some((face.clone(), text_system.line_wrapper(font, font_size)));
+                    }
+                    &mut other.as_mut().unwrap().1
+                };
                 line_wrapper
                     .wrap_line(&[LineFragment::text(line_str)], wrap_width, gpui::IndentAdjustment::NoIndent)
                     .collect()
@@ -320,18 +404,20 @@ impl TextWrapper {
                 longest_row_len = line_str.len();
             }
 
+            let style = self.blocks.get(new_start_row + ix).filter(|b| **b != PageLine::default()).cloned();
+            if let Some(style) = style {
+                *self.face.borrow_mut() = Face { family: style.family.clone(), weight: style.weight };
+                new_lines.push(page_item(Rope::from(line), &line_str, &style, self.font_size, wrap_width, wrap_line));
+                *self.face.borrow_mut() = Face::default();
+                continue;
+            }
+
             // If wrap_width is Pixels::MAX, skip wrapping to disable word wrap
             if let Some(wrap_width) = wrap_width {
                 // Here only have wrapped line, if there is no wrap meet, the `line_wraps` result will empty.
-                let style = self.blocks.get(new_start_row + ix).copied().unwrap_or_default();
-                let width = ((wrap_width - style.inset()) / style.scale()).max(px(1.));
-                let marker = if style.inset() > px(0.) && line_str.starts_with('>') {
-                    if line_str.starts_with("> ") { 2 } else { 1 }
-                } else { 0 };
-                for boundary in wrap_line(&line_str[marker..], width) {
-                    let end = marker + boundary.ix;
-                    wrapped_lines.push(prev_boundary_ix..end);
-                    prev_boundary_ix = end;
+                for boundary in wrap_line(&line_str, wrap_width) {
+                    wrapped_lines.push(prev_boundary_ix..boundary.ix);
+                    prev_boundary_ix = boundary.ix;
                 }
             }
 
@@ -344,6 +430,7 @@ impl TextWrapper {
                 preview: None,
                 line: Rope::from(line),
                 wrapped_lines,
+                page: None,
             });
         }
 
@@ -386,6 +473,12 @@ impl TextWrapper {
             .sum::<usize>();
 
         let local_offset = offset.saturating_sub(start);
+        // (by what's drawn: a row may be all insert, with no byte of the source its own)
+        if let Some((map, rows)) = line.map() {
+            let drawn = map.to_drawn(local_offset, Side::Before);
+            let ix = row_of(rows, drawn);
+            return DisplayPoint::new(wrapped_row + ix, ix, drawn - rows[ix].start);
+        }
         for (ix, range) in line.wrapped_lines.iter().enumerate() {
             if range.contains(&local_offset) {
                 return DisplayPoint::new(
@@ -411,6 +504,10 @@ impl TextWrapper {
             if wrapped_row + line.lines_len() > point.row {
                 let line_start = self.text.line_start_offset(row);
                 let local_row = point.row.saturating_sub(wrapped_row);
+                if let Some((map, rows)) = line.map() {
+                    let row = &rows[local_row];
+                    return line_start + map.to_source((row.start + point.column).min(row.end));
+                }
                 if let Some(range) = line.wrapped_lines.get(local_row) {
                     return line_start + (range.start + point.column).min(range.end);
                 } else {
@@ -425,6 +522,42 @@ impl TextWrapper {
         return self.text.len();
     }
 
+    /// The line a row is of, and which of its rows it is.
+    pub(super) fn line_at_row(&self, row: usize) -> (usize, usize) {
+        let mut left = row;
+        for (n, line) in self.lines.iter().enumerate() {
+            if left < line.lines_len() {
+                return (n, left);
+            }
+            left -= line.lines_len();
+        }
+        let last = self.lines.len().saturating_sub(1);
+        (last, self.lines.last().map_or(0, |l| l.lines_len().saturating_sub(1)))
+    }
+
+    /// The first row from this one on, that way, the caret can be on: not one that's all words put in.
+    pub(super) fn caret_row(&self, row: usize, way: isize) -> Option<usize> {
+        let mut row = row.min(self.soft_lines.saturating_sub(1));
+        loop {
+            let at = self.display_point_to_offset(DisplayPoint::new(row, 0, 0));
+            // (its first or its last place, whichever's on it)
+            let end = self.display_point_to_offset(DisplayPoint::new(row, 0, usize::MAX / 2));
+            if [at, end].iter().any(|at| self.offset_to_display_point(*at).row == row) {
+                return Some(row);
+            }
+            row = row.checked_add_signed(way).filter(|r| *r < self.soft_lines && way != 0)?;
+        }
+    }
+
+    /// The hidden stretch of the page an offset is inside.
+    pub(super) fn hidden_around(&self, offset: usize) -> Option<Range<usize>> {
+        self.page_layout.as_ref()?;
+        let row = self.text.offset_to_point(offset).row;
+        let start = self.text.line_start_offset(row);
+        let (map, _) = self.lines.get(row)?.map()?;
+        map.hidden_around(offset - start).map(|r| start + r.start..start + r.end)
+    }
+
     pub(crate) fn display_point_to_point(&self, point: DisplayPoint) -> tree_sitter::Point {
         let offset = self.display_point_to_offset(point);
         self.text.offset_to_point(offset)
@@ -433,6 +566,60 @@ impl TextWrapper {
     pub(crate) fn point_to_display_point(&self, point: tree_sitter::Point) -> DisplayPoint {
         let offset = self.text.point_to_offset(point);
         self.offset_to_display_point(offset)
+    }
+}
+
+/// Which of a line's rows (their bytes of what's drawn, end to end) a place in what's drawn is on: at a wrap, the
+/// later one.
+fn row_of(rows: &[Range<usize>], drawn: usize) -> usize {
+    rows.iter().rposition(|r| r.start <= drawn).unwrap_or(0)
+}
+
+/// A page's line wrapped: by what it draws, in its own font, between its insets.
+fn page_item<F>(line: Rope, text: &str, style: &PageLine, font_size: Pixels, wrap_width: Option<Pixels>, wrap: &mut F) -> LineItem
+where
+    F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
+{
+    let map = DisplayMap::new(text, &style.spans).map(Rc::new);
+    let drawn = map.as_ref().map_or(text, |m| m.text());
+    let to_drawn = |at: usize| map.as_ref().map_or(at, |m| m.to_drawn(at, Side::Before));
+    let mut rows = Vec::new();
+    let mut start = 0;
+    if let Some(wrap_width) = wrap_width {
+        let width = ((wrap_width - style.inset - style.right) / style.scale).max(px(1.));
+        // (what hangs in the margin before the words takes none of the first row's width)
+        let hang = to_drawn(style.hang.min(text.len()));
+        let mut from = hang;
+        // (a line break in an insert ends its row)
+        for part in drawn[hang..].split_inclusive('\n') {
+            for boundary in wrap(part.trim_end_matches('\n'), width) {
+                rows.push(start..from + boundary.ix);
+                start = from + boundary.ix;
+            }
+            from += part.len();
+            if part.ends_with('\n') {
+                rows.push(start..from);
+                start = from;
+            }
+        }
+    }
+    if start < drawn.len() || rows.is_empty() || drawn.ends_with('\n') {
+        rows.push(start..drawn.len());
+    }
+    let (wrapped_lines, map) = match map {
+        None => (rows, None),
+        Some(map) => {
+            let mut starts: Vec<usize> = rows.iter().map(|r| map.to_source(r.start)).collect();
+            starts[0] = 0;
+            starts.push(text.len());
+            (starts.windows(2).map(|w| w[0]..w[1]).collect(), Some((map, rows)))
+        }
+    };
+    LineItem {
+        preview: None,
+        line,
+        wrapped_lines,
+        page: Some(Box::new(PageItem { scale: style.scale, above: font_size * style.above, below: font_size * style.below, map })),
     }
 }
 
@@ -465,8 +652,10 @@ impl DisplayPoint {
 /// The layout info of a line with soft wrapped lines.
 pub(crate) struct LineLayout {
     pub(super) preview: Option<Pixels>,
-    pub(super) marker: Pixels,
+    /// How far in its rows start, and how much of the first hangs in the margin before that (a bullet).
     pub(super) inset: Pixels,
+    pub(super) hang: Pixels,
+    page: Option<Box<PageItem>>,
     /// Total bytes length of this line.
     len: usize,
     /// The soft wrapped lines of this line (Include the first line).
@@ -478,12 +667,18 @@ impl LineLayout {
     pub(crate) fn new() -> Self {
         Self {
             inset: px(0.),
-            marker: px(0.),
+            hang: px(0.),
+            page: None,
             preview: None,
             len: 0,
             longest_width: px(0.),
             wrapped_lines: SmallVec::new(),
         }
+    }
+
+    /// A page's line, as its item says it's laid out.
+    pub(super) fn of(item: &LineItem) -> Self {
+        Self { preview: item.preview, page: item.page.clone(), ..Self::new() }
     }
 
     pub(crate) fn lines(mut self, wrapped_lines: SmallVec<[ShapedLine; 1]>) -> Self {
@@ -502,13 +697,66 @@ impl LineLayout {
         self.wrapped_lines = wrapped_lines;
     }
 
+    /// Its length in the source, where that isn't what's drawn.
+    pub(super) fn set_len(&mut self, len: usize) {
+        self.len = len;
+    }
+
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.len
     }
 
+    pub(super) fn map(&self) -> Option<&(Rc<DisplayMap>, Vec<Range<usize>>)> {
+        self.page.as_ref()?.map.as_ref()
+    }
+
+    pub(super) fn is_page(&self) -> bool {
+        self.page.is_some()
+    }
+
     pub(super) fn left(&self, row: usize) -> Pixels {
-        if row == 0 { self.inset - self.marker } else { self.inset }
+        // (a number wider than its margin starts at the edge and its words go along, into the box's right margin)
+        if row == 0 { (self.inset - self.hang).max(px(0.)) } else { self.inset }
+    }
+
+    fn row_height(&self, line_height: Pixels) -> Pixels {
+        self.page.as_ref().map_or(line_height, |p| line_height * p.scale)
+    }
+
+    /// The top of a row, from the line's.
+    pub(super) fn row_top(&self, row: usize, line_height: Pixels) -> Pixels {
+        self.page.as_ref().map_or(px(0.), |p| p.above) + row as f32 * self.row_height(line_height)
+    }
+
+    /// The row and the x in it of a byte of the source.
+    fn place(&self, offset: usize, side: Side) -> Option<(usize, Pixels)> {
+        if offset > self.len {
+            return None;
+        }
+        if let Some((map, rows)) = self.map() {
+            let drawn = map.to_drawn(offset, side);
+            let row = row_of(rows, drawn);
+            return Some((row, self.wrapped_lines.get(row)?.x_for_index(drawn - rows[row].start)));
+        }
+        let mut acc_len = 0;
+        for (i, line) in self.wrapped_lines.iter().enumerate() {
+            let is_last = i + 1 == self.wrapped_lines.len();
+            let line_len = if is_last { line.len + 1 } else { line.len };
+            if (acc_len..acc_len + line_len).contains(&offset) {
+                return Some((i, line.x_for_index(offset - acc_len)));
+            }
+            acc_len += line_len;
+        }
+        None
+    }
+
+    /// The byte of the source at a byte of what's drawn on a row.
+    fn source_at(&self, row: usize, ix: usize) -> usize {
+        match self.map() {
+            Some((map, rows)) => map.to_source(rows[row].start + ix),
+            None => self.wrapped_lines[..row].iter().map(|l| l.len).sum::<usize>() + ix,
+        }
     }
 
     /// Get the position (x, y) for the given index in this line layout.
@@ -520,23 +768,10 @@ impl LineLayout {
         offset: usize,
         line_height: Pixels,
     ) -> Option<Point<Pixels>> {
-        let mut acc_len = 0;
-        let mut offset_y = px(0.);
-
-        for (i, line) in self.wrapped_lines.iter().enumerate() {
-            let is_last = i + 1 == self.wrapped_lines.len();
-            let line_len = if is_last { line.len + 1 } else { line.len };
-
-            let range = acc_len..(acc_len + line_len);
-            if range.contains(&offset) {
-                let x = line.x_for_index(offset.saturating_sub(acc_len));
-                return Some(point((self.left(i) + x).max(self.inset), offset_y));
-            }
-            acc_len += line_len;
-            offset_y += line_height;
-        }
-
-        None
+        let (row, x) = self.place(offset, Side::Before)?;
+        // (a taller row's words are in its middle: the caret, a line height tall, is put there)
+        let middle = (self.row_height(line_height) - line_height) * 0.5;
+        Some(point(self.left(row) + x, self.row_top(row, line_height) + middle))
     }
 
     /// Get the closest index for the given x in this line layout.
@@ -560,6 +795,17 @@ impl LineLayout {
         acc_len
     }
 
+    /// The row a y is on, None above or below the line. A page's line's spacing is its nearest row's.
+    fn row_at(&self, y: Pixels, line_height: Pixels) -> Option<usize> {
+        let rows = self.wrapped_lines.len();
+        let high = if self.page.is_some() { self.size(line_height).height } else { rows as f32 * line_height };
+        if y < px(0.) || y >= high || rows == 0 {
+            return None;
+        }
+        let row = ((y - self.row_top(0, line_height)) / self.row_height(line_height)).floor().max(0.);
+        Some((row as usize).min(rows - 1))
+    }
+
     /// Get the index for the given position (x, y) in this line layout.
     ///
     /// The `pos` is relative to the top-left corner of this line layout, start from (0, 0)
@@ -569,26 +815,20 @@ impl LineLayout {
         pos: Point<Pixels>,
         line_height: Pixels,
     ) -> Option<usize> {
-        let mut offset = 0;
-        let mut line_top = px(0.);
-        for (i, line) in self.wrapped_lines.iter().enumerate() {
-            let is_last = i + 1 == self.wrapped_lines.len();
-            let line_bottom = line_top + line_height;
-            if pos.y >= line_top && pos.y < line_bottom {
-                let mut ix = line.closest_index_for_x(pos.x - self.left(i));
-                if !is_last && ix == line.text.len() {
-                    // For soft wrap line, we can't put the cursor at the end of the line.
-                    let c_len = line.text.chars().last().map(|c| c.len_utf8()).unwrap_or(0);
-                    ix = ix.saturating_sub(c_len);
-                }
-                return Some(offset + ix);
-            }
-
-            offset += line.text.len();
-            line_top = line_bottom;
+        let row = self.row_at(pos.y, line_height)?;
+        let line = &self.wrapped_lines[row];
+        let x = pos.x - self.left(row);
+        // (past a line's last word is its end, past any markup hidden there: a [[link]]'s ]] stays the link's)
+        if row + 1 == self.wrapped_lines.len() && x >= line.width && self.map().is_some() {
+            return Some(self.len);
         }
-
-        None
+        let mut ix = line.closest_index_for_x(x);
+        if row + 1 < self.wrapped_lines.len() && ix == line.text.len() {
+            // For soft wrap line, we can't put the cursor at the end of the line.
+            let c_len = line.text.chars().last().map(|c| c.len_utf8()).unwrap_or(0);
+            ix = ix.saturating_sub(c_len);
+        }
+        Some(self.source_at(row, ix))
     }
 
     pub(super) fn index_for_position(
@@ -596,24 +836,41 @@ impl LineLayout {
         pos: Point<Pixels>,
         line_height: Pixels,
     ) -> Option<usize> {
-        let mut offset = 0;
-        let mut line_top = px(0.);
-        for (i, line) in self.wrapped_lines.iter().enumerate() {
-            let line_bottom = line_top + line_height;
-            if pos.y >= line_top && pos.y < line_bottom {
-                let ix = line.index_for_x(pos.x - self.left(i))?;
-                return Some(offset + ix);
+        let row = self.row_at(pos.y, line_height)?;
+        let ix = self.wrapped_lines[row].index_for_x(pos.x - self.left(row))?;
+        Some(self.source_at(row, ix))
+    }
+
+    /// The stretch of each row a range of the source is drawn on, from the line's top left; newline: the line's end
+    /// is in the range too, a little drawn past its last word for it. high: how tall each is, of the row's font size.
+    pub(super) fn ink(&self, range: &Range<usize>, newline: bool, line_height: Pixels) -> Vec<Bounds<Pixels>> {
+        let (Some((first, x0)), Some((last, x1))) = (
+            self.place(range.start, Side::After),
+            self.place(range.end.min(self.len), Side::Before),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for row in first..=last {
+            let line = &self.wrapped_lines[row];
+            let from = if row == first { x0 } else { px(0.) };
+            let mut to = if row == last { x1 } else { line.x_for_index(line.len) };
+            let tall = (line.font_size * 1.15).min(line_height * self.page.as_ref().map_or(1., |p| p.scale));
+            if newline && row == last {
+                to += tall * 0.35;
             }
-
-            offset += line.text.len();
-            line_top = line_bottom;
+            if to > from {
+                let top = self.row_top(row, line_height) + (self.row_height(line_height) - tall) * 0.5;
+                out.push(Bounds::new(point(self.left(row) + from, top), size(to - from, tall)));
+            }
         }
-
-        None
+        out
     }
 
     pub(super) fn size(&self, line_height: Pixels) -> Size<Pixels> {
-        size(self.longest_width, self.preview.unwrap_or_else(|| self.wrapped_lines.len() * line_height))
+        let rows = self.wrapped_lines.len() as f32 * line_height;
+        let height = self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below);
+        size(self.longest_width, self.preview.unwrap_or(height))
     }
 
     pub(super) fn paint(
@@ -623,24 +880,12 @@ impl LineLayout {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let row_height = self.row_height(line_height);
         for (ix, line) in self.wrapped_lines.iter().enumerate() {
+            let at = pos + point(self.left(ix), self.row_top(ix, line_height));
             // (its runs' backgrounds first: a styled input's shaded code)
-            _ = line.paint_background(
-                pos + point(self.left(ix), ix * line_height),
-                line_height,
-                gpui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-            _ = line.paint(
-                pos + point(self.left(ix), ix * line_height),
-                line_height,
-                gpui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            _ = line.paint_background(at, row_height, gpui::TextAlign::Left, None, window, cx);
+            _ = line.paint(at, row_height, gpui::TextAlign::Left, None, window, cx);
         }
     }
 }
@@ -904,24 +1149,28 @@ mod tests {
         wrapper.lines = vec![
             // range: 0..15
             LineItem {
+                page: None,
                 preview: None,
                 line: Rope::from("Hello, 世界!\r"),
                 wrapped_lines: vec![0..15],
             },
             // range: 16..36
             LineItem {
+                page: None,
                 preview: None,
                 line: Rope::from("This is second line."),
                 wrapped_lines: vec![0..10, 10..20],
             },
             // range: 37..56
             LineItem {
+                page: None,
                 preview: None,
                 line: Rope::from("This is third line."),
                 wrapped_lines: vec![0..9, 9..15, 15..20],
             },
             // range: 57..79
             LineItem {
+                page: None,
                 preview: None,
                 line: Rope::from("这里是第 4 行。"),
                 wrapped_lines: vec![0..22],

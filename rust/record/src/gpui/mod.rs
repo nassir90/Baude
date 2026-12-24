@@ -154,7 +154,7 @@ struct Note {
     /// What the edits waiting on it would replace, marked on it (edits.rs).
     marks: page_editor::Marks,
     /// Its links to pages with nothing on them yet, drawn grey (P150-1).
-    empty: frontend_gpui::markdown_style::EmptyLinks,
+    empty: frontend_gpui::page_looks::EmptyLinks,
 }
 
 
@@ -1893,7 +1893,7 @@ impl Record {
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
         let marks = page_editor::Marks::default();
-        let empty = frontend_gpui::markdown_style::EmptyLinks::default();
+        let empty = frontend_gpui::page_looks::EmptyLinks::default();
         let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
         self.attach_proofing(&body, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
@@ -3071,8 +3071,7 @@ impl Record {
         };
         let check = switch_row("spelling", say("proofing.check", &[]), self.proofing.status.clone(), self.store.spell_check, cx, |r,v| r.store.spell_check=v);
         let full = switch_row("full", say("meta_settings.full_width", &[]), None, self.store.full_width, cx, |r, v| r.store.full_width = v);
-        // (no Markup visibility: a page is one box, its markup faint on every line as a message box's, never hidden:
-        // BaudeInternal#674, as Record GTK's since #1507)
+        // (no Markup visibility: a page's markup shows on the caret's line alone: page_looks::layout)
         let (said, when) = crate::version::version();
         let version = kit::action_row(said, Some(when.into()), vec![], vec![], look).into_any_element();
         let backup = switch_row(
@@ -3677,8 +3676,10 @@ impl Record {
                         let value = t.value().to_string();
                         let end = value.split('\n').take(line + 1).map(|l| l.len() + 1).sum::<usize>().saturating_sub(1);
                         t.set_cursor(end.min(value.len()), window, cx);
-                        t.focus(window, cx);
                     });
+                    // (after the window's own first focus, which is put off to the end of this draw)
+                    let text = text.clone();
+                    window.defer(cx, move |window, cx| text.update(cx, |t, cx| t.focus(window, cx)));
                 }
                 // (title:TEXT: TEXT typed over the page's title, as a hand would (its row and tab follow it: P247-1))
                 if let Some(at) = self.scene.iter().position(|s| s.starts_with("title:")) {

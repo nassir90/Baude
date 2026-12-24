@@ -19,6 +19,15 @@ pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Optio
     glyph_span(layout, offset, ch).map(|(start, _)| start)
 }
 
+/// Where the first line drawn ends: at the text's first newline, or where it wraps before that.
+fn first_line_end(layout: &TextLayout, text: &str) -> Option<Pixels> {
+    let top = layout.position_for_index(0)?.y;
+    let line = text.split('\n').next().unwrap_or_default();
+    let ends: Vec<usize> = line.char_indices().map(|(i, _)| i).chain([line.len()]).collect();
+    let on = ends.partition_point(|&i| layout.position_for_index(i).is_some_and(|at| at.y <= top));
+    layout.position_for_index(*ends.get(on.checked_sub(1)?)?).map(|at| at.x)
+}
+
 fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
     let pos = layout.position_for_index(offset)?;
     let next = layout.position_for_index(offset + ch.len_utf8());
@@ -50,6 +59,8 @@ pub(super) struct Inline {
     in_table: bool,
 
     state: Arc<Mutex<InlineState>>,
+    /// Its first line's end kept in its state (a code block's, for its corner).
+    ends: bool,
 }
 
 /// The inline text state, used RefCell to keep the selection state.
@@ -59,13 +70,15 @@ pub(crate) struct InlineState {
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
+    /// Where its first line ended across the window, as last laid out (a soft wrap ends it too).
+    pub(super) first_line_end: Option<Pixels>,
 }
 
 impl InlineState {
     /// A state of its own with the same text, nothing selected or hovered (a parse taken by another view).
     pub(crate) fn fresh(state: &Arc<Mutex<InlineState>>) -> Arc<Mutex<InlineState>> {
         let text = state.lock().map(|s| s.text.clone()).unwrap_or_default();
-        Arc::new(Mutex::new(InlineState { hovered_index: None, text, selection: None }))
+        Arc::new(Mutex::new(InlineState { text, ..Default::default() }))
     }
 
     /// Save actually rendered text for selected text to use.
@@ -100,6 +113,7 @@ impl Inline {
             id: id.into(),
             links: Rc::new(links),
             cell: None,
+            ends: false,
             probes: Vec::new(),
             highlights,
             mono: Vec::new(),
@@ -108,6 +122,12 @@ impl Inline {
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    /// Its first line's end kept in its state as it's laid out.
+    pub(super) fn measure_first_line(mut self) -> Self {
+        self.ends = true;
+        self
     }
 
     pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
@@ -474,6 +494,9 @@ impl Element for Inline {
     ) -> Self::PrepaintState {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
+        if self.ends && let Ok(mut state) = self.state.lock() {
+            state.first_line_end = first_line_end(self.styled_text.layout(), &self.text);
+        }
 
         if let Some((range, cells)) = &self.cell {
             cells.borrow_mut().push(TableCell {

@@ -71,13 +71,15 @@ fn body(id: &str, command: &str, output: &str, metrics: Metrics, window: &mut Wi
     } else {
         output.to_owned()
     };
+    // (the page is on the window's own frame)
+    let on = cx.theme().background;
     column()
         .gap(px(8.))
         .p(px(12.))
         .when(!command.is_empty(), |el| {
-            el.child(code_box(&format!("proc:{id}:in"), command, "bash", metrics, window, cx))
+            el.child(code_box(&format!("proc:{id}:in"), command, "bash", metrics, on, window, cx))
         })
-        .child(code_box(&format!("proc:{id}:out"), &output, "", metrics, window, cx))
+        .child(code_box(&format!("proc:{id}:out"), &output, "", metrics, on, window, cx))
 }
 
 fn stop(shell: &Shell, task_id: String) {

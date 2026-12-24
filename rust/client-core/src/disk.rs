@@ -218,6 +218,7 @@ pub fn scan(path: &Path) -> Option<Session> {
         desktop: None,
         taken_up: None,
         elsewhere: None,
+        copies: None,
         start_key: None,
         account: None,
         account_gone: None,

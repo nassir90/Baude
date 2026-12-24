@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use gpui::{App, FontWeight, Pixels, Rems, StyleRefinement, rems};
+use gpui::{
+    App, Div, FontWeight, Hsla, ParentElement as _, Pixels, Rems, StyleRefinement, Styled as _, div, linear_color_stop,
+    linear_gradient, px, rems,
+};
 
 use crate::{ActiveTheme as _, highlighter::HighlightTheme};
 
@@ -26,6 +29,23 @@ pub fn code_shade(cx: &App) -> gpui::Hsla {
     cx.theme().foreground.opacity(0.06)
 }
 
+/// How far a code block's corner fades in over, px.
+const CORNER_FADE: f32 = 14.;
+
+/// What's over a code block's top right corner (its language, Copy): filled as the block is where it's on `on`, so a
+/// long line runs under it, not through it, and faded in from the left.
+pub fn code_corner(on: Hsla, radius: Pixels, cx: &App) -> Div {
+    let fill = on.blend(code_shade(cx));
+    let fade = linear_gradient(90., linear_color_stop(fill.opacity(0.), 0.), linear_color_stop(fill, 1.));
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .flex()
+        .child(div().w(px(CORNER_FADE)).bg(fade))
+        .child(div().absolute().top_0().bottom_0().right_0().left(px(CORNER_FADE)).rounded_tr(radius).bg(fill))
+}
+
 /// TextViewStyle used to customize the style for [`TextView`]. The default is how everything that's read looks, the
 /// chat's replies first: change it here, not where a view's made. A size goes by the text the view's in, so it follows
 /// a zoom; whether it's dark is the theme's.
@@ -39,6 +59,8 @@ pub struct TextViewStyle {
     pub(crate) highlight_theme: Arc<HighlightTheme>,
     /// The style refinement for code blocks.
     pub code_block: StyleRefinement,
+    /// The fill of what the view's in, over the theme's list colour (a message's bubble): None on that itself.
+    pub over: Option<Hsla>,
     pub(crate) is_dark: bool,
 }
 
@@ -46,6 +68,7 @@ impl PartialEq for TextViewStyle {
     fn eq(&self, other: &Self) -> bool {
         self.paragraph_gap == other.paragraph_gap
             && self.is_dark == other.is_dark
+            && self.over == other.over
             && self.highlight_theme == other.highlight_theme
     }
 }
@@ -57,12 +80,19 @@ impl Default for TextViewStyle {
             heading_font_size: None,
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
+            over: None,
             is_dark: false,
         }
     }
 }
 
 impl TextViewStyle {
+    /// What the view's in is filled with this, over the theme's list colour.
+    pub fn over(mut self, fill: Option<Hsla>) -> Self {
+        self.over = fill;
+        self
+    }
+
     /// Set paragraph gap, default is 0.35 rem.
     pub fn paragraph_gap(mut self, gap: Rems) -> Self {
         self.paragraph_gap = gap;

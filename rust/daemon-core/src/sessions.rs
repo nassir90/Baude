@@ -1062,10 +1062,15 @@ fn session_request(
                 bot_dir(&server.dir, &session.meta),
                 senders_path(&server.dir, &sid),
             ]);
-            let mut trashed = Vec::new();
+            // (its conversation's earlier copies too: left, they'd be listed as chats of their own)
+            paths.extend(crate::plain_chats::copies(session.meta.agent_id()));
+            let (mut trashed, mut kept_in) = (Vec::new(), None);
             for path in paths.into_iter().filter(|p| p.exists()) {
                 match trash(&path) {
-                    Ok(to) => trashed.push(to),
+                    Ok(Trashed { to, kept_in: folder }) => {
+                        trashed.push(to);
+                        kept_in = folder.or(kept_in);
+                    }
                     Err(issue) => {
                         return Ok(Some(fail_out(
                             req_of(msg),
@@ -1079,7 +1084,13 @@ fn session_request(
             *deleted = true;
             server.dirty = true;
             let trashed = trashed.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            Outgoing::from(wire::Deleted { req, session: sid, trashed: Some(trashed), ..Default::default() })
+            Outgoing::from(wire::Deleted {
+                req,
+                session: sid,
+                trashed: Some(trashed),
+                kept_in: kept_in.map(|folder| crate::lookup::tilde(&folder.to_string_lossy())),
+                ..Default::default()
+            })
         }
         Request::AlwaysAllow(allow) => {
             if !server.allowed(conn, "shell", Some(session)) {
@@ -1710,9 +1721,65 @@ fn refused_read(server: &Server, conn: u64, req: crate::server::Req, path: &Path
     })
 }
 
-fn trash(path: &Path) -> io::Result<PathBuf> {
+fn trash(path: &Path) -> io::Result<Trashed> {
     let freedesktop = !cfg!(target_os = "macos") || std::env::var_os("XDG_DATA_HOME").is_some();
-    trash_in(path, &xdg("XDG_DATA_HOME", ".local/share").join("Trash"), freedesktop.then_some(()).map_or_else(|| home().join(".Trash"), |_| PathBuf::new()))
+    let data = xdg("XDG_DATA_HOME", ".local/share");
+    let mac = if freedesktop { PathBuf::new() } else { home().join(".Trash") };
+    trash_in(path, &data.join("Trash"), mac)
+        .map(|to| Trashed { to, kept_in: None })
+        .or_else(|_| keep_in(path, &data.join("baude").join("trash")))
+}
+
+/// Where something moved to the trash is now, and (no trash to take it: on another disk than the trash's, or one it
+/// can't write to) the folder of Baude's own it was moved to instead.
+#[derive(Debug)]
+struct Trashed {
+    to: PathBuf,
+    kept_in: Option<PathBuf>,
+}
+
+/// path moved into folder, whatever disk it's on, under a name nothing there has.
+fn keep_in(path: &Path, folder: &Path) -> io::Result<Trashed> {
+    mkdir(folder)?;
+    let to = (1..)
+        .map(|n| folder.join(numbered(path, n)))
+        .find(|to| to.symlink_metadata().is_err())
+        .expect("a name no file has");
+    if fs::rename(path, &to).is_err() {
+        // (another disk: copied whole, and only then removed)
+        if let Err(issue) = copy_all(path, &to) {
+            let _ = if to.is_dir() { fs::remove_dir_all(&to) } else { fs::remove_file(&to) };
+            return Err(issue);
+        }
+        if path.symlink_metadata()?.is_dir() { fs::remove_dir_all(path)? } else { fs::remove_file(path)? }
+    }
+    Ok(Trashed { to, kept_in: Some(folder.to_path_buf()) })
+}
+
+/// A file or a folder and all in it copied (a link in it: what it leads to, if that's a file).
+fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.is_dir() {
+        return fs::copy(from, to).map(drop);
+    }
+    mkdir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let linked = entry.file_type()?.is_symlink();
+        if !linked || entry.path().is_file() {
+            copy_all(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A file's name, the nth of it in a folder: a b.jsonl, a b 2.jsonl.
+fn numbered(path: &Path, n: usize) -> std::ffi::OsString {
+    if n == 1 {
+        return path.file_name().unwrap_or_default().to_os_string();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default();
+    format!("{stem} {n}{extension}").into()
 }
 
 /// trash, its trash given: freedesktop's base (files/ and info/), or (mac's empty) the folder it's moved into.
@@ -1720,18 +1787,8 @@ fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
     let freedesktop = mac.as_os_str().is_empty();
     let dir = if freedesktop { base.join("files") } else { mac };
     mkdir(&dir)?;
-    let name = path.file_name().unwrap_or_default();
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let extension = path
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()))
-        .unwrap_or_default();
     for index in 1.. {
-        let file = if index == 1 {
-            name.to_os_string()
-        } else {
-            format!("{stem} {index}{extension}").into()
-        };
+        let file = numbered(path, index);
         let target = dir.join(&file);
         let info = base
             .join("info")
@@ -4056,6 +4113,24 @@ mod deleted_to_trash {
         let mac = dir.path().join(".Trash");
         fs::create_dir(&mac).unwrap();
         assert_eq!(trash_in(&make("c.json"), &base, mac.clone()).unwrap(), mac.join("c.json"));
+    }
+
+    #[test]
+    fn with_no_trash_to_take_it_its_kept_in_baudes_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("baude/trash");
+        let chat = dir.path().join("a.jsonl");
+        for (n, name) in [(1, "a.jsonl"), (2, "a 2.jsonl")] {
+            fs::write(&chat, n.to_string()).unwrap();
+            let Trashed { to, kept_in } = keep_in(&chat, &keep).unwrap();
+            assert_eq!((to, kept_in), (keep.join(name), Some(keep.clone())));
+            assert!(!chat.exists() && fs::read_to_string(keep.join(name)).unwrap() == n.to_string());
+        }
+        // (another disk: a folder copied whole)
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::write(dir.path().join("a/b/c"), "c").unwrap();
+        copy_all(&dir.path().join("a"), &keep.join("a")).unwrap();
+        assert_eq!(fs::read_to_string(keep.join("a/b/c")).unwrap(), "c");
     }
 }
 

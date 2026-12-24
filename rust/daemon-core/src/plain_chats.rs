@@ -48,6 +48,8 @@ struct Seen {
     looked: Option<Instant>,
     /// What's listed now: each chat's listing, and its transcript.
     listed: Vec<(wire::Session, PathBuf)>,
+    /// Earlier copies of a chat's conversation (Desktop's: folded into it, not listed), by its id.
+    copies: HashMap<String, Vec<PathBuf>>,
     /// Desktop's titles of its chats, and when they were read.
     desktop: Option<(Instant, HashMap<String, crate::desktopchats::Entry>)>,
 }
@@ -302,12 +304,27 @@ fn scan(
             heads.insert(path, head);
         }
     }
-    let folded: HashSet<&str> = desktop.iter()
+    let folded: HashMap<&str, &str> = desktop.iter()
         .filter(|(id, entry)| ids.contains(*id) || taken.contains(*id) || entry.archived)
-        .flat_map(|(_, entry)| entry.prior.iter().map(String::as_str))
+        .flat_map(|(id, entry)| entry.prior.iter().map(move |prior| (prior.as_str(), id.as_str())))
         .collect();
-    listed.retain(|(s, _)| desktop.contains_key(&s.id) || !folded.contains(s.id.as_str()));
-    Seen { heads, looked: Some(Instant::now()), listed, desktop: None }
+    let mut copies: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    listed.retain(|(s, path)| match folded.get(s.id.as_str()) {
+        Some(successor) if !desktop.contains_key(&s.id) => {
+            copies.entry((*successor).to_owned()).or_default().push(path.clone());
+            false
+        }
+        _ => true,
+    });
+    for (s, _) in &mut listed {
+        s.copies = copies.get(&s.id).map(|c| (c.len() as i64).into());
+    }
+    Seen { heads, looked: Some(Instant::now()), listed, copies, desktop: None }
+}
+
+/// The earlier copies of a chat's conversation as last looked, by its agent's id for it.
+pub(crate) fn copies(id: &str) -> Vec<PathBuf> {
+    SEEN.lock().unwrap().as_ref().and_then(|s| s.copies.get(id).cloned()).unwrap_or_default()
 }
 
 /// The chats listed now (look's), as a head lists them.
@@ -359,10 +376,16 @@ mod tests {
 {"type":"assistant","timestamp":"1970-01-01T00:02:00Z"}"#).unwrap();
         let rows = list(&index);
         assert_eq!(rows.len(), 3);
+        // (its earlier copy isn't listed, but known: it goes to the trash with it)
+        let seen = scan(root.path(), &HashSet::new(), "Desktop", &index, &HashMap::new());
+        assert_eq!(seen.copies[&id(1)], [project.join(format!("{}.jsonl", id(2)))]);
+        let taken = scan(root.path(), &HashSet::from([id(1)]), "Desktop", &index, &HashMap::new());
+        assert_eq!(taken.copies, seen.copies, "taken up too");
         let row = |n| &rows.iter().find(|(s, _)| s.id == id(n)).unwrap().0;
         assert_eq!(row(1).title, Some(Some("Top".into())));
         assert_eq!(row(1).cwd, Some(Some("/moved".into())));
         assert_eq!(row(1).said, Some(Some(number(60.))));
+        assert_eq!((row(1).copies.clone(), row(5).copies.clone()), (Some(1.into()), None));
         assert_eq!(row(5).desktop, Some(false));
         assert_eq!(row(5).elsewhere, Some(false));
         assert_eq!(row(1).elsewhere, Some(true));

@@ -2,7 +2,8 @@
 /**
  * Build Baude's page for mpts.ie/apps/baude into public/apps/baude/.
  *
- * Takes the screenshot matrix (../screenshots/: <scene>-light.png and <scene>-dark.png, rendered by the desktop app),
+ * Takes the screenshot matrix (../screenshots/: <scene>-light.png and <scene>-dark.png, kept from earlier
+ * renders: nothing in the repository makes these scenes now),
  * converts the scenes listed below to WebP in both themes (full size, and a smaller one for the grid),
  * makes the square card for mpts.ie/apps, writes index.html from page.html with the grid filled in, and puts the Android
  * app beside it (baude-android.apk, from android/: npm run build:apk builds it), with what the app looks at to update
@@ -777,7 +778,7 @@ export async function main(options: BuildOptions = {}): Promise<void> {
   if (missing.length > 0) {
     die(
       `missing from ${path.normalize(matrix)}: ${missing.join(", ")}\n` +
-        "render those scenes with the desktop app first (rust/scenes/scenes.sh)",
+        "nothing in the repository renders these scenes now: copy the pictures there from a machine that has them",
     );
   }
 

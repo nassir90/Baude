@@ -484,7 +484,7 @@ Answer prompt id: accept (false: Cancel), text for a prompt, user and password f
 
 ## `baudetask.terminal`
 
-A Bot's terminal tools: an MCP server on stdin and stdout (as the browser tools are), run on the Bot's host. Each call reaches the terminals of a host of the mesh (this one if none's named) through that host's process (wire's multiplex op): Multiplex's own (multiplex.py, started there for open if it isn't running) and the shells Baude's and Record's Kubernetes view has open in pods. The terminal glows round its edges while the Bot's at it. Each is called by the agent as mcp__multiplex__<tool>. Each method is one of the Bot's own multiplex tools, as its multiplex op takes it, to host: this one if none's given.
+A Bot's terminal tools: an MCP server on stdin and stdout (as the browser tools are), run on the Bot's host. Each call reaches the terminals of a host of the mesh (this one if none's named) through that host's process (wire's multiplex op): Multiplex's own (started there for open if it isn't running) and the shells Baude's and Record's Kubernetes view has open in pods. The terminal glows round its edges while the Bot's at it. Each is called by the agent as mcp__multiplex__<tool>. Each method is one of the Bot's own multiplex tools, as its multiplex op takes it, to host: this one if none's given.
 
 Besides the generated calls below:
 

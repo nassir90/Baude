@@ -204,7 +204,7 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
 
 /// The scenes' asks, one at a time once what the one before read is in: --scene git-open:SHA (a commit in the dock,
 /// what it says and changed), git-whole:SHA (its whole diff), git-diff:SHA[:PATH] (a file's diff, its first's if none's said), git-pull:N (a pull request), git-close,
-/// git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
+/// git-share:DIVIDER:SHARE (a divider as if dragged: pulls_over_log, column, pulls_in_column, dock), git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
 fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     loop {
         let state = &mut page.state;
@@ -229,6 +229,12 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
                     scene.insert(0, "git-first-file".into());
                 }
                 asks
+            }
+            "git-share" => {
+                if let Some((which, share)) = arg.split_once(':') {
+                    page.shares.insert(which.to_owned(), share.parse().unwrap_or(0.5));
+                }
+                Vec::new()
             }
             "git-whole" => {
                 let mut asks = state.view.open_card(arg);

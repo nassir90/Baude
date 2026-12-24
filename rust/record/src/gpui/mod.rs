@@ -80,7 +80,8 @@ pub fn run(launch: Launch) -> ExitCode {
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
-            let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
+            let light = launch.snapshot.is_some() && launch.scene.iter().any(|s| s == "light");
+            let mode = if light { ThemeMode::Light } else if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             // (text at Baude's size: the desktop's, every other size in proportion)
             let scale = frontend_gpui::theme::text_scale(&package);
             let package = std::rc::Rc::new(package);
@@ -98,7 +99,7 @@ pub fn run(launch: Launch) -> ExitCode {
                     WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         window.set_window_title("Record");
-                        if !launch.dark {
+                        if !launch.dark && !light {
                             gpui_theme::follow_appearance(window);
                         }
                         let view = cx.new(|cx| {

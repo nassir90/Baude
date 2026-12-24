@@ -124,6 +124,7 @@ fn not_opened(shell: &super::Shell, linked: &Linked, why: &str) -> String {
 /// The hooks given to gpui-kit's Markdown; editor: settings.json's "editor" command, read as a link's opened.
 pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::WindowId, cx: &mut App) {
     start_checks(cx);
+    gpui_kit::text::set_plain_code_fonts(frontend_gpui::fonts::plain_without_ligatures);
     gpui_kit::text::set_code_colours(|code, lang, dark| {
         // (a huge block left plain, as GTK's: coloured whole it held the window up)
         if code.len() > 100_000 {

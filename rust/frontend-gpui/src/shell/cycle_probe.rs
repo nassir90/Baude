@@ -24,8 +24,18 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
+
+/// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX
+/// a frame, each frame drawn at once (no screen waited on, so covered or hidden it's measured the same). How long a frame
+/// took is said.
+pub fn scroll_cost(scene: &[String]) -> Option<f32> {
+    scene.iter().find_map(|s| s.strip_prefix("scroll-cost:")?.parse().ok())
+}
+
+/// How many frames each way of the scroll-cost scene.
+const FRAMES: usize = 400;
 
 /// What another window of the cycle-windows scene is opened with.
 const OTHER: &str = "cycle-window";
@@ -78,6 +88,43 @@ impl Shell {
                 cx.background_executor().timer(Duration::from_millis(600)).await;
                 eprintln!("cycle-windows: {n} of {windows} closed, its shell {}", if shell.upgrade().is_some() { "still held" } else { "gone" });
             }
+        })
+        .detach();
+    }
+
+    pub(super) fn scroll_cost(step: f32, after: Duration, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(after).await;
+            let Ok(Some(chat)) = weak.read_with(cx, |this, _| this.view.selected_chat.clone()) else { return };
+            if through(&weak, window, chat, cx).await.is_none() {
+                return;
+            }
+            for (way, step) in [("down, first", step), ("up", -step), ("down again", step), ("still", 0.)] {
+                let mut took = Vec::with_capacity(FRAMES);
+                for _ in 0..FRAMES {
+                    let moved = weak.update(cx, |this, cx| {
+                        this.list.scroll_by(px(step));
+                        cx.notify();
+                    });
+                    if moved.is_err() {
+                        return;
+                    }
+                    let since = Instant::now();
+                    if cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).is_err() {
+                        return;
+                    }
+                    took.push(since.elapsed().as_secs_f64() * 1000.);
+                    // (what a frame leaves to be done after it, done, as between two of the screen's)
+                    cx.background_executor().timer(Duration::from_millis(1)).await;
+                }
+                took.sort_by(f64::total_cmp);
+                let at = |part: f64| took[((took.len() - 1) as f64 * part) as usize];
+                eprintln!(
+                    "scroll-cost: {way}: p50 {:.2} p95 {:.2} p99 {:.2} most {:.2} ms a frame",
+                    at(0.5), at(0.95), at(0.99), at(1.),
+                );
+            }
+            eprintln!("scroll-cost: done");
         })
         .detach();
     }

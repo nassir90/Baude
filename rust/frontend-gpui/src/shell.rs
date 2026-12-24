@@ -1471,6 +1471,9 @@ impl Shell {
         shell.restored_drafts();
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
+        if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
+            Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }

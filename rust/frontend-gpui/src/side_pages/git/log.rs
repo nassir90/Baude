@@ -16,7 +16,7 @@ use gpui::{
     PathBuilder, StatefulInteractiveElement, Styled, Window, canvas, div, list, point, prelude::FluentBuilder, px, size,
 };
 
-use super::{GitPage, Look, State, act, avatar, dock::{across, wide}, picture, tip_of};
+use super::{GitPage, Look, State, act, dock::{across, wide}, faces_of, faces_wide, tip_of};
 use crate::{
     faces::hex,
     side_pages::widgets,
@@ -25,9 +25,7 @@ use crate::{
 
 /// A commit's marks drawn before its title, at most (its tooltip has them all).
 const MARKS: usize = 4;
-/// From this wide a commit's author is named, not only pictured.
-const NAMED: f32 = 860.;
-/// The least a title's left beside its marks: with less they go over it.
+/// The least a title longer than that is left beside its marks: with less they go over it.
 const TITLE: f32 = 220.;
 
 pub fn log(page: &mut GitPage, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
@@ -96,9 +94,10 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
     let marks: Vec<AnyElement> = r.refs.iter().take(MARKS).enumerate().map(|(i, m)| mark(m, n * 16 + i, look, cx)).collect();
     // (a commit whose marks would squeeze its title has them over it, and the title the row's width to itself)
     let fits = || {
-        let end = look.metrics.caption * 2.6 + look.line + 90. + if page.width >= NAMED { look.metrics.body * 6.5 } else { 0. };
+        let end = look.metrics.caption * 2.6 + faces_wide(log.beside, look.line) + 90.;
         let taken: f32 = r.refs.iter().take(MARKS).map(|m| mark_wide(m, look, window) + 5.).sum();
-        across(page, look) - lanes::width(log.cols) - end - taken >= TITLE
+        across(page, look) - lanes::width(log.cols) - end - taken
+            >= TITLE.min(wide(r.number.as_deref().unwrap_or_default(), look.metrics.body, window) + wide(&r.title, look.metrics.body, window) + 12.)
     };
     let (over, before) = if marks.is_empty() || look.wide && fits() { (None, marks) } else { (Some(marks), Vec::new()) };
     let dim = |el: gpui::Div| el.when(r.dim, |el| el.opacity(0.6));
@@ -131,9 +130,9 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
             })
     });
     let face = (look.line * 0.72).round();
-    let who = avatar(&r.commit.author, picture(&mut page.state, &r.commit.email), face);
-    // (its author's name too, where there's room)
-    let named = (page.width >= NAMED).then(|| div().w(px(look.metrics.body * 6.5)).truncate().text_size(px(small)).text_color(muted).child(r.commit.author.clone()));
+    let author = core::Who { name: r.commit.author.clone(), email: r.commit.email.clone(), login: None };
+    let people = std::iter::once(author).chain(r.commit.co.iter().cloned()).collect();
+    let who = faces_of(("git-row-faces", n), &mut page.state, people, face, theme.background, cx);
     let when = div().flex_none().w(px(small * 2.6)).flex().justify_end().text_size(px(small)).text_color(muted).child(r.when.clone());
     let hovered = look.hovered();
     let dock = act(cx, move |view| view.open_card(&sha));
@@ -142,8 +141,7 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
         .children(made)
         .children(merge)
         .child(look.delta(r.commit.added, r.commit.removed).text_size(px(small)))
-        .child(div().flex_none().size(px(face)).child(who))
-        .children(named)
+        .child(div().flex_none().w(px(faces_wide(log.beside, face))).child(who))
         .child(when);
     let wide = lanes::width(log.cols);
     div()
@@ -168,8 +166,8 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
         .child(div().absolute().top_0().bottom_0().left_0().w(px(wide)).child(lane(&r.lane, look, r)))
         .map(|el| match over {
             Some(marks) => {
-                let marks = dim(row().flex_1().min_w_0().flex_wrap().gap(px(5.)).py(px(3.)).children(marks));
-                el.flex_col().gap(px(0.)).child(div().w_full().flex().items_start().gap(px(6.)).child(marks).child(end)).child(title.w_full().flex_none())
+                let marks = dim(row().w_full().min_w_0().flex_wrap().gap(px(5.)).py(px(3.)).children(marks));
+                el.flex_col().gap(px(0.)).child(marks).child(div().w_full().flex().items_start().gap(px(6.)).child(title).child(end))
             }
             None => el.child(title).child(end),
         })

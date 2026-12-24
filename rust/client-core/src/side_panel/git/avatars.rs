@@ -41,8 +41,14 @@ pub fn enabled() -> bool {
     std::env::var("BAUDE_GH").map_or(true, |v| !v.is_empty())
 }
 
+/// What Claude's commits are signed with, and its account on GitHub.
+const CLAUDE: (&str, &str) = ("noreply@anthropic.com", "claude");
+
 /// The GitHub user a noreply email names (12345+naza@users.noreply.github.com), else None.
 pub fn github_login(email: &str) -> Option<&str> {
+    if email.eq_ignore_ascii_case(CLAUDE.0) {
+        return Some(CLAUDE.1);
+    }
     let local = email.strip_suffix("@users.noreply.github.com")?;
     let login = local.split_once('+').map_or(local, |(n, l)| {
         if n.chars().all(|c| c.is_ascii_digit()) {

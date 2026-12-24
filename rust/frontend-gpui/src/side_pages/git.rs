@@ -7,6 +7,7 @@
 mod branches;
 mod dock;
 mod log;
+mod split;
 
 use std::{
     hash::Hash,
@@ -24,11 +25,13 @@ use client_core::{
 };
 use futures::future::BoxFuture;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
+    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
     ListState, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
     Styled, StyledText, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, input::InputState, switch::Switch, tooltip::Tooltip};
+
+use split::Split;
 
 use super::widgets;
 use crate::{
@@ -43,11 +46,11 @@ const WIDE: f32 = 720.;
 const ROOMY: f32 = 560.;
 
 /// The list open over the page.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 enum Menu {
     Branches,
-    /// The files of the commit in the dock.
-    Files,
+    /// Who's pictured, and where they were clicked.
+    People(Point<Pixels>, Vec<core::Who>, gpui::FocusHandle),
 }
 
 /// What the page keeps while another is shown.
@@ -58,13 +61,15 @@ struct State {
     log: Arc<core::Log>,
     rows: Option<ListState>,
     pulls: ScrollHandle,
-    /// How much of the page the dock has.
-    share: f32,
+    /// The branch list's search.
+    search: Option<Entity<InputState>>,
+    /// The commit whose files are all listed (else the first of them).
+    all_files: Option<String>,
     diff: dock::DiffView,
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
-    /// Authors' pictures' files.
-    pictures: std::collections::HashMap<String, Arc<[u8]>>,
+    /// Authors' pictures' files (None: not kept, till more's read).
+    pictures: std::collections::HashMap<String, Option<Arc<[u8]>>>,
 }
 
 impl Default for State {
@@ -75,7 +80,8 @@ impl Default for State {
             log: Arc::default(),
             rows: None,
             pulls: ScrollHandle::new(),
-            share: 0.42,
+            search: None,
+            all_files: None,
             diff: dock::DiffView::default(),
             toasts: Vec::new(),
             scene: None,
@@ -111,6 +117,12 @@ pub struct GitPage {
     width: f32,
     skin: Option<Rc<Skin>>,
     metrics: Option<Metrics>,
+    /// How its parts share the room (split), as they're remembered.
+    shares: std::collections::BTreeMap<String, f64>,
+    /// Those dragged since they were last saved.
+    dragged: std::collections::BTreeMap<String, f64>,
+    settings: Option<client_core::state::SettingsFile>,
+    saving: Option<gpui::Task<()>>,
 }
 
 impl GitPage {
@@ -123,6 +135,10 @@ impl GitPage {
             width: super::PANEL_WIDTH,
             skin: None,
             metrics: None,
+            shares: Default::default(),
+            dragged: Default::default(),
+            settings: None,
+            saving: None,
         }
     }
 
@@ -140,7 +156,12 @@ impl GitPage {
         if self.state.scene.is_none() {
             self.state.scene = Some(scene.iter().filter(|a| a.starts_with("git-")).cloned().collect());
         }
+        if self.chat.target != chat.target {
+            // (a list open, or a branch searched for, was another chat's)
+            (self.state.menu, self.state.search) = (None, None);
+        }
         let asks = self.state.view.show_requested(chat.target.as_ref(), chat.went_on, chat.revision.take());
+        self.read_shares();
         self.chat = chat;
         self.width = width;
         self.skin = Some(skin.clone());
@@ -181,6 +202,7 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
             let reply = reply.await;
             let _ = this.update(cx, |page, cx| {
                 let asks = page.state.view.took(token, reply);
+                page.state.pictures.retain(|_, p| p.is_some());
                 send(page, asks, cx);
                 scene_step(page, cx);
                 cx.notify();
@@ -191,8 +213,8 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
 }
 
 /// The scenes' asks, one at a time once what the one before read is in: --scene git-open:SHA (a commit in the dock,
-/// what it says), git-diff:SHA[:PATH] (a file's diff, its first's if none's said), git-pull:N (a pull request), git-close, git-files
-/// (all its files listed), git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
+/// what it says and changed), git-whole:SHA (its whole diff), git-every-file:SHA (every file it changed listed), git-diff:SHA[:PATH] (a file's diff, its first's if none's said), git-pull:N (a pull request), git-close,
+/// git-people:X:Y (its people's names, as if clicked there), git-share:DIVIDER:SHARE (a divider as if dragged: pulls_over_log, column, pulls_in_column, dock), git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
 fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     loop {
         let state = &mut page.state;
@@ -216,6 +238,28 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
                 if what == "git-diff" && path.is_none() && let Some(scene) = state.scene.as_mut() {
                     scene.insert(0, "git-first-file".into());
                 }
+                asks
+            }
+            "git-people" => {
+                let who = state.view.card.as_ref().and_then(|c| c.card.as_ref()).map(GitView::card_people);
+                let Some(who) = who else {
+                    state.scene.get_or_insert_default().insert(0, next);
+                    return;
+                };
+                let (x, y) = arg.split_once(':').unwrap_or_default();
+                let at = |v: &str| px(v.parse().unwrap_or(0.));
+                state.menu = Some(Menu::People(point(at(x), at(y)), who, cx.focus_handle()));
+                Vec::new()
+            }
+            "git-share" => {
+                if let Some((which, share)) = arg.split_once(':') {
+                    page.shares.insert(which.to_owned(), share.parse().unwrap_or(0.5));
+                }
+                Vec::new()
+            }
+            "git-whole" => {
+                let mut asks = state.view.open_card(arg);
+                asks.extend(state.view.open_tab(core::Tab::All));
                 asks
             }
             "git-first-file" => match state.view.card.as_ref().map(|c| c.card.as_ref().and_then(|c| c.files.first())) {
@@ -254,10 +298,14 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
                 }
                 state.view.show_more()
             }
+            "git-every-file" => {
+                state.all_files = Some(arg.to_owned());
+                state.view.open_card(arg)
+            }
             "git-every" => state.view.set_every(true),
             "git-pick" => state.view.pick(arg.split(',').map(str::to_owned).collect()),
-            "git-branches" | "git-files" => {
-                state.menu = Some(if what == "git-files" { Menu::Files } else { Menu::Branches });
+            "git-branches" => {
+                state.menu = Some(Menu::Branches);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -433,18 +481,24 @@ fn open_pull(pull: &Pull, cx: &mut Context<GitPage>) -> impl Fn(&gpui::ClickEven
     act(cx, move |view| view.open_pull(&pull))
 }
 
-/// A list open over the page, from a place in the window; a click anywhere else closes it.
-fn popover(at: Point<Pixels>, corner: gpui::Anchor, list: impl IntoElement, look: &Look, window: &Window, cx: &mut Context<GitPage>) -> [AnyElement; 2] {
+/// A list open over the page, from a place in the window (None: where it's drawn); a click anywhere else closes it.
+fn popover(from: Option<Point<Pixels>>, at: Point<Pixels>, corner: gpui::Anchor, list: impl IntoElement, window: &Window, cx: &mut Context<GitPage>) -> [AnyElement; 2] {
     let all = window.viewport_size();
     let close = cx.listener(|page, _: &gpui::ClickEvent, _, cx| {
         page.state.menu = None;
         cx.notify();
     });
     let behind = div().id("git-menu-behind").w(all.width).h(all.height).occlude().on_click(close);
-    let list = div().p(px(6.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().occlude().child(list);
+    let list = div().occlude().child(list).capture_key_down(cx.listener(|page, e: &gpui::KeyDownEvent, _, cx| {
+        if e.keystroke.key == "escape" {
+            page.state.menu = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }));
     [
         deferred(anchored().position(point(px(0.), px(0.))).child(behind)).with_priority(1).into_any_element(),
-        deferred(anchored().anchor(corner).offset(at).snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element(),
+        deferred(anchored().when_some(from, |el, from| el.position(from)).anchor(corner).offset(at).snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element(),
     ]
 }
 
@@ -460,7 +514,10 @@ fn render(page: &mut GitPage, skin: &Rc<Skin>, metrics: Metrics, window: &mut Wi
         state.toasts.extend(toasts.into_iter().map(|t| (t, now)));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(shown_for).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |page, cx| {
+                page.state.pictures.retain(|_, p| p.is_some());
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -510,21 +567,20 @@ fn workbench(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Cont
         let line = div().px(px(12.)).pb(px(4.)).truncate().text_size(px(look.metrics.caption)).text_color(look.theme.muted_foreground);
         main = main.child(line.child(folder.clone()));
     }
-    if !look.wide {
-        main = main.children(branches::over(&mut page.state, &lists, look, cx));
-    }
     let said = page.state.view.not_a_repo().or((!repo && page.state.view.page.is_none()).then_some(folder));
     main = match said {
         Some(said) => main.child(widgets::empty(said, &look.theme)),
-        None => main.child(log::log(page, look, cx)).children(dock::dock(page, look, window, cx)),
+        None => {
+            let pulls = if look.wide { None } else { branches::over(page, &lists, look, cx) };
+            let log = log::log(page, look, cx);
+            let lists = column().flex_1().min_h_0().children(pulls.into_iter().flatten()).child(log);
+            main.child(split::shared(lists, Split::Over, cx)).children(dock::dock(page, look, window, cx))
+        }
     };
-    let main = main.on_drag_move(cx.listener(|page, e: &DragMoveEvent<dock::EdgeDrag>, _, cx| {
-        let from_bottom = (e.bounds.bottom() - e.event.position.y) / e.bounds.size.height;
-        page.state.share = from_bottom.clamp(0.2, 0.8);
-        cx.notify();
-    }));
-    let side = (look.wide && repo).then(|| branches::side(&mut page.state, &lists, look, cx));
-    div().size_full().flex().children(side).child(main).into_any_element()
+    let main = split::shared(main, Split::Dock, cx);
+    let side = (look.wide && repo).then(|| [branches::side(page, &lists, look, window, cx), split::grip(Split::Side, look).into_any_element()]);
+    let people = people_said(page, look, window, cx);
+    split::shared(div().size_full().flex().children(people.into_iter().flatten()).children(side.into_iter().flatten()).child(main), Split::Side, cx).into_any_element()
 }
 
 /// Where the branch shown stands beside the one it came from, and what it tracks where they differ.
@@ -550,6 +606,7 @@ fn stands(view: &GitView, look: &Look) -> Option<AnyElement> {
 /// The branch shown, where it stands, Auto-fix, every branch or not, and the refresh.
 fn header(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> AnyElement {
     let autofix = look.roomy.then(|| autofix(page, cx)).flatten();
+    let picker = (!look.wide && page.state.view.is_repo()).then(|| branches::picker(page, look, window, cx));
     let state = &mut page.state;
     let (every, fetching) = (state.view.every, state.view.fetching);
     let stands = look.roomy.then(|| stands(&state.view, look)).flatten();
@@ -563,7 +620,6 @@ fn header(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context
         .when(fetching, |b| b.loading(true))
         .tooltip(say("git.fetch_tip", &[]))
         .on_click(act(cx, GitView::refresh));
-    let picker = (!look.wide && state.view.is_repo()).then(|| branches::picker(state, page.width, look, window, cx));
     let every_ground = look.theme.foreground.opacity(0.1);
     row()
         .flex_none()
@@ -605,15 +661,62 @@ pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElemen
     }
 }
 
+/// People's pictures, the first (the author) in front and the others (PICTURED of them) half behind, as GitHub has them;
+/// ground: what's under them, seen between one and the next. A click says who they are.
+fn faces_of(id: impl Into<gpui::ElementId>, state: &mut State, who: Vec<core::Who>, size_px: f32, ground: Hsla, cx: &mut Context<GitPage>) -> Stateful<Div> {
+    let (step, ring) = ((size_px * 0.6).round(), 1.5);
+    let shown = who.len().min(1 + core::PICTURED);
+    let mut faces: Vec<_> = who[..shown]
+        .iter()
+        .enumerate()
+        .map(|(n, w)| {
+            let face = avatar(&w.name, picture(state, &w.email), size_px);
+            let face = div().absolute().top(px(-ring)).left(px(n as f32 * step - ring)).p(px(ring)).rounded_full().child(div().size(px(size_px)).child(face));
+            face.when(shown > 1, |el| el.bg(ground))
+        })
+        .collect();
+    faces.reverse();
+    let at = div().id(id).relative().flex_none().h(px(size_px)).w(px(faces_wide(shown.saturating_sub(1), size_px)));
+    at.cursor_pointer().children(faces).on_click(cx.listener(move |page, e: &gpui::ClickEvent, window, cx| {
+        // (the row under it isn't opened)
+        cx.stop_propagation();
+        // (Escape closes it)
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        page.state.menu = Some(Menu::People(e.position(), who.clone(), focus));
+        cx.notify();
+    }))
+}
+
+/// Who the pictures clicked are, by them: each one's picture and name, their page on GitHub a click away where their
+/// account's known.
+fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<[AnyElement; 2]> {
+    let Some(Menu::People(at, who, focus)) = page.state.menu.clone() else { return None };
+    let rows = who.into_iter().enumerate().map(|(n, w)| {
+        let face = avatar(&w.name, picture(&mut page.state, &w.email), 22.);
+        let row = row().id(("git-person", n)).px(px(8.)).py(px(5.)).gap(px(8.)).rounded(px(6.)).child(face).child(w.name.clone());
+        let hovered = look.hovered();
+        row.when_some(w.profile(), |el, url| {
+            el.cursor_pointer().hover(move |el| el.bg(hovered)).tooltip(tip_of(url.clone())).on_click(move |_, _, cx| cx.open_url(&url))
+        })
+    });
+    let list = column().track_focus(&focus).p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows);
+    Some(popover(Some(at), point(px(-12.), px(12.)), gpui::Anchor::TopLeft, list, window, cx))
+}
+
+fn faces_wide(co: usize, size_px: f32) -> f32 {
+    size_px + co as f32 * (size_px * 0.6).round()
+}
+
 /// Someone's picture's file, if it's been read.
 fn picture(state: &mut State, email: &str) -> Option<Arc<[u8]>> {
     let email = email.to_lowercase();
     if let Some(p) = state.pictures.get(&email) {
-        return Some(Arc::clone(p));
+        return p.clone();
     }
-    let data: Arc<[u8]> = Arc::from(core::avatars::picture_of(&email)?.as_slice());
-    state.pictures.insert(email, Arc::clone(&data));
-    Some(data)
+    let data = core::avatars::picture_of(&email).map(|p| Arc::from(p.as_slice()));
+    state.pictures.insert(email, data.clone());
+    data
 }
 
 /// The authors' pictures not known yet read, off the window's thread; drawn as they come.

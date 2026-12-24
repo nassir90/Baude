@@ -56,6 +56,13 @@
     "removed": {
       "type": "integer",
       "description": "Lines it took out."
+    },
+    "co": {
+      "type": "array",
+      "items": {
+        "$ref": "GitWho.json"
+      },
+      "description": "Who made it with its author (its Co-Authored-By lines)."
     }
   },
   "additionalProperties": false

@@ -13,7 +13,7 @@ use std::{
 
 use baude_wire::{
     Integer,
-    types::{Branch, Commit, GitFound, GitParent, PullInfo},
+    types::{Branch, Commit, GitFound, GitParent, GitWho, PullInfo},
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -299,6 +299,20 @@ fn refs_of(field: &str) -> Vec<String> {
     field.split(',').map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned).collect()
 }
 
+/// Who a commit's message says made it with its author (its Co-Authored-By lines), each once.
+fn co_authors(message: &str, author: &str) -> Vec<GitWho> {
+    let mut found: Vec<GitWho> = Vec::new();
+    for line in regex!(r"(?im)^[ \t]*co-authored-by:[ \t]*([^<\r\n]*?)[ \t]*<([^<>\s]+)>[ \t]*\r?$").captures_iter(message) {
+        let same = |email: &str| email.eq_ignore_ascii_case(&line[2]);
+        if !same(author) && !found.iter().any(|w| w.email.as_deref().is_some_and(same)) {
+            // (one without a name goes by their email)
+            let name = if line[1].is_empty() { &line[2] } else { &line[1] };
+            found.push(GitWho { name: Some(name.to_owned()), email: Some(line[2].to_owned()) });
+        }
+    }
+    found
+}
+
 /// Commits reachable from revs, newest first (date order), with what each changed against its first parent.
 pub(crate) fn git_log(top: &str, revs: &[String], limit: usize, skip: usize, first_parent: bool) -> Vec<Commit> {
     let (max, skipped, format) =
@@ -326,6 +340,7 @@ pub(crate) fn git_log(top: &str, revs: &[String], limit: usize, skip: usize, fir
             refs: Some(refs_of(f[6])),
             subject: Some(f[7].to_owned()),
             title: Some(git_title(f[7], f[8])),
+            co: Some(co_authors(f[8], f[3])).filter(|co| !co.is_empty()),
             ..Default::default()
         });
     }
@@ -760,6 +775,7 @@ pub(crate) struct Card {
     pub committer: String,
     pub ct: i64,
     pub message: String,
+    pub co: Vec<GitWho>,
     /// Each file it changed.
     pub files: Vec<FileChange>,
     /// The GitHub user its email names.
@@ -784,6 +800,7 @@ pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Card> {
         committer: f[5].to_owned(),
         ct: int_of(f[6]),
         message: f[7].trim().to_owned(),
+        co: co_authors(f[7], f[3]),
         files: numstat(f[8..].iter().copied()),
         login: github_login(f[3]),
     })
@@ -1306,6 +1323,8 @@ pub(crate) struct PullPage {
     pub at: i64,
     pub base: String,
     pub body: String,
+    /// Who else made its commits.
+    pub co: Vec<GitWho>,
 }
 
 /// gh pr view's: GhPull's fields, and what it says.
@@ -1318,17 +1337,48 @@ struct GhPullPage {
     author: Option<GhLogin>,
     base_ref_name: Option<String>,
     created_at: Option<String>,
+    #[serde(default)]
+    commits: Vec<GhPullCommit>,
+}
+
+/// A commit of a pull request's: its author, and those its message names with them.
+#[derive(Deserialize)]
+struct GhPullCommit {
+    #[serde(default)]
+    authors: Vec<GhLogin>,
 }
 
 #[derive(Deserialize)]
 struct GhLogin {
     login: Option<String>,
+    name: Option<String>,
+    email: Option<String>,
+}
+
+/// Who made a pull request's commits but whoever opened it, each once.
+fn others(opened: &str, commits: Vec<GhPullCommit>) -> Vec<GitWho> {
+    // (gh has a bot as app/NAME where it opens one, NAME[bot] where it commits)
+    let plain = |login: &str| login.trim_start_matches("app/").trim_end_matches("[bot]").to_owned();
+    let mut found: Vec<GitWho> = Vec::new();
+    for who in commits.into_iter().flat_map(|c| c.authors) {
+        let login = who.login.filter(|l| !l.is_empty());
+        if login.as_deref().is_some_and(|l| plain(l) == plain(opened)) {
+            continue;
+        }
+        let name = who.name.filter(|n| !n.is_empty()).or_else(|| login.clone()).unwrap_or_default();
+        // (an account's picture is found by its login)
+        let email = login.map(|l| format!("{l}@users.noreply.github.com")).or(who.email).unwrap_or_default();
+        if !email.is_empty() && !found.iter().any(|w| w.email.as_ref() == Some(&email)) {
+            found.push(GitWho { name: Some(name), email: Some(email) });
+        }
+    }
+    found
 }
 
 /// A pull request read from GitHub, or why it couldn't be, in gh's words.
 pub(crate) fn pull_page(repo: &str, number: i64) -> Result<PullPage, String> {
     let gh = gh_path().ok_or_else(|| wording::say_with("deps.not_installed", &[("dep", "gh".into())]))?;
-    let (number, fields) = (number.to_string(), format!("{PULLS_FIELDS},body,author,baseRefName,createdAt"));
+    let (number, fields) = (number.to_string(), format!("{PULLS_FIELDS},body,author,baseRefName,createdAt,commits"));
     let mut asked = Command::new(gh);
     asked
         .args(["pr", "view", &number, "--repo", repo, "--json", &fields])
@@ -1343,9 +1393,11 @@ pub(crate) fn pull_page(repo: &str, number: i64) -> Result<PullPage, String> {
 
 fn pull_page_of(said: &[u8]) -> Result<PullPage, String> {
     let page: GhPullPage = serde_json::from_slice(said).map_err(|e| e.to_string())?;
+    let author = page.author.and_then(|a| a.login).unwrap_or_default();
     Ok(PullPage {
         info: pull_info(page.pull).ok_or("no number")?,
-        author: page.author.and_then(|a| a.login).unwrap_or_default(),
+        co: others(&author, page.commits),
+        author,
         at: ref_epoch(page.created_at.as_deref()).unwrap_or_default() as i64,
         base: page.base_ref_name.unwrap_or_default(),
         body: page.body.unwrap_or_default().replace("\r\n", "\n"),
@@ -1677,13 +1729,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn who_made_a_commit_with_its_author() {
+        let said = "Round it\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nco-authored-by: Bo Sample <bo@example.com>\r\n\
+            Co-authored-by: Claude <NoReply@anthropic.com>\nCo-authored-by: Ada <ada@example.com>\nCo-authored-by: nobody";
+        let names: Vec<_> = co_authors(said, "ada@example.com").into_iter().filter_map(|w| w.name).collect();
+        assert_eq!(names, ["Claude", "Bo Sample"]);
+        assert_eq!(co_authors("x\n\nCo-authored-by: <x@example.com>", "")[0].name.as_deref(), Some("x@example.com"));
+    }
+
+    #[test]
     fn what_a_pull_request_says() {
         let said = br#"{"number": 12, "title": "Totals", "state": "OPEN", "isDraft": true, "headRefName": "totals", "url": "u",
-            "body": "**Why**\r\nOnce", "author": {"login": "ada"}, "baseRefName": "main", "createdAt": "2026-11-25T10:00:00Z"}"#;
+            "body": "**Why**\r\nOnce", "author": {"login": "ada"}, "baseRefName": "main", "createdAt": "2026-11-25T10:00:00Z",
+            "commits": [{"authors": [{"login": "ada", "name": "Ada", "email": "a@example.com"}, {"login": "claude", "name": "Claude", "email": "c"}]},
+                {"authors": [{"login": "", "name": "Bo", "email": "bo@example.com"}, {"login": "claude"}]}]}"#;
         let page = pull_page_of(said).unwrap();
         assert_eq!((page.info.state.as_deref(), page.info.head), (Some("draft"), Some(Some("totals".to_owned()))));
         assert_eq!((page.author.as_str(), page.base.as_str(), page.body.as_str()), ("ada", "main", "**Why**\nOnce"));
         assert_eq!(page.at, 1_795_600_800);
+        let co: Vec<_> = page.co.iter().map(|w| (w.name.as_deref().unwrap(), w.email.as_deref().unwrap())).collect();
+        assert_eq!(co, [("Claude", "claude@users.noreply.github.com"), ("Bo", "bo@example.com")]);
+        // (a bot opens as app/NAME and commits as NAME[bot])
+        let bot = pull_page_of(br#"{"number": 12, "author": {"login": "app/tidy"}, "commits": [{"authors": [{"login": "tidy[bot]"}]}]}"#);
+        assert!(bot.unwrap().co.is_empty());
         // (its author gone from GitHub, nothing written)
         let bare = pull_page_of(br#"{"number": 12, "author": null, "body": ""}"#).unwrap();
         assert_eq!((bare.author.as_str(), bare.at, bare.body.as_str()), ("", 0, ""));

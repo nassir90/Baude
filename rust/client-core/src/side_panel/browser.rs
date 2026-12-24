@@ -701,7 +701,7 @@ impl Pane {
         let key = self.remote.as_ref()?;
         let address = self
             .network
-            .read(|app| app.hosts.remotes.get(key).map(|r| r.address.clone()))?;
+            .read(|app| app.hosts.remotes.get(key).map(|r| r.way()))?;
         Endpoint::try_from(address).ok()
     }
 

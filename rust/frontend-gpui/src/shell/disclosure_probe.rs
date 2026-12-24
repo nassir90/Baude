@@ -175,16 +175,16 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
                 }
                 this.list.remeasure();
                 match place {
-                    Place::Down(down) => {
+                    Place::Down(_) => {
                         this.list.pause_following_tail();
                         this.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.) });
-                        this.list.scroll_by(px(-down));
                     }
                     Place::End | Place::OpenFromEnd(_) | Place::PastClosedEnd(_) => this.list.scroll_to_end(),
                 }
                 cx.notify();
             });
-            if opened && place != Place::OpenFromEnd(0.) {
+            // (scrolled once what's round it is measured)
+            if !matches!(place, Place::End | Place::OpenFromEnd(0.)) {
                 for _ in 0..2 {
                     frame(cx).await;
                 }
@@ -193,7 +193,8 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
                     let up = match place {
                         Place::OpenFromEnd(up) => up,
                         Place::PastClosedEnd(past) => end - closed_end - past,
-                        _ => 0.,
+                        Place::Down(down) => down,
+                        Place::End => 0.,
                     };
                     this.list.scroll_by(px(-up));
                     cx.notify();

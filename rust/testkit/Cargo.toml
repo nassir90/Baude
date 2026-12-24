@@ -22,3 +22,7 @@ path = "src/bin/fake-codex.rs"
 [[bin]]
 name = "seed-scenes"
 path = "src/bin/seed-scenes.rs"
+
+[[bin]]
+name = "lossy-host"
+path = "src/bin/lossy-host.rs"

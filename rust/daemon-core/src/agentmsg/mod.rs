@@ -28,7 +28,7 @@ pub(crate) struct Said {
     pub session_id: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub uuid: Option<String>,
-    /// A result's: what the turn said (any value: its text as Python's str() says it).
+    /// A result's: what the turn said (any value: its text).
     pub result: Scalar,
     pub is_error: Scalar,
     #[serde(deserialize_with = "given::string")]
@@ -264,7 +264,7 @@ impl Said {
         }
     }
 
-    /// A result's text, as Python's str() says it ("" if it's falsy).
+    /// A result as text ("" if it's falsy).
     pub fn result_text(&self) -> String {
         if self.result.truthy() { self.result.py_str() } else { String::new() }
     }

@@ -74,11 +74,14 @@ thread_local! {
     static NOW: RefCell<Option<WeakEntity<Playing>>> = const { RefCell::new(None) };
 }
 
-/// Whatever's playing paused.
-pub fn hush(cx: &mut App) {
-    if let Some(now) = NOW.with_borrow_mut(Option::take).and_then(|n| n.upgrade()) {
-        now.update(cx, |p, cx| p.pause(cx));
-    }
+/// Whatever's playing paused: whether anything was.
+pub fn hush(cx: &mut App) -> bool {
+    let Some(now) = NOW.with_borrow_mut(Option::take).and_then(|n| n.upgrade()) else { return false };
+    now.update(cx, |p, cx| {
+        let was = p.on;
+        p.pause(cx);
+        was
+    })
 }
 
 impl Playing {

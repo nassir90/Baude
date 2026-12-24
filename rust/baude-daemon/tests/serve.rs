@@ -271,6 +271,10 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
 }
 
 #[cfg(unix)]
+#[path = "serve/lost_answer.rs"]
+mod lost_answer;
+
+#[cfg(unix)]
 #[path = "serve/permission_mode.rs"]
 mod permission_mode;
 

@@ -1,5 +1,5 @@
 //! The page: the server's sign-in until an account is signed in, then the window: the sessions sidebar on the
-//! left and the open chat (baudewindow.py's layout, the GTK frontend's Shell).
+//! left and the open chat (the GTK frontend's Shell).
 
 use std::rc::Rc;
 

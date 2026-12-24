@@ -1,4 +1,4 @@
-//! Pieces the side panel's pages share: a boxed list card and its empty line (sidepanel._empty, boxed-list).
+//! Pieces the side panel's pages share: a boxed list card and its empty line (boxed-list).
 
 use client_core::side_panel::BackTo;
 use gpui::{
@@ -49,7 +49,7 @@ pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
     if css.is_empty() { card } else { skin.dress(card, &css) }
 }
 
-/// A page's empty-state line, inside its boxed list (sidepanel._empty).
+/// A page's empty-state line, inside its boxed list.
 pub fn empty(text: String, theme: &Theme) -> impl IntoElement {
     div()
         .py(px(20.))

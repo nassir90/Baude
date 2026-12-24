@@ -11,6 +11,9 @@ type Opener = Box<dyn Fn(&str, &mut Window, &mut App) -> bool>;
 /// A link right-clicked, where (window point): true if the app showed its own menu for it.
 type Menu = Box<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 
+/// Which stretches of a paragraph's text to draw in red (TextView::red_words), as its text is drawn.
+pub type WordFinder = std::sync::Arc<dyn Fn(&str) -> Vec<Range<usize>> + Send + Sync>;
+
 /// (every thread's: text that changes, or a theme that does, is parsed again on another)
 static COLOURS: std::sync::RwLock<Option<Colours>> = std::sync::RwLock::new(None);
 
@@ -157,7 +160,7 @@ pub(super) struct SharedSelection {
 }
 
 thread_local! {
-    /// A selection over many text views (Baude's chat: chatfind.ChatSelection): where it starts and ends, in window
+    /// A selection over many text views (Baude's chat): where it starts and ends, in window
     /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, SharedSelection>> = RefCell::default();

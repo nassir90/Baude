@@ -1,6 +1,5 @@
 //! The one quiet line over a chat's message box: what's in its way from outside it (client_core::chat_line), its
-//! button beside it; and a chat this machine's host lost while it was open, put right by itself where it can be
-//! (windowproc.session_missing).
+//! button beside it; and a chat this machine's host lost while it was open, put right by itself where it can be.
 
 use std::cell::RefCell;
 

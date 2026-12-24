@@ -6,16 +6,6 @@
   "opens": [
     "Click a Signal link in a reply (a name drawn as a link), in Meta's replies or a subagent's transcript too"
   ],
-  "code": [
-    "windowsignal.py:WindowSignal.open_ref",
-    "refpopovers.py:RefPopover",
-    "refpopovers.py:LookupPopover",
-    "windowsignal.py:WindowSignal.lookup_pending",
-    "windowsignal.py:WindowSignal.runs_popover",
-    "refpopovers.py:ref_place_items",
-    "refpopovers.py:AnchoredPopover",
-    "windowsignal.py:WindowSignal.hover_link"
-  ],
   "copy": [
     "lookup",
     "references",
@@ -171,10 +161,5 @@
       "name": "outside tool or product",
       "shows": "A resolved name of kind \"External tool\" with the reader's note and no places"
     }
-  ],
-  "scenes": [
-    "37-signal",
-    "37b-signal-link-kinds",
-    "38-signal-popover"
   ]
 }

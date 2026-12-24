@@ -6,12 +6,6 @@
   "opens": [
     "Opening (or being in) a chat whose last turn a restart cut short"
   ],
-  "code": [
-    "baudewindow.py:BaudeWindow.show_cut",
-    "baudewindow.py:BaudeWindow.continue_cut",
-    "baudewindow.py:BaudeWindow.continue_failed",
-    "baudewindow.py:BaudeWindow.cut_state"
-  ],
   "parts": [
     {
       "name": "line",

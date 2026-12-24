@@ -1,7 +1,7 @@
-//! What an Emission profile's tabs have been to (emissionhistory.py): a row a page, its title, how many times it's
+//! What an Emission profile's tabs have been to: a row a page, its title, how many times it's
 //! been loaded and when last; and what the address bar offers as something's typed, best first: an address whose
-//! site begins with what's typed, then by frecency (Firefox's). One SQLite file a profile, the same file Python's
-//! Emission keeps.
+//! site begins with what's typed, then by frecency (Firefox's). One SQLite file a
+//! profile.
 
 use std::{
     path::{Path, PathBuf},

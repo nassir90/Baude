@@ -1,4 +1,4 @@
-//! Find in a chat (chatfind.ChatFind, ⌘F): what a chat's blocks say, the matches of what's looked for in them, and
+//! Find in a chat (⌘F): what a chat's blocks say, the matches of what's looked for in them, and
 //! the bar's count. A match is an occurrence of the words, any case, in a block's text: (block, nth in it), in the
 //! chat's order; the apps shade them where they're drawn, the current one stronger.
 

@@ -1,7 +1,7 @@
 //! Settings' host pages, Baude's and Record's: Subscriptions (the ledger, Group By, Sort By, Add Subscription, the Hosts
 //! filter, each card's ⋮), Dependencies (with Deciders), Telemetry (every group, its year grid, the processes' table)
-//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's models as the Python pages
-//! are; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
+//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's
+//! models; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::{sync::Arc, time::Instant};
@@ -131,7 +131,7 @@ pub struct HostPages {
     /// The access field being typed in: (host key, rule), and its text.
     pub access_typing: Option<(String, String)>,
     /// Each Access field's fold as last measured (by its host and rule): the width it was measured at, and how many
-    /// of its pills go on its one line before "<n> more" (accessview's place), of how many it had.
+    /// of its pills go on its one line before "<n> more", of how many it had.
     pub access_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, (f32, usize, usize)>>>,
     pub access_text: Option<Entity<InputState>>,
     /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
@@ -2714,7 +2714,7 @@ pub trait HostPagesOps: HostPagesHost {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let typing = self.hp_mut().access_typing.as_ref() == Some(&(host.key.clone(), rule.to_owned()));
-        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest (accessview's place);
+        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest;
         // typed in, all of them, wrapped. How many fit is measured as it's laid out: one not measured at this width
         // drawn whole once, then folded)
         // (each place it's drawn its own: Settings', a chat's Access dialog over it, another window's, each its width)
@@ -2746,7 +2746,7 @@ pub trait HostPagesOps: HostPagesHost {
             .items_center()
             .gap(px(4.))
             .flex_1()
-            // (theming.py's .access-field: an entry's fill, accent_color's ring while typed in, faded when locked)
+            // (an entry's fill, accent_color's ring while typed in, faded when locked)
             .min_h(px(28.))
             .px(px(4.))
             .py(px(3.))

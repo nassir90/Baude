@@ -1,7 +1,7 @@
 //! What's in a chat's way from outside it, as the one quiet line over its message box says it: the first of its host
 //! away (or stopping), the chat gone from its host, the host not opening it, another program writing it, the
 //! connection just lost, its subscription out, the model's API being tried again, and this app and the daemon running
-//! different code (Python's windowremote.update_banner and banner_text). A host's part is read from its one state
+//! different code. A host's part is read from its one state
 //! (hosts::Remote), as the cloud and the host list are.
 
 use baude_wire::types::Session;

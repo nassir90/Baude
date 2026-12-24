@@ -1,5 +1,5 @@
-//! File links as chats and notes write them, read one way everywhere (Python's fileuri, BaudeInternal#556), and the
-//! files a transcript links or names (serverstate.py's extract_linked_paths, extract_transcript_paths): what
+//! File links as chats and notes write them, read one way everywhere (BaudeInternal#556), and the
+//! files a transcript links or names (extract_transcript_paths): what
 //! read_file lets a head download from outside the chats' folders.
 
 use std::{
@@ -25,8 +25,8 @@ static BARE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// How far a match may backtrack before it's given up (fancy-regex's own limit is a million steps; Python's re has
-/// none, so this is set far past any line a transcript holds).
+/// How far a match may backtrack before it's given up (fancy-regex's own limit is a million steps;
+/// this is set far past any line a transcript holds).
 const BACKTRACK_LIMIT: usize = 100_000_000;
 
 fn re(pattern: &str) -> Regex {

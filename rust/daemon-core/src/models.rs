@@ -1,4 +1,4 @@
-//! What runs a model, as baudelib/models.py says it: Apple's on-device model (apple-claude), the MLX models
+//! What runs a model: Apple's on-device model (apple-claude), the MLX models
 //! downloaded here (pi-claude, on mlx-vlm's server), and which program a model's value is run by. Where the models
 //! besides Claude's are served: providers.rs.
 

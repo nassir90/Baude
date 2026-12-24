@@ -1,5 +1,5 @@
 //! The hosts Baude knows: saved, found on this machine or through the mesh, renamed, deactivated or removed.
-//! Mirrors `Network` and `Remote` in baudelib/client.py, and the servers.json they keep.
+//! Kept in servers.json.
 
 use baude_wire::text::{is_id, is_ssh_dest};
 use std::{
@@ -95,11 +95,11 @@ pub struct Wedged {
     pub failed: Option<String>,
 }
 
-/// How long a host's last word as it stopped is said, while it isn't back (client.STOPPING_SAID_S).
+/// How long a host's last word as it stopped is said, while it isn't back.
 pub const STOPPING_SAID_S: f64 = 60.;
 
-/// A host stopping (or restarting), how far along, as the menu bar and the heads say it (client.stopping_line,
-/// P253-1): left of total processes still to stop, every one stopped, or just that it's stopping.
+/// A host stopping (or restarting), how far along, as the menu bar and the heads say it
+/// (P253-1): left of total processes still to stop, every one stopped, or just that it's stopping.
 pub fn stopping_line(name: &str, restart: bool, left: Option<i64>, total: Option<i64>) -> String {
     use crate::copy::say;
     let (verb, total) = (if restart { "restarting" } else { "stopping" }, total.unwrap_or(0));
@@ -293,7 +293,7 @@ impl Remote {
 }
 
 /// Another machine's host by where ssh goes (an alias in ~/.ssh/config, a host, or user@host), as Add Host… takes
-/// it (windowremote.host_form); None for what ssh can't be given.
+/// it; None for what ssh can't be given.
 pub fn ssh_where(destination: &str) -> Option<Where> {
     let destination = destination.trim();
     let address = Where {
@@ -956,6 +956,7 @@ impl HostBook {
                     version: None,
                     traces: None,
                     lists_changes: None,
+                    takes_once: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,

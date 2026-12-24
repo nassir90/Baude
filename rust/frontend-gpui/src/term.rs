@@ -159,7 +159,7 @@ pub fn font() -> Font {
     }
 }
 
-/// 12pt Menlo on a Mac, 11pt monospace elsewhere (multiplexterm.MONO_FONT), in pixels.
+/// 12pt Menlo on a Mac, 11pt monospace elsewhere, in pixels.
 pub fn font_size() -> Pixels {
     if cfg!(target_os = "macos") { px(16.0) } else { px(11.0 * 96.0 / 72.0) }
 }

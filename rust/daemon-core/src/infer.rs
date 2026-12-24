@@ -1,5 +1,5 @@
 //! infer: an HTTP request from a member (or a head here) to one of this machine's providers, its answer sent back as
-//! it comes (infer_head, infer_data, infer_end), as baudelib/mesh.py's _infer and _forward do it. On a blocking
+//! it comes (infer_head, infer_data, infer_end). On a blocking
 //! thread of its own.
 
 use std::{collections::BTreeMap, time::Duration};

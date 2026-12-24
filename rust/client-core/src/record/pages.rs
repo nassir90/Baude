@@ -1,4 +1,4 @@
-//! A notebook's pages (recordstore's): their names (a sub-page is its parent's name, a colon, and its own), the
+//! A notebook's pages: their names (a sub-page is its parent's name, a colon, and its own), the
 //! [[links]] between them, their headings (Org mode's moves), and where each one's file goes.
 
 use std::{
@@ -251,7 +251,7 @@ pub fn list_item_start(lines: &[&str], at: usize) -> Option<usize> {
 }
 
 /// The list item line at is in, and all under it (its continuations, the items nested in it), swapped with its sibling
-/// above (by < 0) or below, as Org's M-up and M-down on an item (composerview.swap_list_item): (the new lines, from,
+/// above (by < 0) or below, as Org's M-up and M-down on an item: (the new lines, from,
 /// to: the lines replaced; line at's new line), or None if it isn't in an item or there's no sibling that way.
 pub fn swap_list_item(lines: &[&str], at: usize, by: i32) -> Option<(Vec<String>, usize, usize, usize)> {
     let start = list_item_start(lines, at)?;
@@ -301,7 +301,7 @@ pub fn shift_headings(lines: &[&str], rows: &[usize], by: i32) -> Option<Vec<Str
 }
 
 /// What a # at byte at of a line asks GitHub's list for, the line typed as far as the caret (before); None if it asks
-/// for nothing (recordstore.issue_query): it isn't at the line's start (past its quote and list marks) or after a space or
+/// for nothing: it isn't at the line's start (past its quote and list marks) or after a space or
 /// an opening bracket (C#, an address's, &#39;); a space or another # follows it (a heading's); it's in a heading; or
 /// it's a number and a space after it (#1 priority: said, and on to what's next).
 pub fn issue_query(before: &str, at: usize) -> Option<String> {
@@ -323,7 +323,7 @@ pub fn issue_query(before: &str, at: usize) -> Option<String> {
     Some(rest.to_owned())
 }
 
-/// Where a line's text starts past its quote marks, its list marker and a task's box (recordstore.ISSUE_LEAD): a #
+/// Where a line's text starts past its quote marks, its list marker and a task's box: a #
 /// there is first on its line.
 fn issue_lead(line: &str) -> usize {
     let mut at = line.len() - line.trim_start().len();
@@ -360,7 +360,7 @@ pub struct PageItem {
     pub summary: String,
 }
 
-/// What +'s list lists for what's typed after the + on page (recordreader.link_items): its own sub-pages first, then
+/// What +'s list lists for what's typed after the + on page: its own sub-pages first, then
 /// the notebook's other pages (those with something on them, and Home), each word typed found in the name in any
 /// order; last, a new sub-page of that name while no page is named it, in any case.
 pub fn link_items(pages: &BTreeMap<String, String>, page: &str, query: &str) -> Vec<PageItem> {
@@ -428,7 +428,7 @@ pub struct OrgEdit {
     pub caret: usize,
 }
 
-/// Alt and an arrow on a heading or a list item, as Org mode's (diaryfind._heading_key), both heads': Up or Down, the
+/// Alt and an arrow on a heading or a list item, as Org mode's, both heads': Up or Down, the
 /// heading (all under it going along) or the item (and what's nested in it) past its sibling that way; Left or Right,
 /// the heading's level (every heading's in the selection) one up or down; Shift too, its children's with it. value the
 /// page's text, cursor and picked (a selection) bytes of it. None: not one of these where it applies (the box's own,
@@ -656,7 +656,7 @@ pub fn without_to_learn(text: &str) -> String {
     )
 }
 
-/// What ⌘K and @ find in the notes (recordui.NotesNames): every notebook, the open one first, and each one's pages
+/// What ⌘K and @ find in the notes: every notebook, the open one first, and each one's pages
 /// (Home first, then by name), a page's or a notebook's logo before it. The open notebook's pages go by their names
 /// (Spec), another's by its notebook's and its own (Garden/Spec); a notebook says how many pages it has.
 pub fn notes_items(books: &[&super::store::Notebook], current: Option<&str>) -> Vec<crate::ref_search::RefItem> {

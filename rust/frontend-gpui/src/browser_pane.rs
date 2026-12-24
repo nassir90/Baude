@@ -323,7 +323,7 @@ impl BrowserPane {
         cx.notify();
     }
 
-    /// Save as PDF… (browserpane.ask_pdf): where, asked (Downloads, the page's name), then the page in front made a PDF
+    /// Save as PDF…: where, asked (Downloads, the page's name), then the page in front made a PDF
     /// where the Bot's browser is and written there, "Saved <name>" said on the page's line.
     fn ask_pdf(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.pane.pdf_name() else { return };
@@ -640,7 +640,7 @@ impl Render for BrowserPane {
                 .children(host_pick)
                 .children(exit_pick)
                 .child(lock)
-                // (its menu, Emission's own window's (emissiongtk.Chrome): Save as PDF… of the page in front)
+                // (its menu, Emission's own window's: Save as PDF… of the page in front)
                 .child({
                     let me = cx.entity().downgrade();
                     let open = self.picker_open.clone();
@@ -1149,7 +1149,7 @@ fn rgb_key(rgb: (f64, f64, f64)) -> u32 {
     ((rgb.0 * 255.) as u32) << 16 | ((rgb.1 * 255.) as u32) << 8 | (rgb.2 * 255.) as u32
 }
 
-/// The rings, chevrons and the Bot's pointer (emissionpointer's shapes) over the page.
+/// The rings, chevrons and the Bot's pointer over the page.
 #[allow(clippy::too_many_arguments)]
 fn paint_pointer(
     window: &mut Window,

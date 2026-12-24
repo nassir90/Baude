@@ -1,5 +1,5 @@
 {
- "description": "What the host answers about the garden's repository (gitfixture.make): the Git page's reads (page: the branches the chat touched; page|every; page|<the branches picked>) and the chat's commit's card. Recorded by tests/parity/gitfixture.py; GitHub's parts are fixtures/github.json's. @HOME@ is the host's home.",
+ "description": "What the host answers about the garden's repository: the Git page's reads (page: the branches the chat touched; page|every; page|<the branches picked>) and the chat's commit's card. Recorded once; GitHub's parts are fixtures/github.json's. @HOME@ is the host's home.",
  "answers": {
   "page": {
    "what": "page",

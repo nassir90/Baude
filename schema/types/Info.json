@@ -27,6 +27,10 @@
       "type": "boolean",
       "description": "true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it."
     },
+    "takes_once": {
+      "type": "boolean",
+      "description": "true: it takes an inbox_say's id, and an inbox_say, a queue's add or a start sent again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't say would refuse an inbox_say with one, may queue a message its agent has had, and start another chat."
+    },
     "models": {
       "type": "array",
       "items": {

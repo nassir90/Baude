@@ -1,4 +1,4 @@
-//! A page of notes drawn as it reads (diaryeditor._highlight): what each stretch of its text looks like, in
+//! A page of notes drawn as it reads: what each stretch of its text looks like, in
 //! characters from the start, for either frontend to draw. Headings, lists (a bullet or a box drawn where its - or
 //! [ ] is), quotes, rules, code, **bold**, *italic*, ~~struck~~, ==marked==, `code`, [links](url), [[pages]] and
 //! @names. The markup shows only on the lines the caret (or the selection) is on (Settings → Markup visibility: or
@@ -160,7 +160,7 @@ static INLINE: LazyLock<Vec<(Regex, Look, usize)>> = LazyLock::new(|| {
 static REF_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"@(?:\{([^}\n]+)\}|([\w][\w.\-/]*[\w]|[\w]))").unwrap());
 /// The @name at byte at of text, if one's there (@name, @{a name}): its name, without the @ or the braces (what a
-/// name's card is found by: recordhosts.hover_ref).
+/// name's card is found by).
 pub fn ref_at(text: &str, at: usize) -> Option<String> {
     REF_RE.captures_iter(text).find_map(|c| {
         let whole = c.get(0)?;
@@ -173,7 +173,7 @@ static RULE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$").unwrap());
 static HEAD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})(\s+)").unwrap());
 
-/// The edges Python's look-arounds ask of an inline span: _x_ and __x__ not inside a word, *x* not next to a word
+/// The edges an inline span needs: _x_ and __x__ not inside a word, *x* not next to a word
 /// or another *.
 fn inline_ok(line: &str, look: Look, side: usize, from: usize, to: usize) -> bool {
     let before = line[..from].chars().next_back();

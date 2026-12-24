@@ -1,5 +1,5 @@
-//! This machine's host process running but not answering: found by the lock it holds, ended and started again
-//! (Python's hosts.wedged_pid, restart_wedged). Unix only: Windows lets no one read a lock file another holds.
+//! This machine's host process running but not answering: found by the lock it holds, ended and started again.
+//! Unix only: Windows lets no one read a lock file another holds.
 
 use crate::connection::Identity;
 

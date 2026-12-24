@@ -6,14 +6,6 @@
   "opens": [
     "Meta's set_layout (Meta shell or Meta's page): \"put a terminal on the right\", \"two browsers side by side\""
   ],
-  "code": [
-    "tiling.py:Tiles",
-    "tiling.py:Tile",
-    "tiling.py:Tiles.set_layout",
-    "tiling.py:edges",
-    "baudemeta.py:BaudeMeta.set_layout",
-    "baudemeta.py:revived"
-  ],
   "copy": [
     "tiles"
   ],
@@ -68,10 +60,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "98-tiles-terminal",
-    "98b-tiles-browser",
-    "98c-tiles-column"
   ]
 }

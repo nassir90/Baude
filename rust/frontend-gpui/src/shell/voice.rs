@@ -62,6 +62,8 @@ pub(super) struct Voice {
     /// Space went down for voice (a hold, Space while dictating or in a Call): its repeats swallowed till its
     /// key-up, even once what it began is over (a hold abandoned, a send done).
     pub(super) space_down: bool,
+    /// When the chat's box last had an Enter, till its key-up: another soon after is that one held.
+    enter_at: Option<std::time::Instant>,
     pub(super) dictation: Option<baude_voice::Dictation>,
     pub(super) dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
@@ -416,6 +418,8 @@ impl Shell {
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         if ev.keystroke.key == "space" {
             self.voice.space_down = false;
+        } else if ev.keystroke.key == "enter" {
+            self.voice.enter_at = None;
         }
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
@@ -434,9 +438,30 @@ impl Shell {
             Some(id) => self.inbox_inputs.writes.values().chain(self.area.feedback.note.iter())
                 .any(|e| e.entity_id() == id && focused(e)),
             None if self.voice.dictating_meta => focused(&self.meta.input),
-            None => self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()
+            // (a frame's box is there whatever the Baude window shows)
+            None => (self.active_frame.is_some() || (self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()))
                 && self.voice.dictation_owner == self.box_key() && focused(&self.composer),
         }
+    }
+
+    /// An Enter in the chat's box: whether it's one held, going again. (an action doesn't say; a key-up can be lost as the
+    /// window's left, so one long after isn't: the longest wait before a key repeats is 2 s)
+    pub(super) fn enter_again(&mut self) -> bool {
+        self.voice.enter_at.replace(std::time::Instant::now()).is_some_and(|at| at.elapsed() < Duration::from_millis(2500))
+    }
+
+    /// Enter in the chat's box while it's dictated into: what's in it sent, as by Space held, and the dictation goes on.
+    /// The box's own Enter, a new line, runs before any key listener: this is asked first (palette.rs at_keys).
+    pub(super) fn enter_sends_dictated(&mut self, again: bool, window: &Window, cx: &App) -> bool {
+        if self.composer.read(cx).is_composing() || !self.dictation_focused(window, cx) {
+            return false;
+        }
+        let Some(d) = self.voice.dictation.as_mut().filter(|d| d.listening()) else { return false };
+        // (held: sent by its first, what's said since the next message's)
+        if !again {
+            d.send();
+        }
+        true
     }
 
     /// Only unhandled Escape reaches here, after the focused view and shell layers.
@@ -444,7 +469,10 @@ impl Shell {
         if self.voice.dictation.is_none() || !self.dictation_focused(window, cx) {
             return false;
         }
-        self.voice.clear_dictation();
+        // (a sound left playing as the box was gone back to: paused by this press, the dictation's end the next one's)
+        if !frontend_gpui::media::play::hush(cx) {
+            self.voice.clear_dictation();
+        }
         true
     }
 
@@ -898,7 +926,7 @@ impl Shell {
 
     /// Your messages as the chat draws them, those still on their way too.
     #[cfg(feature = "snapshot")]
-    fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
+    pub(super) fn scene_drawn(&self, cx: &mut Context<Self>) -> Vec<String> {
         let mut said: Vec<String> = self.shown.iter().filter_map(|b| match b.as_ref() {
             ChatBlock::User(text) => Some(text.to_string()),
             _ => None,
@@ -925,7 +953,7 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                if !weak
+                let more = weak
                     .update_in(cx, |this, window, cx| {
                         let Some(active) = this.voice.dictation.as_ref().filter(|d| this.voice.epoch == epoch && d.started() == started) else {
                             return false;
@@ -1034,14 +1062,34 @@ impl Shell {
                             _ => {}
                         }
                         false
-                    })
-                    .unwrap_or(false)
-                {
-                    break;
+                    });
+                match more {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    // (its window's closed, a frame's: the Baude window's to go on with, never left listening unwatched)
+                    Err(_) => {
+                        let app: &mut gpui::AsyncApp = cx;
+                        let _ = weak.update(app, |this, cx| this.watch_from_main(started, composer, cx));
+                        break;
+                    }
                 }
             }
         })
         .detach();
+    }
+
+    /// A dictation begun in a window that's closed since, watched from the Baude window.
+    fn watch_from_main(&mut self, started: std::time::Instant, composer: Entity<InputState>, cx: &mut Context<Self>) {
+        let (weak, main) = (cx.entity().downgrade(), self.window);
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                weak.update(cx, |this, cx| {
+                    if this.voice.dictation.as_ref().is_some_and(|d| d.started() == started) {
+                        this.watch_dictation(composer, window, cx);
+                    }
+                })
+            });
+        });
     }
 
     pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {

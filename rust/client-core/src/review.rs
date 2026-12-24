@@ -1,4 +1,4 @@
-//! The review bar under a page an agent changed (reviewbar.DocsBar): the grey footer that counts its changes, steps
+//! The review bar under a page an agent changed: the grey footer that counts its changes, steps
 //! through them (↑ ↓), and accepts or rejects the one highlighted, or every one on the page when Accept or Reject is
 //! held till its fill completes. One for a Bot's Memory and docs now, Record's and Meta's pages later.
 

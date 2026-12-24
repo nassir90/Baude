@@ -1,4 +1,4 @@
-//! This app and this machine's host process running different code (Python's client.code_apart and meshui.HostApart):
+//! This app and this machine's host process running different code:
 //! which of them is older, said in the line over the box once it's lasted, with the restart that puts them together.
 
 use std::{path::Path, time::Duration};

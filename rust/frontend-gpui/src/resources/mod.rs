@@ -1,4 +1,4 @@
-//! What ☰ → Docker and ☰ → Kubernetes are both made of (kubeview.ResourceView, GTK's resources::Frame), over the window
+//! What ☰ → Docker and ☰ → Kubernetes are both made of (GTK's resources::Frame), over the window
 //! as ☰'s views are: the top bar (the title, the host, the view's pickers, a filter, Refresh, close), the sidebar of
 //! pages (a category's heading folding its pages away, a page the cluster doesn't serve dimmed), a page's objects in a
 //! table (sorted by any column, column filters, a namespace or an owner a link, a pod's containers as squares, its
@@ -1018,7 +1018,7 @@ pub trait ResCore: ResourcesHost {
                 bar_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
-            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out; none where the window has no
+            // (out to a window of its own, as ☰ → Terminal's goes; none where the window has no
             // windows of its own to move it to: Record's)
             .when(self.res_can_move_out(), |el| {
                 el.child(

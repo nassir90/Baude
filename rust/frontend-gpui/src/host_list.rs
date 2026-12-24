@@ -27,7 +27,7 @@ pub fn opened(search: &Entity<InputState>, placeholder: &str, window: &mut Windo
 }
 
 /// Why the host picked can't be reached, over its chats (Baude) or its notebooks (Record): a small outlined island, its
-/// words selectable (chatparts.HostState, P256-1).
+/// words selectable (P256-1).
 pub fn away_note(said: String, size: f32, theme: &gpui_kit::Theme) -> Div {
     let dim = theme.muted_foreground;
     div()

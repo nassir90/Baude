@@ -164,7 +164,7 @@ async fn axe_source(cache: &Path) -> Result<String, String> {
 async fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("fixtures") {
-        // The fixture chats alone, for desktop_shots.py to open in the Python desktop.
+        // The fixture chats alone, for the desktop app to open.
         let dir = args
             .nth(1)
             .map(PathBuf::from)

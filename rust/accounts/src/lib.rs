@@ -1,6 +1,6 @@
-//! Claude, Codex and Antigravity subscription accounts kept on a host (Settings → Subscriptions), as Python's
-//! baudelib/accounts.py keeps them: profiles.sqlite in $XDG_CONFIG_HOME/baude/accounts (0600 in a 0700 folder), the same
-//! tables and rows, so a host can be swapped either way on the same files. A Claude account is a config folder of its
+//! Claude, Codex and Antigravity subscription accounts kept on a host (Settings → Subscriptions):
+//! profiles.sqlite in $XDG_CONFIG_HOME/baude/accounts (0600 in a 0700 folder), the same
+//! tables on every host. A Claude account is a config folder of its
 //! own (kind "folder") or a token (kind "token"); a Codex account a CODEX_HOME (kind "profile"); an Antigravity
 //! account an isolated Gemini folder. Errors that the apps show are copy keys (Error::Say), said by the caller.
 
@@ -60,7 +60,7 @@ const FAMILIES: [&str; 2] = ["gemini", "claude_gpt"];
 pub enum Error {
     /// A copy key (schema/copy's "group.key"), the apps' words for it.
     Say(&'static str),
-    /// An OS error, as Python's OSError says it.
+    /// An OS error.
     Os(std::io::Error),
     Sql(rusqlite::Error),
 }
@@ -254,7 +254,7 @@ struct Known {
     autooff: BTreeMap<String, Option<f64>>,
 }
 
-/// The last read of the file, by its mtime: read again only when it changes (as Python's _cache).
+/// The last read of the file, by its mtime: read again only when it changes.
 static KNOWN: std::sync::Mutex<Option<(i128, std::sync::Arc<Known>)>> = std::sync::Mutex::new(None);
 
 fn known() -> std::sync::Arc<Known> {
@@ -686,7 +686,7 @@ pub fn add(
     }
 }
 
-/// A folder of root()'s, made owner-only with prefix and a random suffix (Python's tempfile.mkdtemp).
+/// A folder of root()'s, made owner-only with prefix and a random suffix.
 pub fn make_folder(prefix: &str) -> Result<PathBuf> {
     mkdir_private(&root(), true)?;
     for _ in 0..100 {

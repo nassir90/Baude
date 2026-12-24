@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** A request's trace (Traces, as wire.py's): put on a traced request for a host that takes it, none for one that doesn't,
+/** A request's trace (Traces): put on a traced request for a host that takes it, none for one that doesn't,
  * a span of the request it's made handling; and kept on the phone's own error and link rows. */
 @RunWith(RobolectricTestRunner::class)
 class TraceTest {

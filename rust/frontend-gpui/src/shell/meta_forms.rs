@@ -1,4 +1,4 @@
-//! Meta's forms in its pane (metachat.form_card, metalook.Form; as GTK's meta_forms.rs): a form Meta brought up
+//! Meta's forms in its pane (as GTK's meta_forms.rs): a form Meta brought up
 //! (open_form), pinned over its box till it's submitted or cancelled, for the user to finish: its heading, what it
 //! says, its fields (filled as Meta fills them: fill_form), what's still wrong, Cancel and its own button (Add,
 //! Create, Start); then what came of it, in its place in the conversation under the call that brought it up.
@@ -390,7 +390,7 @@ impl Shell {
     }
 }
 
-/// A form in its open_form call's card (metachat.form_slot): a view of its own, drawn as the window lays out.
+/// A form in its open_form call's card: a view of its own, drawn as the window lays out.
 pub(super) struct FormSlot {
     shell: gpui::WeakEntity<Shell>,
     id: String,

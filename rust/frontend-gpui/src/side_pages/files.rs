@@ -19,7 +19,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Task, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
 use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, thumbnail::{Visit, visible}, tooltip::Tooltip};
@@ -255,6 +255,18 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
                 .filter(|(ticket, data)| ticket.current() || data.is_some())
                 .cloned()
         });
+        // Ready entries keep their bytes across visits. Refresh their ticket
+        // too, so trimming the off-screen cache cannot evict a visible tile.
+        if let Some((old, Some(_))) = &hit && !old.same(&visit) {
+            let (page, key, visit) = (page.clone(), key.clone(), visit.clone());
+            cx.defer(move |cx| {
+                let _ = page.update(cx, |page, _| {
+                    if let Some((ticket, Some(_))) = page.state.thumbs.get_mut(&key) {
+                        *ticket = visit;
+                    }
+                });
+            });
+        }
         match hit {
             Some((_, Some(bytes))) if bytes.is_empty() => {
                 if let Some(label) = failed_tile(&key.0, gallery) {
@@ -267,7 +279,7 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
             }
             Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &core::base(&key.0),
                 if gallery { gpui::ObjectFit::Cover } else { gpui::ObjectFit::ScaleDown },
-                px(if size == core::THUMB * 2 { 3. } else { 6. }), window, cx),
+                px(if gallery { 6. } else if size == core::THUMB * 2 { 3. } else { 0. }), window, cx),
             Some((_, None)) => crate::picture::loading(cx)(),
             None => {
                 cx.defer(move |cx| {
@@ -635,7 +647,8 @@ fn render(
         state.wanted.clear();
         state.ignored.clear();
         state.asked_ignored.clear();
-        state.tree_shapes.clear(); state.thumbs.clear();
+        state.tree_shapes.clear();
+        state.thumbs.clear();
         state.shapes.clear();
         state.items.clear();
         state.gallery_entries = None;
@@ -762,7 +775,8 @@ fn render(
                 .on_click(cx.listener(|this, _, _, cx| {
                     let state = &mut this.state;
                     state.fresh.clear();
-                    state.tree_shapes.clear(); state.thumbs.clear();
+                    state.tree_shapes.clear();
+                    state.thumbs.clear();
                     state.shapes.clear();
                     state.ignored.clear();
                     state.asked_ignored.clear();

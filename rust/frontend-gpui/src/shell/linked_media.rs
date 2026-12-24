@@ -21,7 +21,7 @@ use client_core::{
 };
 use frontend_gpui::media::{self, Preview, play::{self, Playing}};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, StyledImage as _,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     Task, WeakEntity, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
 };
 use gpui_kit::{

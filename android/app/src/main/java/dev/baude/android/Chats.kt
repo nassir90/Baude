@@ -1,6 +1,8 @@
 package dev.baude.android
 
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -16,8 +18,11 @@ data class Artifact(
 )
 
 /** A subagent a chat started (its Agent call): what it's for, its kind, what it was told, how it stands, and the id
- * its own transcript's named by (subagents/agent-<id>.jsonl), once its call's answered. */
-class Subagent(val toolUseId: String, val description: String, val kind: String, val prompt: String) {
+ * its own transcript's named by (subagents/agent-<id>.jsonl), once known. */
+class Subagent(val toolUseId: String, description: String, kind: String, prompt: String) {
+    var description by mutableStateOf(description)
+    var kind by mutableStateOf(kind)
+    var prompt by mutableStateOf(prompt)
     val status = mutableStateOf("running") // (running, completed, failed, killed, interrupted)
     val agentId = mutableStateOf<String?>(null)
     val activity = mutableStateOf<String?>(null)
@@ -26,6 +31,11 @@ class Subagent(val toolUseId: String, val description: String, val kind: String,
 
 /** Is it claude's subagent tool (Agent, or Task as it was)? */
 fun isAgent(name: String) = name == "Agent" || name == "Task"
+
+private val AGENT_ID = Regex("""agentId:\s*([A-Za-z0-9_-]+)""")
+
+/** An agent's id as Claude Code writes it in an Agent call's result ("agentId: <id>"), or null. */
+fun findAgentId(text: String): String? = AGENT_ID.find(text)?.groupValues?.get(1)
 
 val ARTIFACT_URL = Regex("""https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+""")
 private val PUBLISHED = Regex("""Published (\S+) at (https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+)""")

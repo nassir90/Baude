@@ -1257,14 +1257,14 @@ object Mesh {
     }
 
     /** Lines of the chat's transcript, in order, taken into what it shows and keeps. */
-    private fun take(chat: Chat, lines: List<Line>) {
+    internal fun take(chat: Chat, lines: List<Line>) {
         for (line in lines) {
             when (line.kind) {
                 "cost" -> line.text.toDoubleOrNull()?.let { chat.chrome.cost.value = it; chat.chrome.costSeen = it }
                 "call", "stopped" -> took(chat.calls, chat.lines, line)
                 "result", "task" -> {
-                    if (line.kind == "result" && chat.start > 0) { // (its call before what's read: kept for it)
-                        val id = line.said?.optString("id").orEmpty()
+                    if (chat.start > 0) { // (its call before what's read: kept for it)
+                        val id = line.said?.optString(if (line.kind == "result") "id" else "tool_use_id").orEmpty()
                         if (id.isNotEmpty() && chat.calls.byId[id] == null) chat.orphans.add(line)
                     }
                     noted(chat, line)
@@ -1357,7 +1357,7 @@ object Mesh {
             part.ends.values.removeAll { it > keep }
         }
         for (o in chat.orphans.toList()) {
-            val id = o.said?.optString("id").orEmpty()
+            val id = o.said?.optString(if (o.kind == "result") "id" else "tool_use_id").orEmpty()
             if (part.calls.byId[id] == null) continue
             noted(part, o)
             took(part.calls, part.lines, o)
@@ -1373,7 +1373,12 @@ object Mesh {
         chat.ends.replaceAll { _, v -> v + n }
         chat.ends.putAll(part.ends)
         chat.lines.addAll(0, part.lines)
-        for (a in part.agents) if (chat.agents.none { it.toolUseId == a.toolUseId }) chat.agents.add(a) // (newest first)
+        for (a in part.agents) {
+            val existing = chat.agents.firstOrNull { it.toolUseId == a.toolUseId }
+            if (existing == null) chat.agents.add(a) // (newest first)
+            else mergeSubagent(existing, a.description, a.kind, a.prompt, a.agentId.value,
+                a.status.value.takeIf { existing.status.value == "running" && it != "running" })
+        }
         for (a in part.artifacts) if (chat.artifacts.none { it.url == a.url }) chat.artifacts.add(a)
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
@@ -1386,34 +1391,55 @@ object Mesh {
         if (n == 0 && begin > 0) readEarlier(chat) // (nothing shown from it: on to the part before)
     }
 
+    /** Fill missing details on an existing Subagent without losing live state (agentId, status, activity, usage). */
+    private fun mergeSubagent(target: Subagent, description: String, kind: String, prompt: String,
+                              agentId: String? = null, status: String? = null) {
+        if ((target.description.isBlank() || target.description == Wording.SidePanel.subagent) && description.isNotBlank())
+            target.description = description
+        if (target.kind.isBlank() && kind.isNotBlank()) target.kind = kind
+        if (target.prompt.isBlank() && prompt.isNotBlank()) target.prompt = prompt
+        if (!agentId.isNullOrBlank()) target.agentId.value = agentId
+        if (!status.isNullOrBlank()) target.status.value = status
+    }
+
     /** A line the pages note, not the chat (parse's use, result, task and link): an artifact published, a subagent
      * started or ended. */
-    private fun noted(chat: Chat, line: Line) {
+    internal fun noted(chat: Chat, line: Line) {
         val o = line.said ?: return
         when (line.kind) {
             "use" -> {
-                chat.uses[o.optString("id")] = o
+                val id = o.optString("id")
+                chat.uses[id] = o
                 if (isAgent(o.optString("name"))) {
                     val input = o.optJSONObject("input") ?: JSONObject()
-                    val a = Subagent(o.optString("id"), input.optString("description").ifBlank { Wording.SidePanel.subagent },
-                        input.optString("subagent_type"), input.optString("prompt"))
-                    chat.agents.removeAll { it.toolUseId == a.toolUseId }
-                    chat.agents.add(0, a)
+                    val desc = input.optString("description").ifBlank { Wording.SidePanel.subagent }
+                    val kind = input.optString("subagent_type")
+                    val prompt = input.optString("prompt")
+                    val existing = chat.agents.firstOrNull { it.toolUseId == id }
+                    if (existing != null) mergeSubagent(existing, desc, kind, prompt)
+                    else chat.agents.add(0, Subagent(id, desc, kind, prompt))
                 }
             }
             "result" -> {
-                val use = chat.uses.remove(o.optString("id")) ?: return
+                val id = o.optString("id")
+                val use = chat.uses.remove(id)
                 val text = o.optString("text")
-                if (isAgent(use.optString("name"))) {
-                    val a = chat.agents.firstOrNull { it.toolUseId == use.optString("id") } ?: return
-                    a.agentId.value = Regex("agentId: ([A-Za-z0-9_-]+)").find(text)?.groupValues?.get(1)
+                val agent = chat.agents.firstOrNull { it.toolUseId == id }
+                if (use != null && isAgent(use.optString("name")) || agent != null) {
+                    val a = agent ?: return
+                    val found = o.optString("agent_id").ifBlank { null } ?: findAgentId(text)
+                    if (found != null) a.agentId.value = found
                     if (!text.startsWith("Async agent launched"))
                         a.status.value = if (o.optBoolean("is_error")) "failed" else "completed"
-                } else artifact(use, text)?.let { added(chat, it) }
+                } else if (use != null) artifact(use, text)?.let { added(chat, it) }
             }
             "task" -> {
-                val a = chat.agents.firstOrNull { it.agentId.value == o.optString("task_id") ||
-                    it.toolUseId == o.optString("tool_use_id") } ?: return
+                val tid = o.optString("task_id")
+                val tool = o.optString("tool_use_id")
+                val a = chat.agents.firstOrNull {
+                    (tid.isNotEmpty() && it.agentId.value == tid) || (tool.isNotEmpty() && it.toolUseId == tool)
+                } ?: return
+                if (tid.isNotEmpty() && a.agentId.value == null) a.agentId.value = tid
                 o.optString("status").ifBlank { null }?.let { a.status.value = it }
             }
             "link" -> for (url in o.optJSONArray("urls").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } })
@@ -1423,23 +1449,28 @@ object Mesh {
 
     /** A subagent's task as claude tells of it live (task_started, task_progress, task_updated, task_notification):
      * listed as it starts, its status, what it's doing and what it's used kept. */
-    private fun task(chat: Chat, m: JSONObject) {
+    internal fun task(chat: Chat, m: JSONObject) {
         if (!m.optString("subtype").startsWith("task_")) return
         val tool = m.optString("tool_use_id")
+        val tid = m.optString("task_id")
         chat.calls.byId[tool]?.let { call ->
             when (m.optString("subtype")) {
-                "task_started" -> call.bind(m.optString("task_id"), m.optString("task_type"))
+                "task_started" -> call.bind(tid, m.optString("task_type"))
                 "task_notification" -> call.finish(m.optString("status"), m.optString("summary"), null)
             }
         }
-        var a = chat.agents.firstOrNull { it.toolUseId == tool || it.agentId.value == m.optString("task_id") }
+        var a = chat.agents.firstOrNull {
+            (tool.isNotEmpty() && it.toolUseId == tool) || (tid.isNotEmpty() && it.agentId.value == tid)
+        }
         if (a == null) {
             if (m.optString("subtype") != "task_started" || m.optString("task_type") != "local_agent") return
             a = Subagent(tool, m.optString("description").ifBlank { Wording.SidePanel.subagent }, m.optString("subagent_type"),
                 m.optString("prompt"))
             chat.agents.add(0, a)
+        } else if (m.optString("subtype") == "task_started") {
+            mergeSubagent(a, m.optString("description"), m.optString("subagent_type"), m.optString("prompt"))
         }
-        m.optString("task_id").ifBlank { null }?.let { if (a.agentId.value == null) a.agentId.value = it }
+        tid.ifBlank { null }?.let { if (a.agentId.value == null) a.agentId.value = it }
         m.optJSONObject("usage")?.let { a.usage.value = it }
         val status = m.optString("status").ifBlank { m.optJSONObject("patch")?.optString("status") }
         when (m.optString("subtype")) {
@@ -1998,11 +2029,15 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                     if (isAgent(name) || name.substringAfterLast("__") == "Artifact") out.add(Line("use", "", uuid, said = call))
                 }
                 "tool_result" -> {
-                    if (type == "user") out.add(Line("result", "", uuid, said = JSONObject()
-                        .put("id", b.optString("tool_use_id")).put("is_error", b.optBoolean("is_error"))
-                        .put("text", resultText(b.opt("content"))),
-                        pictures = (b.opt("content") as? JSONArray).objects().filter { it.optString("type") == "image" }
-                            .mapNotNull { it.optJSONObject("source")?.optString("data")?.ifEmpty { null } }.map(::HeldPicture)))
+                    if (type == "user") {
+                        val said = JSONObject().put("id", b.optString("tool_use_id")).put("is_error", b.optBoolean("is_error"))
+                            .put("text", resultText(b.opt("content")))
+                        if (blocks.count { it.optString("type") == "tool_result" } == 1)
+                            o.optJSONObject("toolUseResult")?.optString("agentId")?.ifBlank { null }?.let { said.put("agent_id", it) }
+                        out.add(Line("result", "", uuid, said = said,
+                            pictures = (b.opt("content") as? JSONArray).objects().filter { it.optString("type") == "image" }
+                                .mapNotNull { it.optJSONObject("source")?.optString("data")?.ifEmpty { null } }.map(::HeldPicture)))
+                    }
                 }
                 else -> {
                     if (type == "assistant" && b.optString("type").endsWith("_tool_result")) out.add(Line("result", "", uuid, said = JSONObject()

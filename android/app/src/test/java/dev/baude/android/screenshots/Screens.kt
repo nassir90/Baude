@@ -102,6 +102,9 @@ abstract class Screens(private val theme: String) {
     }
 
     @After fun down() {
+        // (its screen let go of: left composed, it took what the next test put in the same ask's box)
+        (activity.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as? androidx.compose.ui.platform.ComposeView)
+            ?.disposeComposition()
         if (sheet.isNotEmpty()) {
             dev.baude.android.ThemeScene.active.value = null
             dev.baude.android.ThemeScene.skin.value = null
@@ -1731,6 +1734,8 @@ abstract class Screens(private val theme: String) {
 
     private fun reply(text: String) {
         dev.baude.android.Inbox.incoming("h1", "deploy").value = text
+        fun written() = nodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { androidx.compose.ui.text.AnnotatedString("") }.text == text }
+        for (i in 0 until 50) if (!written()) laidOut()
         laidOut()
         tap(dev.baude.android.Wording.Inbox.sendTo(bot = "Juniper"))
         sent()

@@ -10,6 +10,8 @@ struct Piece {
     run: usize,
     bytes: Range<usize>,
     words: SharedString,
+    /// What copying it gives, where that isn't its words (a link drawn as a pill).
+    copied: Option<SharedString>,
 }
 
 #[derive(Clone)]
@@ -121,6 +123,17 @@ impl PassageMarks {
         let mut rest = sent;
         pick.pieces.retain_mut(|piece| {
             if rest.is_empty() { return false; }
+            if let Some(copied) = &piece.copied {
+                let copied = copied.trim();
+                if let Some(start) = rest.find(copied) {
+                    rest = &rest[start + copied.len()..];
+                    return true;
+                }
+                // (cut short in it: marked whole)
+                let prefix = rest.trim_start_matches('\n');
+                rest = "";
+                return !prefix.is_empty() && copied.starts_with(prefix);
+            }
             if let Some(start) = rest.find(piece.words.as_ref()) {
                 rest = &rest[start + piece.words.len()..];
                 return true;
@@ -142,17 +155,17 @@ impl PassageMarks {
 }
 
 impl Reading {
-    pub(super) fn line(&self, text: &str, layout: &TextLayout, selected: Option<Range<usize>>,
+    pub(super) fn line(&self, text: &str, layout: &TextLayout, selected: Option<(Range<usize>, String)>,
         mut shade: impl FnMut(Range<usize>)) {
         let run = self.run.get();
         self.run.set(run + 1);
         let mut state = self.marks.0.borrow_mut();
-        if let Some(bytes) = selected.clone()
+        if let Some((bytes, copied)) = selected
             && let Some(words) = text.get(bytes.clone()).filter(|s| !s.is_empty())
         {
             let live = state.live.get_or_insert_with(|| Pick { view: self.view.clone(), pieces: Vec::new() });
             if live.view == self.view {
-                live.pieces.push(Piece { run, bytes, words: words.to_owned().into() });
+                live.pieces.push(Piece { run, bytes, copied: (copied != words).then(|| copied.into()), words: words.to_owned().into() });
             }
         }
         let Marks { saved, hits, labels, .. } = &mut *state;
@@ -182,7 +195,7 @@ mod tests {
             marks.begin_frame();
             marks.0.borrow_mut().live = Some(Pick {
                 view: view.into(),
-                pieces: vec![Piece { run: 0, bytes, words: "sample".into() }],
+                pieces: vec![Piece { run: 0, bytes, words: "sample".into(), copied: None }],
             });
             let removed = marks.replace_intersections(view, true).unwrap();
             if !removed.is_empty() { assert_eq!(removed, [0]); }

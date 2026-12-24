@@ -585,6 +585,17 @@ fn git_req(what: GitWhat) -> WireGit {
     }
 }
 
+/// A repository's pull requests (repo: owner/name; None, folder's own) as folder's host last read them, and whose they
+/// are; None where it can't read them (no gh, or signed out).
+pub(crate) async fn pulls_of(client: &Client, folder: &str, repo: Option<&str>) -> Result<(Option<String>, Option<Vec<Pull>>), String> {
+    let request = WireGit { cwd: Some(folder.to_owned()), repo: repo.map(str::to_owned), ..git_req(GitWhat::Pulls) };
+    let reply: WireGitReply = client.call(&request).await.map_err(|e| e.to_string())?;
+    if let Some(why) = reply.error {
+        return Err(why);
+    }
+    Ok((reply.repo.flatten(), reply.prs.flatten().map(|prs| prs.iter().map(Pull::from_wire).collect())))
+}
+
 /// A request to the chat's host, and what it's for.
 #[derive(Clone, Debug)]
 pub struct Ask {

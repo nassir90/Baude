@@ -1,0 +1,282 @@
+//! (Baude) A link drawn as a pill: a logo and a few words on a rounded patch in a colour of their own, in the line they're
+//! written in and at its size (a pull request's: git's merge logo and its number). The app says which links are, and
+//! what they read (hooks::set_link_pills); they're clicked, right-clicked and selected as the links they are, and copied
+//! as what the app says they stand for.
+
+use std::ops::Range;
+
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, Hsla, InteractiveElement as _, IntoElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TextLayout, TextStyle, TransformationMatrix, Window, div, fill, point, px,
+    size,
+};
+
+use crate::tooltip::Tooltip;
+
+/// A link as a pill.
+#[derive(Clone)]
+pub struct Pill {
+    /// What of the link's words is shortened: each stretch of them, and what's read there.
+    pub edits: Vec<(Range<usize>, String)>,
+    /// Its logo (an asset's path).
+    pub logo: SharedString,
+    pub ink: Hsla,
+    pub patch: Hsla,
+    pub struck: bool,
+    pub tip: SharedString,
+    /// What copying any of it gives.
+    pub copied: SharedString,
+    pub room: PillRoom,
+}
+
+/// The room in a pill: before its logo, between that and its words, after them; its corners.
+#[derive(Clone, Copy)]
+pub struct PillRoom {
+    pub before: Pixels,
+    pub gap: Pixels,
+    pub after: Pixels,
+    pub radius: Pixels,
+}
+
+/// A pill in the text that's laid out: where it is, and where its words start in that.
+#[derive(Clone)]
+pub struct PlacedPill {
+    pub range: Range<usize>,
+    words: usize,
+    end: usize,
+    pub pill: Pill,
+}
+
+/// A pill's place in the text it was in and the text it's in now.
+struct Move {
+    was: Range<usize>,
+    now: Range<usize>,
+    /// Where its words start now, and what of them changed: each stretch (from its own start), and how long it is now.
+    words: usize,
+    cuts: Vec<(Range<usize>, usize)>,
+}
+
+/// Where a text's places went as its pills were written into it.
+#[derive(Default)]
+pub struct Moves(Vec<Move>);
+
+impl Moves {
+    fn at(&self, old: usize, end: bool) -> usize {
+        let (mut was, mut now) = (0, 0);
+        for m in self.0.iter().take_while(|m| m.was.start < old) {
+            if old < m.was.end {
+                (was, now) = (m.was.start, m.words);
+                for (cut, len) in m.cuts.iter().map(|(c, len)| (m.was.start + c.start..m.was.start + c.end, len)) {
+                    if old <= cut.start {
+                        break;
+                    }
+                    now += cut.start - was;
+                    if old < cut.end {
+                        return if end { now + len } else { now };
+                    }
+                    now += len;
+                    was = cut.end;
+                }
+                break;
+            }
+            (was, now) = (m.was.end, m.now.end);
+        }
+        now + old - was
+    }
+
+    /// A range of the text it was, in the text it is: one starting or ending where a pill does has all of it.
+    pub fn range(&self, old: &Range<usize>) -> Range<usize> {
+        self.at(old.start, false)..self.at(old.end, true)
+    }
+}
+
+/// A space no line ends at.
+const SPACE: &str = "\u{a0}";
+/// A pill's words longer than this may go over a line's end; shorter ones are kept together.
+const TOGETHER: usize = 32;
+
+fn logo_size(font: Pixels) -> Pixels {
+    (font * 0.86).round()
+}
+
+/// text with its pills (each link's range, in order) written into it: their words as they read, with room before and
+/// after them for the logo and the patch's ends, in spaces of the text's own font (style, font: its size).
+pub fn place_pills(
+    text: &str,
+    pills: Vec<(Range<usize>, Pill)>,
+    style: &TextStyle,
+    font: Pixels,
+    window: &mut Window,
+) -> (String, Moves, Vec<PlacedPill>) {
+    let system = window.text_system();
+    let space = system
+        .advance(system.resolve_font(&style.font()), font, ' ')
+        .map_or(font * 0.25, |s| s.width)
+        .max(px(1.));
+    let room = |wide: Pixels| SPACE.repeat((wide / space).ceil().max(1.) as usize);
+    let mut out = String::with_capacity(text.len());
+    let (mut moves, mut placed, mut at) = (Moves::default(), Vec::new(), 0);
+    for (range, pill) in pills {
+        let Some(said) = text.get(range.clone()).filter(|s| !s.is_empty() && range.start >= at) else { continue };
+        out.push_str(&text[at..range.start]);
+        let start = out.len();
+        out.push_str(&room(pill.room.before + logo_size(font) + pill.room.gap));
+        let words = out.len();
+        // (what's shortened, and the spaces its words are kept together by)
+        let mut cuts = pill.edits.clone();
+        if said.chars().count() <= TOGETHER {
+            let spaces = said.match_indices(' ').map(|(i, s)| (i..i + s.len(), SPACE.to_owned()));
+            cuts.extend(spaces.filter(|(at, _)| !pill.edits.iter().any(|(cut, _)| cut.contains(&at.start))).collect::<Vec<_>>());
+            cuts.sort_by_key(|(cut, _)| cut.start);
+        }
+        let mut from = 0;
+        for (cut, to) in &cuts {
+            out.push_str(&said[from..cut.start]);
+            out.push_str(to);
+            from = cut.end;
+        }
+        out.push_str(&said[from..]);
+        let end = out.len();
+        out.push_str(&room(pill.room.after));
+        moves.0.push(Move {
+            was: range.clone(),
+            now: start..out.len(),
+            words,
+            cuts: cuts.into_iter().map(|(cut, to)| (cut, to.len())).collect(),
+        });
+        placed.push(PlacedPill { range: start..out.len(), words, end, pill });
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    (out, moves, placed)
+}
+
+impl PlacedPill {
+    /// Its patch, a piece for each line it's on, and where on the first its words start.
+    fn patches(&self, text: &str, layout: &TextLayout, font: Pixels) -> (Vec<Bounds<Pixels>>, Option<Pixels>) {
+        let line = layout.line_height();
+        let tall = (font * 1.3).round().min(line);
+        let mut lines: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
+        let mut from = None;
+        for (i, ch) in text[self.words..self.end].char_indices() {
+            let Some((at, next)) = super::inline::glyph_span(layout, self.words + i, ch) else { continue };
+            let right = next.filter(|n| n.y == at.y).map_or(at.x + font * 0.5, |n| n.x);
+            from.get_or_insert(at.x);
+            match lines.last_mut() {
+                Some(l) if l.0 == at.y => l.2 = l.2.max(right),
+                _ => lines.push((at.y, at.x, right)),
+            }
+        }
+        let room = self.pill.room;
+        if let Some(first) = lines.first_mut() {
+            first.1 -= room.gap + logo_size(font) + room.before;
+        }
+        if let Some(last) = lines.last_mut() {
+            last.2 += room.after;
+        }
+        let patches = lines
+            .into_iter()
+            .map(|(y, left, right)| Bounds::new(point(left, y + (line - tall) / 2.), size(right - left, tall)))
+            .collect();
+        (patches, from)
+    }
+
+    /// Its patch and logo, to go under the text that's laid out.
+    pub(super) fn paint(&self, text: &str, layout: &TextLayout, font: Pixels, window: &mut Window, cx: &mut App) {
+        let (patches, words) = self.patches(text, layout, font);
+        for patch in &patches {
+            window.paint_quad(fill(*patch, self.pill.patch).corner_radii(self.pill.room.radius));
+        }
+        if let (Some(first), Some(words)) = (patches.first(), words) {
+            let logo = logo_size(font);
+            let at = point(words - self.pill.room.gap - logo, first.center().y - logo / 2.);
+            let _ = window.paint_svg(
+                Bounds::new(at, size(logo, logo)),
+                self.pill.logo.clone(),
+                None,
+                TransformationMatrix::unit(),
+                self.pill.ink,
+                cx,
+            );
+        }
+    }
+
+    /// Its tooltip's place: nothing seen, over its patch.
+    pub(super) fn tip(&self, n: usize, text: &str, layout: &TextLayout, font: Pixels, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+        if self.pill.tip.is_empty() {
+            return Vec::new();
+        }
+        let (patches, _) = self.patches(text, layout, font);
+        patches
+            .into_iter()
+            .enumerate()
+            .map(|(i, patch)| {
+                let said = self.pill.tip.clone();
+                let mut over = div()
+                    .id(SharedString::from(format!("pill-{n}-{i}")))
+                    .size_full()
+                    .tooltip(move |window, cx| Tooltip::new(said.clone()).build(window, cx))
+                    .into_any_element();
+                let room = size(AvailableSpace::Definite(patch.size.width), AvailableSpace::Definite(patch.size.height));
+                over.prepaint_as_root(patch.origin, room, window, cx);
+                over
+            })
+            .collect()
+    }
+}
+
+/// What's copied of text between two of its places: each pill any of which is in it as what it stands for.
+pub(super) fn copied(text: &str, selected: Range<usize>, pills: &[(Range<usize>, SharedString)]) -> String {
+    let mut out = String::new();
+    let mut at = selected.start;
+    for (range, copied) in pills {
+        if range.end <= selected.start || range.start >= selected.end {
+            continue;
+        }
+        out.push_str(text.get(at..range.start).unwrap_or_default());
+        out.push_str(copied);
+        at = range.end;
+    }
+    out.push_str(text.get(at..selected.end).unwrap_or_default());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pill(edits: Vec<(Range<usize>, String)>) -> Pill {
+        let room = PillRoom { before: px(4.), gap: px(3.), after: px(5.), radius: px(4.) };
+        Pill {
+            edits, logo: "".into(), ink: gpui::red(), patch: gpui::red(), struck: false, tip: "".into(),
+            copied: "https://example.org/12".into(), room,
+        }
+    }
+
+    #[gpui::test]
+    fn places_follow_the_words(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            // see [PR #12 now](…)[#12](…), done
+            let text = "see PR #12 now#12, done";
+            let pills = vec![(4..14, pill(vec![(0..6, "12".into())])), (14..17, pill(vec![(0..3, "12".into())]))];
+            let (out, moves, placed) = place_pills(text, pills, &TextStyle::default(), px(15.), window);
+            let shown = |r: Range<usize>| out[moves.range(&r)].trim_matches('\u{a0}').to_owned();
+            assert_eq!(out.replace('\u{a0}', ""), "see 12now12, done");
+            assert_eq!(shown(0..4), "see ");
+            assert_eq!(moves.range(&(4..14)), placed[0].range);
+            assert_eq!(moves.range(&(14..17)), placed[1].range);
+            assert_eq!(moves.range(&(0..4)).end, placed[0].range.start);
+            assert_eq!(shown(17..23), ", done");
+            assert_eq!(moves.range(&(17..23)).start, placed[1].range.end);
+            // (a word inside one: bold in a link)
+            assert_eq!(shown(11..14), "now");
+            assert_eq!(shown(5..14), "12\u{a0}now");
+            // (any of a pill copied is all of what it stands for)
+            let copies: Vec<_> = placed.iter().map(|p| (p.range.clone(), p.pill.copied.clone())).collect();
+            assert_eq!(copied(&out, 0..placed[0].range.start, &copies), "see ");
+            assert_eq!(copied(&out, 2..placed[0].range.start + 2, &copies), "e https://example.org/12");
+            assert_eq!(copied(&out, placed[1].range.start..out.len(), &copies), "https://example.org/12, done");
+        });
+    }
+}

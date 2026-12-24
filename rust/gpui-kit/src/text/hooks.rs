@@ -7,6 +7,8 @@ use gpui::{App, Hsla, Pixels, Point, Window, WindowId};
 
 type Colours = fn(&str, &str, bool) -> Vec<(Range<usize>, Hsla)>;
 type Finder = Box<dyn Fn(&str) -> Vec<(Range<usize>, String)>>;
+/// (a link's address, what it says, whether it was found in plain text)
+type Piller = Box<dyn Fn(&str, &str, bool, &App) -> Option<super::Pill>>;
 type Opener = Box<dyn Fn(&str, &mut Window, &mut App) -> bool>;
 /// A link right-clicked, where (window point): true if the app showed its own menu for it.
 type Menu = Box<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
@@ -20,6 +22,7 @@ static COLOURS: std::sync::RwLock<Option<Colours>> = std::sync::RwLock::new(None
 thread_local! {
     static PLAIN_FONTS: std::cell::Cell<Option<fn(&str) -> bool>> = const { std::cell::Cell::new(None) };
     static FINDER: RefCell<Option<Finder>> = const { RefCell::new(None) };
+    static PILLS: RefCell<Option<Piller>> = const { RefCell::new(None) };
     static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     /// A table's wrap button's tooltips: (wrap it, unwrap it).
@@ -87,6 +90,15 @@ pub fn without_ligatures(text: &str) -> bool {
 /// Links in plain text (not code, not a link already): text → each link's byte range and its address.
 pub fn set_link_finder(finder: impl Fn(&str) -> Vec<(Range<usize>, String)> + 'static) {
     FINDER.with_borrow_mut(|f| *f = Some(Box::new(finder)));
+}
+
+/// The links drawn as pills: (a link's address, what it says, whether it was found in plain text) → its pill, if it's one.
+pub fn set_link_pills(pills: impl Fn(&str, &str, bool, &App) -> Option<super::Pill> + 'static) {
+    PILLS.with_borrow_mut(|p| *p = Some(Box::new(pills)));
+}
+
+pub(super) fn link_pill(url: &str, said: &str, found: bool, cx: &App) -> Option<super::Pill> {
+    PILLS.with_borrow(|p| p.as_ref().and_then(|p| p(url, said, found, cx)))
 }
 
 /// A link clicked: true if the app opened it itself (a file's, at its line); false, opened as an address.

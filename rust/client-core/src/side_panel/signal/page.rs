@@ -759,9 +759,19 @@ pub fn click(signal: &Signal, surface: &str) -> Click {
     click_in(signal, surface, None)
 }
 
+/// The pull request or issue a name was found to be, its page known.
+fn pull(signal: &Signal, surface: &str) -> Option<Ref> {
+    let found = signal.with(|s| s.refs.get(surface).cloned())?;
+    (found.kind == "pr" && found.status == "resolved" && found.data.url.as_ref().is_some_and(|u| !u.is_empty())).then_some(found)
+}
+
 /// What a click on a link in a reply (message: its hash) does: where the reader placed it there first (open_ref's (a)
 /// and (b)), else as click.
 pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click {
+    // (a pull request's drawn as one, whatever the reader made of its words)
+    if let Some(pr) = pull(signal, surface) {
+        return click_ref(surface, &pr, || signal.open_location(surface, 0));
+    }
     let dec = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned()));
     if let Some(d) = dec {
         if d.verdict == "link"
@@ -830,6 +840,34 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
     }
     let Some(r) = r else { return Click::Nothing };
     click_ref(surface, &r, || signal.open_location(surface, 0))
+}
+
+/// What a name in a reply (message: its hash) copies (markdownview.ref_path): its file, where it goes to one; a pull
+/// request's or an issue's page; else the name.
+pub fn copied(signal: &Signal, surface: &str, message: Option<&str>) -> crate::links::Copied {
+    use crate::links::Copied;
+    let at = |path: String, line: Option<i64>| {
+        let line = line.and_then(|l| u32::try_from(l).ok());
+        Copied::Path(crate::links::path_at_line(std::path::Path::new(&path), line))
+    };
+    let name = || Copied::Name(surface.to_owned());
+    if let Some(url) = pull(signal, surface).and_then(|r| r.data.url) {
+        return Copied::Link(url);
+    }
+    if let Some(d) = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned())) {
+        return match d.path.filter(|p| d.verdict == "link" && !p.is_empty()) {
+            Some(path) => at(format!("{}/{path}", signal.root), d.line),
+            None => name(),
+        };
+    }
+    let Some(r) = signal.with(|s| s.refs.get(surface).cloned()) else { return name() };
+    let picked = r.status == "ambiguous" && r.data.checked.as_deref() == Some("haiku") && r.data.pick.is_some();
+    let one = r.status == "resolved" && r.locations.len() == 1
+        && matches!(r.kind.as_str(), "file" | "symbol" | "constant" | "config" | "cli" | "k8s");
+    match r.locations.first().filter(|l| (picked || one) && l.rev.is_none()).map(|l| signal.locate(l)) {
+        Some((full, line, how)) if how != "lost" => at(full, line),
+        _ => name(),
+    }
 }
 
 /// A glossary pick uses the link rules even when the reader is switched off.

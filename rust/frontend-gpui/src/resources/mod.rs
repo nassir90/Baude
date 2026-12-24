@@ -41,7 +41,7 @@ pub use crate::host_list::Item;
 /// What a pick in a list does (crate::host_list's).
 pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
-use crate::ui::bar_button;
+use crate::{ui::bar_button, words::words};
 use self::{docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
 
 /// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
@@ -1126,7 +1126,7 @@ pub trait ResCore: ResourcesHost {
                 let fix = dep.fix.clone().flatten();
                 centred()
                     .child(svg().path("adwaita/package-x-generic-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(title))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title)))
                     .children(fix.map(|fix| copy_line(w, "res-dep-fix", fix, &theme, cx)))
                     .into_any_element()
             }
@@ -1135,8 +1135,8 @@ pub trait ResCore: ResourcesHost {
                 let shows_said = !said.is_empty() && said.trim() != why;
                 centred()
                     .child(svg().path("adwaita/dialog-warning-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(title.clone()))
-                    .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(why.clone())))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title.clone())))
+                    .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(words("res-why", why.clone()))))
                     .when(!fix.is_empty(), |el| el.child(copy_line(w, "res-fix", fix.clone(), &theme, cx)))
                     .child(
                         div()

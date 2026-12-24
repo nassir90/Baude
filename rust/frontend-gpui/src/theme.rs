@@ -380,6 +380,12 @@ pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
     crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
 }
 
+/// A colour with a meaning (a pull request's state) as ink on the window's ground, light or dark.
+pub(crate) fn meant(c: Hsla, cx: &App) -> Hsla {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    seen_on(accent_ink(c, theme.mode.is_dark()), theme.background, theme.foreground)
+}
+
 /// Each font added on its own (add), so one that can't be read doesn't keep the others out: those that couldn't be
 /// added, by their place in fonts, with why.
 fn add_each<F>(fonts: Vec<F>, mut add: impl FnMut(F) -> Result<(), String>) -> Vec<(usize, String)> {

@@ -20,7 +20,7 @@
   "parts": [
     {
       "name": "chat banner",
-      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled or exhausted, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled.",
+      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled or exhausted, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled. The Rust desktop app says the same, in the same order, as one muted line over the message box with a small button beside it, not a strip.",
       "parts": [
         {
           "name": "host gone",

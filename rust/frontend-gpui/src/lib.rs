@@ -59,6 +59,8 @@ pub mod code_view;
 pub mod page_editor;
 /// Settings' and the dialogs' pieces, as libadwaita draws them: Baude's Settings and Record's.
 pub mod prefs_kit;
+
+pub mod words;
 /// A window grabbed as a PNG (a feedback note's capture).
 pub mod capture;
 /// Send Feedback…: Baude's dialog, captures and Mark Regions, for Baude's window and Record's.
@@ -77,6 +79,8 @@ pub mod browser_pane;
 /// Signal in a chat's window: names linked in replies, their popovers, the Signal page (Baude's chat, Record's reader).
 #[cfg(feature = "gpui")]
 pub mod signal_ui;
+/// Pull requests' links as pills.
+pub mod link_pills;
 /// Settings' rows as Baude draws them, Baude's window's and Record's.
 #[cfg(feature = "gpui")]
 pub mod settings_ui;

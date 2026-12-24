@@ -1216,6 +1216,20 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_grouping_survives_each_menu_choice_and_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(SidebarGrouping::from_setting(&settings), SidebarGrouping::Folder);
+        for mode in [SidebarGrouping::Created, SidebarGrouping::Updated, SidebarGrouping::Folder] {
+            settings.sidebar_group = Some(mode);
+            settings.save(&path).unwrap();
+            settings = Settings::load(&path).unwrap();
+            assert_eq!(SidebarGrouping::from_setting(&settings), mode);
+        }
+    }
+
+    #[test]
     fn settings_keep_other_apps_keys_and_shapes_they_dont_read() {
         let text = r#"{"theme":"christmas","record_font":"Serif","text_scale":"big","sidebar_group":"date",
             "referencer_lsp":false,"signal_chats":{"b":[true,false],"a":[false,true]},"claude_models":[{"value":"x","extra":1}]}"#;

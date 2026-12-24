@@ -159,28 +159,65 @@ pub fn keep_now(network: &crate::network::Network, item: &crate::state::HostItem
     }
 }
 
-/// The chat at item, as it's opened with none of its transcript held yet: what's kept of it put in place, so it shows
-/// at once and only what's newer is read from its host. Whether there was.
-pub fn restore(network: &crate::network::Network, item: &crate::state::HostItem) -> bool {
-    let wanted = network.read(|app| {
-        let remote = app.hosts.remotes.get(&item.host)?;
-        if remote.transcripts.get(&item.id).is_some_and(|t| t.held().is_some()) {
-            return None;
-        }
-        let host_id = remote.info.as_ref().map(|i| i.id.clone()).filter(|id| !id.is_empty())?;
-        let chat = remote.chats.iter().find(|c| c.id == item.id)?;
-        let size = chat.size.as_ref().and_then(crate::wire::Integer::as_i64)?.max(0) as u64;
-        Some((host_id, chat.rotated.clone().flatten().and_then(|n| n.as_f64()), size))
-    });
-    let Some((host_id, rotated, size)) = wanted else { return false };
-    let Some((offset, bytes)) = load(&host_id, &item.id, rotated, size) else { return false };
-    network.seed_transcript(&item.host, &item.id, offset, size, bytes);
-    true
+#[derive(Debug, PartialEq)]
+pub(crate) struct Source {
+    slot: u64,
+    host: String,
+    rotated: Option<f64>,
+    pub(crate) size: u64,
+}
+
+pub(crate) fn source(app: &crate::state::AppState, item: &crate::state::HostItem) -> Option<Source> {
+    let remote = app.hosts.remotes.get(&item.host)?;
+    if remote.transcripts.get(&item.id).is_some_and(|t| t.held().is_some()) {
+        return None;
+    }
+    let host = remote.info.as_ref().map(|i| i.id.clone()).filter(|id| !id.is_empty())?;
+    let chat = remote.chats.iter().find(|c| c.id == item.id)?;
+    let size = chat.size.as_ref().and_then(crate::wire::Integer::as_i64)?.max(0) as u64;
+    let rotated = chat.rotated.clone().flatten().and_then(|n| n.as_f64());
+    Some(Source { slot: remote.slot, host, rotated, size })
+}
+
+/// Only cold opens need disk. Check the original pane lifetime again when
+/// installing bytes, since both the host and the selection can change meanwhile.
+pub async fn restore(
+    network: &crate::network::Network,
+    item: &crate::state::HostItem,
+    lifetime: &std::sync::Weak<()>,
+) -> bool {
+    let Some(wanted) = network.read(|app| source(app, item)) else { return false };
+    let id = item.id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let (offset, bytes) = load(&wanted.host, &id, wanted.rotated, wanted.size)?;
+        Some((wanted, offset, bytes))
+    }).await;
+    let Ok(Some((wanted, offset, bytes))) = result else { return false };
+    network.seed_transcript(item, &wanted, lifetime, offset, bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_mirror_yields_to_host_bytes_or_changed_session() {
+        use crate::hosts::{FoundBy, Remote};
+        let item = crate::state::HostItem { host: "here".into(), id: "session".into() };
+        let mut app = crate::state::AppState::default();
+        let mut remote = Remote::new(1, item.host.clone(), Default::default(), FoundBy::Local);
+        remote.info = Some(serde_json::from_str(r#"{"id":"host"}"#).unwrap());
+        remote.chats.push(serde_json::from_str(r#"{"id":"session","size":8}"#).unwrap());
+        app.hosts.remotes.insert(item.host.clone(), remote);
+        let wanted = source(&app, &item).unwrap();
+        app.hosts.remotes.get_mut(&item.host).unwrap().chats[0] =
+            serde_json::from_str(r#"{"id":"session","size":8,"rotated":1.0}"#).unwrap();
+        assert_ne!(source(&app, &item).as_ref(), Some(&wanted));
+        let remote = app.hosts.remotes.get_mut(&item.host).unwrap();
+        remote.chats[0].rotated = None;
+        remote.transcripts.entry(item.id.clone()).or_default().seed_bytes(0, 8, b"fromhost".to_vec());
+        assert!(source(&app, &item).is_none());
+    }
 
     fn transcript(file: &[u8], from: u64) -> Transcript {
         let mut t = Transcript::default();

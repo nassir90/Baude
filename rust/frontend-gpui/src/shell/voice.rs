@@ -1240,7 +1240,7 @@ impl Shell {
                             this.voice_here() && !this.view.inbox_open && this.aside.is_none()
                         };
                         let float = !(active
-                            && (this.voice.meta || this.quad.as_ref().is_none_or(|q|q.active==0))
+                            && (this.voice.meta || this.quad.as_ref().is_none_or(|q| matches!(q.active, client_core::panes::PaneId::Chat(_))))
                             && here
                             && !this
                                 .terminal

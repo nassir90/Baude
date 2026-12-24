@@ -109,6 +109,7 @@ pub(super) struct Scan {
     pub(super) tables: Vec<Table>,
     pub(super) dbs: Vec<Database>,
     pub(super) problem: Option<String>,
+    in_flight: bool,
     errors: BTreeMap<Database, String>,
 }
 
@@ -164,7 +165,7 @@ impl Cache {
     }
 
     fn snapshot(&self) -> Scan {
-        let mut result = Scan::default();
+        let mut result = Scan { in_flight: self.started.is_some(), ..Default::default() };
         match self.servers.as_ref().filter(|entry| fresh(entry)) {
             None => result.problem = Some(crate::copy::say("references.no_server_list", &[])),
             Some((_, Err(reason))) => result.problem = Some(reason.clone()),
@@ -180,8 +181,7 @@ impl Cache {
                     result.errors.insert(key.clone(), error.clone());
                     errors.push(error);
                 }
-                result.problem = (!errors.is_empty()).then(|| errors.join("
-"));
+                result.problem = (!errors.is_empty()).then(|| errors.join("\n"));
             }
         }
         result
@@ -418,7 +418,7 @@ impl Signal {
 
     /// Where the running databases have a name written in a reply (db_named): a table or collection of that name (or
     /// an entity's e_<name>, a relation's r_<name>), else a database of that name: [(table, if it's one)], or none.
-    fn db_named(found: Scan, surface: &str) -> Vec<(Option<Table>, Database)> {
+    fn db_named(found: &Scan, surface: &str) -> Vec<(Option<Table>, Database)> {
         let Scan { tables, dbs, .. } = found;
         for name in [
             surface.to_owned(),
@@ -439,8 +439,8 @@ impl Signal {
                 return hits;
             }
         }
-        dbs.into_iter()
-            .filter(|d| d.2 == surface)
+        dbs.iter()
+            .filter(|d| d.2 == surface).cloned()
             .map(|d| (None, d))
             .collect()
     }
@@ -456,16 +456,16 @@ impl Signal {
     }
 
     /// A Ref for a name no code defines that a running database has (_live_db_name): its table or collection, or its
-    /// database. Clicked, it opens the database's diagram.
-    pub(super) fn live_db_name(&self, surface: &str) -> Result<Option<Ref>, ()> {
+    /// database. On an uncertain miss the error indicates whether a completion is outstanding.
+    pub(super) fn live_db_name(&self, surface: &str) -> Result<Option<Ref>, bool> {
         let scan = self.read_matching(|t| t.name == surface || ["e_", "r_"].iter().any(|p| t.name.strip_prefix(p) == Some(surface)));
-        Self::db_answer(scan, surface)
+        Self::db_answer(&scan, surface)
     }
 
-    pub(super) fn db_answer(scan: Scan, surface: &str) -> Result<Option<Ref>, ()> {
+    pub(super) fn db_answer(scan: &Scan, surface: &str) -> Result<Option<Ref>, bool> {
         let uncertain = scan.problem.is_some();
         let hits = Self::db_named(scan, surface);
-        if hits.is_empty() && uncertain { return Err(()); }
+        if hits.is_empty() && uncertain { return Err(scan.in_flight); }
         Ok(Self::db_ref(surface, hits))
     }
 
@@ -845,9 +845,11 @@ mod scan_tests {
         assert_eq!(partial.tables[0].database, "a");
         assert!(partial.problem_for("alpha","a").is_none());
         assert_eq!(partial.problem_for("other","e"), Some(no_schema(&partial.dbs[4])));
-        assert!(Signal::db_answer(partial, "late_table").is_err());
+        assert!(Signal::db_answer(&partial, "late_table").is_err());
         assert_eq!(calls.load(Ordering::SeqCst),5);
         let hit = discovery.read(rt.handle(), PICK_LIMIT, REQUEST_LIMIT, |t| t.name == "user", ask.clone());
+        // The gate is still closed, so a matching lookup must not consume
+        // the full wait budget or start a duplicate scan.
         assert_eq!(hit.tables[0].database, "a");
         gate.add_permits(4);
         let (cache, _) = discovery.changed.wait_timeout_while(discovery.cache.lock().unwrap(),

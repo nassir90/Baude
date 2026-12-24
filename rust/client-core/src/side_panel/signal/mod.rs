@@ -617,6 +617,7 @@ fn work(
 ) {
     let mut glossary = glossary::Glossary::new(place);
     let mut deferred = BTreeMap::<String, (Ref, bool, Option<Mention>)>::new();
+    let mut pending_host = std::sync::Weak::new();
     while let Ok(job) = rx.recv() {
         let Some(signal) = signal.upgrade() else {
             return;
@@ -661,12 +662,10 @@ fn work(
                 let tables = current.live.lock().unwrap().databases.as_ref()
                     .map(|(_, tables, _)| tables.clone()).unwrap_or_default();
                 let mut settled = Vec::new();
-                if late {
+                if late && !deferred.is_empty() && pending_host.ptr_eq(&Arc::downgrade(&current)) {
+                    let snapshot = current.completed();
                     for (surface, (miss, keep, mention)) in std::mem::take(&mut deferred) {
-                        let Ok(answer) = Signal::db_answer(current.completed(), &surface) else {
-                            deferred.insert(surface, (miss, keep, mention));
-                            continue;
-                        };
+                        let Ok(answer) = Signal::db_answer(&snapshot, &surface) else { continue };
                         let mut answer = answer.unwrap_or(miss);
                         if !keep { answer.data.local = Some(true); }
                         if keep {
@@ -759,13 +758,20 @@ fn work(
                                     .unwrap()
                                     .is_match(&surface)
                             {
+                                let source = Arc::downgrade(&signal.discovery());
                                 match signal.live_db_name(&surface) {
                                     Ok(Some(db)) => r = db,
                                     Ok(None) => {}
-                                    Err(()) => {
+                                    Err(in_flight) => {
                                         // Completion is queued on this same worker, so even
                                         // a reply racing the deadline sees this pending name.
-                                        deferred.insert(surface.clone(), (r, keep, mention.clone()));
+                                        if in_flight {
+                                            if !pending_host.ptr_eq(&source) {
+                                                deferred.clear();
+                                                pending_host = source;
+                                            }
+                                            deferred.insert(surface.clone(), (r, keep, mention.clone()));
+                                        }
                                         signal.update(|st| {
                                             st.looked.remove(&surface);
                                             if st.refs.get(&surface).is_some_and(|r| r.status == "pending") {

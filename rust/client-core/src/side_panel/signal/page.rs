@@ -1264,13 +1264,19 @@ mod tests {
         }
         glossary.save(&choices, true, None);
         for kind in ["tool", "skill", "pr"] {
-            glossary.save(&Ref::new(kind, kind, "resolved"), true, None);
+            let mut r = Ref::new(kind, kind, "resolved");
+            r.data.description = Some("Check the station sources".into());
+            glossary.save(&r, true, None);
         }
         drop(glossary);
         for name in ["parse", "tool", "skill", "pr"] {
             let Destination::Link(Click::Explain(r)) = destination(folder, name) else { panic!("{name} lost its card") };
             if name == "parse" {
-                assert_eq!(card_of(&r, folder).places.len(), 2);
+                let card = card_of(&r, folder);
+                assert_eq!(card.places.len(), 2);
+                assert_eq!(card.status_line.as_deref(), Some("2 matches."));
+            } else if matches!(name, "skill" | "tool") {
+                assert!(card_of(&r, folder).facts.iter().any(|f| f.contains("Check the station sources")));
             }
             assert_eq!(card_of(&r, folder).surface, name);
         }

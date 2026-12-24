@@ -137,37 +137,38 @@ where
         }
     }
     let mut missing = std::collections::BTreeSet::new();
-    let jobs = result.dbs.clone();
-    let requests = stream::iter(jobs.iter().enumerate()).map(|(i, (server, _, db))| {
-        let request = ask(crate::db_view::schema(server, db));
-        async move { (i, request.await) }
-    }).buffer_unordered(3);
-    futures_util::pin_mut!(requests);
-    let mut pending: std::collections::BTreeSet<_> = (0..result.dbs.len()).collect();
-    while !pending.is_empty() {
-        let Ok(Some((i, reply))) = timeout_at(deadline, requests.next()).await else { break };
-        pending.remove(&i);
-        let (container, engine, database) = &result.dbs[i];
-        let Some(schema) = reply.filter(|s| s.error.as_deref().is_none_or(str::is_empty)) else {
-            missing.insert(container.clone());
-            continue;
-        };
-        for t in schema.tables.unwrap_or_default() {
-            let table = Table {
-                container: container.clone(), engine: engine.clone(), database: database.clone(),
-                schema: t.schema, name: t.name,
-                columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
+    {
+        let requests = stream::iter(result.dbs.iter().enumerate()).map(|(i, (server, _, db))| {
+            let request = ask(crate::db_view::schema(server, db));
+            async move { (i, request.await) }
+        }).buffer_unordered(3);
+        futures_util::pin_mut!(requests);
+        let mut pending: std::collections::BTreeSet<_> = (0..result.dbs.len()).collect();
+        while !pending.is_empty() {
+            let Ok(Some((i, reply))) = timeout_at(deadline, requests.next()).await else { break };
+            pending.remove(&i);
+            let (container, engine, database) = &result.dbs[i];
+            let Some(schema) = reply.filter(|s| s.error.as_deref().is_none_or(str::is_empty)) else {
+                missing.insert(container.clone());
+                continue;
             };
-            if let Some(target) = target {
-                if target.matches(&table) {
-                    return Scan { tables: vec![table], ..Default::default() };
+            for t in schema.tables.unwrap_or_default() {
+                let table = Table {
+                    container: container.clone(), engine: engine.clone(), database: database.clone(),
+                    schema: t.schema, name: t.name,
+                    columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
+                };
+                if let Some(target) = target {
+                    if target.matches(&table) {
+                        return Scan { tables: vec![table], ..Default::default() };
+                    }
+                } else {
+                    result.tables.push(table);
                 }
-            } else {
-                result.tables.push(table);
             }
         }
+        missing.extend(pending.into_iter().map(|i| result.dbs[i].0.clone()));
     }
-    missing.extend(pending.into_iter().map(|i| result.dbs[i].0.clone()));
     if !missing.is_empty() {
         let names = missing.into_iter().collect::<Vec<_>>().join(", ");
         result.problem = Some(crate::copy::say("references.no_schema", &[("servers", names.into())]));
@@ -221,9 +222,12 @@ impl Signal {
         }
         let Some(host) = self.host.lock().unwrap().clone() else { return Scan::default() };
         let found = std::thread::scope(|s| {
-            s.spawn(|| host.runtime.block_on(scan(target, Duration::from_secs(10), |req| { let client = &host.client; async move {
-                client.call::<_, DatabasesReply>(&req).await.ok()
-            }}))).join().unwrap_or_default()
+            let client = &host.client;
+            s.spawn(|| {
+                host.runtime.block_on(scan(target, Duration::from_secs(10), |req| async move {
+                    client.call::<_, DatabasesReply>(&req).await.ok()
+                }))
+            }).join().unwrap_or_default()
         });
         if found.complete {
             self.live.lock().unwrap().databases = Some((Instant::now(), found.tables.clone(), found.dbs.clone()));

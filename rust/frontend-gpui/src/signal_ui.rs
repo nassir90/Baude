@@ -1348,13 +1348,6 @@ pub fn show_definition<H: SignalHost>(shell: &mut H, r: core::Ref, window: &mut 
     cx.notify();
 }
 
-/// A name opened where it is, as its link opens it (⌘K's pick in Record): its file on the Code page, a branch on Git, a
-/// Kubernetes object or a table in its view, else its popover.
-pub fn open_name<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>) {
-    open_ref(shell, surface, Point::default(), cx);
-}
-
-/// The Signal page at a name's card (show_ref).
 pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>) {
     shell.signal_state().card = Some(surface.to_owned());
     shell.signal_show_page(Page::Signal, cx);

@@ -545,6 +545,60 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn pending_survives_truncation_kill_refusal_and_missing_notebook() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pending.json");
+        std::fs::write(&path, b"[{").unwrap();
+        let (empty, bad) = Books::restore(&path).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(std::fs::read(bad.unwrap()).unwrap(), b"[{");
+        let mut b = Books::new("remote");
+        b.took(vec![nb("a", &[("Home", "original")])], 0, None);
+        b.books[0].pages.insert("Home".into(), "unsent".into());
+        let o = b.outgoing().pop().unwrap();
+        b.attempting(&o);
+        Books::keep(&path, [&b].into_iter()).unwrap();
+        drop(b); // No exit handler.
+        for _ in 0..2 {
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            let o = b.outgoing().pop().unwrap();
+            b.wrote("a", o.now, false);
+            b.took(vec![], b.stamp(), None);
+            assert_eq!(b.books[0].pages["Home"], "unsent");
+            assert!(Books::keep(&path, [&b].into_iter()).unwrap());
+        }
+        let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+        assert_eq!(b.changed_page("a").as_deref(), Some("Home"));
+        let o = b.outgoing().pop().unwrap();
+        assert!(!b.discard("a"));
+        b.wrote("a", o.now, true);
+        assert!(!Books::keep(&path, [&b].into_iter()).unwrap());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn applied_without_ack_then_edited_again_uses_the_actual_host_base() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pending.json");
+        let mut b = Books::new("remote");
+        b.took(vec![nb("a", &[("Home", "Meet at")])], 0, None);
+        b.books[0].pages.insert("Home".into(), "Meet at 3pm".into());
+        let o = b.outgoing().pop().unwrap();
+        b.attempting(&o);
+        let mut remote = vec![baude_notesync::Book {
+            id: "a".into(), pages: Some(o.now.unwrap().1), ..Default::default()
+        }];
+        b.books[0].pages.insert("Home".into(), "Meet at 4pm".into());
+        Books::keep(&path, [&b].into_iter()).unwrap();
+        let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+        let mut next = b.outgoing().pop().unwrap();
+        advance_base(&mut next.change, &next.previous.unwrap(), remote[0].pages());
+        baude_notesync::apply_changes(&mut remote, &[next.change]);
+        assert_eq!(remote[0].pages()["Home"], "Meet at 4pm");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn restart_retries_the_latest_text_and_preserves_its_merge_base() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("pending.json");

@@ -575,7 +575,11 @@ impl Store {
             meta_by_id.insert(book.id.clone(), meta);
             books.push(book);
         }
-        baude_notesync::apply_changes(&mut books, changes);
+        // The handover socket answers for the whole batch. Never acknowledge
+        // a skipped notebook, and leave the live store untouched on refusal.
+        if baude_notesync::apply_changes(&mut books, changes).len() != changes.len() {
+            return false;
+        }
         let taken: Vec<Notebook> = books
             .into_iter()
             .map(|b| {

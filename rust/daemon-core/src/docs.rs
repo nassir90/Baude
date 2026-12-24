@@ -52,7 +52,7 @@ fn write(path: &Path, text: &str, mode: Option<u32>) -> Result<(), Said> {
     .map_err(|e| os(&e, path))
 }
 
-fn text_at(path: &Path) -> Result<Option<String>, Said> {
+pub(crate) fn text_at(path: &Path) -> Result<Option<String>, Said> {
     match fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)

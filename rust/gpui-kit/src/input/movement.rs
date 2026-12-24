@@ -163,11 +163,32 @@ impl InputState {
         }
     }
 
-    /// The caret right after the mark its line starts with: that mark, to be taken whole.
+    /// The caret right after the mark its line starts with: what Backspace takes of it (all, or its last part).
     pub(super) fn lead_behind(&self) -> Option<std::ops::Range<usize>> {
         let at = self.cursor();
         let (start, lead) = self.text_wrapper.lead(at);
-        (lead > 0 && at == start + lead).then_some(start..at)
+        (lead > 0 && at == start + lead).then(|| start + self.text_wrapper.lead_step(at)..at)
+    }
+
+    /// The caret, if text changed around it, out of the mark its line starts with.
+    pub(super) fn settle_caret(&mut self) {
+        if self.selected_range.is_empty() {
+            let at = self.past_lead(self.cursor().min(self.text.len()), true);
+            self.selected_range = (at..at).into();
+        }
+    }
+
+    /// Where a delete forward to a line's start ends: past the mark it starts with, as its words join the line above.
+    /// An empty line above is taken alone, and the mark stays.
+    pub(super) fn joined(&self, to: usize) -> usize {
+        let from = self.cursor().min(self.selected_range.start);
+        let row = self.text.offset_to_point(from).row;
+        if self.text.line_start_offset(row) == self.text.line_end_offset(row) {
+            let (start, lead) = self.text_wrapper.lead(to);
+            if lead > 0 && to <= start + lead { start } else { to }
+        } else {
+            self.past_lead(to, true)
+        }
     }
 
     pub(super) fn left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {

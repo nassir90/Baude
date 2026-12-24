@@ -140,10 +140,13 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
                     (out.inset, out.hang) = (px(item), look.marker);
                 }
                 LineKind::Quote => {
-                    out.inset = px(theme.quote_width + theme.quote_padding);
-                    out.mark = LineMark::Quote;
+                    // (a bar for each >, side by side; Backspace takes the last of them)
+                    let mark = &line[..look.marker];
+                    let deep = mark.matches('>').count();
+                    out.inset = px((theme.quote_width + theme.quote_padding) * deep as f32);
+                    out.mark = LineMark::Quote(deep);
                     // (its > is the bar, on the caret's line too)
-                    out.spans.lead(look.marker);
+                    out.spans.lead(look.marker, mark.rfind('>').unwrap_or(0));
                 }
                 LineKind::Code { .. } => {
                     out.family = Some(theme.mono_font_family.clone());

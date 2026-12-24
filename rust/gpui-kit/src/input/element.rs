@@ -1512,8 +1512,12 @@ impl Element for TextElement {
             let high = line.size(line_height).height;
             match mark {
                 super::LineMark::None => {}
-                super::LineMark::Quote => {
-                    window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), high)), rule));
+                super::LineMark::Quote(deep) => {
+                    let (width, pad) = (cx.theme().quote_width, cx.theme().quote_padding);
+                    for bar in 0..deep {
+                        let at = p + point(px((width + pad) * bar as f32), px(0.));
+                        window.paint_quad(fill(Bounds::new(at, size(px(width), high)), rule));
+                    }
                 }
                 super::LineMark::Shade(color) => {
                     window.paint_quad(fill(Bounds::new(p, size(bounds.size.width, high)), color));

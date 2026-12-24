@@ -548,6 +548,10 @@ impl TextWrapper {
         (self.text.line_start_offset(row), self.blocks.get(row).map_or(0, |b| b.spans.lead_len()))
     }
 
+    pub(super) fn lead_step(&self, offset: usize) -> usize {
+        self.blocks.get(self.text.offset_to_point(offset).row).map_or(0, |b| b.spans.lead_step())
+    }
+
     /// The hidden stretch of the page an offset is inside.
     pub(super) fn hidden_around(&self, offset: usize) -> Option<Range<usize>> {
         self.page_layout.as_ref()?;

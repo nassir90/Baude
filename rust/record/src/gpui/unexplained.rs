@@ -101,3 +101,34 @@ fn look_through(tracker: &Mutex<Tracker>, messages: Vec<Message>, known: &[Strin
         })
         .collect()
 }
+
+#[cfg(feature = "snapshot")]
+impl Record {
+    /// (tests/unexplained.sh) What's red in the chat read, a line a reply, each time it's been looked through.
+    pub(super) fn unexplained_scene(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last = String::new();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let Ok(now) = this.update(cx, |this, _| {
+                    let Some(Tab::Chat(chat)) = this.tabs.get(this.selected) else { return String::new() };
+                    let items = &chat.records.items;
+                    let red = |(i, said): (usize, &Said)| {
+                        let find = chat.unexplained.of(i, said.text())?;
+                        let words = |r: std::ops::Range<usize>| said.text()[r].split_whitespace().collect::<Vec<_>>().join(" ");
+                        Some(find(said.text()).into_iter().map(words).collect::<Vec<_>>().join(", "))
+                    };
+                    let looked = chat.unexplained.replies.len();
+                    format!("Unexplained in {looked}: {}", items.iter().enumerate().filter_map(red).collect::<Vec<_>>().join(" / "))
+                }) else {
+                    return;
+                };
+                if now != last {
+                    eprintln!("{now}");
+                    last = now;
+                }
+            }
+        })
+        .detach();
+    }
+}

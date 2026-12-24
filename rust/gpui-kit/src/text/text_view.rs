@@ -970,7 +970,43 @@ fn selection_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, point, px, size};
+    use gpui::{Bounds, TestAppContext, point, px, size};
+
+    struct Page(bool);
+
+    impl gpui::Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let find: crate::text::WordFinder = Arc::new(|text| text.match_indices("the platform").map(|(at, s)| at..at + s.len()).collect());
+            let md = "Then the **platform** and `the platform` and [the platform](https://example.org) ran.";
+            div().w(px(900.)).child(
+                div().debug_selector(|| "view".into()).child(TextView::markdown("page", md, window, cx).selectable(true).red_words(self.0.then_some(find))),
+            )
+        }
+    }
+
+    /// Red words are only coloured: the text's size, what's selected by a drag and what's copied are the same without them.
+    #[gpui::test]
+    fn red_words_change_only_the_colour(cx: &mut TestAppContext) {
+        let mut dragged = |red: bool| {
+            cx.update(crate::init);
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let page = cx.new(|_| Page(red));
+                crate::Root::new(page, window, cx)
+            });
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("view").expect("drawn");
+            let (from, to) = (bounds.origin + point(px(1.), px(8.)), bounds.origin + point(px(300.), px(8.)));
+            cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+            cx.run_until_parked();
+            let picked = cx.update(|window, cx| crate::text::selected_text_view(window.window_handle().window_id(), cx));
+            (bounds.size, picked.expect("selected").1)
+        };
+        let (plain, red) = (dragged(false), dragged(true));
+        assert!(plain.1.contains("the platform"), "{plain:?}");
+        assert_eq!(plain, red);
+    }
 
     #[test]
     fn test_text_view_state_selection_bounds() {

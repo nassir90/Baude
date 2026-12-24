@@ -898,6 +898,8 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
                     #[cfg(feature = "snapshot")]
+                    "unexplained" => this.unexplained_scene(cx),
+                    #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),

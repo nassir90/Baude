@@ -921,6 +921,28 @@ fn red_words(
     if found.is_empty() { highlights } else { gpui::combine_highlights(highlights, found).collect() }
 }
 
+#[cfg(test)]
+mod red_word_tests {
+    use super::*;
+
+    /// Red across a word that's bold, which stays bold; none over code or a link.
+    #[gpui::test]
+    fn prose_alone_is_red(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            let text = "the job the job the job";
+            let find: super::super::hooks::WordFinder = Arc::new(|text| text.match_indices("the job").map(|(at, s)| at..at + s.len()).collect());
+            let node_cx = NodeContext { red_words: Some(find), ..Default::default() };
+            let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+            let link = (16..23, LinkMark { url: "https://example.org".into(), identifier: None, title: None });
+            let got = red_words(text, vec![(4..7, bold)], &[8..15], &[link], &node_cx, cx);
+            let red = Some(cx.theme().danger);
+            assert_eq!(got.iter().map(|(r, h)| (r.clone(), h.color, h.font_weight)).collect::<Vec<_>>(), [(0..4, red, None), (4..7, red, Some(FontWeight::BOLD))]);
+            assert_eq!(red_words(text, vec![(4..7, bold)], &[], &[], &NodeContext::default(), cx), [(4..7, bold)]);
+        });
+    }
+}
+
 // Empty alternatives have no glyph. Keep their place before the next block,
 // with a single zero-height measuring element regardless of their count.
 fn flush_empty_probes(children: &mut Vec<AnyElement>, probes: &mut Vec<super::inline::PictureProbe>) {

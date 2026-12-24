@@ -15,6 +15,7 @@ use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     meta::{self, Journal, Link, LinkOut},
+    panes::LayoutSpec,
     state::{HostItem, Settings},
 };
 use gpui::{
@@ -171,6 +172,23 @@ struct GpuiEnv {
 impl meta::Env for GpuiEnv {
     fn frame(&self,args:&serde_json::Value)->Result<String,String>{
         self.cx.update(|cx|super::frames::command(self.shell.clone(),args,cx))
+    }
+    fn layout(&self) -> Result<meta::Layout, String> {
+        self.cx.update(|cx| {
+            let shell = self.shell.upgrade().ok_or("Window closed")?;
+            let shell = shell.read(cx);
+            let (focused, hosts) = shell.pane_state();
+            Ok(meta::Layout { layout: shell.pane_layout(cx), focused: focused.to_string(), hosts })
+        })
+    }
+    fn set_layout(&self, spec: &LayoutSpec) -> Result<(LayoutSpec, LayoutSpec), String> {
+        self.cx.update(|cx| {
+            let window = self.shell.upgrade().ok_or("Window closed")?.read(cx).window;
+            window
+                .update(cx, |_, window, cx| self.shell.update(cx, |this, cx| this.set_pane_layout(spec, window, cx)))
+                .and_then(|done| done)
+                .map_err(|e| e.to_string())?
+        })
     }
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
         let shell = self.shell.clone();
@@ -650,7 +668,7 @@ impl Shell {
                 w if w > 0. => w,
                 _ => 8.,
             };
-            let room = self.quad.as_ref().map(|q| q.chat_width(window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
+            let room = self.quad.as_ref().map(|q| q.chat_width(super::wells::MAIN, window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
             metrics.chat_max = room.max(200.);
         }
         if self.voice.drawer_frame.is_none() {

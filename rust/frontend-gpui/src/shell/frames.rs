@@ -3,12 +3,14 @@
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
     Shell,
-    view::{column, row},
+    say,
+    view::{Metrics, column, row},
 };
 use client_core::panes::{self, Axis, Grip, Kind, LayoutSpec, Node, PaneId, PaneSpec, Side};
 use frontend_gpui::{
     emission::{EmissionView, Selected},
-    term_view::TermView,
+    browser_pane::BrowserPane,
+    term_view::{TermView, TermViewEvent},
 };
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
@@ -199,7 +201,7 @@ impl Frame {
                 let id = window.window_handle().window_id().as_u64();
                 let n = shell.update(cx, |shell, cx| {
                     let chat = wanted.map_or_else(|| shell.chat_named(None), Ok)?;
-                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), super::wells::MAIN, "right", window, cx))
+                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), window, cx))
                 })?;
                 self.panes.push(Pane::Chat(n))
             }
@@ -749,7 +751,7 @@ pub(super) fn command(
                 if Some(h.window_id().as_u64()) == main
                     && let Some(shell) = owner.upgrade()
                 {
-                    row["panes"] = Value::Array(shell.read(cx).pane_rows());
+                    row["panes"] = Value::Array(shell.read(cx).pane_rows(cx));
                 }
                 rows.push(row);
             }
@@ -786,7 +788,7 @@ pub(super) fn command(
                         _ => s.close_pane(&pane, cx),
                     })
                     .map_err(|e| e.to_string())??;
-                Ok(format!("{action} done: {}", Value::Array(owner.upgrade().map(|s| s.read(cx).pane_rows()).unwrap_or_default())))
+                Ok(format!("{action} done: {}", Value::Array(owner.upgrade().map(|s| s.read(cx).pane_rows(cx)).unwrap_or_default())))
             })
             .map_err(|e| e.to_string())?;
     }
@@ -1099,9 +1101,12 @@ impl Shell {
                 (title.filter(|t| !t.is_empty()).unwrap_or_else(|| say("common.untitled", &[])), host)
             }
             PaneId::Browser(n) => {
-                let (page, key) = match q.and_then(|q| q.browsers.get(&n)) {
+                let (page, key): (Option<String>, Option<String>) = match q.and_then(|q| q.browsers.get(&n)) {
                     Some(Browser::Here(view, _)) => (view.read(cx).page_title(), self.frame.local.clone()),
-                    Some(Browser::There(_, host)) => (None, Some(host.clone())),
+                    Some(Browser::There(view, host)) => {
+                        let title = view.read(cx).pane.selected().map(|t| t.title.clone()).filter(|t| !t.is_empty());
+                        (title, Some(host.clone()))
+                    }
                     None => (None, None),
                 };
                 (page.unwrap_or_else(|| say("bot_browser.title", &[])), key.map(|k| self.res_host_name(&k)))
@@ -1325,7 +1330,7 @@ impl Shell {
 
     // ---- drawing
 
-    pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn quad_header(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         // A temporary Meta page takes the header too. Keep the active pane
         // intact so closing Meta restores its terminal or browser controls.
         if self.aside == Some(super::Aside::Meta) {
@@ -1380,7 +1385,7 @@ impl Shell {
             .child(div().flex_shrink_1().min_w_0().truncate().child(title))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).children(host))
             .children(term.map(|term| {
-                button("tab", "adwaita/tab-new-symbolic.svg", say("multiplex.new_tab", &[]))
+                button("tab", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
                     .on_click(move |_, _, cx| term.update(cx, |v, cx| v.tab(None, cx)))
             }))
             .children((id != PaneId::MAIN).then(|| {
@@ -1482,14 +1487,21 @@ impl Shell {
                     .border_1()
                     .border_color(if id == active { accent } else { cx.theme().border })
                     .bg(cx.theme().list)
-                    .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                         // (held with Alt: dragged onto another pane, to swap with it or snap to its side)
                         if let Some(q) = this.quad.as_mut().filter(|_| ev.modifiers.alt) {
                             q.alt_drag = Some(id);
                             q.drop_hint = None;
                             cx.notify();
                         }
-                        this.pane_active(id, cx);
+                        // (its bar pressed too: that chat the window's; not while a page (Meta's, the Inbox) is over the
+                        // window's own, which stays)
+                        match id {
+                            PaneId::Chat(n) if n != super::wells::MAIN || this.aside.is_none() && !this.view.inbox_open => {
+                                this.activate_well(n, false, window, cx)
+                            }
+                            _ => this.pane_active(id, cx),
+                        }
                     }))
                     .when(dragging == Some(id), |el| el.opacity(0.6))
                     .child(bar)

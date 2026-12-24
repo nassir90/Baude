@@ -139,9 +139,8 @@ struct Launch {
     open: Option<String>,
     /// A view moved out of another window (Move out): its kind (docker, kubernetes) and host, over this one.
     view_out: Option<(resources::ResourceWindow, String)>,
-    /// A restart's chat wells, split in again once their chats are listed, and the one that was active.
-    wells: Vec<client_core::wells::WellState>,
-    active: client_core::wells::WellId,
+    /// A restart's panes, opened again once their chats are listed.
+    layout: Option<client_core::panes::LayoutSpec>,
     /// A restart's Inbox: its page shown, its asks' tabs put back (inbox.rs put_inbox).
     inbox: Option<client_core::restart::InboxState>,
 }
@@ -270,8 +269,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let first_kept = first.clone();
             let mut launch = launch;
             if let Some(first) = first {
-                launch.wells = first.wells;
-                launch.active = first.active;
+                launch.layout = first.layout();
                 launch.inbox = first.inbox;
             }
             let theme_path = launch.theme.clone();
@@ -294,8 +292,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     chat: other.session.clone(),
                     cwd: Some(other.cwd.clone()).filter(|c| !c.is_empty()),
                     panel: other.panel,
-                    wells: other.wells.clone(),
-                    active: other.active,
+                    layout: other.layout(),
                     inbox: other.inbox.clone(),
                     ..Launch::default()
                 };
@@ -708,12 +705,8 @@ struct Shell {
     /// swapped in (focus-only work skipped).
     wells: Vec<wells::Well>,
     well_ids: client_core::wells::Wells,
-    /// The active well's place (what it was split beside, the side), traded with the wells' as they're activated.
-    active_of: client_core::wells::WellId,
-    active_side: String,
-    /// A restart's chat wells still to split in again (its active one, since when), and their ids then → now.
-    restoring: Option<(Vec<client_core::wells::WellState>, client_core::wells::WellId, std::time::Instant)>,
-    restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
+    /// A restart's panes still to open again, and since when.
+    restoring: Option<(client_core::panes::LayoutSpec, std::time::Instant)>,
     active_frame: Option<u64>,
     drawing_inactive: bool,
     /// A message of yours being taken back, not sent yet (revert.rs).
@@ -1252,10 +1245,7 @@ impl Shell {
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
-            active_of: wells::MAIN,
-            active_side: String::new(),
-            restoring: (!launch.wells.is_empty()).then(|| (launch.wells.clone(), launch.active, std::time::Instant::now())),
-            restored_ids: BTreeMap::new(),
+            restoring: launch.layout.clone().map(|l| (l, std::time::Instant::now())),
             active_frame: None,
             drawing_inactive: false,
             reverting: None,

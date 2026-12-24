@@ -16,6 +16,7 @@ use crate::{
     connection::Client,
     copy::say,
     host_ask,
+    panes::{LayoutSpec, Node, PaneId, PaneSpec, Side},
     state::HostItem,
 };
 
@@ -262,8 +263,12 @@ pub struct WindowState {
     pub session: Option<String>,
     pub size: Option<(i32, i32)>,
     pub panel: bool,
-    /// Its other chat wells, each split beside another (crate::wells), and which well was active (0: its first).
-    #[serde(default)]
+    /// Its panes (None: its chat alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutSpec>,
+    /// Its other chat wells as a version before layout kept them, each split beside another, and which was active (0:
+    /// its first): read (layout()), never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wells: Vec<crate::wells::WellState>,
     #[serde(default)]
     pub active: crate::wells::WellId,
@@ -277,6 +282,26 @@ pub struct WindowState {
     /// Its Inbox (None: neither shown nor with an ask open in a tab).
     #[serde(default)]
     pub inbox: Option<InboxState>,
+}
+
+impl WindowState {
+    /// Its panes: as kept, or as the wells an older version kept say.
+    pub fn layout(&self) -> Option<LayoutSpec> {
+        if self.layout.is_some() || self.wells.is_empty() {
+            return self.layout.clone();
+        }
+        let node = self.wells.iter().fold(Node::Pane(PaneId::MAIN), |node, w| {
+            let of = if node.has(PaneId::Chat(w.of)) { PaneId::Chat(w.of) } else { PaneId::MAIN };
+            node.beside(of, PaneId::Chat(w.id), Side::parse(&w.side).unwrap_or(Side::Right))
+        });
+        Some(node.spec(&|id| PaneSpec {
+            pane: (id == PaneId::MAIN).then_some(id),
+            kind: Some(id.kind()),
+            chat: self.wells.iter().find(|w| PaneId::Chat(w.id) == id).and_then(|w| w.session.clone()),
+            focused: id == PaneId::Chat(self.active),
+            ..PaneSpec::default()
+        }))
+    }
 }
 
 /// The Inbox as a restart found it (baudewindow.inbox_state, BaudeInternal#372, P626-1): whether its page was shown,

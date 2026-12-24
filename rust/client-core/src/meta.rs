@@ -9,13 +9,14 @@ use std::cell::RefCell;
 
 use baude_mcp::server::{Tool, ToolResult};
 use baude_wire::types as wire;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     network::Network,
+    panes::LayoutSpec,
     state::{AppState, HostItem, Settings},
 };
 
@@ -53,6 +54,15 @@ pub async fn say_to(
     }
 }
 
+/// The main area's panes as the layout tool says them.
+#[derive(Serialize)]
+pub struct Layout {
+    pub layout: LayoutSpec,
+    /// The pane with the keys.
+    pub focused: String,
+    pub hosts: Vec<String>,
+}
+
 /// Meta's tools, as tools/list says them.
 pub fn tools() -> Vec<Tool> {
     baude_mcp::server::listed(TOOLS, None)
@@ -61,6 +71,14 @@ pub fn tools() -> Vec<Tool> {
 /// What a head does for Meta that only it can: draw.
 pub trait Env {
     fn frame(&self, _args:&Value)->Result<String,String>{Err("This frontend does not support frames".into())}
+    /// The main area's panes as they're laid out now, the one with the keys, and the hosts a new one can be on.
+    fn layout(&self) -> Result<Layout, String> {
+        Err("This frontend has no panes".into())
+    }
+    /// The panes laid out so (chats by their whole ids): the layout before, and as it is now; all of it or none.
+    fn set_layout(&self, _spec: &LayoutSpec) -> Result<(LayoutSpec, LayoutSpec), String> {
+        Err("This frontend has no panes".into())
+    }
     /// Settings changed by Meta: written (the file's watched: every window takes it).
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String>;
     /// The chats pointed out in the left bar, changing nothing (none: the highlight let go of).
@@ -547,6 +565,8 @@ enum Change {
     Groups { chats: Vec<(String, Option<String>, Option<String>)>, made: Vec<String>, gone: Vec<String> },
     Rename { chat: HostItem, before: String, after: String },
     Archive { chats: Vec<HostItem>, archived: bool },
+    /// The main area's panes, each by its id and what it shows: opened again by that if it's been closed since.
+    Layout { before: LayoutSpec, after: LayoutSpec },
 }
 
 /// One of Meta's actions: its id (a1, a2…), what it says, the turn it was in, whether it's undone now.
@@ -647,6 +667,7 @@ impl Journal {
                     gone.retain(untouched);
                     if chats.is_empty() && made.is_empty() && gone.is_empty() { return None; }
                 }
+                (Change::Layout { .. }, Change::Layout { .. }) => return None,
                 _ => {}
             }
         }
@@ -716,6 +737,40 @@ struct Args {
     form: String,
     id: String,
     values: std::collections::BTreeMap<String, Value>,
+    /// set_layout's, read by laid_out, which says what's wrong with it. (JSON: what a model wrote, not checked yet)
+    layout: Value,
+}
+
+/// set_layout's answer: the panes as they are now, and its action's id (none: they were that way already).
+#[derive(Serialize)]
+struct LaidOut {
+    layout: LayoutSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<String>,
+}
+
+/// set_layout's layout read (an object, or the same as text), its new panes' chats by their whole ids.
+fn laid_out(network: &Network, layout: Value) -> Result<LayoutSpec, String> {
+    let layout = match layout {
+        Value::String(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
+        Value::Null => return Err("layout: a row, a column or a pane.".into()),
+        other => other,
+    };
+    let mut spec: LayoutSpec = serde_json::from_value(layout).map_err(|e| e.to_string())?;
+    spec.each(&mut |pane| {
+        if let (None, Some(chat)) = (pane.pane, &mut pane.chat) {
+            *chat = network.read(|app| find_chat(app, chat))?.id;
+        }
+        Ok::<_, String>(())
+    })?;
+    Ok(spec)
+}
+
+fn said_json(answer: &impl Serialize) -> ToolResult {
+    match serde_json::to_string(answer) {
+        Ok(json) => text(json),
+        Err(e) => error(e.to_string()),
+    }
 }
 
 pub fn text(t: impl Into<String>) -> ToolResult {
@@ -744,6 +799,26 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let f = a.filter.trim().to_lowercase();
             let rows: Vec<String> = rows.into_iter().filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
             text(if rows.is_empty() { say("kube.no_value", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
+        }
+        "layout" => match env.layout() {
+            Ok(now) => said_json(&now),
+            Err(e) => error(e),
+        },
+        "set_layout" => {
+            let spec = match laid_out(network, a.layout) {
+                Ok(spec) => spec,
+                Err(e) => return error(e),
+            };
+            let (before, after) = match env.set_layout(&spec) {
+                Ok(done) => done,
+                Err(e) => return error(e),
+            };
+            if before == after {
+                return said_json(&LaidOut { layout: after, action: None });
+            }
+            let label = say("meta_chats.laid_out", &[("n", (after.panes().len() as i64).into())]);
+            let id = journal.record(key.clone(), label, Change::Layout { before: before.untitled(), after: after.clone().untitled() });
+            said_json(&LaidOut { layout: after, action: Some(id) })
         }
         "open_form" | "fill_form" => {
             let given: crate::meta_forms::Values = a
@@ -1113,6 +1188,7 @@ async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) ->
         }),
         Change::Rename { chat, before, after } => rename(network, chat, if undo { before } else { after }).await,
         Change::Archive { chats, archived } => archive(network, chats, if undo { !archived } else { *archived }).await,
+        Change::Layout { before, after } => env.set_layout(if undo { before } else { after }).map(|_| ()),
     }
 }
 
@@ -1146,7 +1222,7 @@ mod tests {
             call_key("mcp__app__rename_chat", &serde_json::json!({"title": "a", "chat": "b"})),
             call_key("rename_chat", &serde_json::json!({"chat": "b", "title": "a"}))
         );
-        for want in ["frame","app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
+        for want in ["frame", "layout", "set_layout", "app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
             assert!(names.iter().any(|n| n == want), "{want}");
         }
     }

@@ -495,6 +495,23 @@ impl LayoutSpec {
         }
     }
 
+    /// f run on every pane in it, till one fails.
+    pub fn each<E>(&mut self, f: &mut impl FnMut(&mut PaneSpec) -> Result<(), E>) -> Result<(), E> {
+        match self {
+            LayoutSpec::Pane(p) => f(p),
+            LayoutSpec::Split(_, all, _) => all.iter_mut().try_for_each(|n| n.each(f)),
+        }
+    }
+
+    /// As it's kept, to lay out again: without its panes' titles.
+    pub fn untitled(mut self) -> LayoutSpec {
+        let _ = self.each(&mut |p| {
+            p.title = None;
+            Ok::<_, ()>(())
+        });
+        self
+    }
+
     /// Without the panes keep turns down (None: none left).
     pub fn keeping(&self, keep: &impl Fn(&PaneSpec) -> bool) -> Option<LayoutSpec> {
         match self {

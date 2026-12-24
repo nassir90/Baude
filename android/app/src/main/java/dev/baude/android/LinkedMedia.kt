@@ -298,9 +298,11 @@ fun LinkedStrip(files: List<LinkedFile>) {
         if (seen.isNotEmpty()) BoxWithConstraints {
             val most = maxWidth
             val tall = if (seen.size == 1) Tokens.Media.one else Tokens.Media.many
+            val pixels = with(LocalDensity.current) { tall.roundToPx() }
             PictureStrip(seen.size, Tokens.Media.gap) { index, visible ->
                 val f = seen[index]
-                LinkedTile(f, tall, most, named = seen.size > 1 || f.kind == MediaKind.PDF, visible = visible)
+                val preview = if (visible) previewOf(f, pixels) else null
+                LinkedTile(f, tall, most, named = seen.size > 1 || f.kind == MediaKind.PDF, got = preview)
             }
         }
         for (f in files) if (f.kind == MediaKind.AUDIO) SoundCard(f)
@@ -310,21 +312,14 @@ fun LinkedStrip(files: List<LinkedFile>) {
 /** A picture, a video's first frame (▶ and how long it is on it) or a PDF's first page; a tap opens it large, a long
  * press its menu. named: its name on it (where which is which isn't plain). */
 @Composable
-private fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, visible: Boolean) {
+internal fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, got: Preview?) {
     val c = LocalBaude.current
-    val density = LocalDensity.current
-    val got = if (visible) previewOf(f, with(density) { tall.roundToPx() }) else null
     val picture = got?.picture
-    // Keep the first measured size while a tile loads. Use known dimensions on a later visit.
-    val shape = remember(f.key) {
-        val known = facts[f.key]
-        when {
-            known != null && known.w > 0 && known.h > 0 ->
-                (known.w.toFloat() / known.h).coerceIn(Tokens.Media.narrowest.toFloat(), Tokens.Media.widest.toFloat())
-            f.kind == MediaKind.VIDEO -> 16f / 9
-            f.kind == MediaKind.PDF -> 0.77f
-            else -> 4f / 3
-        }
+    val shape = when {
+        picture != null -> (picture.width.toFloat() / picture.height).coerceIn(Tokens.Media.narrowest.toFloat(), Tokens.Media.widest.toFloat())
+        f.kind == MediaKind.VIDEO -> 16f / 9
+        f.kind == MediaKind.PDF -> 0.77f
+        else -> 4f / 3
     }
     val high = minOf(tall, most / shape)
     ImageTouch(f.key, Modifier.semantics { contentDescription = said(f) }) {
@@ -333,7 +328,7 @@ private fun LinkedTile(f: LinkedFile, tall: Dp, most: Dp, named: Boolean, visibl
             if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else if (got == null) Text("…", color = c.dim)
             else Icon(iconOf(f.kind), Wording.Inbox.noPicture, tint = c.dim, modifier = Modifier.size(32.dp.icon))
-            if (f.kind == MediaKind.VIDEO && picture != null) PlayBadge(if (tall >= Tokens.Media.one) 48 else 36)
+            if (f.kind == MediaKind.VIDEO) PlayBadge(if (tall >= Tokens.Media.one) 48 else 36)
             val facts = got?.facts
             val more = when {
                 f.kind == MediaKind.VIDEO && facts != null && facts.length > 0 -> clock(facts.length)

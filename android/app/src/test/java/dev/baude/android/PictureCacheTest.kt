@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.baude.android.screenshots.settle
 import androidx.compose.ui.graphics.asImageBitmap
@@ -73,6 +76,38 @@ class PictureCacheTest {
         assertNotNull(c.get("a"))
         PictureMemory.trim(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         assertNull(c.get("a"))
+    }
+
+    @Test fun linkedPhotosSettleToTheirClampedSizesWithoutLeavingTheRow() {
+        freshCompose()
+        val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
+        val received = androidx.compose.runtime.mutableStateOf(false)
+        val sizes = mutableMapOf<String, IntSize>()
+        val photos = listOf("tall" to (10 to 100), "wide" to (100 to 10), "ordinary" to (60 to 40)).map { (name, dimensions) ->
+            val (w, h) = dimensions
+            val file = LinkedFile(MediaKind.IMAGE, "fixture", null, "/$name", 100, "1")
+            file to Preview(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).asImageBitmap(), Preview.Facts(w, h))
+        }
+        activity.setContent {
+            val density = LocalDensity.current
+            androidx.compose.foundation.layout.Column {
+                for ((file, preview) in photos) {
+                    Box(Modifier.onSizeChanged { size ->
+                        sizes[file.name] = IntSize((size.width / density.density).toInt(), (size.height / density.density).toInt())
+                    }) {
+                        LinkedTile(file, 120.dp, 300.dp, named = false, got = if (received.value) preview else null)
+                    }
+                }
+            }
+        }
+        settle()
+        assertEquals(List(3) { IntSize(160, 120) }, photos.map { sizes[it.first.name] })
+        received.value = true
+        settle()
+        assertEquals(IntSize(60, 120), sizes["tall"])
+        assertEquals(IntSize(288, 120), sizes["wide"])
+        assertEquals(IntSize(180, 120), sizes["ordinary"])
+        activity.finish()
     }
 
     @Test fun stripRequestsOnlyVisiblePictures() {

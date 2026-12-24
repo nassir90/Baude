@@ -20,6 +20,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{
     ActiveTheme,
     input::{Input, InputEvent, InputState},
@@ -1360,7 +1361,7 @@ impl Shell {
             .child(say("inbox.forward_menu", &[]))
             .child(gpui::svg().path("adwaita/pan-down-symbolic.svg").size(px(14.)).text_color(theme.foreground))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.forward_tip", &[])).build(window, cx))
-            .on_click({
+            .opens_on_press(open, {
                 let item = item.clone();
                 cx.listener(move |this, _, window, cx| {
                     let just_closed = this.inbox_inputs.forward_closed.take()
@@ -2401,7 +2402,7 @@ impl Shell {
             });
             row = row.child(
                 div().relative()
-                    .child(face(which, super::view::filter_label(&label, count)).on_click(cx.listener(move |this, _, window, cx| {
+                    .child(face(which, super::view::filter_label(&label, count)).opens_on_press(open, cx.listener(move |this, _, window, cx| {
                         let just_closed = this.inbox_inputs.filter_closed.take().is_some_and(|(w, at)| w == which && at.elapsed() < std::time::Duration::from_millis(250));
                         if this.inbox_inputs.filter_open == Some(which) {
                             this.close_inbox_filter(window, cx);

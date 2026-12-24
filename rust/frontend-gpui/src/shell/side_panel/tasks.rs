@@ -21,6 +21,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Task as GTask, Window,
     anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -1356,7 +1357,7 @@ fn dropdown(
                 .child(div().child(choices.get(picked).cloned().unwrap_or_default()))
                 .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground)),
         )
-        .on_click(cx.listener(move |shell, _, _, cx| {
+        .opens_on_press(open, cx.listener(move |shell, _, _, cx| {
             shell.side.tasks.menu = if shell.side.tasks.menu.as_deref() == Some(k.as_str()) {
                 None
             } else {
@@ -1369,7 +1370,8 @@ fn dropdown(
             .p(px(6.))
             .rounded(px(10.))
             .bg(theme.popover)
-            .shadow_lg();
+            .shadow_lg()
+            .picks_on_release();
         for (i, c) in choices.into_iter().enumerate() {
             let pick = pick.clone();
             menu = menu.child(

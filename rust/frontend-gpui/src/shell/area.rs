@@ -419,8 +419,6 @@ impl Shell {
             || self.lightbox.is_some()
             || self.pane_picker.is_some()
             || self.row_menu_open.is_some()
-            || self.link_menu.is_some()
-            || self.sel_menu.is_some()
             || self.side.signal.over_browser())
     }
 

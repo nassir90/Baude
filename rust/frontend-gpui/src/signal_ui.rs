@@ -23,6 +23,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
     button::{Button, ButtonVariants},
@@ -519,7 +520,7 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
     let button = flat("signal-button")
         .tooltip(tip)
         .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
-        .on_click(cx.listener(|_, _, _, cx| {
+        .opens_on_press(open, cx.listener(|_, _, _, cx| {
             with(|w| {
                 let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
                 w.menu = !w.menu && !just_closed;
@@ -555,6 +556,7 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
         let body = column()
             .id("signal-menu")
             .occlude()
+            .picks_on_release()
             .w(px(310.))
             .gap(px(10.))
             .pt(px(12.))

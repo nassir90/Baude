@@ -6,7 +6,7 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use crate::{Selectable, StyledExt as _, actions::Cancel, v_flex};
+use crate::{Selectable, StyledExt as _, actions::Cancel, press::{self, PicksOnRelease as _}, v_flex};
 
 const CONTEXT: &str = "Popover";
 pub(crate) fn init(cx: &mut App) {
@@ -315,7 +315,10 @@ impl RenderOnce for Popover {
             .child((trigger)(open, window, cx))
             .on_mouse_down(self.mouse_button, {
                 let state = state.clone();
-                move |_, window, cx| {
+                move |ev, window, cx| {
+                    if !open {
+                        press::begin(ev.position, trigger_bounds, window);
+                    }
                     state.update(cx, |state, cx| {
                         // We force set open to false to toggle it correctly.
                         // Because if the mouse down out will toggle open first.
@@ -362,6 +365,14 @@ impl RenderOnce for Popover {
                             .size_full()
                             .occlude()
                             .tab_group()
+                            .picks_on_release()
+                            .closes_on_release({
+                                let state = state.clone();
+                                move |window, cx| {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    cx.notify(parent_view_id);
+                                }
+                            })
                             .when(self.appearance, |this| this.popover_style(cx).p_3())
                             .map(|this| match self.anchor {
                                 Anchor::TopLeft | Anchor::TopRight => this.top_1(),

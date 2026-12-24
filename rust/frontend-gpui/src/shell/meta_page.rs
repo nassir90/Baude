@@ -28,6 +28,8 @@ use gpui_kit::{
     input::{InputEvent, InputState},
 };
 
+use frontend_gpui::meta_forms::MetaFormsOps as _;
+
 use super::{
     Shell,
     composer_corner::{self, Corner},
@@ -228,7 +230,7 @@ impl meta::Env for GpuiEnv {
         self.cx
             .update(|cx| {
                 let window = shell.upgrade()?.read(cx).window;
-                window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_open(&id, &name, &values, window, cx))).ok()?.ok()
+                window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_open(&id, &name, &values, window, cx).map(|_| ()))).ok()?.ok()
             })
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
     }
@@ -457,6 +459,10 @@ impl Shell {
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
+        // (what the user did since its last turn; a new conversation knows nothing of the last one's)
+        let told = self.meta.journal.take_told();
+        let (journal, told) = (Rc::clone(&self.meta.journal), if start.is_none() { told } else { vec![] });
+        let text = meta::with_told(&text, &told);
         let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
@@ -464,6 +470,7 @@ impl Shell {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
                     this.meta.pending.failed(sequence);
+                    journal.untold(told);
                 }
                 match done {
                     Ok(Ok(Some(id))) => {
@@ -628,13 +635,14 @@ impl Shell {
             let tool = if undo { "undo" } else { "redo" };
             let order: Vec<String> = if undo { ids.into_iter().rev().collect() } else { ids };
             for id in order {
-                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": id}))).await;
+                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": &id}))).await;
                 if result.is_error {
                     let _ = weak.update(cx, |this, _| {
                         this.meta.note = Some(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
                     });
                     break;
                 }
+                journal.tell_undone(&id, undo);
             }
             let _ = weak.update(cx, |_, cx| cx.notify());
         })

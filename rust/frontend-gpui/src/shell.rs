@@ -878,7 +878,7 @@ struct Shell {
     /// The chat's sign-in card's state (chat_login.rs).
     login: chat_login::Login,
     /// Meta's forms (open_form), open and done (meta_forms.rs).
-    meta_forms: Vec<meta_forms::MetaForm>,
+    meta_forms: Vec<frontend_gpui::meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
     /// The databases scene's ask (select, rows, find:TEXT), done once its cards are in.
@@ -1531,7 +1531,7 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;
-            let _ = shell.meta_form_open("scene", "new_group", &Default::default(), window, cx);
+            let _ = frontend_gpui::meta_forms::MetaFormsOps::meta_form_open(&mut shell, "scene", "new_group", &Default::default(), window, cx);
         }
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;

@@ -188,6 +188,16 @@ pub fn give(values: &mut Values, form: &Form, given: &Values) {
     values.extend(given.iter().filter(|(k, _)| form.fields.iter().any(|f| f.name == k.as_str())).map(|(k, v)| (k.clone(), v.clone())));
 }
 
+/// What open_form (form, values) and fill_form (id, values) are called with.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Call {
+    pub form: String,
+    pub id: String,
+    /// (any JSON: a number for a text field is its text)
+    pub values: BTreeMap<String, Value>,
+}
+
 /// A tool call's values as text, whatever JSON each came as.
 pub fn given(values: &BTreeMap<String, Value>) -> Values {
     values.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect()
@@ -196,6 +206,12 @@ pub fn given(values: &BTreeMap<String, Value>) -> Values {
 /// A new form's id, as Meta names it.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..6].to_owned()
+}
+
+/// The form an open_form call brought up, by what it answered (opened_said).
+pub fn opened_by(call: &crate::history::ToolCall) -> Option<&str> {
+    let said = (call.name.rsplit("__").next() == Some("open_form")).then_some(call.output.as_deref()?)?;
+    said.strip_prefix("Form ")?.split_whitespace().next()
 }
 
 fn state_said(problem: Option<&str>) -> String {

@@ -3837,6 +3837,7 @@ dependencies = [
  "raw-window-handle",
  "resvg 0.45.1",
  "rodio",
+ "serde",
  "serde_json",
  "smallvec",
  "tempfile",

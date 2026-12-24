@@ -4,9 +4,7 @@
 With an isolated profile, run the snapshot binary for each name with
 --cwd DIR --scene "md:[NAME](DIR/NAME.png)" --scene wait:4000
 --snapshot "PREFIX-NAME.png" --size 1100x720. DIR must be absolute.
-Then run from rust/ with PREVIEW_SHOTS=PREFIX
-cargo test -p frontend-gpui --lib --features runtime-shaders
-striped_previews_crop_from_both_ends -- --ignored --nocapture
+Run verify-previews.py against both snapshot prefixes for the pixel checks.
 """
 import pathlib
 import struct

@@ -41,14 +41,25 @@ actions!(
 
 /// The keys ☰'s items take.
 pub fn bind_keys(cx: &mut gpui::App) {
+    // macOS accepts Control as well as Command for zoom and Find.
+    #[cfg(target_os = "macos")]
+    {
+        let shell = Some("BaudeShell && !Terminal");
+        cx.bind_keys([
+            KeyBinding::new("ctrl-f", OpenFind, shell),
+            KeyBinding::new("ctrl-=", ZoomIn, shell),
+            KeyBinding::new("ctrl-+", ZoomIn, shell),
+            KeyBinding::new("ctrl--", ZoomOut, shell),
+            KeyBinding::new("ctrl-_", ZoomOut, shell),
+            KeyBinding::new("ctrl-0", ZoomReset, shell),
+        ]);
+    }
     cx.bind_keys([
         KeyBinding::new(gpui_kit::secondary!(","), OpenSettings, None),
         KeyBinding::new(gpui_kit::secondary!("."), SendFeedback, None),
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
         // (find in the chat: P271-1)
         KeyBinding::new(gpui_kit::secondary!("f"), OpenFind, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-f", OpenFind, Some("BaudeShell && !Terminal")),
         // (the chat's text zoomed, as Python's: + and = both, − and _, 0 back to the Global Scale)
         KeyBinding::new(gpui_kit::secondary!("="), ZoomIn, None),
         KeyBinding::new(gpui_kit::secondary!("+"), ZoomIn, None),

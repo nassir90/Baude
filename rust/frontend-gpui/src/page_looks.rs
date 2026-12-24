@@ -10,6 +10,7 @@ use client_core::markdown_page::{self as page, LineKind, Look};
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
 use gpui_kit::ActiveTheme;
 use gpui_kit::input::{LineMark, PageLine, Styler};
+pub use gpui_kit::text::{code_shade, heading, heading_scale};
 
 /// The pages a page links to that have nothing on them yet, by name: their links are grey.
 pub type EmptyLinks = std::rc::Rc<std::cell::RefCell<BTreeSet<String>>>;
@@ -29,36 +30,17 @@ pub const RULE: f32 = 2.;
 /// The space over every line, against the text's size.
 pub const LINE_SPACE: f32 = 0.25;
 
-/// A heading: its size in px where the text is at its own size (a chat's message's: shell::view), its weight, and the
-/// space over and under it against the text's size.
-pub struct Heading {
-    pub px: f32,
-    pub weight: FontWeight,
-    pub above: f32,
-    pub below: f32,
-}
-
-pub fn heading(level: u8) -> Heading {
-    let (px, weight, above, below) = match level {
-        0 | 1 => (22., FontWeight::BOLD, 20., 6.),
-        2 => (18., FontWeight::SEMIBOLD, 18., 6.),
-        3 => (16., FontWeight::SEMIBOLD, 16., 4.),
-        4 => (15., FontWeight::SEMIBOLD, 14., 4.),
-        5 => (15., FontWeight::SEMIBOLD, 12., 4.),
-        _ => (15., FontWeight::MEDIUM, 12., 4.),
+/// The space over and under a heading, against the text's size. Its size and weight are every heading's
+/// (gpui_kit::text::heading).
+pub fn heading_space(level: u8) -> (f32, f32) {
+    let (above, below) = match level {
+        0 | 1 => (20., 6.),
+        2 => (18., 6.),
+        3 => (16., 4.),
+        4 => (14., 4.),
+        _ => (12., 4.),
     };
-    Heading { px, weight, above: above / 11., below: below / 11. }
-}
-
-/// A heading's size against the text's.
-pub fn heading_scale(level: u8, cx: &App) -> f32 {
-    let text = crate::theme::desktop_size().unwrap_or_else(|| crate::theme::number_or("font.body", 15., cx));
-    heading(level).px / text
-}
-
-/// A code block's shade.
-pub fn code_shade(cx: &App) -> Hsla {
-    cx.theme().foreground.opacity(0.06)
+    (above / 11., below / 11.)
 }
 
 pub fn quote_ink(cx: &App) -> Hsla {
@@ -137,10 +119,10 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
             let hides = !shown.contains(&n);
             match look.kind {
                 LineKind::Heading(level) => {
-                    let h = heading(level);
-                    (out.scale, out.weight, out.above) = (heading_scale(level, cx), Some(h.weight), h.above);
+                    let (above, below) = heading_space(level);
+                    (out.scale, out.weight, out.above) = (heading_scale(level, cx), Some(heading(level).1), above);
                     if !matches!(kinds.get(n + 1), Some(LineKind::Heading(_))) {
-                        out.below = h.below;
+                        out.below = below;
                     }
                 }
                 LineKind::Item { level, bullet } => {
@@ -199,7 +181,7 @@ pub fn styler(empty: EmptyLinks) -> Styler {
             match look.kind {
                 LineKind::Heading(level) => out.push((
                     at + look.marker..whole.end,
-                    HighlightStyle { font_weight: Some(heading(level).weight), ..Default::default() },
+                    HighlightStyle { font_weight: Some(heading(level).1), ..Default::default() },
                 )),
                 LineKind::Quote => {
                     out.push((at..at + look.marker, ink(markup_ink(cx))));

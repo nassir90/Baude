@@ -270,6 +270,15 @@ pub fn set_open<T: PanelHost>(this: &mut T, show: bool, cx: &mut Context<T>) {
     cx.notify();
 }
 
+/// The left bar's shortcuts are window-wide, including inside the editor.
+/// macOS can mark physical function keys with the function modifier.
+pub fn is_sidebar_key(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    let m = key.modifiers;
+    !m.alt && !m.shift && !m.platform
+        && ((key.key == "b" && m.control) || (key.key == "f9" && !m.control))
+}
+
 /// Ctrl+Alt+B (⌘+Alt+B): the panel's key, the window's before the focused box has it.
 pub fn is_toggle_key(event: &KeyDownEvent) -> bool {
     let keys = &event.keystroke;

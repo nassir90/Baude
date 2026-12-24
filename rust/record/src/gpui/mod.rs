@@ -3818,6 +3818,12 @@ impl Render for Record {
                     cx.stop_propagation();
                     return;
                 }
+                if right_panel::is_sidebar_key(ev) {
+                    this.side = !this.side;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 // (Ctrl+Alt+B: the right panel shown or hidden, as Baude's side panel)
                 if right_panel::is_toggle_key(ev) {
                     let show = !this.right_open;

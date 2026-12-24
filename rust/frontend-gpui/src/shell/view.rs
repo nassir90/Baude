@@ -694,7 +694,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
                 } else if ev.keystroke.key == "escape" && this.inbox_clear_selection() {
@@ -703,6 +703,15 @@ impl Render for Shell {
                     this.chat_sel_clear(cx);
                 } else if ev.keystroke.key == "escape" && this.find.is_some() {
                     this.find_close(cx);
+                } else if ev.keystroke.key == "escape" && !ev.is_held
+                    && ev.keystroke.modifiers == gpui::Modifiers::default()
+                    && this.menu.is_none() && this.row_menu_open.is_none() && this.lightbox.is_none()
+                    && this.at_list.is_none() && this.slash_list.is_none() && this.reverting.is_none()
+                    && this.chat_busy() && !this.read_only().0
+                    && gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window)
+                {
+                    this.stop_turn(cx);
+                    cx.stop_propagation();
                 } else if ev.keystroke.key == "enter"
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
@@ -1284,10 +1293,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         // (GTK's own icon, at its size: Lucide's was drawn smaller)
                         tinted("adwaita/sidebar-show-symbolic.svg", ink_of(&sidebar_look)),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar = !this.sidebar;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             ))
             .child(hang(
                 wear(
@@ -3247,7 +3253,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(meter);
         let empty = self.history.blocks.is_empty();
         let unplaced = self.unplaced_ask_cards(metrics, cx);
+        // Find owns focus even while an empty chat is still loading.
         inside = inside
+            .children(self.find_bar(cx))
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
                     let hour = jiff::Zoned::now().hour();
@@ -3286,12 +3294,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .children(greeting)
                     .into_any_element()
             } else {
-                // (find's bar over the chat, while it's open)
                 column()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .children(self.find_bar(cx))
                     // (a drag across paragraphs selects across them: chat_select.rs)
                     .child(
                         div()

@@ -41,6 +41,19 @@ actions!(
 
 /// The keys ☰'s items take.
 pub fn bind_keys(cx: &mut gpui::App) {
+    // macOS accepts Control as well as Command for zoom and Find.
+    #[cfg(target_os = "macos")]
+    {
+        let shell = Some("BaudeShell && !Terminal");
+        cx.bind_keys([
+            KeyBinding::new("ctrl-f", OpenFind, shell),
+            KeyBinding::new("ctrl-=", ZoomIn, shell),
+            KeyBinding::new("ctrl-+", ZoomIn, shell),
+            KeyBinding::new("ctrl--", ZoomOut, shell),
+            KeyBinding::new("ctrl-_", ZoomOut, shell),
+            KeyBinding::new("ctrl-0", ZoomReset, shell),
+        ]);
+    }
     cx.bind_keys([
         KeyBinding::new(gpui_kit::secondary!(","), OpenSettings, None),
         KeyBinding::new(gpui_kit::secondary!("."), SendFeedback, None),

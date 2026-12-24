@@ -10,7 +10,9 @@
     "departed": "a member no longer in the mesh ({$id})",
     "unknown_member": "an unidentified member",
     "inbox_pair": "Inbox replies from {$first} and {$second} on hold. {$why}",
-    "inbox_group": "Inbox replies from {$member} and {$count} others on hold. {$why}",
+    "inbox_three": "Inbox replies from {$first}, {$second} and 1 other on hold. {$why}",
+    "inbox_group": "Inbox replies from {$first}, {$second} and {$count} others on hold. {$why}",
+    "mixed": "The senders need different permissions",
     "report": "Chat report on hold. {$why}",
     "autofix": "Auto-fix on hold. {$why}"
   }

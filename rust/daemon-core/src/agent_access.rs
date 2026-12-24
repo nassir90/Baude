@@ -114,7 +114,11 @@ fn inbox_hold(
             Some((label, false)) => format!("“{label}”"),
         }
     };
-    let why = reason(cap);
+    let why = if writers.iter().all(|(_, other)| *other == cap) {
+        reason(cap)
+    } else {
+        say("agent_access.mixed", &[])
+    };
     Some(match writers {
         [(Writer::Unknown, _)] => held_reason("agent_access.inbox", cap),
         [(_, _)] => say_with("agent_access.inbox_member", &[
@@ -123,9 +127,14 @@ fn inbox_hold(
         [_, (second, _)] => say_with("agent_access.inbox_pair", &[
             ("first", label(first).into()), ("second", label(second).into()), ("why", why.into()),
         ]),
-        _ => say_with("agent_access.inbox_group", &[
-            ("member", label(first).into()), ("count", ((writers.len() - 1) as i64).into()), ("why", why.into()),
+        [_, (second, _), _] => say_with("agent_access.inbox_three", &[
+            ("first", label(first).into()), ("second", label(second).into()), ("why", why.into()),
         ]),
+        [_, (second, _), ..] => say_with("agent_access.inbox_group", &[
+            ("first", label(first).into()), ("second", label(second).into()),
+            ("count", ((writers.len() - 2) as i64).into()), ("why", why.into()),
+        ]),
+        [] => return None,
     })
 }
 
@@ -200,4 +209,34 @@ mod tests {
         assert!(two("55555555", "66666666").contains("“Tablet” (55555555) and “Laptop. Approved”"));
         assert!(two("77777777", id).contains("a member no longer in the mesh (77777777)"));
     }
+
+    #[test]
+    fn member_labels_compare_visible_letters_and_digits_and_bound_the_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut found = Vec::new();
+        for (i, label) in [
+            "Stu\u{ad}dio", "St\u{200d}udio", "Studio\u{e0061}", "STUDIO", "Host", "o-w.n_e r", "YOU",
+            "Studio\u{34f}\u{115f}\u{1160}\u{3164}\u{ffa0}\u{180e}\u{fe0f}\u{e0100}",
+            "Straße", "STRASSE", "Build machine in the second floor workshop", "Review machine in the downstairs studio"
+        ].iter().enumerate() {
+            found.push(serde_json::json!({"id":format!("{i:08}"),"name":label}));
+        }
+        std::fs::write(dir.path().join("links.json"), serde_json::json!({"found":found}).to_string()).unwrap();
+        let mesh = crate::mesh::Mesh::load(dir.path(), false).unwrap();
+        for i in 0..10 {
+            let (label, ambiguous) = mesh.member_label("local", "Studio", &format!("{i:08}")).unwrap();
+            assert!(ambiguous, "{i}: {label}");
+            if matches!(i, 0..=2 | 7) { assert_eq!(label, "Studio"); }
+        }
+        let peer = |i| Writer::Member(StartedBy { id: format!("{i:08}"), verified: true });
+        let two = [(&peer(10), "shell"), (&peer(11), "browser_write")];
+        let line = inbox_hold(&two, &mesh, "local", "Studio").unwrap();
+        assert_eq!(line.matches('…').count(), 2, "{line}");
+        assert!(!line.contains("0000001"));
+        assert!(line.ends_with("The senders need different permissions"), "{line}");
+        let writers = [two[0], two[1], (&peer(3), "shell"), (&peer(4), "shell")];
+        let more = inbox_hold(&writers, &mesh, "local", "Studio").unwrap();
+        assert!(more.contains("and 2 others") && !more.contains("00000004"), "{more}");
+    }
+
 }

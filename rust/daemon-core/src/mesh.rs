@@ -1074,12 +1074,21 @@ impl Mesh {
     /// be shown, including after shortening and removing direction controls.
     pub(crate) fn member_label(&self, own: &str, name: &str, id: &str) -> Option<(String, bool)> {
         fn clean(name: &str) -> String {
-            let plain: String = name.chars().filter(|c| {
-                !c.is_control() && !matches!(*c, '\u{061c}' | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-            }).map(|c| if matches!(c, '“' | '”') { '"' } else { c }).collect();
-            crate::state::tidy(&plain, 80)
+            // Some invisible fillers are themselves Unicode letters.
+            static DISPLAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"[\p{L}\p{Nd} .,_'’()\-&&\P{Default_Ignorable_Code_Point}]").unwrap()
+            });
+            let plain: String = DISPLAY.find_iter(name).map(|m| m.as_str()).collect();
+            let mut short = crate::state::tidy(&plain, 33);
+            if short.chars().count() > 32 {
+                short = format!("{}…", shorten(&short, 31).trim_end());
+            }
+            short
         }
+        let skeleton = |label: &str| {
+            let letters: String = label.chars().filter(|c| c.is_alphanumeric()).collect();
+            unicase::UniCase::new(letters).to_folded_case()
+        };
         let members = self.records.keys().map(String::as_str)
             .chain(self.found.iter().map(|m| m.id.as_str()))
             .chain(self.links.values().map(|l| l.peer.id.as_str()))
@@ -1088,10 +1097,14 @@ impl Mesh {
             return None;
         }
         let label = clean(&self.name(own, name, id));
-        let folded = label.to_lowercase();
-        let ambiguous = members.filter(|other| *other != id)
-            .any(|other| clean(&self.name(own, name, other)).to_lowercase() == folded);
-        Some((if label.is_empty() { shorten(id, 8) } else { label }, ambiguous))
+        let folded = skeleton(&label);
+        if folded.is_empty() {
+            return Some((shorten(id, 8), false));
+        }
+        let ambiguous = matches!(folded.as_str(), "you" | "host" | "owner")
+            || members.filter(|other| *other != id)
+                .any(|other| skeleton(&clean(&self.name(own, name, other))) == folded);
+        Some((label, ambiguous))
     }
 
     pub fn view(&self, server: &Server) -> wire::MeshView {

@@ -63,9 +63,9 @@ pub fn dock(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Conte
     let tabs = card.card.is_some().then(|| tabs(page, &card, look, window, cx));
     let dock = widgets::boxed_list(&look.skin, look.metrics, theme)
         .size_full()
-        .rounded_b(px(0.))
-        .border_b_0()
         .overflow_hidden()
+        // (a line's colour clear of the round corners: only what's square is clipped)
+        .pb(px(8.))
         .child(title(&card, look, cx))
         .children(tabs)
         .child(div().flex_1().min_h_0().child(pane));

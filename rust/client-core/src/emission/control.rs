@@ -204,6 +204,38 @@ struct Kept {
     pointer_seq: u64,
 }
 
+impl Kept {
+    fn forget_tab(&mut self, id: &str) {
+        self.reads.remove(id);
+        self.scales.remove(id);
+        if self.acted.as_deref() == Some(id) {
+            self.acted = None;
+        }
+    }
+}
+
+/// A cancelled future must also release its place, even while waiting to run.
+struct InputTicket<'a> {
+    kept: &'a RefCell<Kept>,
+    id: u64,
+}
+
+impl<'a> InputTicket<'a> {
+    fn new(kept: &'a RefCell<Kept>) -> Self {
+        Self { kept, id: kept.borrow_mut().queue.ticket() }
+    }
+
+    fn turn(&self) -> bool {
+        self.kept.borrow_mut().queue.turn(self.id)
+    }
+}
+
+impl Drop for InputTicket<'_> {
+    fn drop(&mut self) {
+        self.kept.borrow_mut().queue.done(self.id);
+    }
+}
+
 /// The Bot's pointer's moves kept for watchers.
 const POINTER_KEPT: usize = 8;
 
@@ -227,7 +259,7 @@ impl InputQueue {
 
     /// Whether it's t's turn (it's first in line): t is then the one being done.
     fn turn(&mut self, t: u64) -> bool {
-        let first = self.waiting.front() == Some(&t);
+        let first = self.doing.is_none() && self.waiting.front() == Some(&t);
         if first {
             self.doing = Some(t);
         }
@@ -455,6 +487,11 @@ impl<B: Browser + 'static> Control<B> {
         self.kept.borrow().acted.clone()
     }
 
+    /// Also used when the person closes a tab outside the control protocol.
+    pub fn forget_tab(&self, id: &str) {
+        self.kept.borrow_mut().forget_tab(id);
+    }
+
     fn tab(&self, msg: &ControlRequest) -> Result<(String, Rc<B::Web>), String> {
         let (id, t) = self.find_tab(msg)?;
         if !msg.from_pane {
@@ -540,9 +577,9 @@ impl<B: Browser + 'static> Control<B> {
         Box::pin(async move {
             let op = msg.op.clone();
             let input = INPUT.contains(&op.as_str());
-            let ticket = input.then(|| me.kept.borrow_mut().queue.ticket());
-            if let Some(t) = ticket {
-                while !me.kept.borrow_mut().queue.turn(t) {
+            let ticket = input.then(|| InputTicket::new(&me.kept));
+            if let Some(t) = &ticket {
+                while !t.turn() {
                     me.win.sleep(Duration::from_millis(5)).await;
                 }
             }
@@ -551,9 +588,7 @@ impl<B: Browser + 'static> Control<B> {
             } else {
                 me.op(&op, &msg).await
             };
-            if let Some(t) = ticket {
-                me.kept.borrow_mut().queue.done(t);
-            }
+            drop(ticket);
             match result {
                 Ok(v) => v,
                 Err(why) => ControlReply::Error(ErrorReply {
@@ -797,10 +832,7 @@ impl<B: Browser + 'static> Control<B> {
                     self.win.open("about:blank");
                 }
                 self.win.close(&id);
-                let mut kept = self.kept.borrow_mut();
-                kept.reads.remove(&id);
-                kept.scales.remove(&id);
-                drop(kept);
+                self.forget_tab(&id);
                 let tabs: Vec<TabInfo> = self
                     .win
                     .tabs()
@@ -1144,7 +1176,7 @@ impl<B: Browser + 'static> Control<B> {
             ph,
             SHOT_QUALITY as u8,
         )?;
-        self.kept.borrow_mut().scales.insert(id.clone(), scale);
+        if t.alive() { self.kept.borrow_mut().scales.insert(id.clone(), scale); }
         let mut reply = self.tab_reply(&id, &t);
         reply.image = Some(image);
         reply.mime = Some("image/jpeg".into());
@@ -1316,7 +1348,7 @@ impl<B: Browser + 'static> Control<B> {
             );
             return Ok(ControlReply::Tab(Box::new(reply)));
         }
-        kept.reads.insert(id.clone(), seen);
+        if t.alive() { kept.reads.insert(id.clone(), seen); }
         drop(kept);
         let mut reply = self.tab_reply(&id, &t);
         reply.page = Some(text);
@@ -1715,6 +1747,33 @@ fn decoded<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::InputQueue;
+
+    #[test]
+    fn cancelled_input_releases_its_turn_and_closed_tabs_release_state() {
+        let kept = RefCell::new(Kept::default());
+        let first = InputTicket::new(&kept);
+        let cancelled = InputTicket::new(&kept);
+        let last = InputTicket::new(&kept);
+        assert!(first.turn());
+        assert!(!first.turn());
+        assert!(!cancelled.turn());
+        drop(cancelled);
+        assert!(!last.turn());
+        drop(first);
+        assert!(last.turn());
+        drop(last);
+        let mut state = kept.borrow_mut();
+        assert!(state.queue.waiting.is_empty() && state.queue.doing.is_none());
+        for id in ["closed", "live"] {
+            state.scales.insert(id.into(), 2.);
+            state.reads.insert(id.into(), ("read".into(), "hash".into()));
+        }
+        state.acted = Some("closed".into());
+        state.forget_tab("closed");
+        assert!(state.acted.is_none());
+        assert!(!state.scales.contains_key("closed") && !state.reads.contains_key("closed"));
+        assert!(state.scales.contains_key("live") && state.reads.contains_key("live"));
+    }
 
     #[test]
     fn input_goes_in_turn_and_a_page_loading_doesnt_hold_up_the_next() {

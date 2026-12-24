@@ -110,11 +110,10 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
         return Some(line);
     }
     if let Some(w) = wedged {
-        let here = say("senders.local", &[]);
         let mut line = ChatLine::new(Kind::HostError, match &w.failed {
             Some(why) => say("hosts.restart_failed", &[("why", why.as_str().into())]),
-            None if w.restarting => say("hosts.restarting_wedged", &[("host", here.into())]),
-            None => say("hosts.wedged", &[("host", here.into()), ("pid", w.pid.to_string().into())]),
+            None if w.restarting => say("host_status.restarting", &[("host", start.into())]),
+            None => say("hosts.wedged", &[("host", start.into()), ("pid", w.pid.to_string().into())]),
         });
         if !w.restarting {
             line.button = Some((say("hosts.restart_wedged", &[]), Act::RestartWedged(w.pid)));
@@ -213,7 +212,7 @@ mod tests {
     fn one_line_at_a_time_the_first_that_applies() {
         let (mut app, item) = app(WhereVia::Local, LinkState::Connected);
         let chat: Session = serde_json::from_str(
-            r#"{"id":"c","desktop":true,"elsewhere":true,"account_exhausted":true,"account":{"id":"w","name":"Work","provider":"claude","kind":"login"}}"#,
+            r#"{"id":"c","desktop":true,"elsewhere":true,"account_exhausted":true,"account":{"id":"w","name":"Work","provider":"claude","kind":"folder"}}"#,
         ).unwrap();
         let refused = ChatOpenError::Attach(Error::Refused { error: "not yours to open".into(), code: None, detail: None });
         let none = ChatOpenError::Attach(Error::Refused { error: "no session c".into(), code: None, detail: None });
@@ -233,7 +232,7 @@ mod tests {
         assert_eq!(line(&app, Some(&chat), None, retry).kind, Kind::Elsewhere);
         change(&mut app, |r| r.wedged = Some(Wedged { pid: 42, restarting: false, failed: None }));
         let stuck = line(&app, Some(&chat), None, retry);
-        assert_eq!(stuck.text, "local's host process (pid 42) is running but not answering");
+        assert_eq!(stuck.text, "Daemon (pid 42) is running but not answering");
         assert_eq!(stuck.button, Some(("Restart It".into(), Act::RestartWedged(42))));
         change(&mut app, |r| r.wedged.as_mut().unwrap().restarting = true);
         assert_eq!(line(&app, None, None, None).button, None, "being restarted");

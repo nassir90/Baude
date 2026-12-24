@@ -55,7 +55,7 @@ impl Scene {
             }
             Self::Wedged => (
                 Kind::HostError,
-                say("hosts.wedged", &[("host", say("senders.local", &[]).into()), ("pid", "4242".into())]),
+                say("hosts.wedged", &[("host", "Daemon".into()), ("pid", "4242".into())]),
                 false,
                 Some((say("hosts.restart_wedged", &[]), Act::RestartWedged(0))),
             ),

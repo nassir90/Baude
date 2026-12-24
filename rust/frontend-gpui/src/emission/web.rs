@@ -70,7 +70,11 @@ impl WryWeb {
     }
 
     pub fn close(&self) {
-        if let Some(v) = self.view.borrow_mut().take() {
+        let view = self.view.take();
+        self.pending.borrow_mut().clear();
+        if let Some(v) = view {
+            #[cfg(target_os = "macos")]
+            super::asks::hooks::unregister(&v);
             let _ = v.set_visible(false);
         }
     }

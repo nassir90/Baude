@@ -8,7 +8,7 @@ use std::time::Duration;
 use client_core::{
     host_ask::call,
     record::meta as record_meta,
-    wire::types::{Edit, EditDecide, EditReply, EditStatus, Edits, EditsReply},
+    wire::types::{Edit, EditReply, EditStatus, Edits, EditsReply},
 };
 use gpui::{Context, div, prelude::*, px};
 use gpui_kit::{
@@ -69,7 +69,7 @@ impl Record {
                     .edits
                     .iter()
                     .filter(|e| Some(&e.notebook) == open.as_ref() && e.page == n.page && !e.old.is_empty() && e.gone != Some(true))
-                    .map(|e| e.old.trim().to_owned())
+                    .map(|e| (e.old.clone(), record_meta::proposal_offset(e)))
                     .collect();
             }
         }
@@ -138,17 +138,14 @@ impl Record {
     /// An edit accepted (what it puts in made in the page where its passage is now, saved, sent first) or rejected
     /// (the page left as it is); either way it goes from the page and its host is told.
     pub(super) fn decide_edit(&mut self, edit: &Edit, accept: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if self.current.as_deref() != Some(edit.notebook.as_str()) {
+        if !record_meta::current_proposal(self.current.as_deref(), &self.edits, edit) {
             return;
         }
         if accept {
             let Some(nb) = self.notebook_mut() else { return };
-            let text = nb.pages.get(&edit.page).cloned().unwrap_or_default();
-            let (at, found) = match record_meta::place(&text, &edit.old) {
-                Ok(placed) => placed,
-                Err(_) => return self.toast("What it changes isn't on the page as it was: nothing's changed", window, cx),
+            let Some(now) = record_meta::accepted_text(nb, edit) else {
+                return self.toast("What it changes isn't on the page as it was: nothing's changed", window, cx);
             };
-            let now = format!("{}{}{}", &text[..at], edit.new, &text[at + found.len()..]);
             nb.pages.insert(edit.page.clone(), now.clone());
             for tab in &self.tabs {
                 if let Tab::Note(n) = tab
@@ -163,7 +160,7 @@ impl Record {
         self.decided.insert(edit.id.clone());
         self.mark_edits();
         let client = self.host_link().map(|(c, _)| c);
-        let q = EditDecide { notebook: edit.notebook.clone(), id: edit.id.clone(), accept, ..Default::default() };
+        let q = record_meta::decide(&edit.notebook, &edit.id, accept);
         let task = bots_runtime().spawn(async move { call::<_, EditReply>(client, &q).await });
         let id = edit.id.clone();
         cx.spawn_in(window, async move |weak, cx| {

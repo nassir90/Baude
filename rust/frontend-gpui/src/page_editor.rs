@@ -30,9 +30,9 @@ pub fn new_input<T>(text: &str, scroll: &gpui::ScrollHandle, window: &mut Window
 
 /// The passages a page's box marks as a change waits on them (an edit proposed to the page: what it'd replace, struck
 /// through in red), set by its page as its edits come and go.
-pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+pub type Marks = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>)>>>;
 
-/// A page's box (new_input's) that marks marks' passages, each where it's first found, and draws empty's links (to
+/// A page's box (new_input's) that marks each passage near its proposed position, and draws empty's links (to
 /// pages with nothing on them) grey.
 pub fn new_input_marked<T>(
     text: &str,
@@ -47,15 +47,15 @@ pub fn new_input_marked<T>(
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
         let danger = gpui_kit::ActiveTheme::theme(cx).danger;
-        for passage in marks.borrow().iter() {
+        for (passage, near) in marks.borrow().iter() {
             let shown = client_core::markdown_box::with_bullets(passage);
-            if let Some(at) = text.find(shown.as_str()).filter(|_| !shown.is_empty()) {
+            if let Some((at, found)) = client_core::record::meta::place_near(text, &shown, *near) {
                 let style = gpui::HighlightStyle {
                     background_color: Some(danger.opacity(0.18)),
                     strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(danger) }),
                     ..Default::default()
                 };
-                out.push((at..at + shown.len(), style));
+                out.push((at..at + found.len(), style));
             }
         }
         out

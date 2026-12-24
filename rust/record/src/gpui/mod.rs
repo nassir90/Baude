@@ -15,7 +15,7 @@ use client_core::prefs::GeneralSettings as _;
 use client_core::{
     copy::say,
     record::{
-        BACKUP_EVERY_S, HOME, SAVE_MS, backup_zip, book, hosted,
+        BACKUP_EVERY_S, HOME, SAVE_MS, RIGHT_PAGES, TabTarget, backup_zip, book, hosted,
         export::{export_zip, size_text, zip_sizes},
         pages::{LINK_RE, page_target, resolve_page, short_page},
         short_dir,
@@ -340,10 +340,16 @@ pub struct Record {
     decided: std::collections::HashSet<String>,
 }
 
-/// The right panel's pages, in its switcher's order (recordwindow's right_stack: Files and Git, as Baude's side panel
-/// has them).
-const RIGHT_PAGES: [client_core::side_panel::Page; 2] =
-    [client_core::side_panel::Page::Files, client_core::side_panel::Page::Git];
+impl Tab {
+    fn target(&self) -> TabTarget<gpui::EntityId> {
+        match self {
+            Tab::Note(n) => TabTarget::Note(n.text.entity_id()),
+            Tab::Chat(c) => TabTarget::Chat(c.chat.path.clone()),
+            Tab::Code(c) => TabTarget::Code(c.view.entity_id()),
+            Tab::Fixes => TabTarget::Feedback,
+        }
+    }
+}
 
 /// The right panel's width as the window opens (recordwindow: its size request).
 const RIGHT_WIDTH: f32 = 340.;
@@ -502,12 +508,7 @@ impl Record {
                 .scene
                 .iter()
                 .find_map(|s| s.strip_prefix("right:"))
-                .and_then(|key| {
-                    if key == "meta" {
-                        return Some(0);
-                    }
-                    RIGHT_PAGES.iter().position(|p| p.key() == key).map(|i| i + 1)
-                })
+                .map(client_core::record::right_index)
                 .unwrap_or(0),
             files: cx.new(|_| FilesPage::new(false).with_code()),
             git: cx.new(|_| GitPage::new(git_link(), None)),
@@ -3059,10 +3060,11 @@ impl Record {
                 TabLook { label, icon, tip, closable: true }
             })
             .collect();
-        let chats: Vec<bool> = self.tabs.iter().map(|t| matches!(t, Tab::Chat(_))).collect();
         let me = cx.entity();
-        let menu: std::rc::Rc<dyn Fn(PopupMenu, usize) -> PopupMenu> =
-            std::rc::Rc::new(move |m, at| tab_menu(m, me.clone(), at, chats.get(at).copied().unwrap_or(false)));
+        let menu = std::rc::Rc::new(move |m: PopupMenu, at: usize, cx: &App| {
+            let Some(target) = me.read(cx).tabs.get(at).map(Tab::target) else { return m };
+            tab_menu(m, me.clone(), target)
+        });
         let actions = TabActions { pick: Self::pick_tab, close: Self::close_tab, moved: Self::move_tab, menu: Some(menu) };
         frontend_gpui::tab_strip::strip(looks, self.selected, cx.entity(), actions, cx)
     }
@@ -3516,8 +3518,8 @@ impl Render for Record {
                 }
                 Some(("tab", at)) => {
                     let at = at.parse().unwrap_or(0);
-                    let chat = matches!(self.tabs.get(at), Some(Tab::Chat(_)));
-                    PopupMenu::build(window, cx, move |m, _, _| tab_menu(m, me, at, chat))
+                    let target = self.tabs.get(at).map(Tab::target).unwrap_or(TabTarget::Feedback);
+                    PopupMenu::build(window, cx, move |m, _, _| tab_menu(m, me, target))
                 }
                 _ => {
                     let id = self.current.clone().unwrap_or_default();
@@ -3938,6 +3940,10 @@ impl Record {
             cx,
             |this, index, _| this.right_page = index,
         );
+        if shown == 0 {
+            let body = self.meta_view(window, cx);
+            return right_panel::panel(width, switcher, body, &skin, cx).into_any_element();
+        }
         let chat = self.chat_read().cloned();
         let (folder, length) = match &chat {
             Some(c) => {
@@ -3960,10 +3966,6 @@ impl Record {
             None => (None, 0),
         };
         let scene = self.scene.clone();
-        if shown == 0 {
-            let body = self.meta_view(window, cx);
-            return right_panel::panel(width, switcher, body, &skin, cx).into_any_element();
-        }
         let body = match RIGHT_PAGES[shown - 1] {
             client_core::side_panel::Page::Git => {
                 let target = folder.clone().map(|folder| client_core::side_panel::git::Target {
@@ -4104,15 +4106,24 @@ fn book_menu(menu: PopupMenu, me: Entity<Record>, id: String) -> PopupMenu {
 
 
 /// A tab's right-click menu (panels.MainTabs'): Copy Link, and Rename where it's a chat's (B-59).
-fn tab_menu(menu: PopupMenu, me: Entity<Record>, at: usize, chat: bool) -> PopupMenu {
-    let (a, b) = (me.clone(), me);
+fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityId>) -> PopupMenu {
+    let copy = me.clone();
+    let copied = target.clone();
     menu.item(PopupMenuItem::new(say("tabs.copy_link", &[])).on_click(move |_, window, cx| {
-        a.update(cx, |this, cx| this.copy_link(at, window, cx))
+        copy.update(cx, |this, cx| {
+            if let Some(at) = copied.find(this.tabs.iter().map(Tab::target)) {
+                this.copy_link(at, window, cx);
+            }
+        })
     }))
     .item(
         PopupMenuItem::new(say("common.rename", &[]))
-            .disabled(!chat)
-            .on_click(move |_, window, cx| b.update(cx, |this, cx| this.ask_rename_chat(at, window, cx))),
+            .disabled(!target.can_rename())
+            .on_click(move |_, window, cx| me.update(cx, |this, cx| {
+                if let Some(at) = target.find(this.tabs.iter().map(Tab::target)) {
+                    this.ask_rename_chat(at, window, cx);
+                }
+            })),
     )
 }
 

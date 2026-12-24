@@ -129,6 +129,7 @@ pub struct Model {
     covered: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
+    controller: RefCell<std::rc::Weak<Control<Model>>>,
     agent: bool,
     profile: RefCell<String>,
     routing: RefCell<route::Routing>,
@@ -307,6 +308,7 @@ pub fn run(launch: Launch) -> ExitCode {
 
 /// The profile's socket: each request answered on the app's thread.
 fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut App) {
+    model.controller.replace(Rc::downgrade(control));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
     let Ok(path) = profile_socket(pid) else {
         return;
@@ -546,6 +548,7 @@ impl Model {
             unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
+            controller: RefCell::default(),
             agent: agent,
             profile: RefCell::new(profile),
             routing: RefCell::default(),
@@ -577,6 +580,16 @@ impl Model {
         })
     }
 
+    fn release_pages(&self) {
+        self.listener.take();
+        self.cancel_waiting(None);
+        let control = self.controller.take().upgrade();
+        for tab in self.tabs.take() {
+            if let Some(c) = &control { c.forget_tab(&tab.id); }
+            tab.web.close();
+        }
+    }
+
     /// Let go of (a Bot's browser hosted in Baude: asked to go, or idle out of sight): its tabs written down, its
     /// socket and pages closed, then released (host.rs: its lock let go of a moment on). Once.
     fn let_go(&self) {
@@ -584,10 +597,7 @@ impl Model {
             return;
         }
         self.keep(true);
-        self.listener.take();
-        for tab in self.tabs.take() {
-            tab.web.close();
-        }
+        self.release_pages();
         if let Some(release) = self.released.borrow().as_ref() {
             release();
         }
@@ -621,10 +631,7 @@ impl Model {
         if self.hosted {
             self.keep(true);
             self.done.set(true);
-            self.listener.take();
-            for tab in self.tabs.take() {
-                tab.web.close();
-            }
+            self.release_pages();
             return;
         }
         self.keep(true);
@@ -845,9 +852,8 @@ impl Model {
         // (its page's asks let go of first: cancelled, as closing their dialogs would)
         self.cancel_waiting(Some(id));
         if let Some(t) = tab {
-            #[cfg(target_os = "macos")]
-            if let Some(view) = t.web.view() {
-                asks::hooks::unregister(&view);
+            if let Some(control) = self.controller.borrow().upgrade() {
+                control.forget_tab(id);
             }
             t.web.close();
         }
@@ -2040,16 +2046,12 @@ impl Drop for EmissionView {
             let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
         }
         self.model.routing.take();
-        // (its pages' asks answered no: WebKit wants each told before it lets them go)
-        self.model.cancel_waiting(None);
-        // (let go of already (host.rs), its tabs written down then: not written again, as none)
+        // A hosted browser may have saved and released its pages already.
         if self.model.hosted && !self.model.done.replace(true) {
             self.model.keep(true);
-            self.model.listener.take();
-            for tab in self.model.tabs.take() {
-                tab.web.close();
-            }
         }
+        // Break the listener's reference to the model for standalone windows too.
+        self.model.release_pages();
         if self.model.hosted {
             // (a Bot's hosted in Baude: let go of its own way, its lock a moment on (host.rs))
             if self.model.released.borrow().is_none() {

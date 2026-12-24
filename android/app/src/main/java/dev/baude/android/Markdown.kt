@@ -217,6 +217,7 @@ private val STAR_ITALIC = Regex("(?<![$W*])\\*(?![\\s*])(.+?)(?<![\\s*])\\*(?![$
 private val UNDERSCORE_BOTH = Regex("(?<![$W/.])___(?![\\s_])(.+?)(?<![\\s_])___(?![$W(/]|\\.[$W])")
 // (a name's underscores aren't marks: __init__.py, obj.__dict__)
 private val UNDERSCORE_BOLD = Regex("(?<![$W/.])__(?![\\s_])(.+?)(?<![\\s_])__(?![$W(/]|\\.[$W])")
+private val DUNDER = Regex("__(?!_)[\\p{Ll}\\p{Lo}\\p{N}_]+(?<!_)__")
 private val UNDERSCORE_ITALIC = Regex("(?<![$W])_(?![\\s_])(.+?)(?<![\\s_])_(?![$W])")
 private val STRIKE = Regex("~~(.+?)~~")
 private val KEPT = Regex("\\u0000(\\d+)\\u0000")
@@ -284,16 +285,17 @@ private fun linkMarkup(place: ChatPlace?, url: String, text: String?, markup: St
 }
 
 /** Whether a pair of stars (marks: one or two each) is a glob's, a sum's or a call's, not emphasis: two paths ending
- * *.rs, x**2 + y**2 (client-core's notify_text.rs has the same). */
+ * *.rs, x**2 + y**2 (rust/plaintext has the same). */
 private fun literalStars(marks: Int, text: String, found: MatchResult): Boolean {
     fun word(c: Char?) = c != null && (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9')
     val inner = found.groupValues[1]
     val before = text.getOrNull(found.range.first - 1)
     val after = text.getOrNull(found.range.last + 1)
     val extension = after == '.' && text.getOrNull(found.range.last + 2)?.isLetterOrDigit() == true
+    val dot = inner[0] == '.'
     return (if (marks == 1) word(before) || word(after) else word(before) && word(after)) || inner[0] in "),;" ||
-        before == '/' && (inner[0] in "./" || inner.endsWith("/")) || inner.startsWith("/*") ||
-        inner.endsWith("/") && (inner[0] == '.' || after == '/' || extension)
+        dot && (extension || before == '_' || before == '-') || before == '/' && (inner[0] in "./" || inner.endsWith("/")) || inner.startsWith("/*") ||
+        inner.endsWith("/") && (dot || after == '/' || extension)
 }
 
 /** markdownview._emphasis: bold, italic and strike-through in escaped text, CommonMark's way (2 * 3 * 4 isn't
@@ -307,7 +309,8 @@ private fun emphasis(text: String): String {
     }
     if ('_' in s) {
         // (from one name's to another's, __init__.py and obj.__dict__: not emphasis)
-        fun marked(m: MatchResult, whole: String) = if ("__" in m.groupValues[1]) m.value else whole
+        // (nor is __name__ alone: Python's far more often than bold)
+        fun marked(m: MatchResult, whole: String) = if ("__" in m.groupValues[1] || DUNDER.matches(m.value)) m.value else whole
         s = UNDERSCORE_BOTH.replace(s) { marked(it, "<b><i>${it.groupValues[1]}</i></b>") }
         s = UNDERSCORE_BOLD.replace(s) { marked(it, "<b>${it.groupValues[1]}</b>") }
         s = UNDERSCORE_ITALIC.replace(s, "<i>$1</i>")

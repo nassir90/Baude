@@ -20,6 +20,7 @@ class NotificationText private constructor(val line: CharSequence, val whole: Ch
         private const val READ = 16 * 1024 // (as the desktop's: many times what's shown, however much of it is marks)
         private const val LINE = 200
         private const val WHOLE = 2000
+        private const val TITLE = 90
         private val SPACES = Regex("\\s+")
         private val TASK = Regex("^\\[([ xX])]\\s+")
         private val BREAK = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
@@ -38,6 +39,9 @@ class NotificationText private constructor(val line: CharSequence, val whole: Ch
             if (out.isBlank()) return NotificationText(otherwise, otherwise)
             return NotificationText(cut(spaced(out), LINE), cut(out, WHOLE))
         }
+
+        /** What was typed as its chat's title: its words on one line, or what was typed if it's marks only. */
+        fun title(typed: String) = cut(spaced(of(typed, typed.trim()).whole), TITLE).toString()
 
         private fun write(block: Block, out: SpannableStringBuilder) {
             when (block) {

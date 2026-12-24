@@ -460,7 +460,7 @@ impl CodeView {
 }
 
 /// A colour (rgb) as gpui's.
-fn rgb(c: [u8; 3]) -> Hsla {
+pub(crate) fn rgb(c: [u8; 3]) -> Hsla {
     gpui::Rgba { r: f32::from(c[0]) / 255., g: f32::from(c[1]) / 255., b: f32::from(c[2]) / 255., a: 1. }.into()
 }
 

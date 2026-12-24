@@ -13,6 +13,7 @@ mod utils;
 
 use gpui::App;
 pub use corner::CodeCorner;
+pub use format::markdown::is_html;
 pub use style::*;
 pub use text_view::*;
 pub use shared_text::SharedText;

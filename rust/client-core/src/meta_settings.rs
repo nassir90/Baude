@@ -177,9 +177,23 @@ pub fn uses_codex(settings: &Settings) -> bool {
     crate::models::program(&model(settings)) == "codex"
 }
 
-/// Existing chats keep their provider. A changed provider needs a new Meta chat.
-pub fn compatible(settings: &Settings, current: Option<&str>) -> bool {
-    current.is_none_or(|value| crate::models::runs_on(value) == crate::models::runs_on(&model(settings)))
+/// A chat of Meta's keeps its provider and whether it runs commands: either changed since (or not known), Meta needs a
+/// new one.
+pub fn compatible(settings: &Settings, id: &str, current: Option<&crate::wire::types::Session>) -> bool {
+    let provider = |value: &str| crate::models::runs_on(value) == crate::models::runs_on(&model(settings));
+    settings.meta_started.as_ref().and_then(|s| s.get(id)) == Some(&runs_commands(settings))
+        && current.and_then(|s| s.model.as_ref()?.as_deref()).is_none_or(provider)
+}
+
+/// A chat of Meta's kept as begun, with whether it runs commands (the last 20: older ones are listed in the left bar
+/// again).
+pub fn began(settings: &mut Settings, id: &str, commands: bool) {
+    let all = settings.meta_chats.get_or_insert_with(Vec::new);
+    all.push(id.to_owned());
+    all.drain(..all.len().saturating_sub(20));
+    let started = settings.meta_started.get_or_insert_with(Default::default);
+    started.insert(id.to_owned(), commands);
+    started.retain(|id, _| all.contains(id));
 }
 
 /// The entry for a model value: its own, else the claude model an alias names (haiku → claude-haiku-4-5).
@@ -236,8 +250,13 @@ pub fn commands_on(settings: &Settings) -> bool {
 }
 
 /// Whether Meta's model runs commands: Claude's, run by claude (others only read).
-pub fn takes_commands(settings: &Settings, offered: &[MetaModel]) -> bool {
-    entry(&model(settings), offered).is_none_or(|m| m.provider.is_none())
+pub fn takes_commands(settings: &Settings) -> bool {
+    crate::models::runs_on(&model(settings)) == "claude"
+}
+
+/// Whether Meta runs commands: its model does, and Run commands is on.
+pub fn runs_commands(settings: &Settings) -> bool {
+    commands_on(settings) && takes_commands(settings)
 }
 
 /// Meta's model's name as Model lists it.
@@ -258,7 +277,7 @@ pub fn effort_note(settings: &Settings, offered: &[MetaModel]) -> Option<String>
 
 /// Run commands' subtitle: why it's greyed, where it is.
 pub fn commands_note(settings: &Settings, offered: &[MetaModel]) -> Option<String> {
-    (!takes_commands(settings, offered)).then(|| {
+    (!takes_commands(settings)).then(|| {
         say(
             "meta_settings.only_reads",
             &[("model", model_name(settings, offered).into())],

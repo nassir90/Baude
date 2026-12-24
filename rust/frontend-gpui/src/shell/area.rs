@@ -448,6 +448,13 @@ impl Shell {
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
         match self.area.overlays.pop() {
             Some(Overlay::Palette) => self.palette = None,
+            // Retire only a recording owned by the note being closed. Merely
+            // covering the note with another view must leave its input intact.
+            Some(Overlay::Feedback) => {
+                if let Some(note) = self.area.feedback.note.clone() {
+                    self.stop_draft(&note);
+                }
+            }
             Some(Overlay::TranscriptSearch) => self.transcript_search = None,
             // (host_pages' dialogs: their state let go with them, an Escape's too)
             Some(Overlay::SubDialog) => self.area.pages.sub_dialog = None,

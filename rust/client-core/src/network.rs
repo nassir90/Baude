@@ -384,21 +384,10 @@ impl Network {
     /// unless a later one's been heard already.
     pub fn queue_now(&self, host: &str, session: &str, queue: baude_wire::types::ChatQueue) {
         let mut inner = self.shared.lock();
-        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
-            let rev = |q: &baude_wire::types::ChatQueue| q.rev.as_i64().unwrap_or(0);
-            let newer = remote
-                .queues
-                .get(session)
-                .and_then(Option::as_ref)
-                .is_none_or(|had| rev(had) <= rev(&queue));
-            if newer {
-                let ids: Vec<String> = queue.turns.iter().map(|t| t.id.clone()).collect();
-                if let Some(t) = remote.transcripts.get_mut(session) {
-                    t.unsay(&ids);
-                }
-                remote.queues.insert(session.to_owned(), Some(queue));
-                self.shared.changed(&mut inner);
-            }
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host)
+            && remote.accept_queue(session, queue)
+        {
+            self.shared.changed(&mut inner);
         }
     }
 

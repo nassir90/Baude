@@ -1711,6 +1711,17 @@ impl Shell {
         shell.meta.scene_then = scenes("meta-then:");
         if !shell.meta.scene_ask.is_empty() {
             shell.aside = Some(Aside::Meta);
+            // (looked at till they've all been done: nothing else may change once one's answered)
+            cx.spawn(async move |weak, cx| {
+                let left = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.meta_refresh(cx);
+                    !(this.meta.scene_ask.is_empty() && this.meta.scene_then.is_empty())
+                };
+                while weak.update(cx, left).unwrap_or(false) {
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                }
+            })
+            .detach();
         }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {

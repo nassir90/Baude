@@ -94,7 +94,7 @@ pub struct ChatFind {
     passing: bool,
     /// Frames left to bring the current match into view in (it's painted, or laid out, a frame or two on).
     settling: u8,
-    /// A pass of settle is on its way.
+    /// The next frame's drawing is waited for, to look at where it put things (bring).
     ticking: bool,
     more_before: bool,
     /// Looking for the match before the first one held, in the earlier part that's been asked for.
@@ -240,6 +240,10 @@ impl ChatFind {
             self.searching = false;
             self.step(false, window, cx);
         }
+        // (once this frame's drawn: deferred, not on_next_frame, which waits for ever in a window that's covered)
+        if std::mem::take(&mut self.ticking) {
+            cx.defer_in(window, |this, window, cx| this.bring(window, cx));
+        }
     }
 
     /// Message i's element, its matches shaded.
@@ -310,21 +314,8 @@ impl ChatFind {
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         *self.spot.borrow_mut() = None;
         self.settling = 12;
-        self.tick(window, cx);
+        self.ticking = true;
         cx.notify();
-    }
-
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.ticking, true) {
-            // (after the frame this change is drawn in)
-            cx.on_next_frame(window, |_, window, cx| {
-                cx.on_next_frame(window, |this, window, cx| {
-                    this.ticking = false;
-                    this.bring(window, cx);
-                });
-                cx.notify();
-            });
-        }
     }
 
     fn bring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -342,7 +333,7 @@ impl ChatFind {
             let matches = self.matches();
             self.at = matches.iter().find(|(i, _)| top.is_some_and(|top| *i >= top)).or(matches.first()).copied();
             *self.spot.borrow_mut() = None;
-            self.tick(window, cx);
+            self.ticking = true;
             return cx.notify();
         }
         let Some((block, nth)) = self.at else { return };
@@ -354,7 +345,7 @@ impl ChatFind {
                 list.pause_following_tail();
                 list.scroll_to(ListOffset { item_ix: block, offset_in_item: px(0.) });
             }
-            self.tick(window, cx);
+            self.ticking = true;
             return cx.notify();
         };
         if self.passing && spot.bounds.bottom() <= view.top() {
@@ -363,7 +354,7 @@ impl ChatFind {
                 self.at = Some(*next);
                 self.settling = 12;
                 *self.spot.borrow_mut() = None;
-                self.tick(window, cx);
+                self.ticking = true;
                 return cx.notify();
             }
         }
@@ -383,7 +374,7 @@ impl ChatFind {
         }
         if moved {
             *self.spot.borrow_mut() = None;
-            self.tick(window, cx);
+            self.ticking = true;
             cx.notify();
         } else {
             self.settling = 0;

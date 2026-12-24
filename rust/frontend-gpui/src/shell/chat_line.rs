@@ -158,7 +158,8 @@ impl Shell {
         match act {
             Act::NewChat => {
                 let Some(item) = self.view.selected_chat.clone() else { return };
-                let picked = self.new_host.replace(item.host);
+                let picked = self.new_host.replace(item.host.clone());
+                self.new_carries = Some(item);
                 self.start(self.cwd.clone(), cx);
                 self.new_host = picked;
             }
@@ -237,6 +238,10 @@ impl Shell {
     /// The open chat as its host last had it (what it's put back with), and one the host has only as a transcript
     /// since: taken up again as it was.
     pub(super) fn follow_lost(&mut self, cx: &mut Context<Self>) {
+        // (found gone while another chat was being started: tried now)
+        if self.showing.as_ref().is_some_and(|s| !s.retaken && s.open_error.as_ref().is_some_and(chat_line::no_such_chat)) {
+            self.chat_lost(cx);
+        }
         let (Some(showing), Some(now)) = (self.showing.as_mut(), self.frame.current.as_ref()) else { return };
         if showing.chat.id != now.id {
             return;
@@ -284,8 +289,14 @@ impl Shell {
                 this.with_well(well, |pane| {
                     let Some(showing) = pane.showing.as_mut().filter(|s| s.chat == item) else { return };
                     match taken {
-                        // (attached again as the window's next read)
-                        Ok(_) => showing.open_error = None,
+                        // (attached again as the window's next read: what it was attached to was only its transcript)
+                        Ok(_) => {
+                            showing.open_error = None;
+                            if pane.attached.as_ref() == Some(&item) {
+                                pane.attached = None;
+                                super::held_attach(&item, -1);
+                            }
+                        }
                         // (nothing kept of it here: no longer had, and no more to say)
                         Err(why) if why.starts_with("no conversation") => {}
                         Err(why) => showing.not_taken = Some(why),
@@ -295,6 +306,13 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// What's written for the open chat, its files with it, made new's: saved on its host as it opens.
+    pub(super) fn carry_box(&mut self, old: &HostItem, new: &HostItem, cx: &mut Context<Self>) {
+        let text = self.draft_put.clone().map(Into::into).unwrap_or_else(|| self.composer.read(cx).value());
+        self.carried_children.insert(new.clone());
+        client_core::chat::transfer_draft(&mut self.drafts, &mut self.attachments, old, new, text);
     }
 
     fn replace_lost_draft(&mut self, cx: &mut Context<Self>) {
@@ -310,12 +328,21 @@ impl Shell {
             effort: was.effort.clone().flatten(),
             mode: was.mode.clone().flatten(),
             group: was.group.clone().flatten(),
+            account: was.account.clone().flatten().map(|a| a.id),
             ..self.draft_options.clone()
         };
         let cwd = was.cwd.clone().flatten();
+        // (a chat's New session: still that chat's)
+        let parent = self.child_drafts.parent(&old);
+        let mut child = parent.as_ref().and_then(|p| self.child_drafts.resume(p)).cloned();
+        if let Some(child) = &mut child {
+            child.options = options.clone();
+            child.child.account = options.account.clone();
+        }
+        let of = child.as_ref().map(|c| c.child.clone());
         let well = if self.drawing_inactive { self.drawing_well } else { self.active_well() };
         self.pending = true;
-        let task = self.runtime.spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
+        let task = self.runtime.spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, of.as_ref()).await });
         cx.spawn(async move |weak, cx| {
             let started = task.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
             let _ = weak.update(cx, |this, cx| {
@@ -329,10 +356,14 @@ impl Shell {
                         Err(why) => return pane.failure = Some(why),
                     };
                     let new = HostItem { host: old.host.clone(), id: session.id };
-                    let text = pane.draft_put.clone().map(Into::into).unwrap_or_else(|| pane.composer.read(cx).value());
-                    // (what's in the box is the new one's to keep: saved on its host as it opens)
-                    pane.carried_children.insert(new.clone());
-                    client_core::chat::transfer_draft(&mut pane.drafts, &mut pane.attachments, &old, &new, text);
+                    pane.carry_box(&old, &new, cx);
+                    if let (Some(parent), Some(mut child)) = (parent, child) {
+                        child.chat = new.clone();
+                        pane.child_drafts.remember(parent, child);
+                    }
+                    if pane.pending_chat.as_ref() == Some(&old) {
+                        pane.pending_chat = Some(new.clone());
+                    }
                     pane.view.selected_chat = Some(new);
                     pane.history = std::rc::Rc::default();
                     pane.history_key = None;
@@ -356,6 +387,7 @@ fn as_it_was(now: &Session) -> Session {
         title: now.title.clone(),
         group: now.group.clone(),
         draft: now.draft,
+        account: now.account.clone(),
         ..Default::default()
     }
 }

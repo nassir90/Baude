@@ -359,6 +359,7 @@ impl Shell {
                 this.follow_end_lines();
                 this.take_history(id, cx);
                 this.keep_attached(cx);
+                this.follow_lost(cx);
             });
         }
     }

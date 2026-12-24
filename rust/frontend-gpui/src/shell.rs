@@ -792,6 +792,8 @@ struct Shell {
     carried_children: std::collections::BTreeSet<HostItem>,
     /// A right-click → New session's parent, taken by start (as new_child): only a start that goes ahead shows it.
     new_parent: Option<HostItem>,
+    /// The chat its host lost that the next new one takes what's written from.
+    new_carries: Option<HostItem>,
     /// The pending:ID scene: the launch's new chat started as New session under this machine's chat ID would be.
     scene_pending: Option<String>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
@@ -1320,6 +1322,7 @@ impl Shell {
             child_drafts: Default::default(),
             carried_children: Default::default(),
             new_parent: None,
+            new_carries: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             #[cfg(target_os = "linux")]
             window_logo: Default::default(),
@@ -2334,7 +2337,9 @@ impl Shell {
             }
             return;
         }
-        let connection = self.network.read(|app| app.hosts.remotes.get(&chat.host).map_or(0, |r| r.connection));
+        let (connection, relisted) = self.network.read(|app| {
+            app.hosts.remotes.get(&chat.host).map_or((0, false), |r| (r.connection, r.state.relisted))
+        });
         if self.attached.as_ref() == Some(&chat) {
             if self.showing.as_ref().is_some_and(|s| s.connection == connection) {
                 return;
@@ -2351,6 +2356,7 @@ impl Shell {
             let Some(showing) = &mut self.showing else { return };
             let gone = showing.open_error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
             if gone && showing.connection == connection && (!listed || showing.asked_listed) {
+                showing.asked_listed &= listed;
                 return;
             }
             if listed {
@@ -2363,7 +2369,8 @@ impl Shell {
                 .detach();
                 return;
             }
-            showing.asked_listed = listed;
+            // (listed by the connection before counts for nothing: a host just back answers before it has looked)
+            showing.asked_listed = listed && relisted;
         }
         let Some(client) = self.network.client(&chat.host) else {
             return;
@@ -3473,6 +3480,7 @@ impl Shell {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
+        let carries = self.new_carries.take();
         // (the launch's own new chat's start: taken now, so a start that goes no further doesn't leave it for the next)
         let launch = std::mem::take(&mut self.launch_start);
         if self.pending {
@@ -3497,7 +3505,7 @@ impl Shell {
         // A child is selected only after the start succeeds. Ordinary starts
         // still allow their caller to supply replacement text via draft_put.
         // (one a message starts: what's in the box by now is written after it)
-        if parent.is_none() && sent.is_none() {
+        if parent.is_none() && sent.is_none() && carries.is_none() {
             self.save_box_before_switch(cx);
             self.draft_put = Some(String::new());
         }
@@ -3574,6 +3582,9 @@ impl Shell {
                                 });
                             }
                             this.pending_chat = Some(chat.clone());
+                        }
+                        if let Some(old) = carries.filter(|old| this.view.selected_chat.as_ref() == Some(old)) {
+                            this.carry_box(&old, &chat, cx);
                         }
                         this.voice.bind_new(&chat, voice_epoch);
                         // (the launch's own new chat: the page an --open put up meanwhile (the Inbox, an aside) kept)

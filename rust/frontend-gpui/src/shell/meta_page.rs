@@ -538,7 +538,8 @@ impl Shell {
         let mut blocks = blocks;
         // (its first message shown as said till the transcript has one of the user's)
         if let Some(first) = self.meta.first_said.clone() {
-            if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(_))) {
+            // (that one itself: the next may be there before it)
+            if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(t) if t.trim_start().starts_with(first.trim()))) {
                 self.meta.first_said = None;
             } else {
                 blocks.insert(0, Arc::new(ChatBlock::User(first)));

@@ -1450,6 +1450,10 @@ impl Shell {
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
         }
+        #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {
+            shell.scene_send_edge(case.to_owned(), window, cx);
+        }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
             let gesture = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state))?;

@@ -699,16 +699,7 @@ impl Shell {
                         input.focus(window, cx);
                         if typed { input.set_value(text, window, cx); }
                     });
-                    if !typed {
-                        let (dictation, words) = baude_voice::Dictation::scripted("", decode);
-                        s.voice.epoch += 1;
-                        s.voice.dictating_meta = false;
-                        s.voice.draft_target = None;
-                        s.voice.dictation = Some(dictation);
-                        s.voice.dictation_owner = s.box_key();
-                        s.watch_dictation(s.composer.clone(), window, cx);
-                        speaker = Some(words);
-                    }
+                    if !typed { speaker = Some(s.scene_dictate(false, decode, window, cx)); }
                 });
                 wait(cx, 300).await;
                 if !typed {
@@ -757,6 +748,152 @@ impl Shell {
                     s.scene_drawn(cx), s.composer.read(cx).value(), s.outbox.iter().count());
             });
             eprintln!("send-timing done");
+        }).detach();
+    }
+
+    /// Scripted dictation begun in the box shown (Meta's: `meta`).
+    #[cfg(feature = "snapshot")]
+    fn scene_dictate(&mut self, meta: bool, decode: Duration, window: &mut Window, cx: &mut Context<Self>) -> baude_voice::Speaker {
+        let (dictation, speaker) = baude_voice::Dictation::scripted("", decode);
+        let input = if meta { self.meta.input.clone() } else { self.composer.clone() };
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.voice.epoch += 1;
+        self.voice.dictating_meta = meta;
+        self.voice.draft_target = None;
+        self.voice.dictation = Some(dictation);
+        self.voice.dictation_owner = if meta { None } else { self.box_key() };
+        self.watch_dictation(input, window, cx);
+        speaker
+    }
+
+    /// Regression scenes for #734's edges, what became of the words said on stderr, "send-edge CASE passed" last. A send
+    /// decided, its last words still coming, and then: left (a new chat's: another chat opened), back (taken back to
+    /// the box), restart, quit; silent (typed with dictation on, nothing said, the recogniser slow); meta (two at once).
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_send_edge(&mut self, case: String, window: &mut Window, cx: &mut Context<Self>) {
+        const WORDS: &str = "Sent with its last words late.";
+        const DRAFT: &str = "Another chat's draft.";
+        cx.spawn_in(window, async move |owner, cx| {
+            let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
+            let (new, meta) = (case == "left", case == "meta");
+            let mut calm = 0;
+            while calm < 5 {
+                wait(cx, 100).await;
+                let ready = owner.update(cx, |s, _| if new || meta {
+                    !s.pending && s.host_for_new().is_some_and(|h| s.network.client(&h).is_some())
+                } else {
+                    s.history_key.is_some() && !s.shown.is_empty() && !s.chat_busy()
+                }).unwrap_or(false);
+                calm = if ready { calm + 1 } else { 0 };
+            }
+            if new {
+                // (the launch's own chat let go of: a page with none yet, as when its start failed)
+                let _ = owner.update(cx, |s, cx| {
+                    s.view.selected_chat = None;
+                    s.history = Rc::new(ChatHistory::default());
+                    s.history_key = None;
+                    s.reshape(None);
+                    s.refresh(cx);
+                });
+                wait(cx, 300).await;
+            }
+            let chats = |s: &Shell| s.network.read(|app| app.hosts.remotes.iter().flat_map(|(host, r)| {
+                r.chats.iter().map(|c| HostItem { host: host.clone(), id: c.id.clone() })
+            }).collect::<Vec<_>>());
+            let before = owner.update(cx, |s, _| chats(s)).unwrap();
+            let slow = Duration::from_millis(if case == "silent" { 20_000 } else { 700 });
+            let speaker = owner.update_in(cx, |s, window, cx| {
+                s.voice.drawer |= meta;
+                s.scene_dictate(meta, slow, window, cx)
+            }).unwrap();
+            wait(cx, 200).await;
+            if case == "silent" {
+                let _ = owner.update_in(cx, |s, window, cx| s.composer.update(cx, |i, cx| i.set_value(WORDS, window, cx)));
+            } else {
+                speaker.say(WORDS);
+            }
+            wait(cx, 200).await;
+            let send = |s: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| if meta {
+                s.meta_send(window, cx)
+            } else {
+                s.send_box(super::outgoing::How { now: false, dictated: true }, window, cx)
+            };
+            let _ = owner.update_in(cx, send);
+            wait(cx, 100).await;
+            let going = |s: &Shell| s.outbox.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+            let (chat, drafts) = owner.update_in(cx, |s, window, cx| {
+                assert_eq!(s.composer.read(cx).value().as_ref(), "");
+                assert_eq!(s.outbox.iter().count(), usize::from(case != "silent"), "{:?}", going(s));
+                let chat = s.view.selected_chat.clone();
+                match case.as_str() {
+                    "left" => {
+                        let other = s.network.read(|app| app.hosts.remotes.iter().find_map(|(host, r)| {
+                            r.chats.iter().find(|c| c.draft != Some(true)).map(|c| HostItem { host: host.clone(), id: c.id.clone() })
+                        })).expect("a chat to open");
+                        s.drafts.insert(other.clone(), DRAFT.into());
+                        s.carried_children.insert(other.clone());
+                        s.open_chat(other.clone(), window, cx);
+                        return (Some(other), None);
+                    }
+                    "back" => {
+                        let id = s.outbox.iter().next().unwrap().id.clone();
+                        assert!(s.take_back(&id, cx));
+                    }
+                    "restart" => {
+                        let mut drafts = client_core::restart::RestartDrafts::default();
+                        s.keep_unsent(&mut drafts);
+                        return (chat, Some(drafts.finish(Vec::new()).drafts));
+                    }
+                    "quit" => s.send_unsent(),
+                    // (the next said and sent while the first is still going)
+                    "meta" => speaker.say("And a second one."),
+                    _ => {}
+                }
+                (chat, None)
+            }).unwrap();
+            if meta {
+                wait(cx, 100).await;
+                let _ = owner.update_in(cx, send);
+                let _ = owner.update(cx, |s, _| assert_eq!(s.outbox.iter().count(), 2, "{:?}", going(s)));
+            }
+            wait(cx, 5000).await;
+            let _ = owner.update_in(cx, |s, window, cx| {
+                let (box_now, drawn) = (s.composer.read(cx).value().to_string(), s.scene_drawn(cx));
+                let times = drawn.iter().filter(|t| *t == WORDS).count();
+                eprintln!("send-edge {case}: box {box_now:?}, drawn {drawn:?}, on their way {:?}", going(s));
+                match case.as_str() {
+                    "left" => {
+                        // (the chat opened still open, its draft its own; the new one there, for the next step)
+                        assert_eq!((&s.view.selected_chat, box_now.as_str(), times), (&chat, DRAFT, 0));
+                        let made: Vec<_> = chats(s).into_iter().filter(|c| !before.contains(c)).collect();
+                        assert_eq!(made.len(), 1, "a chat of its own");
+                        s.open_chat(made[0].clone(), window, cx);
+                    }
+                    "back" => assert_eq!((box_now.as_str(), times), (WORDS, 0)),
+                    "restart" => {
+                        let kept = drafts.expect("drafts");
+                        assert!(kept.len() == 1 && kept[0].0 == chat && WORDS.starts_with(&kept[0].1) && !kept[0].1.is_empty(), "{kept:?}");
+                    }
+                    "quit" => assert!(drawn.iter().any(|t| !t.is_empty() && WORDS.starts_with(t.as_str())), "{drawn:?}"),
+                    "meta" => {
+                        let said: Vec<String> = s.meta.blocks.iter().filter_map(|b| match b.as_ref() {
+                            ChatBlock::User(t) => Some(t.to_string()),
+                            _ => None,
+                        }).collect();
+                        assert_eq!(said, [WORDS, "And a second one."], "going {:?}", going(s));
+                    }
+                    _ => assert_eq!((box_now.as_str(), times), ("", 1)),
+                }
+            });
+            if case == "left" {
+                wait(cx, 1500).await;
+                let _ = owner.update(cx, |s, cx| {
+                    let (box_now, drawn) = (s.composer.read(cx).value().to_string(), s.scene_drawn(cx));
+                    eprintln!("send-edge left, its own chat: box {box_now:?}, drawn {drawn:?}");
+                    assert_eq!((box_now.as_str(), drawn), ("", vec![WORDS.to_owned()]));
+                });
+            }
+            eprintln!("send-edge {case} passed");
         }).detach();
     }
 

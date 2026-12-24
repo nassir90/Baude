@@ -1409,6 +1409,10 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "voice:escape-image") {
             shell.scene_escape_image(window, cx);
         }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "voice:send-timing") {
+            shell.scene_send_timing(window, cx);
+        }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
             let gesture = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state))?;

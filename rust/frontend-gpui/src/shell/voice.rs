@@ -583,6 +583,103 @@ impl Shell {
         }).detach();
     }
 
+    /// Regression scene for #734: the time from a send being decided to the box being empty and the message being
+    /// drawn, typed and dictated, and where words spoken straight after the release go. Real key events, a scripted
+    /// recogniser and a throwaway host: no microphone, no agent.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_send_timing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::PlatformInput;
+        const TYPED: &str = "Typed and sent by hand.";
+        const FIRST: &str = "Dictated and sent by letting go of Space.";
+        const SECOND: &str = "Spoken straight after the release.";
+        let decode = Duration::from_millis(std::env::var("SCENE_DECODE_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(300));
+        let space = |down: bool| {
+            let keystroke = gpui::Keystroke::parse("space").unwrap();
+            if down {
+                PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+            } else {
+                PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+            }
+        };
+        cx.spawn_in(window, async move |owner, cx| {
+            let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
+            // (the chat attached and at rest)
+            let mut calm = 0;
+            while calm < 5 {
+                wait(cx, 100).await;
+                let ready = owner.update(cx, |s, _| s.history_key.is_some() && !s.shown.is_empty() && !s.chat_busy()).unwrap_or(false);
+                calm = if ready { calm + 1 } else { 0 };
+            }
+            for typed in [true, false] {
+                let text = if typed { TYPED } else { FIRST };
+                let mut speaker = None;
+                let _ = owner.update_in(cx, |s, window, cx| {
+                    s.composer.update(cx, |input, cx| {
+                        input.focus(window, cx);
+                        if typed { input.set_value(text, window, cx); }
+                    });
+                    if !typed {
+                        let (dictation, words) = baude_voice::Dictation::scripted("", decode);
+                        s.voice.epoch += 1;
+                        s.voice.dictating_meta = false;
+                        s.voice.draft_target = None;
+                        s.voice.dictation = Some(dictation);
+                        s.voice.dictation_owner = s.box_key();
+                        s.watch_dictation(s.composer.clone(), window, cx);
+                        words.say(text);
+                        speaker = Some(words);
+                    }
+                });
+                wait(cx, 300).await;
+                if !typed {
+                    let _ = cx.update(|window, cx| { window.dispatch_event(space(true), cx); });
+                    wait(cx, 500).await;
+                }
+                let at = std::time::Instant::now();
+                let _ = cx.update(|window, cx| if typed {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }).unwrap(), cx);
+                } else {
+                    window.dispatch_event(space(false), cx);
+                });
+                let (mut cleared, mut drawn, mut spoke) = (None, None, false);
+                while at.elapsed() < Duration::from_millis(if typed { 1500 } else { 3500 }) {
+                    let _ = owner.update(cx, |s, cx| {
+                        if cleared.is_none() && s.composer.read(cx).value().is_empty() { cleared = Some(at.elapsed()); }
+                        // (the caption runs a word behind: what's drawn is told by its first words)
+                        if drawn.is_none() && s.scene_drawn().iter().any(|t| t.starts_with(&text[..16])) { drawn = Some(at.elapsed()); }
+                    });
+                    if !typed && !spoke && at.elapsed() >= Duration::from_millis(250) {
+                        spoke = true;
+                        speaker.as_ref().unwrap().say(SECOND);
+                    }
+                    wait(cx, 1).await;
+                }
+                let ms = |t: Option<Duration>| t.map_or("never".into(), |t| format!("{:.0} ms", t.as_secs_f64() * 1000.));
+                eprintln!("send-timing {}: cleared {}, drawn {}", if typed { "typed" } else { "dictated" }, ms(cleared), ms(drawn));
+                if !typed {
+                    let _ = owner.update(cx, |s, cx| {
+                        eprintln!("send-timing messages: {:?}", s.scene_drawn().iter().rev().take(2).rev().collect::<Vec<_>>());
+                        eprintln!("send-timing box: {:?}", s.composer.read(cx).value());
+                    });
+                }
+            }
+            eprintln!("send-timing done");
+        }).detach();
+    }
+
+    /// Your messages as the chat draws them, those still on their way too.
+    #[cfg(feature = "snapshot")]
+    fn scene_drawn(&self) -> Vec<String> {
+        let mut said: Vec<String> = self.shown.iter().filter_map(|b| match b.as_ref() {
+            ChatBlock::User(text) => Some(text.to_string()),
+            _ => None,
+        }).collect();
+        if let Some(chat) = &self.view.selected_chat {
+            said.extend(self.network.read(|app| client_core::queue::queued(app, chat)).into_iter().map(|t| t.text));
+        }
+        said
+    }
+
     pub(super) fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gesture) = &self.voice.dictation else { return };
         let mut ready = false;

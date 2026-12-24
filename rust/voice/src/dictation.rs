@@ -983,6 +983,59 @@ fn transcribe(
         }
     }
 }
+/// A recogniser with no microphone, for tests and scenes: it hears what it's told, and closes, decodes and routes
+/// phrases on `transcribe`'s own terms (a phrase ends after the detector's pause, or at once at a route or a stop,
+/// and its final words come `decode` later). Its captions run a word behind, as a streaming recogniser's do.
+pub struct Speaker(channel::Sender<String>);
+
+impl Speaker {
+    pub fn say(&self, words: &str) {
+        let _ = self.0.send(words.to_owned());
+    }
+}
+
+impl Dictation {
+    pub fn scripted(draft: &str, decode: Duration) -> (Self, Speaker) {
+        let mut gesture = Self::gesture(draft);
+        let (words, heard) = channel::channel::<String>();
+        let (release, control) = channel::channel();
+        let (mut tx, events) = mpsc::unbounded_channel();
+        gesture.events = Some(events);
+        gesture.release = Some(release);
+        gesture.released = Some(Tier::Dictate);
+        gesture.received.store(true, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let mut speaking: Option<(String, Instant)> = None;
+            loop {
+                if let Ok(words) = heard.try_recv() {
+                    if speaking.is_none() {
+                        let _ = tx.send(Event::SpeechStarted);
+                    }
+                    if let Some((caption, _)) = words.rsplit_once(' ') {
+                        let _ = tx.send(Event::Partial(caption.to_owned()));
+                    }
+                    speaking = Some((words, Instant::now()));
+                }
+                let command = match control.recv_timeout(Duration::from_millis(5)) {
+                    Ok(command) => Some(command),
+                    Err(channel::RecvTimeoutError::Timeout) => None,
+                    Err(_) => return,
+                };
+                if speaking.as_ref().is_some_and(|(_, at)| command.is_some() || at.elapsed() >= pause()) {
+                    std::thread::sleep(decode);
+                    let _ = tx.send(Event::Said(speaking.take().unwrap().0));
+                }
+                match command {
+                    Some(Capture::Route(next)) => tx = next,
+                    Some(Capture::Stop) => return,
+                    None => {}
+                }
+            }
+        });
+        (gesture, Speaker(words))
+    }
+}
+
 #[test]
 fn space_tiers_are_exclusive_and_key_up_latches() {
     for (ms, expected) in [

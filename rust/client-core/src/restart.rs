@@ -455,6 +455,36 @@ fn cleared_cached_and_pending_drafts_suppress_older_windows() {
     assert_eq!(state.pending, vec![(chat, 3, "old".into())]);
 }
 
+/// Put pending edits and this window's launch session into a bounded cache
+/// last, even if several windows saved more than one cache can hold.
+pub fn window_drafts<'a>(state: &'a RestartState, session: Option<&str>) -> Vec<(&'a HostItem, &'a str)> {
+    let mut entries: Vec<_> = state.drafts.iter().filter_map(|(chat, text)| {
+        Some((chat.as_ref()?, text.as_str()))
+    }).collect();
+    entries.sort_by_key(|(chat, _)| (
+        Some(chat.id.as_str()) == session,
+        state.pending.iter().any(|(item, _, _)| item == *chat),
+    ));
+    entries
+}
+
+#[test]
+fn restored_window_keeps_its_live_and_pending_drafts_before_cached_copies() {
+    let chat = |n: usize| HostItem { host: "here".into(), id: n.to_string() };
+    let state = RestartState {
+        windows: vec![],
+        drafts: (0..205).map(|n| (Some(chat(n)), n.to_string())).collect(),
+        pending: vec![(chat(1), 2, "base".into())],
+    };
+    let mut cache = crate::chat::DraftCache::default();
+    for (chat, text) in window_drafts(&state, Some("0")) {
+        cache.insert(chat.clone(), text);
+    }
+    assert_eq!(cache.get(&chat(0)), Some(&"0"));
+    assert_eq!(cache.get(&chat(1)), Some(&"1"));
+    assert_eq!(cache.iter().count(), 200);
+}
+
 /// Drafts by chat, as kept.
 pub fn drafts(state: &RestartState) -> BTreeMap<Option<HostItem>, String> {
     state.drafts.iter().cloned().collect()

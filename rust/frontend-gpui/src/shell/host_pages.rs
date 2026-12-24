@@ -14,6 +14,10 @@ impl HostPagesHost for Shell {
         &self.area.pages
     }
 
+    fn hp_open(&self) -> bool {
+        matches!(self.area.overlays.first(), Some(Overlay::Settings))
+    }
+
     fn hp_mut(&mut self) -> &mut HostPages {
         &mut self.area.pages
     }

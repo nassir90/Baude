@@ -110,6 +110,7 @@ pub struct DepsHost {
 /// What the window keeps for its host pages: the page shown, each page's hosts and answers, Deciders' boxes, the
 /// Access field typed in.
 pub struct HostPages {
+    pub visit: client_core::host_ask::SettingsVisit,
     pub page: Page,
     pub subs: Vec<HostSubs>,
     pub subs_listed: Option<Instant>,
@@ -200,6 +201,7 @@ pub struct GroupEditor {
 impl Default for HostPages {
     fn default() -> Self {
         Self {
+            visit: Default::default(),
             page: Page::General,
             subs: vec![],
             subs_listed: None,
@@ -240,6 +242,7 @@ pub fn input<T: 'static>(placeholder: &str, text: &str, window: &mut Window, cx:
 /// group's editor, a chat's Access).
 pub trait HostPagesHost: ResourcesHost + SettingsHost {
     fn hp(&self) -> &HostPages;
+    fn hp_open(&self) -> bool;
     fn hp_mut(&mut self) -> &mut HostPages;
     /// The host picked beside New session (Baude's), or Record's host: None, this machine's.
     fn hp_new_host(&self) -> Option<String>;
@@ -257,6 +260,39 @@ pub trait HostPagesHost: ResourcesHost + SettingsHost {
 
 /// The host pages drawn and asked for, for every HostPagesHost.
 pub trait HostPagesOps: HostPagesHost {
+    fn begin_settings(&mut self) {
+        let pages = self.hp_mut();
+        pages.visit = Default::default();
+        pages.deps_asked = None;
+        pages.subs_listed = None;
+        for section in &mut pages.subs {
+            section.reading.clear();
+        }
+        pages.telemetry_host = None;
+        pages.telemetry_pending = None;
+        pages.sub_dialog = None;
+        pages.group_editor = None;
+    }
+
+    fn accepts_settings(&self, visit: &client_core::host_ask::SettingsVisit) -> bool {
+        self.hp().visit.accepts(visit, self.hp_open())
+    }
+
+    fn settings_call<Q: client_core::wire::Message + Send + Sync + 'static, R: client_core::wire::Message + Send + 'static>(
+        &mut self,
+        remote: &str,
+        request: Q,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
+    ) {
+        let visit = self.hp().visit.clone();
+        self.res_call_host(remote, request, cx, move |this, reply, cx| {
+            if this.accepts_settings(&visit) {
+                then(this, reply, cx);
+            }
+        });
+    }
+
     /// The hosts there are to pick (Hosts filter), this machine's first.
     fn hosts_here(&self) -> Vec<HostChoice> {
         self.res_network().read(host_filter::hosts_here)
@@ -494,7 +530,7 @@ pub trait HostPagesOps: HostPagesHost {
         let Some(SubDialog::Remove { host, id, .. }) = self.hp_mut().sub_dialog.take() else { return };
         self.hp_sub_dialog(false, cx);
         let hk = host.key.clone();
-        self.res_call_host::<_, AccountsReply>(&host.remote, subs::remove_msg(&id), cx, move |this, reply, cx| {
+        self.settings_call::<_, AccountsReply>(&host.remote, subs::remove_msg(&id), cx, move |this, reply, cx| {
             if let Some(e) = reply
                 .as_ref()
                 .err()
@@ -807,13 +843,13 @@ pub trait HostPagesOps: HostPagesHost {
             }
         };
         match key {
-            Some(k) => self.res_call_host::<_, client_core::wire::types::EndpointsReply>(
+            Some(k) => self.settings_call::<_, client_core::wire::types::EndpointsReply>(
                 &remote,
                 subs::openrouter_add(&k),
                 cx,
                 finish,
             ),
-            None => self.res_call_host::<_, client_core::wire::types::EndpointsReply>(
+            None => self.settings_call::<_, client_core::wire::types::EndpointsReply>(
                 &remote,
                 subs::openrouter_remove(),
                 cx,
@@ -1221,7 +1257,7 @@ pub trait HostPagesOps: HostPagesHost {
             f.status = None;
         }
         let hk = host.key.clone();
-        self.res_call_host::<_, client_core::wire::types::AccountsReply>(
+        self.settings_call::<_, client_core::wire::types::AccountsReply>(
             &host.remote,
             msg,
             cx,
@@ -1284,10 +1320,12 @@ pub trait HostPagesOps: HostPagesHost {
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
+        let visit = self.hp().visit.clone();
         cx.spawn(async move |weak, cx| {
             let started = task.await;
             let ok = weak
                 .update(cx, |this, cx| {
+                    if !this.accepts_settings(&visit) { return false; }
                     let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
                         return false;
                     };
@@ -1322,6 +1360,7 @@ pub trait HostPagesOps: HostPagesHost {
             while let Some(event) = rx.recv().await {
                 let done = weak
                     .update(cx, |this, cx| {
+                        if !this.accepts_settings(&visit) { return true; }
                         let hk = host.key.clone();
                         let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
                             return true;
@@ -1476,7 +1515,7 @@ pub trait HostPagesOps: HostPagesHost {
 
     fn subs_list(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let h = host.clone();
-        self.res_call_host::<_, AccountsReply>(
+        self.settings_call::<_, AccountsReply>(
             &host.remote,
             subs::list_msg(),
             cx,
@@ -1521,7 +1560,7 @@ pub trait HostPagesOps: HostPagesHost {
         for key in keys {
             let h = host.clone();
             let k = key.clone();
-            self.res_call_host::<_, AccountsReply>(
+            self.settings_call::<_, AccountsReply>(
                 &host.remote,
                 subs::usage_msg(&key),
                 cx,
@@ -1809,7 +1848,7 @@ pub trait HostPagesOps: HostPagesHost {
                     return;
                 };
                 let h = host.clone();
-                self.res_call_host::<_, AccountsReply>(&host.remote, msg, cx, move |this, reply, cx| {
+                self.settings_call::<_, AccountsReply>(&host.remote, msg, cx, move |this, reply, cx| {
                     if let Some(e) = reply
                         .as_ref()
                         .err()
@@ -1907,7 +1946,7 @@ pub trait HostPagesOps: HostPagesHost {
         self.hp_mut().deps_asked = Some(std::time::Instant::now());
         for host in shown.iter() {
             let key = host.key.clone();
-            self.res_call_host::<_, DepsReply>(
+            self.settings_call::<_, DepsReply>(
                 &host.remote,
                 deps_page::deps_msg(),
                 cx,
@@ -1940,7 +1979,7 @@ pub trait HostPagesOps: HostPagesHost {
         };
         let listing = msg.what.is_none();
         let destination = first.remote.clone();
-        self.res_call_host::<_, DecidersReply>(&destination, msg, cx, move |this, reply, cx| {
+        self.settings_call::<_, DecidersReply>(&destination, msg, cx, move |this, reply, cx| {
             // The first selected host owns Deciders. A delayed response from
             // the previous selection cannot replace its list or finish a form.
             if this.hp().deps.first().map(|d| &d.host) != Some(&first) {
@@ -2114,6 +2153,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn telemetry_shown(&mut self, cx: &mut Context<Self>) {
         let host = self.picked_host();
         if self.hp_mut().telemetry_host.as_ref() != Some(&host) {
+            self.hp_mut().telemetry_pending = None;
             self.hp_mut().telemetry = tp::Telemetry::new();
             self.hp_mut().telemetry.host_models = self.res_network().read(|app| {
                 app.hosts
@@ -2145,9 +2185,13 @@ pub trait HostPagesOps: HostPagesHost {
         let msg = tp::set_msg(key, on);
         let m = msg.clone();
         let task = self.res_runtime().spawn(async move { msg.send(client).await });
+        let visit = self.hp().visit.clone();
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.accepts_settings(&visit) || this.hp().telemetry_host.as_ref() != Some(&host) {
+                    return;
+                }
                 if let Ok(reply) = &reply {
                     this.hp_mut().telemetry.took(&m, reply);
                 }
@@ -2167,9 +2211,13 @@ pub trait HostPagesOps: HostPagesHost {
         let client = self.res_network().client(&host.remote);
         let m = msg.clone();
         let task = self.res_runtime().spawn(async move { msg.send(client).await });
+        let visit = self.hp().visit.clone();
         cx.spawn(async move |weak, cx| {
             let Ok(reply) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
+                if !this.accepts_settings(&visit) || this.hp().telemetry_host.as_ref() != Some(&host) {
+                    return;
+                }
                 this.hp_mut().telemetry.took(&m, &reply);
                 cx.notify();
             });
@@ -2496,14 +2544,14 @@ pub trait HostPagesOps: HostPagesHost {
 
     fn access_load(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.res_call_host::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
+        self.settings_call::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
             this.access_took(&key, reply.map(|r| ar::state_from_access(&r)), cx);
         });
     }
 
     fn access_set(&mut self, host: &HostChoice, msg: AccessSet, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.res_call_host::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
+        self.settings_call::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
             this.access_took(&key, reply.map(|r| ar::state_from_set(&r)), cx);
         });
     }

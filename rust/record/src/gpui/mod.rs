@@ -2596,10 +2596,12 @@ impl Record {
     /// boxed rows, its switch, drop-down and spin rows; owner, 2026-12-16: "same as Baude"), over Record's window;
     /// the exports' sizes worked out meanwhile.
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        {
-            use frontend_gpui::host_pages::HostPagesOps as _;
-            self.page_shown(window, cx);
+        use frontend_gpui::host_pages::HostPagesOps as _;
+        if !self.settings_open {
+            self.begin_settings();
         }
+        self.settings_open = true;
+        self.page_shown(window, cx);
         // (each second while it's open: Telemetry's reads, Subscriptions' usage again, as Baude's)
         if !self.settings_ticking {
             self.settings_ticking = true;
@@ -2628,7 +2630,7 @@ impl Record {
         {
             use frontend_gpui::resources::ResourcesHost;
             if let Some(here) = self.res_local() {
-                self.res_call_host::<_, client_core::wire::types::ThemesReply>(
+                self.settings_call::<_, client_core::wire::types::ThemesReply>(
                     &here,
                     client_core::host_ask::themes_msg(),
                     cx,
@@ -2643,6 +2645,7 @@ impl Record {
         wanted.push((true, format!("Export All {}…", book(true)), self.store.notebooks.clone()));
         self.export_rows = wanted.iter().map(|(all, title, _)| (*all, title.clone(), None)).collect();
         for (at, (_, _, notebooks)) in wanted.into_iter().enumerate() {
+            let visit = self.host_pages.visit.clone();
             let task = cx.background_executor().spawn(async move { zip_sizes(&notebooks) });
             cx.spawn(async move |this, cx| {
                 let (alone, whole) = task.await;
@@ -2651,6 +2654,7 @@ impl Record {
                     None => format!("{}; with glossary and chats, not known", size_text(alone)),
                 };
                 let _ = this.update(cx, |this, cx| {
+                    if !this.accepts_settings(&visit) { return; }
                     if let Some(row) = this.export_rows.get_mut(at) {
                         row.2 = Some(said);
                     }
@@ -2659,7 +2663,6 @@ impl Record {
             })
             .detach();
         }
-        self.settings_open = true;
         cx.notify();
     }
 
@@ -4824,6 +4827,10 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
 impl frontend_gpui::host_pages::HostPagesHost for Record {
     fn hp(&self) -> &frontend_gpui::host_pages::HostPages {
         &self.host_pages
+    }
+
+    fn hp_open(&self) -> bool {
+        self.settings_open
     }
 
     fn hp_mut(&mut self) -> &mut frontend_gpui::host_pages::HostPages {

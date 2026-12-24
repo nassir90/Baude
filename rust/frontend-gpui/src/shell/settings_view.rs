@@ -46,6 +46,7 @@ impl Shell {
         client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, screen, None);
         self.area.overlays.clear();
         self.area.overlays.push(Overlay::Settings);
+        self.begin_settings();
         self.area.pages.page = Page::of(page.unwrap_or_default());
         self.page_shown(window, cx);
         self.tick_area(cx);
@@ -57,7 +58,7 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         }) {
-            self.call_host::<_, client_core::wire::types::ThemesReply>(
+            self.settings_call::<_, client_core::wire::types::ThemesReply>(
                 &here,
                 client_core::host_ask::themes_msg(),
                 cx,

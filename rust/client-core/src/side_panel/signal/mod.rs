@@ -115,6 +115,26 @@ pub struct State {
     pub chat_events: Vec<reader::Event>,
 }
 
+/// A palette only needs to reload on the completed schema snapshot,
+/// not for each name a chat looks up.
+pub struct TableWatch {
+    signal: Arc<Signal>,
+    changes: watch::Receiver<u64>,
+    revision: u64,
+}
+
+impl TableWatch {
+    pub async fn changed(&mut self) {
+        while self.changes.changed().await.is_ok() {
+            let revision = self.signal.with(|s| s.tables_revision);
+            if revision != self.revision {
+                self.revision = revision;
+                return;
+            }
+        }
+    }
+}
+
 pub struct Signal {
     pub folder: String,
     pub root: String,
@@ -183,7 +203,7 @@ impl Signal {
             changed: watch::channel(0).0,
             session: Mutex::new(None),
             tools_socket: Mutex::new(None),
-            discovery: Arc::default(),
+            discovery: Mutex::default(),
             code: Mutex::new(lsp::Code::default()),
         });
         let worker = Arc::downgrade(&signal);
@@ -218,6 +238,10 @@ impl Signal {
     /// Told each time what it knows or is doing changes.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    pub fn watch_tables(self: &Arc<Self>) -> TableWatch {
+        TableWatch { signal: self.clone(), changes: self.subscribe(), revision: self.with(|s| s.tables_revision) }
     }
 
     pub fn generation(&self) -> u64 {

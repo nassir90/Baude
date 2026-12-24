@@ -50,11 +50,12 @@ impl Load {
 
 /// The host refresh follows the first (local) results. Slow host calls must
 /// not delay opening saved names or sending a passage.
-pub fn live_names(folder: &str, place: glossary::Place, host: &str, connection: crate::side_panel::signal::live::Host) -> Vec<RefItem> {
+pub fn live_names(folder: &str, place: glossary::Place, host: &str, connection: crate::side_panel::signal::live::Host) -> (Vec<RefItem>, crate::side_panel::signal::TableWatch) {
     let signal = crate::side_panel::signal::Signal::for_place(folder, place.clone(), true);
     signal.set_host(Some(connection));
+    let watch = signal.watch_tables();
     signal.catalogue();
-    ref_search::palette_names_at(place, host)
+    (ref_search::palette_names_at(place, host), watch)
 }
 
 impl Reading {

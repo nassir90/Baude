@@ -886,6 +886,43 @@ mod scan_tests {
         assert!(signal.discovery().cache.lock().unwrap().servers.is_none());
     }
     #[test]
+    fn incomplete_lookup_waits_for_the_flight_before_saving_and_relinking() {
+        use super::super::{glossary, Job, Mention};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, false);
+        let (client, _receiver) = Client::counting_channel();
+        signal.set_host(Some(Host { client, runtime: rt.handle().clone() }));
+        let discovery = signal.discovery();
+        let key = ("alpha".to_string(),"postgres".to_string(),"a".to_string());
+        {
+            let mut cache = discovery.cache.lock().unwrap();
+            cache.started = Some(Instant::now() - PICK_LIMIT);
+            cache.servers = Some((Instant::now(), Ok(vec![key.clone()])));
+        }
+        let name = "LATE_WEATHER_STATS";
+        signal.update(|s| s.shown_texts.push(format!("See `{name}`")));
+        let mut changes = signal.subscribe();
+        let mut tables = signal.watch_tables();
+        signal.post(Job::Resolve { names: vec![(name.into(), "env", true)], mention: Some(Mention::default()), touched: vec![], keep: true });
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while signal.with(|s| s.read == 0) { changes.changed().await.unwrap(); }
+            }).await.unwrap();
+        });
+        let mut glossary = glossary::Glossary::new(glossary::place(folder));
+        assert!(glossary.load(name).is_none());
+        let table = Table { container:key.0.clone(), engine:key.1.clone(), database:key.2.clone(),
+            schema:"public".into(), name:name.into(), columns:vec![] };
+        discovery.cache.lock().unwrap().schemas.insert(key, (Instant::now(),Ok(vec![table])));
+        drop(Flight(discovery));
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), tables.changed()).await.unwrap(); });
+        assert!(glossary.load(name).unwrap().data.db.is_some());
+        assert!(signal.with(|s| !super::super::links::links(s, &format!("See `{name}`")).is_empty()));
+    }
+
+    #[test]
     fn catalogue_and_hover_work_without_a_database() {
         let dir = tempfile::tempdir().unwrap();
         let reader = Signal::for_folder(dir.path().to_str().unwrap(), true);

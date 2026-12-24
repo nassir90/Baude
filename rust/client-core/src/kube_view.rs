@@ -182,14 +182,16 @@ pub fn ns_summary(shown: Option<&[String]>) -> String {
 /// deciding what should replace the one that disappeared.
 #[derive(Debug, PartialEq)]
 pub enum ContextIssue {
+    LostCurrent,
     RemovedPicker(String),
     Unavailable(String),
 }
 
 pub fn context_issue(
-    contexts: &[KubeContext], asked: Option<&str>, removed: Option<&str>, place: &str,
+    contexts: &[KubeContext], asked: Option<&str>, current: Option<&str>, removed: Option<&str>, place: &str,
     rows: &mut std::collections::HashMap<String, KubeRow>,
 ) -> Option<ContextIssue> {
+    if asked.is_none() && current.is_some() && contexts.is_empty() { return Some(ContextIssue::LostCurrent); }
     if asked.is_none() && let Some(gone) = removed {
         return Some(ContextIssue::RemovedPicker(say("kube.removed_status", &[("context", gone.into())])));
     }
@@ -408,12 +410,13 @@ mod tests {
     fn refresh_keeps_the_removed_picker_until_a_context_is_chosen() {
         let restored = [ctx("studio", "localhost", true)];
         let mut rows = std::collections::HashMap::new();
-        assert!(matches!(context_issue(&[], None, None, "", &mut rows), Some(ContextIssue::Unavailable(_))));
+        assert!(matches!(context_issue(&[], None, None, None, "", &mut rows), Some(ContextIssue::Unavailable(_))));
+        assert_eq!(context_issue(&[], None, Some("lab"), None, "", &mut rows), Some(ContextIssue::LostCurrent));
         for contexts in [&[][..], &restored[..]] {
-            let issue = context_issue(contexts, None, Some("lab"), "", &mut rows);
+            let issue = context_issue(contexts, None, None, Some("lab"), "", &mut rows);
             assert!(matches!(issue, Some(ContextIssue::RemovedPicker(status)) if status.contains("lab")));
         }
-        assert_eq!(context_issue(&restored, Some("studio"), Some("lab"), "", &mut rows), None);
+        assert_eq!(context_issue(&restored, Some("studio"), None, Some("lab"), "", &mut rows), None);
     }
 
     #[test]

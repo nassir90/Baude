@@ -253,7 +253,8 @@ pub trait KubeOps: ResCore {
         if let Some(e) = error {
             return k.frame.say(format!("{}: {e}", k.host_name));
         }
-        match kube_view::context_issue(&k.contexts, asked.as_deref(), k.removed.as_deref(), &place, &mut k.rows) {
+        match kube_view::context_issue(&k.contexts, asked.as_deref(), k.context.as_deref(), k.removed.as_deref(), &place, &mut k.rows) {
+            Some(kube_view::ContextIssue::LostCurrent) => return self.kube_cluster_removed(cx),
             Some(kube_view::ContextIssue::RemovedPicker(status)) => {
                 k.frame.body = Body::Own("removed");
                 return k.frame.say(status);

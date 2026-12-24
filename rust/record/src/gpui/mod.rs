@@ -213,6 +213,7 @@ pub struct Record {
     cited: Option<(String, String)>,
     project: Reading,
     catalogue_loading: Option<u64>,
+    catalogue_watch: Option<gpui::Task<()>>,
     /// Recheck the transcript length every couple of seconds while the viewer is open.
     panel_probe: Option<u64>,
     selected: usize,
@@ -452,6 +453,7 @@ impl Record {
             cited: None,
             project: Reading::default(),
             catalogue_loading: None,
+            catalogue_watch: None,
             panel_probe: None,
             selected: 0,
             side: true,
@@ -3463,9 +3465,20 @@ impl Record {
                     }
                     return;
                 }
-                if let Ok(names) = names && names != this.project.names {
-                    this.project.names = names;
-                    this.refresh_pickers(cx);
+                if let Ok((names, mut watch)) = names {
+                    if names != this.project.names {
+                        this.project.names = names;
+                        this.refresh_pickers(cx);
+                    }
+                    this.catalogue_watch = Some(cx.spawn(async move |weak, cx| {
+                        watch.changed().await;
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.project.generation == generation && this.catalogue_loading.is_none()
+                                && (this.palette.is_some() || this.at_list.as_ref().is_some_and(|l| l.mark == '@')) {
+                                this.load_catalogue(cx);
+                            }
+                        });
+                    }));
                 }
             });
         }).detach();

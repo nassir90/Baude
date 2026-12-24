@@ -106,62 +106,121 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
     (std::iter::once(none.clone()).chain(books).collect::<Vec<_>>().join("\n"), none)
 }
 
-/// Selected passages, in the order picked. Keep the same character limit as Record's reader.
-#[derive(Default, Clone)]
-pub struct Passages(Vec<String>);
+/// The words sent to Meta are separate from the compact label in the composer.
+#[derive(Default, Clone, PartialEq)]
+pub struct Passages {
+    pub picks: Vec<String>,
+    pub page: Option<String>,
+    pub limited: bool,
+}
 
 impl Passages {
+    pub fn note(page: &str, selected: &str) -> Option<Self> {
+        let text = crate::markdown_box::to_markdown(selected);
+        if text.trim().chars().count() <= 2 { return None; }
+        let mut result = Self::default();
+        result.pick(&text, false);
+        result.page = Some(page.to_owned());
+        Some(result)
+    }
+
     pub fn pick(&mut self, text: &str, add: bool) {
-        let text = text.trim();
-        if text.is_empty() { return; }
-        if !add { self.0.clear(); }
-        let left = 6000usize.saturating_sub(self.0.iter().map(|s| s.chars().count()).sum());
-        if left > 0 {
-            self.0.push(text.chars().take(left).collect());
-        }
+        if text.trim().chars().count() <= 2 { return; }
+        if !add || self.page.is_some() { *self = Self::default(); }
+        if self.picks.iter().any(|p| p == text) { return; }
+        let left = 6000usize.saturating_sub(self.picks.iter().map(|s| s.chars().count()).sum());
+        let value: String = text.chars().take(left).collect();
+        self.limited = value.len() < text.len();
+        if !value.is_empty() { self.picks.push(value); }
+    }
+
+    fn words(&self) -> String {
+        if self.picks.len() == 1 { return self.picks[0].clone(); }
+        self.picks.iter().enumerate().map(|(i, s)| format!("[{}] {s}", i + 1)).collect::<Vec<_>>().join("\n\n")
     }
 
     pub fn label(&self) -> Option<String> {
-        match self.0.as_slice() {
-            [] => None,
-            [only] => Some(only.clone()),
-            many => Some(many.iter().enumerate().map(|(i, s)| format!("[{}] {s}", i + 1))
-                .collect::<Vec<_>>().join("\n\n")),
-        }
+        if self.picks.is_empty() { return None; }
+        let text = self.words().split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(match &self.page {
+            None => text,
+            Some(page) => format!("{} · {text}", super::pages::short_page(page)),
+        })
     }
 
-    pub fn message(&self, question: &str) -> String {
-        let Some(label) = self.label() else { return question.to_owned() };
-        let question = if question.is_empty() { "What does this mean?" } else { question };
-        let quote = label.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
-        format!("{quote}\n\n{question}")
+    /// Keep a typed Markdown quote untouched. Only a Record selection has this context trailer.
+    pub fn message(&self, question: &str, file: &str, current: bool, names: &[crate::ref_search::RefItem]) -> String {
+        if self.picks.is_empty() { return question.to_owned(); }
+        let question = if question.is_empty() { say("record_meta.explain", &[]) } else { question.to_owned() };
+        let text = self.words();
+        let context = if let Some(page) = &self.page {
+            let why = if current {
+                "A change to this selection is a propose_edit with this exact Markdown as old_text."
+            } else {
+                "The page changed after this passage was selected. Check the current page before proposing an edit."
+            };
+            format!("<selection page=\"{}\" file=\"{}\">\n{text}\n</selection>\n{why}", attr(page), attr(file))
+        } else {
+            let mut context = if self.picks.len() > 1 {
+                format!("[passages, numbered as the user sees them]\n{text}\n[/passages]")
+            } else {
+                format!("[passage]\n{text}\n[/passage]")
+            };
+            let found = names.iter().filter(|n| !n.surface.is_empty() && text.contains(&n.surface))
+                .take(30).map(|n| format!("- {}: {} {}", n.surface, n.what, n.summary)).collect::<Vec<_>>();
+            if !found.is_empty() {
+                context.push_str(&format!("\n[project names in it]\n{}\n[/project names]", found.join("\n")));
+            }
+            context
+        };
+        format!("{question}\n\n[Record selection]\n{context}")
     }
 }
 
-/// Plain Markdown carries the quote through the transcript and a reopened conversation.
-pub fn split_quote(message: &str) -> (Option<String>, &str) {
-    if let Some((head, body)) = message.split_once("\n\n")
-        && let Some(lines) = head.lines().map(|line| line.strip_prefix("> ")).collect::<Option<Vec<_>>>()
-        && !lines.is_empty()
-    {
-        return (Some(lines.join("\n")), body);
-    }
-    (None, message)
+fn display_selection(text: &str) -> String {
+    let Some((question, context)) = text.rsplit_once("\n\n[Record selection]\n") else { return text.into() };
+    let Some((header, rest)) = context.split_once('\n') else { return text.into() };
+    let (page, end) = match header {
+        "[passage]" => (String::new(), "\n[/passage]"),
+        "[passages, numbered as the user sees them]" => (String::new(), "\n[/passages]"),
+        _ => {
+            let Some((name, _)) = header.strip_prefix("<selection page=\"").and_then(|h| h.split_once("\" file=\"")) else { return text.into() };
+            let name = name.replace("&quot;", "\"").replace("&lt;", "<").replace("&amp;", "&");
+            (format!("{} · ", super::pages::short_page(&name)), "\n</selection>")
+        }
+    };
+    let Some((words, _)) = rest.rsplit_once(end) else { return text.into() };
+    let label = format!("{page}{}", words.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut shown: String = label.chars().take(400).collect();
+    if shown.len() < label.len() { shown.push('…'); }
+    format!("> {shown}\n\n{question}")
 }
 
 #[test]
 fn selected_passages_round_trip_as_one_quote() {
     let mut picks = Passages::default();
-    assert_eq!(picks.message("Hello"), "Hello");
-    picks.pick(" first ", false);
-    assert_eq!(split_quote(&picks.message("")), (Some("first".into()), "What does this mean?"));
+    assert_eq!(said_of("> typed\n\nhello"), "> typed\n\nhello");
+    picks.pick("first", false);
+    picks.pick("first", true);
+    assert_eq!(said_of(&picks.message("", "", true, &[])), "> first\n\nWhat does this mean?");
     picks.pick("second\nline", true);
-    let shown = "[1] first\n\n[2] second\nline";
-    assert_eq!(picks.label().as_deref(), Some(shown));
-    assert_eq!(split_quote(&picks.message("Explain")), (Some(shown.into()), "Explain"));
-    picks.pick(&"é".repeat(6100), false);
-    assert_eq!(picks.label().unwrap().chars().count(), 6000);
-    assert_eq!(split_quote("ordinary\n\ntext"), (None, "ordinary\n\ntext"));
+    assert_eq!(picks.label().unwrap(), "[1] first [2] second line");
+    assert_eq!(said_of(&picks.message("Explain", "", true, &[])), "> [1] first [2] second line\n\nExplain");
+    picks.pick(&"é\n".repeat(6100), false);
+    assert!(picks.limited);
+    assert!(!picks.label().unwrap().contains('\n'));
+    assert!(said_of(&picks.message("Why", "", true, &[])).ends_with("…\n\nWhy"));
+}
+
+#[test]
+fn selected_notes_send_markdown_without_the_label() {
+    assert!(Passages::note("Home", "\n  ").is_none());
+    assert!(Passages::note("Home", "éé").is_none());
+    let note = Passages::note("Home", "• Ship Monday").unwrap();
+    let msg = note.message("Change", "Home.md", true, &[]);
+    assert!(msg.contains("<selection page=\"Home\" file=\"Home.md\">\n- Ship Monday\n</selection>"));
+    assert!(msg.contains("old_text"));
+    assert_eq!(said_of(&msg), "> Home · - Ship Monday\n\nChange");
 }
 
 /// A window keeps one Meta conversation. Implicit page targets are only valid
@@ -592,7 +651,7 @@ pub fn host_elsewhere(args: &serde_json::Value, picked: &[String]) -> Option<Str
 /// What you said, of a message Meta was sent in Record: what it was told of the notebook with the first one taken off.
 pub fn said_of(text: &str) -> String {
     let said = text.split("\n\n<notebook ").next().unwrap_or(text);
-    said.split("\n\n<no-notebook-open ").next().unwrap_or(said).to_owned()
+    display_selection(said.split("\n\n<no-notebook-open ").next().unwrap_or(said))
 }
 
 /// The pages a change left gone (notebook id, page; in the notebooks it changed): deleted, or moved away, by its own

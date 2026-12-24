@@ -3,6 +3,7 @@ package dev.baude.android
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.ui.graphics.asImageBitmap
+import dev.baude.android.screenshots.freshCompose
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -73,8 +74,7 @@ class PictureCacheTest {
         val asked = ArrayList<String>()
         val key = androidx.compose.runtime.mutableStateOf("a")
         var got: Decoded? = null
-        org.robolectric.shadows.ShadowChoreographer.setPaused(true) // (frames as the clock's moved on)
-        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
+        freshCompose()
         val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
         fun wait(what: String, done: () -> Boolean) { // (decoded on another thread: real time, and the main thread's)
             for (i in 0 until 500) {

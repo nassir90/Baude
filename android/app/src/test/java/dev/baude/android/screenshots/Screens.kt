@@ -41,7 +41,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
@@ -63,8 +62,6 @@ abstract class Screens(private val theme: String) {
     @Before fun up() {
         dev.baude.android.HomeScroll.reset()
         freshCompose()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         Mesh.app = activity.applicationContext
         Settings.load(activity)

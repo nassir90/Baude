@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.baude.android.screenshots.freshCompose
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,8 +35,7 @@ class SelectScrollTest {
     }
 
     private fun list(): Pair<ComponentActivity, LazyListState> {
-        org.robolectric.shadows.ShadowChoreographer.setPaused(true) // (frames as the clock's moved on)
-        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        freshCompose()
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         val state = LazyListState()
         activity.setContent {

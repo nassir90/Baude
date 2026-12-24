@@ -4,10 +4,10 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     AppContext as _, Bounds, Context, Entity, HighlightStyle, IntoElement, Modifiers, MouseButton, ParentElement as _,
-    Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+    EntityInputHandler as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Undo};
+use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo};
 use crate::actions::SelectRight;
 
 struct Page {
@@ -201,6 +201,50 @@ fn a_selection_is_drawn_over_its_words_and_not_an_insert_at_its_edge(cx: &mut Te
         assert!(after[0].left() > x(5) && after[0].right() == x(7));
         assert!(ink(0..2).is_empty(), "hidden words have no ink");
     });
+}
+
+/// Text being composed (Japanese, an accent held) on a line below one with hidden markup: marked where it is in the
+/// source, and its candidates' window put where it's drawn.
+#[gpui::test]
+fn composed_text_is_marked_where_it_is_drawn(cx: &mut TestAppContext) {
+    let (input, cx) = page("**two**\nsix **b** end", &Spans::default(), cx);
+    // "six **b** end" starts at 8: past the bold, at " end" (17), in the source.
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(17, w, cx);
+        i.replace_and_mark_text_in_range(None, "に", None, w, cx);
+    });
+    act(&input, cx, |i, w, cx| i.replace_and_mark_text_in_range(None, "にほ", None, w, cx));
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "**two**\nsix **b**にほ end");
+    let (start, end) = (at(&input, cx, 17), at(&input, cx, 23));
+    act(&input, cx, |i, w, cx| {
+        let marked = i.marked_text_range(w, cx).expect("composing");
+        assert_eq!(marked, 17..19, "in UTF-16, of the source");
+        let bounds = i.last_bounds.expect("drawn");
+        let drawn = i.bounds_for_range(marked, bounds, w, cx).expect("drawn");
+        assert_eq!((drawn.left(), drawn.top(), drawn.right()), (start.left(), start.top(), end.left()));
+        i.replace_text_in_range(None, "日本", w, cx);
+        assert!(i.marked_text_range(w, cx).is_none());
+    });
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "**two**\nsix **b**日本 end");
+}
+
+/// What Find matches in hidden markup is shown while Find is open; a match in the words shows nothing more.
+#[gpui::test]
+fn a_find_match_in_hidden_markup_shows_its_line(cx: &mut TestAppContext) {
+    for (from, len, shown) in [(4, 2, true), (6, 3, false)] {
+        let (input, cx) = page("one\n**two**\n**six**", &Spans::default(), cx);
+        input.update(cx, |i, _| i.searchable = true);
+        act(&input, cx, |i, w, cx| i.set_cursor(from, w, cx));
+        act(&input, cx, |i, w, cx| {
+            for _ in 0..len {
+                i.select_right(&SelectRight, w, cx);
+            }
+            i.on_action_search(&Search, w, cx);
+        });
+        act(&input, cx, |_, _, cx| cx.notify());
+        let left = at(&input, cx, 0).origin.x;
+        assert_eq!((at(&input, cx, 6).origin.x > left, at(&input, cx, 14).origin.x > left), (shown, shown));
+    }
 }
 
 /// A composer or a search field: not one of the page's structures is made for it, so it's as it was before there were any.

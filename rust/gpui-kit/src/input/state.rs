@@ -547,14 +547,22 @@ impl InputState {
             lines.insert(self.text.offset_to_point(self.cursor()).row);
         }
         // (a match of Find's in markup or an address: shown, or there'd be nothing to see)
-        if let Some(matches) = self.search_panel.as_ref().and_then(|p| p.read(cx).matcher().map(|m| m.matched_ranges.clone())) {
+        let matches = self.search_panel.as_ref().and_then(|p| p.read(cx).matcher().map(|m| m.matched_ranges.clone()));
+        if let Some(matches) = matches.filter(|m| !m.is_empty()) {
+            // (what each line hides when none is shown: a line shown now can't say)
+            let hiding = match &self.text_wrapper.page_layout {
+                Some(layout) if !self.text_wrapper.revealed.is_empty() => {
+                    Some(layout(&self.text.to_string(), &Default::default(), cx))
+                }
+                _ => None,
+            };
+            let hiding = hiding.as_ref().unwrap_or(&self.text_wrapper.blocks);
             for range in matches.iter() {
                 let row = self.text.offset_to_point(range.start).row;
                 let start = self.text.line_start_offset(row);
-                let hidden = self.text_wrapper.blocks.get(row).is_some_and(|line| {
+                if hiding.get(row).is_some_and(|line| {
                     line.spans.hidden().iter().any(|h| start + h.start < range.end && range.start < start + h.end)
-                });
-                if hidden || self.text_wrapper.revealed.contains(&row) {
+                }) {
                     lines.insert(row);
                 }
             }

@@ -105,11 +105,8 @@ pub struct DocsPane {
     empty: frontend_gpui::page_looks::EmptyLinks,
     /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
     editor_stale: bool,
-    /// The page the box shows (its notebook's host and session, its name), and its Markdown as the core last had it.
+    /// The page the box shows: its notebook's host and session, its name.
     given: Option<(DocsTarget, String)>,
-    given_text: String,
-    /// Written in while the page was being saved: handed to the core once it has been.
-    held: bool,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -175,8 +172,6 @@ impl DocsPane {
             empty: Default::default(),
             editor_stale: false,
             given: None,
-            given_text: String::new(),
-            held: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -496,12 +491,14 @@ impl DocsPane {
         let row = |at: usize| tracked.kept[..at.min(tracked.kept.len())].matches('\n').count();
         let last = row(tracked.kept.len());
         let change = |(i, p): (usize, &page::Proposal)| {
+            // (one with no passage left, what it takes away or hangs from deleted: under the line before)
+            let before = tracked.placed(i).filter(|_| p.old.is_empty()).map(|at| row(at).saturating_sub(1));
             let rows = tracked.placed(i).filter(|_| !p.old.is_empty()).map(|at| {
                 row(at)..row(at + p.old.trim_end_matches('\n').len()) + 1
             });
             let green = if p.adds() { p.green() } else { p.new.as_str() };
             Waiting {
-                under: rows.as_ref().map_or(last, |r| r.end - 1),
+                under: rows.as_ref().map_or(before.unwrap_or(last), |r| r.end - 1),
                 struck: rows.filter(|_| !p.adds()),
                 green: (!green.is_empty()).then(|| green.strip_suffix('\n').unwrap_or(green).to_owned()),
                 current: current == Some(i),
@@ -510,7 +507,7 @@ impl DocsPane {
         tracked.proposals.iter().enumerate().map(change).collect()
     }
 
-    /// Whether the page may be written in now (while it's saved too: what's written then is held till it has been).
+    /// Whether the page may be written in now (while it's being saved too).
     fn can_write(&self) -> bool {
         self.core.editable && (self.core.sensitive || self.core.saving())
     }
@@ -526,23 +523,14 @@ impl DocsPane {
             let editor =
                 page_editor::new_input_changed(&kept, &self.scroll, struck, page_editor::struck, self.empty.clone(), window, cx);
             self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, input, _, cx| {
-                if this.core.sensitive {
-                    this.take_written(input, cx);
-                } else {
-                    this.held = true;
-                }
+                this.take_written(input, cx);
             }));
-            (self.editor_stale, self.held) = (false, false);
-            (self.given, self.given_text) = (page, kept);
+            self.editor_stale = false;
+            self.given = page;
             self.editor = Some(editor.clone());
             return editor;
         };
         let same = page == self.given;
-        // (written in while the page was being saved, and it was saved as it was: that's the page now)
-        if self.core.sensitive && std::mem::take(&mut self.held) && same && self.core.tracked().kept == self.given_text {
-            self.take_written(&editor, cx);
-            self.editor_stale = false;
-        }
         if std::mem::take(&mut self.editor_stale) || !same {
             let kept = self.core.tracked().kept.clone();
             if same {
@@ -551,7 +539,7 @@ impl DocsPane {
                 page_editor::set_text(&editor, &kept, window, cx);
                 editor.update(cx, |e, _| e.forget_history());
             }
-            (self.given, self.given_text) = (page, kept);
+            self.given = page;
         }
         editor
     }
@@ -561,7 +549,6 @@ impl DocsPane {
         let text = page_editor::written_over(&self.core.tracked().kept, &editor.read(cx).value());
         if text != self.core.tracked().kept {
             self.core.typed(&text, Instant::now());
-            self.given_text = text;
             self.arm(cx);
         }
     }

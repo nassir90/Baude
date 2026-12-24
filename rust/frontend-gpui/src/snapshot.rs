@@ -19,7 +19,9 @@ pub fn hidden(shot: bool) -> bool {
 /// window's frame saved to path once it's settled (app: whose, for what's said if it can't be), then the app quit.
 pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {
-        for _ in 0..SETTLE_S * 10 {
+        // (BAUDE_SNAPSHOT_SETTLE: other seconds, for a scene that takes longer)
+        let settle = std::env::var("BAUDE_SNAPSHOT_SETTLE").ok().and_then(|s| s.parse().ok()).unwrap_or(SETTLE_S);
+        for _ in 0..settle * 10 {
             let _ = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
             cx.background_executor().timer(Duration::from_millis(100)).await;
         }

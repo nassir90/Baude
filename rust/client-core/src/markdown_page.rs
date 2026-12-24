@@ -1002,6 +1002,12 @@ mod tests {
                 let mut accepted = page.clone();
                 accepted.decide_all(true);
                 assert_eq!(accepted.kept, page.written(), "{page:?}");
+                // (saved, and read again)
+                let again = Tracked::new(&page.kept, &page.written());
+                assert_eq!((&again.kept, again.written()), (&page.kept, page.written()));
+                if roll(4) == 0 {
+                    page = again;
+                }
             }
         }
     }

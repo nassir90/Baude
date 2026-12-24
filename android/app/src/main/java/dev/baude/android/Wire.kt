@@ -499,7 +499,7 @@ open class Connection(
                 while (true) {
                     val line = queue.take()
                     if (line === END) break
-                    stream.write((line.toString() + "\n").toByteArray(Charsets.UTF_8))
+                    stream.write(JsonBytes.line(line))
                     if (queue.isEmpty()) stream.flush()
                 }
             } catch (e: Exception) {

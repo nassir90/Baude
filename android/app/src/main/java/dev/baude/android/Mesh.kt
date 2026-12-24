@@ -1557,6 +1557,7 @@ object Mesh {
             }
             val lines = ArrayList<Line>().also { record(JSONObject().put("type", "user").put("message",
                 msg.getJSONObject("message")), "user", id, it, sidechain = false) }.filter { it.kind == "you" }
+            for (l in lines) for (f in l.files) f.picture?.key // (made of all its base64: here, not as it's first drawn)
             main.post {
                 val kept = keep && isOpen(chat)
                 val sent = Outgoing(id, lines, text, files, kept)

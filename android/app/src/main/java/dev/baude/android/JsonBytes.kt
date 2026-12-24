@@ -8,6 +8,47 @@ object JsonBytes {
     private const val QUOTE = '"'.code.toByte()
     private const val BACK = '\\'.code.toByte()
 
+    /** A message's line, as JSONObject.toString writes it but for a long string with nothing in it to escape (a picture's
+     * base64), whose letters are copied at once: toString looks at them one by one, 40 ms for a photo on a fast machine. */
+    fun line(o: org.json.JSONObject): ByteArray = java.io.ByteArrayOutputStream(256).also { write(o, it); it.write(NL.toInt()) }.toByteArray()
+
+    private fun write(v: Any?, out: java.io.ByteArrayOutputStream) {
+        fun put(s: String) = s.toByteArray(Charsets.UTF_8).let { out.write(it, 0, it.size) }
+        when (v) {
+            null, org.json.JSONObject.NULL -> put("null")
+            is org.json.JSONObject -> {
+                var sep = '{'
+                for (k in v.keys()) {
+                    out.write(sep.code)
+                    put(org.json.JSONObject.quote(k) + ":")
+                    write(v.opt(k), out)
+                    sep = ','
+                }
+                put(if (sep == '{') "{}" else "}")
+            }
+            is org.json.JSONArray -> {
+                out.write('['.code)
+                for (i in 0 until v.length()) {
+                    if (i > 0) out.write(','.code)
+                    write(v.opt(i), out)
+                }
+                out.write(']'.code)
+            }
+            is Number -> put(org.json.JSONObject.numberToString(v))
+            is Boolean -> put(v.toString())
+            else -> {
+                val s = v.toString()
+                val b = if (s.length < LONG) null else s.toByteArray(Charsets.UTF_8)
+                if (b == null || b.any { it == QUOTE || it == BACK || it in 0..31 }) return put(org.json.JSONObject.quote(s))
+                out.write(QUOTE.toInt())
+                out.write(b, 0, b.size)
+                out.write(QUOTE.toInt())
+            }
+        }
+    }
+
+    private const val LONG = 4096
+
     private fun space(b: ByteArray, at: Int, to: Int): Int {
         var i = at
         while (i < to && (b[i].toInt() == 32 || b[i].toInt() in 9..13)) i++

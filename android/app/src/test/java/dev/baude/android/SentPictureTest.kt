@@ -59,6 +59,15 @@ class SentPictureTest {
         assertFalse(seeThrough(made(png(40, 30, Color.WHITE))))
     }
 
+    @Test fun aMessagesLineReadsBackTheSame() {
+        val long = "AZaz09+/=".repeat(1000)
+        val o = JSONObject().put("op", "input").put("n", 3).put("d", 1.5).put("yes", true).put("none", JSONObject.NULL).put("long", long)
+            .put("odd", "é \"q\" \\ \u2028\n".repeat(1000)).put("empty", JSONObject()).put("a\"b", org.json.JSONArray().put("é\n").put(JSONObject().put("x", long)).put(org.json.JSONArray()))
+        val line = String(JsonBytes.line(o), Charsets.UTF_8)
+        assertEquals(line.length - 1, line.indexOf('\n')) // (one line, however it's written)
+        assertEquals(o.toString(), JSONObject(line).toString())
+    }
+
     @Test fun aSmallOneGoesAsItIs() {
         val b = png(300, 200, Color.WHITE)
         assertSame(b, prepare(b, "image/png")!!.second)

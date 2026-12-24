@@ -72,6 +72,7 @@ mod permission_mode;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;
+mod outgoing;
 mod palette;
 use frontend_gpui::resources;
 mod row_menu;
@@ -714,9 +715,13 @@ struct Shell {
     /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
     sidebar_width: f32,
     sidebar_drag: Option<(f32, f32)>,
-    /// Words a call heard and hadn't sent when it was hung up: put in that call's chat's box as the window's next
-    /// drawn (in whichever well shows it), after anything typed.
-    put_in_box: Option<(Option<HostItem>, String)>,
+    /// Words to go back in a chat's box (a message refused, a call hung up with words not sent) as the window's next
+    /// drawn, in whichever well shows it.
+    put_in_box: Vec<outgoing::PutBack>,
+    /// What's been sent, however it was, till its chat shows it (outgoing.rs).
+    outbox: client_core::outbox::Outbox<outgoing::Parts>,
+    /// One of Baude's own commands couldn't be done: left as written (outgoing.rs).
+    command_left: bool,
     chat_focus: gpui::FocusHandle,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
@@ -784,8 +789,6 @@ struct Shell {
     /// ⌘↵ / Ctrl+↵ held in a busy chat's box: since when (or, in the jump-hold scene, how far it's filled); let go
     /// early, queued as ⌘↵ does; held past review::HOLD_MS (Accept's and GTK's), sent now (queue_jump).
     jump_hold: Option<JumpHold>,
-    /// The send under way is the jump's: queued, then sent now.
-    jumping: bool,
     scene_type_since: Option<std::time::Instant>,
     /// The scrollprobe scene, while it runs (scroll_probe.rs).
     probe: Option<scroll_probe::Probe>,
@@ -1232,7 +1235,9 @@ impl Shell {
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
             sidebar_drag: None,
-            put_in_box: None,
+            put_in_box: Vec::new(),
+            outbox: Default::default(),
+            command_left: false,
             chat_focus: cx.focus_handle(),
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -1288,7 +1293,6 @@ impl Shell {
                 .find_map(|s| s.strip_prefix("jump-hold:"))
                 .and_then(|f| f.parse::<f32>().ok())
                 .map(|f| JumpHold { at: std::time::Instant::now(), owner: None, fired: false, frozen: Some(f.clamp(0., 1.)) }),
-            jumping: false,
             probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),
             older_failed: None,
@@ -1851,6 +1855,7 @@ impl Shell {
         self.meta_refresh(cx);
         // (its other chat wells, beside it and in its frames)
         self.refresh_wells(cx);
+        self.outgoing_seen();
         // (Meta's own conversations: its page's, not the left bar's)
         let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
         desktop::hide_meta_chats(&mut self.frame.groups, self.meta.chat().as_ref(), &kept);
@@ -1917,7 +1922,7 @@ impl Shell {
             let picked = self.new_host.replace(local);
             // (the launch's own new chat: a page opened meanwhile (Ongoing Feedback, Meta) stays where it is)
             self.launch_start = true;
-            self.start(self.cwd.clone(), None, cx);
+            self.start(self.cwd.clone(), cx);
             self.new_host = picked;
         }
         self.finish_provider_moves(cx);
@@ -2712,61 +2717,6 @@ impl Shell {
         }
     }
 
-    /// What's written in the box sent to the ask being replied to (inbox_say), not the chat; put back, and said, if
-    /// its host won't take it.
-    fn send_ask_reply(&mut self, chat: HostItem, ask: client_core::inbox::AskRef, typed: String, window: &mut Window, cx: &mut Context<Self>) {
-        let composer = self.composer.clone();
-        composer.update(cx, |input, cx| input.set_value("", window, cx));
-        self.replying = None;
-        cx.notify();
-        let Some(client) = self.network.client(&ask.host) else {
-            // (put back, still replying: sent again, it goes to the ask, not the chat)
-            composer.update(cx, |input, cx| input.set_value(typed, window, cx));
-            self.replying = Some((chat, ask));
-            self.failure = Some(say("sidebar.no_connection", &[]));
-            return;
-        };
-        let back = (chat, ask.clone());
-        let (id, text) = (ask.ask.id.clone(), client_core::markdown_box::to_markdown(&typed));
-        // (what's attached to the chat's box goes to the ask with it, taken off the box (P837-1: the chat's Reply too))
-        let source = self.box_key();
-        let held = self.attachments.get(&source).cloned().unwrap_or_default();
-        let attached: Vec<_> = held.iter().map(attachments::Held::attachment).collect();
-        let sent: Vec<u64> = held.iter().map(|h| h.id).collect();
-        self.attachments_sent(&source, &sent);
-        let task = self.runtime.spawn(async move { client.inbox_say(&id, &text, &attached).await.map_err(|e| e.to_string()) });
-        let handle = self.window;
-        cx.spawn(async move |weak, cx| {
-            let failed = match task.await {
-                Ok(Ok(())) => return,
-                Ok(Err(why)) => why,
-                Err(e) => e.to_string(),
-            };
-            let _ = handle.update(cx, |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    // (what's been written since kept)
-                    if this.composer.read(cx).value().trim().is_empty() {
-                        let composer = this.composer.clone();
-                        composer.update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
-                        // (still replying, while it's the same chat: sent again, it goes to the ask)
-                        if this.view.selected_chat.as_ref() == Some(&back.0) && this.replying.is_none() {
-                            this.replying = Some(back.clone());
-                        }
-                    }
-                    // (what went with it put back on its chat's box, ahead of anything attached since)
-                    if !held.is_empty() {
-                        let now = this.attachments.entry(source.clone()).or_default();
-                        let since = std::mem::take(now);
-                        now.extend(held.iter().cloned());
-                        now.extend(since);
-                    }
-                    this.failure = Some(failed);
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
-    }
 
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
@@ -3290,7 +3240,7 @@ impl Shell {
                 cx.notify();
             }
             Some(item) => self.move_to_folder(Some(item), cwd, cx),
-            None => self.start(Some(cwd), None, cx),
+            None => self.start(Some(cwd), cx),
         }
     }
 
@@ -3385,8 +3335,9 @@ impl Shell {
         .detach();
     }
 
-    /// A new chat on the host picked beside New session, in cwd; prompt sent once it's there.
-    fn start(&mut self, cwd: Option<String>, prompt: Option<SharedString>, cx: &mut Context<Self>) {
+    /// A new chat on the host picked beside New session, in cwd; what's been written for it (To::New) sent once it's
+    /// there.
+    fn start(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
@@ -3413,7 +3364,7 @@ impl Shell {
         // still allow their caller to supply replacement text via draft_put.
         if parent.is_none() {
             self.save_box_before_switch(cx);
-            if prompt.is_none() { self.draft_put = Some(String::new()); }
+            if !self.outbox.busy(&To::New) { self.draft_put = Some(String::new()); }
         }
         self.pending = true;
         self.failure = None;
@@ -3460,7 +3411,10 @@ impl Shell {
                             host,
                             id: session.id,
                         };
-                        if parent.is_some() && this.pending_parent != parent { return; }
+                        if parent.is_some() && this.pending_parent != parent {
+                            for m in this.outbox.not_started() { this.give_back(m, None, cx); }
+                            return;
+                        }
                         if let Some(parent) = parent {
                             this.save_box_before_switch(cx);
                             this.draft_put = Some(String::new());
@@ -3485,26 +3439,20 @@ impl Shell {
                         this.history_key = None;
                         this.reshape(None);
                         this.refresh(cx);
-                        // (what was attached before it started goes with its first message: kept as the new chat's,
-                        // shown in its box till it's sent, so a send that fails leaves it there to send again)
-                        if let Some(prompt) = &prompt && voice_epoch.is_some() {
-                            this.send_spoken(Some(chat), prompt.to_string(), cx);
-                        } else if let Some(prompt) = prompt {
-                            if let Some(held) = this.attachments.remove(&None) {
-                                this.attachments.entry(Some(chat.clone())).or_default().extend(held);
-                            }
-                            this.deliver(chat.clone(), Some(chat), prompt, cx);
-                        }
+                        this.outbox.started(&chat);
+                        this.pump(&To::Chat(chat), cx);
                     }
                     Ok(Err(error)) => {
                         this.failure = Some(error.to_string());
                         this.voice.failed_start(voice_epoch);
                         this.pending_parent = None;
+                        for m in this.outbox.not_started() { this.give_back(m, None, cx); }
                     }
                     Err(error) => {
                         this.failure = Some(error.to_string());
                         this.voice.failed_start(voice_epoch);
                         this.pending_parent = None;
+                        for m in this.outbox.not_started() { this.give_back(m, None, cx); }
                     }
                 }
                 cx.notify();
@@ -3684,7 +3632,7 @@ impl Shell {
     }
 
     /// ⌘↵ pressed in a busy chat: its hold timed, the chip filling, until it's let go (key_up_jump) or it's held long
-    /// enough (queue_jump).
+    /// enough, sent now.
     fn start_jump_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = std::time::Instant::now();
         self.jump_hold = Some(JumpHold { at, owner: self.box_key(), frozen: None, fired: false });
@@ -3724,22 +3672,6 @@ impl Shell {
         }
     }
 
-    /// ⌘↵ held long enough: what's in the box queued and sent now (the turn going interrupted, as a queued message's
-    /// Send now does); the box empty, the last message queued sent now.
-    fn queue_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
-        if !self.composer.read(cx).value().trim().is_empty() {
-            self.jumping = true;
-            self.send(window, cx);
-            self.jumping = false;
-        } else if let Some(chat) = self.view.selected_chat.clone()
-            && let Some(last) = self.network.read(|app| client_core::queue::queued(app, &chat)).pop()
-        {
-            self.queue_change(chat, QueueChange::SendNow(last.id), cx);
-        }
-        cx.notify();
-    }
-
     /// The ⌘↵ hold's chip's fill, and how far it's grown out (as Space's does).
     pub(super) fn jump_fill(&self, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
         if self.drawing_inactive { return None; }
@@ -3757,134 +3689,6 @@ impl Shell {
 
     fn chat_busy(&self) -> bool {
         self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
-    }
-
-    /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.voice.composer_submitted(false);
-        if self.attach_failed() || self.read_only().0 { return; }
-        // (a revert waiting: made first, then what's in the box sent: revert.rs)
-        if self.commit_revert(window, cx) {
-            return;
-        }
-        // (what's typed and sent shown at the end, the reply followed as it comes; a voice call's turns leave the
-        // conversation where it's scrolled to: owner, 2026-12-13; so do dictation's sends, owner 2026-12-15)
-        if !self.composer.read(cx).value().trim().is_empty() && !self.voice.dictated {
-            self.list.set_follow_mode(gpui::FollowMode::Tail);
-            self.list.scroll_to_end();
-        }
-        // (what's written as Markdown: its bullets "-" again, as GTK sends it)
-        let typed = self.composer.read(cx).value();
-        let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();
-        // (replying to one of the chat's asks: what's written goes to it, what's attached with it (P837-1); Baude's own
-        // /commands still the chat's; a model's own question (AskUserQuestion) takes words alone, so with files attached
-        // it's the chat's: the reply let go of, not shown as if it were)
-        let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
-        if let Some((chat, ask)) = self.replying.clone()
-            && self.view.selected_chat.as_ref() == Some(&chat)
-            && !text.trim_start().starts_with('/')
-        {
-            let takes_files = !ask.ask.question.as_ref().is_some_and(Option::is_some);
-            if attached && !takes_files {
-                self.replying = None;
-            } else if !text.trim().is_empty() || attached {
-                return self.send_ask_reply(chat, ask, typed.to_string(), window, cx);
-            }
-        }
-        // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
-        if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
-            if let Some(question) = question
-                && side_panel::lists::chat_item(self).is_some()
-            {
-                let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                side_panel::side_questions::ask(self, &question, cx);
-                self.show_page(client_core::side_panel::Page::SideQuestions, cx);
-            }
-            return;
-        }
-        // (Baude's own commands, handled here and never sent: /new and /clear a fresh session, /cd another folder)
-        match client_core::slash::local(&text) {
-            Some(client_core::slash::Local::New) => {
-                // (a start already under way: left typed, nothing switched)
-                if self.pending {
-                    return;
-                }
-                let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                // (on the chat's own host, in its folder: windowproc's new_session_on)
-                let cwd = self.current().and_then(|c| c.cwd.clone().flatten()).or_else(|| self.cwd.clone());
-                if let Some(item) = self.view.selected_chat.clone() {
-                    self.new_host = Some(item.host);
-                }
-                return self.start(cwd, None, cx);
-            }
-            Some(client_core::slash::Local::Cd(path)) => {
-                // (emptied only once it's moved: refused, what was typed stays)
-                if self.cd(&path, cx) {
-                    let composer = self.composer.clone();
-                    composer.update(cx, |input, cx| input.set_value("", window, cx));
-                }
-                return;
-            }
-            // (/login: claude auth login on the open chat's host, the card at its end; /logout: signed out here)
-            Some(client_core::slash::Local::Login(args)) => {
-                let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                return self.login_start(args, cx);
-            }
-            Some(client_core::slash::Local::Logout) => {
-                let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                return self.logout(cx);
-            }
-            None => {}
-        }
-        if self.pending {
-            return;
-        }
-        // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
-        if self.context_exhausted() && !text.trim_start().starts_with('/') {
-            return;
-        }
-        let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
-        if text.trim().is_empty() && !attached {
-            return;
-        }
-        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
-        // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
-        // (its subscription disabled or used up: queued the same way, held by its host till it's back, a zzz beside it)
-        if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty() && !attached)
-            && (self.chat_busy() || self.chat_asleep(&chat, cx))
-        {
-            self.draft_sent = Some(typed.to_string());
-            let composer = self.composer.clone();
-            composer.update(cx, |input, cx| input.set_value("", window, cx));
-            self.drafts.remove(&chat);
-            self.queue_message(chat, text.trim(), self.jumping, cx);
-            return;
-        }
-        self.telemetry_turn_sent(cx);
-        match self
-            .view
-            .selected_chat
-            .clone()
-            .filter(|chat| !chat.host.is_empty())
-        {
-            Some(chat) => self.deliver(chat.clone(), Some(chat), text, cx),
-            None => self.start(self.cwd.clone(), Some(text), cx),
-        }
-    }
-
-    /// text sent to chat; the composer emptied once it's taken (if it still holds that text), else the draft
-    /// kept for that chat dropped.
-    /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
-    /// text queued at chat's end (the box, dictation, a call's turn while the chat's at a turn); `now` (Space held):
-    /// once queued, sent now by the queued message's own Send now.
-    pub(super) fn queue_message(&mut self, chat: HostItem, text: &str, now: bool, cx: &mut Context<Self>) {
-        let queued = client_core::queue::message(text);
-        let then = now.then(|| QueueChange::SendNow(queued.id.clone()));
-        self.queue_then(chat, QueueChange::Add(queued), then, cx);
     }
 
     /// The answers held for the open chat as they're drawn (its host's, those on their way left out; the held:TEXT
@@ -3945,14 +3749,21 @@ impl Shell {
         });
     }
 
+    /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
     fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {
+        if self.change_outgoing(&change, cx) { return; }
         self.queue_then(chat, change, None, cx)
     }
 
     /// queue_change, and once its host has taken it, `then` (a message queued, then sent now by its Send now).
     fn queue_then(&mut self, chat: HostItem, change: QueueChange, then: Option<QueueChange>, cx: &mut Context<Self>) {
         let origin = self.well_for_chat(&chat);
+        let adding = match &change {
+            QueueChange::Add(queued) => Some(queued.id.clone()),
+            _ => None,
+        };
         let Some(client) = self.network.client(&chat.host) else {
+            if let Some(id) = adding { self.refused(&id, say("sidebar.no_connection", &[]), cx); }
             return;
         };
         let network = self.network.clone();
@@ -3973,20 +3784,13 @@ impl Shell {
         // (what's sent shown from the moment it's sent till the chat shows it said, never out of sight between:
         // queued at once, before its host answers; a Send now's messages shown said as they leave the queue, as its
         // host may tell them only once its agent takes them in: BaudeInternal#694)
-        let adding = match &change {
-            QueueChange::Add(queued) => {
-                self.network.queue_adding(&chat.host, &chat.id, queued);
-                Some(queued.id.clone())
-            }
-            _ => None,
-        };
+        if let QueueChange::Add(queued) = &change {
+            self.network.queue_adding(&chat.host, &chat.id, queued);
+        }
+        let added = adding.clone();
         let before = match &change {
             QueueChange::SendNow(_) => self.network.read(|app| client_core::queue::queued(app, &chat)),
             _ => Vec::new(),
-        };
-        let refused_text = match &change {
-            QueueChange::Add(queued) => Some(queued.text.clone()),
-            _ => None,
         };
         let task = self.runtime.spawn(async move {
             for tool_use_id in moving {
@@ -4009,7 +3813,6 @@ impl Shell {
             }
             result
         });
-        let window = self.window.clone();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -4017,123 +3820,25 @@ impl Shell {
                     Ok(Err(error)) => error.to_string(),
                     Err(error) => error.to_string(),
                     Ok(Ok(())) => {
+                        // (its host's queue has it from here)
+                        if let Some(id) = &added { this.outbox.take(id); }
                         if let Some(next) = then {
-                            this.queue_change(next_chat, next, cx);
+                            this.queue_change(next_chat.clone(), next, cx);
                         }
+                        if added.is_some() { this.pump(&To::Chat(next_chat), cx); }
                         cx.notify();
                         return;
                     }
                 };
-                // A failed queue add belongs to the composer that submitted it.
-                if let Some(id) = origin.filter(|id| this.well_chat(*id).as_ref() == Some(&next_chat)) {
-                    this.with_well(id, |this| {
-                        this.failure = Some(error);
-                        if let Some(text) = refused_text
-                            && this.draft_put.is_none()
-                            && this.composer.read(cx).value().is_empty()
-                        {
-                            if this.drawing_inactive {
-                                this.drafts.insert(next_chat.clone(), SharedString::from(text.clone()));
-                                this.carried_children.insert(next_chat);
-                            }
-                            let composer = this.composer.clone();
-                            let _ = window.update(cx, |_, window, cx| {
-                                composer.update(cx, |input, cx| input.set_value(text, window, cx));
-                            });
-                        }
-                    });
-                } else if let Some(text) = refused_text
-                    && this.well_for_chat(&next_chat).is_none()
-                    && this.drafts.refused(next_chat.clone(), text.into())
-                {
-                    this.carried_children.insert(next_chat);
+                if let Some(id) = &added {
+                    this.refused(id, error, cx);
+                } else if let Some(id) = origin.filter(|id| this.well_chat(*id).as_ref() == Some(&next_chat)) {
+                    this.with_well(id, |this| this.failure = Some(error));
                 }
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// text sent to chat with what `source` (the chat it was written in: None, a new chat's box) has attached, which
-    /// is kept till it's sent: a send that fails leaves it attached, as it leaves what's written.
-    fn deliver(&mut self, chat: HostItem, source: Option<HostItem>, text: SharedString, cx: &mut Context<Self>) {
-        let Some(client) = self.network.client(&chat.host) else {
-            return;
-        };
-        let origin = self.active_well();
-        self.pending = true;
-        self.failure = None;
-        let sent = text.clone();
-        let id = chat.id.clone();
-        let (network, host) = (self.network.clone(), chat.host.clone());
-        let attachments: Vec<_> = self
-            .attachments
-            .get(&source)
-            .map(|held| held.iter().map(attachments::Held::attachment).collect())
-            .unwrap_or_default();
-        let sent_with: Vec<u64> =
-            self.attachments.get(&source).map(|held| held.iter().map(|h| h.id).collect()).unwrap_or_default();
-        let held = self.chat_asleep(&chat, cx);
-        let task = self.runtime.spawn(async move {
-            let said = sent.trim().to_owned();
-            let uuid = client.send_chat_with(&id, &said, &attachments).await?;
-            // (shown at once, as the host tells this chat's other windows, till its transcript has it)
-            // (held by its host for its subscription: listed in its queue, not shown as said)
-            if !held {
-                // (its pictures with it: the transcript's copy, the same message, is left out as it comes)
-                network.said_with(&host, &id, &uuid, &said, &attachments);
-            }
-            Ok::<(), client_core::connection::Error>(())
-        });
-        let window = self.window.clone();
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |this, cx| {
-                // Accepted attachments and saved drafts belong to the chat even
-                // if the sending pane has closed or now shows a different chat.
-                if matches!(result, Ok(Ok(()))) {
-                    this.child_drafts.sent(&chat);
-                    if this.pending_chat.as_ref() == Some(&chat) {
-                        this.pending_parent = None;
-                        this.pending_chat = None;
-                    }
-                    this.attachments_sent(&source, &sent_with);
-                    this.drafts.sent(&chat, &text);
-                    if this.drafts.get(&chat).is_none() {
-                        this.carried_children.remove(&chat);
-                    }
-                }
-                this.with_well(origin, |this| {
-                    this.pending = false;
-                    if this.view.selected_chat.as_ref() != Some(&chat) {
-                        return;
-                    }
-                    match result {
-                        Ok(Ok(())) => {
-                            if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
-                                this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
-                            }
-                            let now = this.composer.read(cx).value();
-                            if client_core::markdown_box::to_markdown(&now) == text.as_str() {
-                                // Only the active composer forwards change events to the host draft.
-                                if !this.drawing_inactive {
-                                    this.draft_sent = Some(now.to_string());
-                                }
-                                let composer = this.composer.clone();
-                                let _ = window.update(cx, |_, window, cx| {
-                                    composer.update(cx, |input, cx| input.set_value("", window, cx));
-                                });
-                            }
-                        }
-                        Ok(Err(error)) => this.failure = Some(error.to_string()),
-                        Err(error) => this.failure = Some(error.to_string()),
-                    }
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn provider_picker(&self) -> Option<client_core::provider_picker::Picker> {
@@ -4559,7 +4264,7 @@ impl Shell {
     /// Ctrl+N: a new chat, as the sidebar's New session.
     pub(super) fn on_new_session(&mut self, _: &main_menu::NewSession, _: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.cwd.clone();
-        self.start(cwd, None, cx);
+        self.start(cwd, cx);
     }
 }
 

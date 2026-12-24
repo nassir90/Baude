@@ -82,7 +82,7 @@ impl Shell {
                     self.menu = None;
                     self.draft_options.model = Some(value);
                     let typed = self.composer.read(cx).value().to_string();
-                    self.start(self.cwd.clone(), None, cx);
+                    self.start(self.cwd.clone(), cx);
                     self.draft_put = Some(typed);
                     cx.notify();
                     return;

@@ -321,7 +321,12 @@ impl Books {
 
     pub fn attempting(&mut self, o: &Outgoing) {
         if let Some((_, pages)) = &o.now {
-            self.attempted.entry(o.id.clone()).or_insert_with(|| pages.clone());
+            let sent = self.attempted.entry(o.id.clone()).or_default();
+            if let Some(Some(changes)) = &o.change.pages {
+                for page in changes.keys() {
+                    if let Some(text) = pages.get(page) { sent.insert(page.clone(), text.clone()); }
+                }
+            }
         }
     }
 
@@ -411,7 +416,7 @@ impl Books {
 
     /// Whether a notebook has anything here its host hasn't taken.
     pub fn dirty(&self, id: &str) -> bool {
-        if self.sending.contains(id) || self.dropping.contains(id) {
+        if self.sending.contains(id) || self.dropping.contains(id) || self.attempted.contains_key(id) {
             return true;
         }
         let Some(n) = self.find(id) else { return false };
@@ -443,7 +448,7 @@ impl Books {
                         // Only the locally edited pages keep their old merge bases.
                         let names: BTreeSet<_> = base.keys().chain(b.pages.keys()).cloned().collect();
                         for page in names {
-                            if pages.get(&page) == base.get(&page) {
+                            if pages.get(&page) == base.get(&page) && !self.attempted.get(&b.id).is_some_and(|p| p.contains_key(&page)) {
                                 match b.pages.get(&page) {
                                     Some(text) => {
                                         pages.insert(page.clone(), text.clone());
@@ -503,6 +508,11 @@ impl Books {
                 .map(|(k, v)| (k.clone(), Some(v.clone())))
                 .collect();
             pages.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
+            if let Some(attempted) = self.attempted.get(&n.id) {
+                for page in attempted.keys() {
+                    pages.insert(page.clone(), n.pages.get(page).cloned());
+                }
+            }
             let before: BTreeMap<String, String> =
                 pages.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
             let mut change = pages_change(n.id.clone(), pages, before);
@@ -523,6 +533,7 @@ impl Books {
     pub fn received(&mut self, id: &str, now: Option<(String, BTreeMap<String, String>)>, ok: bool, accepted: &[String]) {
         if !ok && let (Some((_, sent)), Some((_, base))) = (&now, self.was.get_mut(id)) {
             for page in accepted {
+                if let Some(attempted) = self.attempted.get_mut(id) { attempted.remove(page); }
                 match sent.get(page) {
                     Some(text) => { base.insert(page.clone(), text.clone()); }
                     None => { base.remove(page); }
@@ -780,6 +791,43 @@ mod tests {
             assert_eq!(merged,format!("H1\n{last}"));
             b.wrote("bot:a",retry.now,true);
             assert!(!Books::keep(&path,[&b].into_iter()).unwrap());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn failed_then_lost_reply_and_revert_both_survive_the_pending_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending.json");
+        for id in ["bot:test", "ordinary"] {
+            for final_text in ["Meet at 5pm", "Meet at"] {
+                let mut b = Books::new("remote");
+                b.took(vec![nb(id,&[("Home","Meet at")])],0,None);
+                b.books[0].pages.insert("Home".into(),"Meet at 3pm".into());
+                let first = b.outgoing().pop().unwrap();
+                b.attempting(&first);
+                b.wrote(id,first.now,false);
+                b.books[0].pages.insert("Home".into(),"Meet at 4pm".into());
+                let second = b.outgoing().pop().unwrap();
+                b.attempting(&second);
+                let current = second.now.unwrap().1;
+                b.books[0].pages.insert("Home".into(),final_text.into());
+                b.wrote(id,None,false);
+                assert!(Books::keep(&path,[&b].into_iter()).unwrap());
+                let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+                b.took(vec![nb(id,&[("Home","Meet at 4pm")])],0,None);
+                let mut out = b.outgoing().pop().unwrap();
+                advance_base(&mut out.change,&out.previous.unwrap(),&current);
+                let was = out.change.was.flatten().unwrap();
+                let new = out.change.pages.flatten().unwrap();
+                let edit = new["Home"].as_deref().unwrap();
+                let value = if is_bot_book(id) {
+                    baude_notesync::clean_merge(&was["Home"],&current["Home"],edit).unwrap()
+                } else {
+                    baude_notesync::merge3(&was["Home"],&current["Home"],edit)
+                };
+                assert_eq!(value,final_text);
+            }
         }
     }
 

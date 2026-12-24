@@ -197,14 +197,16 @@ pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String
 /// One host's notebooks as Record holds them while it shows them (and after, till what was written in them is sent):
 /// each as the host last had it (was), the writes on their way, those deleted here still to be deleted there, and how
 /// many writes have come back, so a listing asked for before a write came back isn't taken over what was written.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Books {
     /// The host's key (HERE for this machine's own host process).
     pub key: String,
     pub books: Vec<Notebook>,
     was: BTreeMap<String, (String, BTreeMap<String, String>)>,
+    #[serde(skip)]
     sending: BTreeSet<String>,
     dropping: BTreeSet<String>,
+    #[serde(skip)]
     writes: u64,
 }
 
@@ -216,6 +218,35 @@ pub struct Outgoing {
 }
 
 impl Books {
+    pub fn sending(&self) -> bool {
+        !self.sending.is_empty()
+    }
+
+    /// Keep only outstanding notebooks and their merge bases. A new process has no in-flight requests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn keep<'a>(path: &std::path::Path, hosts: impl Iterator<Item = &'a Self>) -> std::io::Result<bool> {
+        let mut pending = Vec::new();
+        for host in hosts.filter(|h| h.unsent()) {
+            let mut save = Self::new(&host.key);
+            save.dropping = host.dropping.clone();
+            for book in host.books.iter().filter(|n| host.dirty(&n.id)) {
+                save.books.push(book.clone());
+                if let Some(base) = host.was.get(&book.id) {
+                    save.was.insert(book.id.clone(), base.clone());
+                }
+            }
+            pending.push(save);
+        }
+        if pending.is_empty() {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => return Ok(false),
+            }
+        }
+        super::store::write_whole(path, &serde_json::to_vec(&pending)?, Some(0o600))?;
+        Ok(true)
+    }
+
     pub fn new(key: &str) -> Self {
         Self { key: key.to_owned(), ..Default::default() }
     }
@@ -286,7 +317,7 @@ impl Books {
             books.push(b);
         }
         for o in &self.books {
-            let mine = !self.was.contains_key(&o.id) || keep == Some(o.id.as_str());
+            let mine = self.dirty(&o.id) || !self.was.contains_key(&o.id) || keep == Some(o.id.as_str());
             if mine && !books.iter().any(|b| b.id == o.id) && !self.dropping.contains(&o.id) {
                 books.push(o.clone());
             }
@@ -441,6 +472,32 @@ mod tests {
         n.fresh = false;
         n.pages = pages.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         n
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn restart_retries_the_latest_text_and_preserves_its_merge_base() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pending.json");
+        let mut b = Books::new("remote");
+        b.took(vec![nb("a", &[("Home", "old")]), nb("b", &[("Home", "private")])], 0, None);
+        b.books[0].pages.insert("Home".into(), "first".into());
+        let first = b.outgoing().pop().unwrap();
+        b.books[0].pages.insert("Home".into(), "latest".into());
+        assert!(Books::keep(&path, [&b].into_iter()).unwrap());
+        let mut recovered: Vec<Books> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut retry = recovered.pop().unwrap();
+        assert_eq!(retry.books.len(), 1);
+        assert!(!retry.sending());
+        retry.took(vec![], 0, None);
+        assert_eq!(retry.was["a"].1["Home"], "old");
+        let next = retry.outgoing().pop().unwrap();
+        assert_eq!(next.now.as_ref().unwrap().1["Home"], "latest");
+        retry.wrote("a", next.now, true);
+        assert!(!Books::keep(&path, [&retry].into_iter()).unwrap());
+        assert!(!path.exists());
+        b.wrote("a", first.now, true);
+        assert_eq!(b.outgoing().pop().unwrap().now.unwrap().1["Home"], "latest");
     }
 
     #[test]

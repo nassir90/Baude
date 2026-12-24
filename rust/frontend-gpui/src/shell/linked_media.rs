@@ -45,6 +45,10 @@ pub struct File {
     pub size: u64,
     /// Which writing of it this is: one written again is read again.
     pub stamp: String,
+    /// The source a reply embeds it by (![alt](src)): drawn where it's written, larger, under that.
+    pub embedded: Option<String>,
+    /// An embedded picture's own size, if it's known before it's read.
+    pub natural: Option<(u32, u32)>,
 }
 
 impl File {
@@ -53,7 +57,7 @@ impl File {
         let kind = Kind::of(path)?;
         let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
         let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
-        Some(Self { kind, from: None, path: path.to_owned(), size: meta.len(), stamp: format!("{}:{}", meta.len(), changed.as_nanos()) })
+        Some(Self { kind, from: None, path: path.to_owned(), size: meta.len(), stamp: format!("{}:{}", meta.len(), changed.as_nanos()), embedded: None, natural: None })
     }
 
     pub fn name(&self) -> String {
@@ -62,7 +66,12 @@ impl File {
 
     fn key(&self) -> String {
         let host = self.from.as_ref().map_or("", |(host, _)| host.as_str());
-        format!("{host}\0{}\0{}", self.path.display(), self.stamp)
+        format!("{host}\0{}\0{}\0{}", self.path.display(), self.stamp, self.tall())
+    }
+
+    /// How tall its preview's kept: the tallest it's shown, on a dense screen.
+    fn tall(&self) -> u32 {
+        if self.embedded.is_some() { EMBEDDED as u32 * 2 } else { TALL }
     }
 
     /// Where it is on this machine: itself, or a host's once it's been brought here.
@@ -93,7 +102,7 @@ impl File {
 
 /// A reply's block (its bytes) and the files shown with it.
 type Blocks = Rc<Vec<(Range<usize>, Vec<File>)>>;
-type Linked = Vec<(Range<usize>, Vec<PathBuf>)>;
+type Linked = Vec<(Range<usize>, Vec<core::Link>)>;
 /// What files are looked for by: the chat's folder and host, and the text (or the paths) they're named in.
 type Key = (Base, u64);
 
@@ -137,8 +146,12 @@ const LOOK_AGAIN: (Duration, Duration) = (Duration::from_secs(20), Duration::fro
 const PLANS: usize = 1024;
 const PREVIEWS: usize = 240;
 const SOUNDS: usize = 64;
-/// How tall a preview's kept: the tallest it's shown, on a dense screen.
+/// A linked file's preview is this tall (File::tall).
 const TALL: u32 = 400;
+/// An embedded picture's longest side at most (MarkdownImage.element.json).
+const EMBEDDED: f32 = 480.;
+/// Its line to it.
+const LINE_GAP: f32 = 4.;
 /// Previews made at a time.
 const MAKING: usize = 3;
 
@@ -377,16 +390,15 @@ impl Shell {
     /// any other file brought here, then read as this machine's is. All over the window it was asked for in.
     pub(super) fn open_there(&mut self, from: (String, String), path: PathBuf, beside: Vec<File>, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let Some(client) = self.network.client(&from.0) else {
+        if self.network.client(&from.0).is_none() {
             self.failure = Some(not_fetched(&name, &say("linked_media.host_gone", &[])));
             return cx.notify();
-        };
+        }
         // (the box the click took the keys from: theirs again once what's come is left, if they've gone nowhere since)
         let pressed = self.pressed_from.clone();
-        let (host, asked) = (from.0.clone(), path.clone());
-        let task = self.runtime.spawn(async move { host_files::there(&host, &client, std::slice::from_ref(&asked)).await.remove(&asked) });
+        let listed = self.listed(&from.0, &path, cx);
         cx.spawn(async move |weak, cx| {
-            let item = task.await.ok().flatten();
+            let item = listed.await;
             if item.as_ref().is_some_and(|i| i.dir) {
                 let _ = weak.update(cx, |this, cx| {
                     this.open_in_files(&path, true, cx);
@@ -426,6 +438,42 @@ impl Shell {
                         frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &here, None, cx);
                     }
                 });
+            });
+        })
+        .detach();
+    }
+
+    /// What a host says is at path there.
+    fn listed(&self, host: &str, path: &Path, cx: &Context<Self>) -> Task<Option<host_files::Item>> {
+        let Some(client) = self.network.client(host) else { return Task::ready(None) };
+        let (host, path) = (host.to_owned(), path.to_owned());
+        let task = self.runtime.spawn(async move { host_files::there(&host, &client, std::slice::from_ref(&path)).await.remove(&path) });
+        cx.background_spawn(async move { task.await.ok().flatten() })
+    }
+
+    /// A picture's file on a host (its chat) brought here unasked: None, it isn't there, or isn't small enough for that.
+    pub(super) fn light_file(&self, from: (String, String), path: PathBuf, cx: &mut Context<Self>) -> Task<Option<PathBuf>> {
+        let listed = self.listed(&from.0, &path, cx);
+        cx.spawn(async move |weak, cx| {
+            let file = there(&from, &path, &listed.await?).filter(|f| f.kind == Kind::Image && f.light())?;
+            weak.update(cx, |this, cx| this.bring(&file, Arc::default(), cx)).ok()?.await.ok()
+        })
+    }
+
+    /// A path on a host (its chat) brought here and opened in the app the system opens it with, whatever it is.
+    pub(super) fn open_path_outside(&mut self, from: (String, String), path: PathBuf, cx: &mut Context<Self>) {
+        let listed = self.listed(&from.0, &path, cx);
+        cx.spawn(async move |weak, cx| {
+            // (not listed there: fetched all the same, for its host to say why not)
+            let stamp = listed.await.map(|i| i.stamp).unwrap_or_default();
+            let Ok(brought) = weak.update(cx, |this, cx| this.bring_from(&from, &path, &stamp, Arc::default(), cx)) else { return };
+            let brought = brought.await;
+            let _ = weak.update(cx, |this, cx| match brought {
+                Ok(here) => cx.open_with_system(&here),
+                Err(why) => {
+                    this.failure = Some(not_fetched(&path.file_name().unwrap_or_default().to_string_lossy(), &why));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -481,9 +529,20 @@ impl Shell {
 
     fn look(&mut self, key: Key, cx: &mut Context<Self>) {
         let Some(linked) = HELD.with_borrow(|h| h.plans.get(&key).map(|p| Rc::clone(&p.linked))) else { return };
-        let paths: Vec<PathBuf> = linked.iter().flat_map(|(_, p)| p.iter().cloned()).collect();
+        let paths: Vec<PathBuf> = linked.iter().flat_map(|(_, links)| links.iter().map(|l| l.path.clone())).collect();
+        let embedded: std::collections::HashSet<PathBuf> =
+            linked.iter().flat_map(|(_, links)| links).filter(|l| l.embedded.is_some()).map(|l| l.path.clone()).collect();
         let found: Task<HashMap<PathBuf, File>> = match &key.0 {
-            Base::Here(_) => cx.background_spawn(async move { paths.into_iter().filter_map(|p| Some((p.clone(), File::here(&p)?))).collect() }),
+            Base::Here(_) => cx.background_spawn(async move {
+                paths
+                    .into_iter()
+                    .filter_map(|p| {
+                        // (one drawn in the reply has its place there at once)
+                        let natural = embedded.contains(&p).then(|| client_core::pictures::size_of(&p)).flatten();
+                        Some((p.clone(), File { natural, ..File::here(&p)? }))
+                    })
+                    .collect()
+            }),
             Base::Remote { host, session, .. } => {
                 let (host, session) = (host.clone(), session.clone());
                 let Some(client) = self.network.client(&host) else {
@@ -503,7 +562,10 @@ impl Shell {
             let found = found.await;
             let files: Vec<(Range<usize>, Vec<File>)> = linked
                 .iter()
-                .map(|(range, paths)| (range.clone(), paths.iter().filter_map(|p| found.get(p).cloned()).collect::<Vec<_>>()))
+                .map(|(range, links)| {
+                    let file = |l: &core::Link| Some(File { embedded: l.embedded.clone(), ..found.get(&l.path)?.clone() });
+                    (range.clone(), links.iter().filter_map(file).collect::<Vec<_>>())
+                })
                 .filter(|(_, files)| !files.is_empty())
                 .collect();
             let changed = HELD.with_borrow_mut(|h| {
@@ -529,8 +591,8 @@ impl Shell {
                 Some(here) => match here.await {
                     Ok(_) if !visit.current() => Ok(Preview::default()),
                     Ok(path) => {
-                        let kind = file.kind;
-                        cx.background_spawn(async move { media::preview(&path, kind, TALL) }).await
+                        let (kind, tall) = (file.kind, file.tall());
+                        cx.background_spawn(async move { media::preview(&path, kind, tall) }).await
                     }
                     Err(why) => Err(why),
                 },
@@ -609,7 +671,7 @@ impl Shell {
 /// A file at path on a host (its chat), if it's of a kind that's shown.
 pub(super) fn there(from: &(String, String), path: impl AsRef<Path>, item: &host_files::Item) -> Option<File> {
     let path = path.as_ref();
-    Some(File { kind: Kind::of(path)?, from: Some(from.clone()), path: path.to_owned(), size: item.size.unwrap_or(0), stamp: item.stamp.clone() })
+    Some(File { kind: Kind::of(path)?, from: Some(from.clone()), path: path.to_owned(), size: item.size.unwrap_or(0), stamp: item.stamp.clone(), embedded: None, natural: None })
 }
 
 pub(super) fn not_fetched(name: &str, why: &str) -> String {
@@ -642,9 +704,16 @@ pub(super) fn reply(
             out = out.child(draw(n, &text[from..start], cx));
             n += 1;
         }
-        let said = draw(n, &text[start..range.end], cx);
-        n += 1;
+        // (a line that's only pictures drawn here isn't said as well)
+        let block = core::without_embeds(&text[range.clone()], |src| files.iter().any(|f| f.embedded.as_deref() == Some(src)));
+        let block = format!("{}{block}", &text[start..range.start]);
         from = range.end;
+        if block.trim().is_empty() {
+            out = out.child(strip(files, &format!("{key}:{i}"), shell, cx));
+            continue;
+        }
+        let said = draw(n, &block, cx);
+        n += 1;
         let strip = strip(files, &format!("{key}:{i}"), shell, cx);
         out = match place {
             Place::Below => out.child(said).child(strip),
@@ -670,9 +739,15 @@ pub(super) fn reply(
     Some(out.into_any_element())
 }
 
-/// A block's files: its pictures, videos and PDFs in a row (a lone one larger), its sounds each a card under them.
+/// A block's files: the pictures it embeds, each under where it's from; its other pictures, videos and PDFs in a row (a
+/// lone one larger); its sounds each a card under them.
 fn strip(files: &[File], key: &str, shell: &WeakEntity<Shell>, cx: &mut App) -> AnyElement {
-    let seen: Vec<&File> = files.iter().filter(|f| f.kind != Kind::Audio).collect();
+    let embedded: Vec<AnyElement> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some(embedded(f, f.embedded.as_deref()?, format!("embedded:{key}:{i}"), shell, cx)))
+        .collect();
+    let seen: Vec<&File> = files.iter().filter(|f| f.kind != Kind::Audio && f.embedded.is_none()).collect();
     let tall = token(if seen.len() == 1 { "one" } else { "many" });
     let gap = px(token("gap"));
     let tiles: Vec<AnyElement> = seen
@@ -684,9 +759,53 @@ fn strip(files: &[File], key: &str, shell: &WeakEntity<Shell>, cx: &mut App) -> 
     column()
         .w_full()
         .gap(gap)
+        .children(embedded)
         .when(!tiles.is_empty(), |el| el.child(div().w_full().flex().flex_wrap().items_start().gap(gap).children(tiles)))
         .children(sounds)
         .into_any_element()
+}
+
+/// A picture a reply embeds: where it's from (as it was written), a link that opens it, over the picture; both have its
+/// menu.
+fn embedded(file: &File, src: &str, key: String, shell: &WeakEntity<Shell>, cx: &mut App) -> AnyElement {
+    let (opened, to) = (file.clone(), shell.clone());
+    let line = frontend_gpui::picture_links::line(SharedString::from(format!("{key}/line")), src, say("images.open_with_default_app", &[]), cx)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = to.update(cx, |this, cx| this.open_file_outside(&opened, cx));
+        });
+    let line = lightbox::with_menu(line, file.shown(), None, None, shell.clone());
+    let own = file.natural.or_else(|| known(file).map(|p| p.size).filter(|(w, h)| *w > 0 && *h > 0));
+    let (w, h) = match own {
+        Some((w, h)) => fitted(w as f32, h as f32),
+        // (a host's, not read yet: its shape if it was once)
+        None => match HELD.with_borrow(|h| h.shapes.get(&file.key()).copied()) {
+            Some((ratio, _)) => fitted(EMBEDDED * ratio, EMBEDDED),
+            None => (320., 240.),
+        },
+    };
+    let (file, shell, well, id) = (file.clone(), shell.clone(), lightbox::well(), key.clone());
+    let picture = div().w(px(w)).max_w_full().relative().child(div().w_full().aspect_ratio(w / h)).child(
+        visible(frontend_gpui::ui::hash(&key), move |visit, window, cx| {
+            let made = preview(&file, visit, &shell, cx);
+            lightbox::scope(well, || {
+                let radius = px(token("radius"));
+                let el = div().id(SharedString::from(id.clone())).size_full().rounded(radius).overflow_hidden()
+                    .child(div().absolute().inset_0().size_full().child(slot(&file, made.as_deref(), px(h), window, cx)));
+                lightbox::interactive(el, id, file.shown(), shell.clone())
+            })
+        })
+        .absolute()
+        .inset_0()
+        .size_full(),
+    );
+    column().w_full().items_start().gap(px(LINE_GAP)).child(div().max_w_full().child(line)).child(picture).into_any_element()
+}
+
+/// w × h as an embedded picture's drawn: its longest side at most EMBEDDED, never made larger.
+fn fitted(w: f32, h: f32) -> (f32, f32) {
+    let scale = (EMBEDDED / w.max(h)).min(1.);
+    ((w * scale).max(1.), (h * scale).max(1.))
 }
 
 /// ▶ on a picture.
@@ -916,7 +1035,10 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
                 named
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, p)| Some((i..i + 1, vec![client_core::links::absolute_on(p, folder.as_deref(), home.as_deref())?])))
+                    .filter_map(|(i, p)| {
+                        let path = client_core::links::absolute_on(p, folder.as_deref(), home.as_deref())?;
+                        Some((i..i + 1, vec![core::Link { path, embedded: None }]))
+                    })
                     .collect()
             },
             shell,

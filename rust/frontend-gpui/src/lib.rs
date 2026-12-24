@@ -90,8 +90,12 @@ pub mod model_palette;
 pub mod host_pages;
 /// ⌘K, Baude's and Record's.
 pub mod palette;
+pub mod http;
+#[cfg(feature = "gpui")]
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
+#[cfg(feature = "gpui")]
+pub mod picture_links;
 #[cfg(all(feature = "gpui", target_os = "macos"))]
 pub mod mac_picture;
 /// Videos, sounds and PDFs shown and played here: a chat's (what its replies link), Files'.

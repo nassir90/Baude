@@ -178,6 +178,13 @@ fn embeds(block: &str) -> Vec<(Range<usize>, String)> {
         .collect()
 }
 
+/// The file on this machine a Markdown picture's source names by its whole path (/a/b.png, file:///a%20b.png).
+pub fn whole_path(src: &str) -> Option<PathBuf> {
+    let path = src.strip_prefix("file://").map_or(src, |p| p.strip_prefix("localhost").unwrap_or(p));
+    let path = percent_encoding::percent_decode_str(path).decode_utf8().ok()?;
+    Path::new(path.as_ref()).is_absolute().then(|| PathBuf::from(path.as_ref()))
+}
+
 /// block without its lines that are nothing but pictures shown says are drawn (embeds' sources): what's left to draw as
 /// text. One in a line of words stays, its alt text among them.
 pub fn without_embeds(block: &str, shown: impl Fn(&str) -> bool) -> String {

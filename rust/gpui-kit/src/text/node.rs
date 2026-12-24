@@ -502,6 +502,8 @@ pub(crate) struct NodeContext {
     pub(crate) red_words: Option<super::hooks::WordFinder>,
     /// (Baude) TextView::links_from of the view drawing it now.
     pub(crate) links_from: Option<LinksFrom>,
+    /// (Baude) TextView::picture_lines of the view drawing it now.
+    pub(crate) picture_lines: bool,
 }
 
 #[derive(Clone)]
@@ -697,6 +699,8 @@ impl Paragraph {
     ) -> impl IntoElement {
         let span = self.span;
         let children = &self.children;
+        // (Baude) a picture on its own line, or with others: where it's from over it (TextView::picture_lines)
+        let lines = node_cx.picture_lines && !in_table && children.iter().all(|c| c.image.is_some() || c.text.trim().is_empty());
 
         let mut child_nodes: Vec<AnyElement> = vec![];
         let mut probes = Vec::new();
@@ -798,10 +802,17 @@ impl Paragraph {
                 flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
-                child_nodes.push(
-                    div()
+                let line = (lines && image.link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
+                let menu = node_cx.picture_lines && image.link.is_none();
+                // (such a view's pictures are at most this on their longer side)
+                const LONGEST: f32 = 480.;
+                let shrink = |size: gpui::Size<Pixels>| {
+                    let long = f32::from(size.width.max(size.height));
+                    if node_cx.picture_lines && long > LONGEST { LONGEST / long } else { 1. }
+                };
+                let picture = div()
                         .id(ix)
-                        .when_some(known, |d, size| d.w(size.width).aspect_ratio(size.width / size.height))
+                        .when_some(known, |d, size| d.w(size.width * shrink(size)).aspect_ratio(size.width / size.height))
                         .when(known.is_none(), |d| d.w_full().h(px(20.)))
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
@@ -848,8 +859,19 @@ impl Paragraph {
                                     cx.open_url(&link.url);
                                 })
                         })
-                        .into_any_element(),
-                );
+                        .when(menu, |this| {
+                            let url = url.clone();
+                            this.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                                if super::hooks::picture_menu(&url, event.position, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            })
+                        });
+                child_nodes.push(match line {
+                    Some(line) => div().flex().flex_col().items_start().max_w_full().gap(px(4.))
+                        .child(div().max_w_full().child(line)).child(picture).into_any_element(),
+                    None => picture.into_any_element(),
+                });
 
                 text.clear();
                 links.clear();

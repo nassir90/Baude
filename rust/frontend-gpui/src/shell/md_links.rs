@@ -165,6 +165,37 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
             show_menu(&shell, Menu::of(url), at, window, cx)
         })
     });
+    // (a picture a message shows from the web: where it's from over it, and its menu)
+    gpui_kit::text::set_picture_line(frontend_gpui::picture_links::over);
+    gpui_kit::text::set_picture_menu(|url, at, window: &mut Window, cx: &mut App| {
+        shell_of(window.window_handle().window_id()).is_some_and(|shell| {
+            pressed_chat(&shell, cx);
+            let (viewed, failed, to) = (shell.clone(), shell.clone(), url.to_owned());
+            let view: Option<frontend_gpui::picture_links::View> = client_core::links::web_image_ok(url).then(|| {
+                std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let _ = viewed.update(cx, |this, cx| this.open_web_picture(to.clone(), window, cx));
+                }) as _
+            });
+            let copied = shell.clone();
+            let items = frontend_gpui::picture_links::menu(
+                url,
+                view,
+                move |_, cx| drop(copied.update(cx, |this, cx| this.toast(say("images.copied", &[]), cx))),
+                move |why, _, cx| {
+                    let _ = failed.update(cx, |this, cx| {
+                        this.failure = Some(why);
+                        cx.notify();
+                    });
+                },
+            );
+            !items.is_empty()
+                && shell
+                    .update(cx, |this, cx| {
+                        this.show_popup(at, None, window, cx, |menu, _, _| items.into_iter().fold(menu, gpui_kit::menu::PopupMenu::item));
+                    })
+                    .is_ok()
+        })
+    });
 }
 
 /// A link's right-click menu: a file's, or what any other copies.

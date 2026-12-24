@@ -36,6 +36,12 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((u32::try_from(s.width).ok()?, u32::try_from(s.height).ok()?))
 }
 
+/// A picture file's own size, from its header (blocking).
+pub fn size_of(file: &Path) -> Option<(u32, u32)> {
+    let s = imagesize::size(file).ok()?;
+    Some((u32::try_from(s.width).ok()?, u32::try_from(s.height).ok()?))
+}
+
 /// The picture decoded and made to fit in most_w × most_h (its shape kept; never made bigger): its size and its pixels,
 /// RGBA, rows packed. Slow: off the main thread.
 pub fn decoded_to_fit(bytes: &[u8], most_w: u32, most_h: u32) -> Option<(u32, u32, Vec<u8>)> {

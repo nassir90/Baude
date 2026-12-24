@@ -637,7 +637,7 @@ impl Shell {
             Some(path) => super::linked_media::File::here(path.as_ref()).expect("local media fixture").shown(),
             None => super::lightbox::Shown {
                 data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
-                name: "flow.png".into(), path: None, url: None, media: None,
+                name: "flow.png".into(), ..Default::default()
             },
         };
         let composer = self.composer.clone();

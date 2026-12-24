@@ -158,6 +158,22 @@ mod tests {
     }
 
     #[test]
+    fn named_and_cli_choices_target_the_same_chat() {
+        for program in ["claude", "codex"] {
+            let accounts = reply(serde_json::json!({"op":"accounts","what":"list","accounts":[
+                {"id":"work","provider":program,"name":"Work","kind":"token"}
+            ]}));
+            for id in ["work", ""] {
+                let menu = picker(program, None, Some(id), &accounts).unwrap();
+                assert_eq!(menu.choices.len(), 2);
+                let msg = use_msg("draft", &menu.choices[menu.picked].id);
+                assert_eq!(msg.session.as_deref(), Some("draft"));
+                assert_eq!(msg.id.as_deref(), Some(id));
+            }
+        }
+    }
+
+    #[test]
     fn a_used_up_subscription_is_greyed_as_a_disabled_one_is() {
         let r = reply(serde_json::json!({"op": "accounts", "what": "list", "accounts": [
             {"id": "a1", "provider": "claude", "name": "Fun Account", "kind": "token"}

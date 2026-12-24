@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{Branch, Commit, Made, Parent, Pull, PullLink};
+use super::{Branch, Commit, Made, Parent, Pull, PullLink, Who};
 use crate::copy::{Arg, say};
 
 /// What a commit's mark names: the checkout's branch, another here, a remote's, a tag.

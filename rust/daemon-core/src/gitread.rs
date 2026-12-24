@@ -1321,8 +1321,11 @@ pub(crate) struct PullPage {
     pub at: i64,
     pub base: String,
     pub body: String,
+<<<<<<< HEAD
     /// Who else made its commits.
     pub co: Vec<GitWho>,
+=======
+>>>>>>> origin/main
 }
 
 /// gh pr view's: GhPull's fields, and what it says.
@@ -1335,6 +1338,7 @@ struct GhPullPage {
     author: Option<GhLogin>,
     base_ref_name: Option<String>,
     created_at: Option<String>,
+<<<<<<< HEAD
     #[serde(default)]
     commits: Vec<GhPullCommit>,
 }
@@ -1344,11 +1348,14 @@ struct GhPullPage {
 struct GhPullCommit {
     #[serde(default)]
     authors: Vec<GhLogin>,
+=======
+>>>>>>> origin/main
 }
 
 #[derive(Deserialize)]
 struct GhLogin {
     login: Option<String>,
+<<<<<<< HEAD
     name: Option<String>,
     email: Option<String>,
 }
@@ -1369,12 +1376,18 @@ fn others(opened: &str, commits: Vec<GhPullCommit>) -> Vec<GitWho> {
         }
     }
     found
+=======
+>>>>>>> origin/main
 }
 
 /// A pull request read from GitHub, or why it couldn't be, in gh's words.
 pub(crate) fn pull_page(repo: &str, number: i64) -> Result<PullPage, String> {
     let gh = gh_path().ok_or_else(|| wording::say_with("deps.not_installed", &[("dep", "gh".into())]))?;
+<<<<<<< HEAD
     let (number, fields) = (number.to_string(), format!("{PULLS_FIELDS},body,author,baseRefName,createdAt,commits"));
+=======
+    let (number, fields) = (number.to_string(), format!("{PULLS_FIELDS},body,author,baseRefName,createdAt"));
+>>>>>>> origin/main
     let mut asked = Command::new(gh);
     asked
         .args(["pr", "view", &number, "--repo", repo, "--json", &fields])
@@ -1389,11 +1402,17 @@ pub(crate) fn pull_page(repo: &str, number: i64) -> Result<PullPage, String> {
 
 fn pull_page_of(said: &[u8]) -> Result<PullPage, String> {
     let page: GhPullPage = serde_json::from_slice(said).map_err(|e| e.to_string())?;
+<<<<<<< HEAD
     let author = page.author.and_then(|a| a.login).unwrap_or_default();
     Ok(PullPage {
         info: pull_info(page.pull).ok_or("no number")?,
         co: others(&author, page.commits),
         author,
+=======
+    Ok(PullPage {
+        info: pull_info(page.pull).ok_or("no number")?,
+        author: page.author.and_then(|a| a.login).unwrap_or_default(),
+>>>>>>> origin/main
         at: ref_epoch(page.created_at.as_deref()).unwrap_or_default() as i64,
         base: page.base_ref_name.unwrap_or_default(),
         body: page.body.unwrap_or_default().replace("\r\n", "\n"),
@@ -1725,6 +1744,7 @@ mod tests {
     use super::*;
 
     #[test]
+<<<<<<< HEAD
     fn who_made_a_commit_with_its_author() {
         let said = "Round it\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nco-authored-by: Bo Sample <bo@example.com>\r\n\
             Co-authored-by: Claude <NoReply@anthropic.com>\nCo-authored-by: Ada <ada@example.com>\nCo-authored-by: nobody";
@@ -1738,12 +1758,20 @@ mod tests {
             "body": "**Why**\r\nOnce", "author": {"login": "ada"}, "baseRefName": "main", "createdAt": "2026-11-25T10:00:00Z",
             "commits": [{"authors": [{"login": "ada", "name": "Ada", "email": "a@example.com"}, {"login": "claude", "name": "Claude", "email": "c"}]},
                 {"authors": [{"login": "", "name": "Bo", "email": "bo@example.com"}, {"login": "claude"}]}]}"#;
+=======
+    fn what_a_pull_request_says() {
+        let said = br#"{"number": 12, "title": "Totals", "state": "OPEN", "isDraft": true, "headRefName": "totals", "url": "u",
+            "body": "**Why**\r\nOnce", "author": {"login": "ada"}, "baseRefName": "main", "createdAt": "2026-11-25T10:00:00Z"}"#;
+>>>>>>> origin/main
         let page = pull_page_of(said).unwrap();
         assert_eq!((page.info.state.as_deref(), page.info.head), (Some("draft"), Some(Some("totals".to_owned()))));
         assert_eq!((page.author.as_str(), page.base.as_str(), page.body.as_str()), ("ada", "main", "**Why**\nOnce"));
         assert_eq!(page.at, 1_795_600_800);
+<<<<<<< HEAD
         let co: Vec<_> = page.co.iter().map(|w| (w.name.as_deref().unwrap(), w.email.as_deref().unwrap())).collect();
         assert_eq!(co, [("Claude", "claude@users.noreply.github.com"), ("Bo", "bo@example.com")]);
+=======
+>>>>>>> origin/main
         // (its author gone from GitHub, nothing written)
         let bare = pull_page_of(br#"{"number": 12, "author": null, "body": ""}"#).unwrap();
         assert_eq!((bare.author.as_str(), bare.at, bare.body.as_str()), ("", 0, ""));

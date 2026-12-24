@@ -43,12 +43,15 @@
     "cut_short": "The diff goes on, but it's too long to show here",
     "more_files": "More than {$n :number} files",
     "every": "Every branch",
+<<<<<<< HEAD
     "search_branches": "Search branches",
     "with_one": "with {$name}",
     "with_several": "with {$names} and {$last}",
     "whole_diff": "Show the whole diff",
     "back_to_commit": "Back to the commit",
     "every_file": ".input {$n :number} .match $n one {{Show the {$n} file}} * {{Show all {$n} files}}",
+=======
+>>>>>>> origin/main
     "reading_pull": "Reading the pull request…",
     "pull_unread": "Couldn't read the pull request: {$why}",
     "pull_no_body": "It has no description",

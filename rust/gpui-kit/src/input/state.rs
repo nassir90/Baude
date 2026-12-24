@@ -1768,6 +1768,9 @@ impl InputState {
         cx: &mut Context<Self>,
     ) {
         let mut offset = offset.unwrap_or(self.scroll_handle.offset());
+        if self.outer_scroll.is_some() && self.mode.is_auto_grow() {
+            offset = Default::default();
+        }
 
         let safe_y_range =
             (-self.scroll_size.height + self.input_bounds.size.height).min(px(0.0))..px(0.);

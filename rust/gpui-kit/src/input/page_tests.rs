@@ -527,3 +527,24 @@ fn a_review_is_applied_to_a_box_only_read(cx: &mut TestAppContext) {
     });
     assert_eq!(value(&input, cx), "two more");
 }
+
+/// A page's box grows with its text and is scrolled by its page: the caret at its foot, or lines taken away, never
+/// scroll it in itself.
+#[gpui::test]
+fn a_box_in_a_scrolled_page_never_scrolls_itself(cx: &mut TestAppContext) {
+    let scroll = gpui::ScrollHandle::new();
+    let (input, cx) = shown(cx, |window, cx| {
+        InputState::new(window, cx)
+            .auto_grow(1, 1000)
+            .outer_scroll(&scroll)
+            .page_layout(|text, _, _| vec![PageLine::default(); text.split('\n').count()])
+            .default_value("1\n2\n3\n4\n5\n6")
+    });
+    let top = at(&input, cx, 0);
+    act(&input, cx, |i, w, cx| i.set_cursor(11, w, cx));
+    act(&input, cx, |i, w, cx| i.replace_range(11..11, "\n7\n8".to_owned(), w, cx));
+    assert_eq!(at(&input, cx, 0), top);
+    act(&input, cx, |i, w, cx| i.replace_range(4..15, String::new(), w, cx));
+    assert_eq!(at(&input, cx, 0), top);
+    assert_eq!(input.read_with(cx, |i, _| i.scroll_handle.offset()), Default::default());
+}

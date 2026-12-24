@@ -1166,6 +1166,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                 surface: surface.to_owned(),
                 lookup: false,
                 at,
+                project: None,
                 explain: Some(r),
             })
         }),

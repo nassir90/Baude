@@ -601,6 +601,14 @@ const WEB_IMAGE_MOST: u64 = 32 * 1024 * 1024;
 /// on the web (web_image_ok), a minute at most, WEB_IMAGE_MOST at most (both heads').
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_web_image(url: &str) -> Result<Vec<u8>, String> {
+    // (a scene's: https://….invalid/NAME, a file of BAUDE_SCENE_WEB, a moment on its way: nothing fetched)
+    #[cfg(feature = "meta-scenes")]
+    if let Some((_, name)) = url.split_once(".invalid/").filter(|(_, name)| !name.contains(['/', '\\']))
+        && let Some(folder) = std::env::var_os("BAUDE_SCENE_WEB")
+    {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        return std::fs::read(std::path::Path::new(&folder).join(name)).map_err(|e| format!("{url}: {e}"));
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)

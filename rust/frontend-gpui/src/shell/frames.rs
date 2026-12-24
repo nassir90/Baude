@@ -227,7 +227,7 @@ impl Render for Frame {
             Some(owner.update(cx, |shell, cx| shell.meta_drawer(window, cx)))
         });
         // (a picture of a chat here, opened large)
-        let viewer = self.owner.upgrade().and_then(|owner| owner.update(cx, |shell, cx| shell.lightbox_view(window, cx)));
+        let (viewer, viewer_over) = self.owner.upgrade().map_or((None, None), |owner| owner.update(cx, |shell, cx| (shell.lightbox_view(false, window, cx), shell.lightbox_view(true, window, cx))));
         let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
         for (kind, label) in [
             ("terminal", "+ Terminal"),
@@ -481,6 +481,7 @@ impl Render for Frame {
             .children(drawer)
             .children(viewer)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
+            .children(viewer_over)
     }
 }
 impl Shell {

@@ -2250,7 +2250,7 @@ pub(super) fn install_picture_opener() {
         move |url, window, cx| {
             if client_core::links::web_image_ok(url) {
                 let Some(shell) = super::md_links::shell_of(window.window_handle().window_id()) else { return false };
-                return shell.update(cx, |this, cx| this.open_web_picture(url.to_owned(), cx)).is_ok();
+                return shell.update(cx, |this, cx| this.open_web_picture(url.to_owned(), window, cx)).is_ok();
             }
             let Some(path) = picture_path(url) else { return false };
             let Some((shell, paths)) = among(Some(window.window_handle().window_id()), &path) else { return false };

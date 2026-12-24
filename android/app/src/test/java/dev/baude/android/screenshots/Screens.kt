@@ -3350,6 +3350,40 @@ Which one leads the listing?
         activity.window.decorView.captureRoboImage("$shots/47d-chat-earlier-read.png")
     }
 
+    /** The long chat flung back through as what's before its lines is put above them: what's in view stays where it
+     * was, and the fling goes on. */
+    @Test fun chatFlungAsEarlierComes() {
+        Mesh.closeAll()
+        dev.baude.android.ChatPlaces.keep("h1/b", androidx.compose.foundation.lazy.LazyListState(), true)
+        val chat = Mesh.openChat("h1", "b")
+        chat.lines.addAll(longChat())
+        chat.loaded.value = true
+        show { ChatShell("h1", "b", back = {}, open = { _, _ -> }, feedback = {}) }
+        repeat(60) { frame() }
+        val hook = chat.prepended!!
+        val list = hook.javaClass.declaredFields.onEach { it.isAccessible = true }.firstNotNullOf { it.get(hook) as? androidx.compose.foundation.lazy.LazyListState }
+        val root = activity.window.decorView
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        val t = android.os.SystemClock.uptimeMillis()
+        fun touch(what: Int, y: Float) = root.dispatchTouchEvent(android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), what,
+            root.width / 2f, root.height * y, 0))
+        touch(android.view.MotionEvent.ACTION_DOWN, 0.3f)
+        for (k in 1..5) { looper.idleFor(java.time.Duration.ofMillis(16)); touch(android.view.MotionEvent.ACTION_MOVE, 0.3f + 0.04f * k) }
+        touch(android.view.MotionEvent.ACTION_UP, 0.5f)
+        repeat(4) { frame() }
+        check(list.isScrollInProgress && list.firstVisibleItemIndex > 1) { "not flung: at ${list.firstVisibleItemIndex}" }
+        val was = list.firstVisibleItemIndex
+        val n = 30
+        chat.lines.addAll(0, (1..n).map { Line("bot", "Earlier answer $it.") })
+        hook(n, false)
+        frame()
+        check(list.firstVisibleItemIndex in was + n - 3..was + n) { "moved from $was to ${list.firstVisibleItemIndex}" }
+        repeat(3) { frame() }
+        check(list.isScrollInProgress) { "the fling was cut short" }
+        repeat(60) { frame() }
+        check(list.firstVisibleItemIndex < was + n - 1) { "no further than ${list.firstVisibleItemIndex}" }
+    }
+
     /** A code block scrolled by a finger, then what you send: the end comes into view. */
     @Test fun chatCodeScrolledThenSend() {
         Mesh.closeAll()

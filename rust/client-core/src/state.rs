@@ -652,6 +652,51 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_chat_says_its_resumed_only_where_its_agent_is_started_again() {
+        let chat = |state: &str| -> DesktopUpdate {
+            let frame = serde_json::json!({"op": "sessions", "sessions": [{"id": "c1", "state": state}, {"id": "new", "state": "stopped", "draft": true}]});
+            DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()))
+        };
+        let exited = |code: i64, stopped: bool| {
+            let frame = serde_json::json!({"op": "exited", "session": "c1", "code": code, "stopped": stopped});
+            DesktopUpdate::Exited(Box::new(serde_json::from_value(frame).unwrap()))
+        };
+        let mut host = HostState::default();
+        host.apply(chat("idle"), true).unwrap();
+        assert_eq!(host.resumes("c1"), None, "attached to, not resumed");
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"));
+        assert_eq!(host.resumes("new"), None, "nothing said in it");
+        host.apply(exited(-15, true), true).unwrap();
+        host.apply(exited(0, false), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "told to stop, or done");
+        host.apply(exited(1, false), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
+
+        host.gone.clear();
+        host.apply(chat("working"), true).unwrap();
+        host.attached.insert("c1".into(), Attached::default());
+        host.lose_running();
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from network error —"));
+    }
+
+    #[test]
+    fn a_note_goes_with_what_came_before_it_unless_it_starts_the_conversation() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(note_frame("Model → Opus", None, false));
+        transcript.push_live(note_frame("Model → Sample: a new conversation", None, true));
+        transcript.clear_live();
+        assert_eq!(transcript.live.len(), 1);
+        assert!(transcript.keep_new());
+        assert_eq!(transcript.live[0].read::<Value>().unwrap()["text"], "Model → Sample: a new conversation");
+        transcript.push_live(note_frame("— Resumed —", Some("m1"), false));
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "m1"}));
+        transcript.unsay(&["m1".into()]);
+        assert_eq!(transcript.live.len(), 1, "queued instead: nothing resumed");
+    }
+
+    #[test]
     fn a_message_said_stays_through_an_attach_again() {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::json!({"type": "stream_event"}));

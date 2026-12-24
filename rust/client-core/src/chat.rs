@@ -1332,7 +1332,7 @@ pub fn next_reset<'a>(chats: impl IntoIterator<Item = &'a crate::wire::types::Se
 
 #[cfg(test)]
 mod subscription_out_tests {
-    use super::subscription_out;
+    use super::{EndLine, end_lines, subscription_out};
     use crate::wire::types::Session;
 
     fn chat(json: serde_json::Value) -> Session {

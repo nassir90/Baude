@@ -47,6 +47,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
         // (find in the chat: P271-1)
         KeyBinding::new(gpui_kit::secondary!("f"), OpenFind, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-f", OpenFind, Some("BaudeShell && !Terminal")),
         // (the chat's text zoomed, as Python's: + and = both, − and _, 0 back to the Global Scale)
         KeyBinding::new(gpui_kit::secondary!("="), ZoomIn, None),
         KeyBinding::new(gpui_kit::secondary!("+"), ZoomIn, None),

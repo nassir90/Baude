@@ -165,10 +165,21 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = !self.sidebar;
+        cx.notify();
+    }
+
     /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle). (Ctrl+Shift+Enter,
     /// Maximise, is the main menu's key binding: main_menu.rs.)
     pub(super) fn panel_keys(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if frame::is_toggle_key(event) {
+        if self.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
+            return false;
+        }
+        if frame::is_sidebar_key(event) {
+            self.toggle_sidebar(cx);
+            true
+        } else if frame::is_toggle_key(event) {
             self.toggle_panel(cx);
             true
         } else {

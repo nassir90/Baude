@@ -1149,6 +1149,27 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn resetting_chat_zoom_keeps_the_global_scale_and_reading_width() {
+        use crate::prefs::{GeneralSettings, zoom_step};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut saved = Settings::load(&path).unwrap();
+        saved.zoom_default = Some(1.2);
+        saved.full_width = Some(false);
+        saved.zoom = zoom_step(saved.zoom(), saved.zoom_default(), Some(0.1)).unwrap().1;
+        saved.save(&path).unwrap();
+        let mut opened = Settings::load(&path).unwrap();
+        assert_eq!(opened.zoom(), 1.3);
+        assert!(!opened.full_width());
+        opened.zoom = zoom_step(opened.zoom(), opened.zoom_default(), None).unwrap().1;
+        opened.save(&path).unwrap();
+        let reset = Settings::load(&path).unwrap();
+        assert_eq!(reset.zoom(), 1.2);
+        assert!(reset.zoom.is_none());
+        assert!(!reset.full_width());
+    }
+
+    #[test]
     fn first_launch_width_is_visible_before_the_first_save() {
         use crate::prefs::{Flag, GeneralSettings};
         let dir = tempfile::tempdir().unwrap();

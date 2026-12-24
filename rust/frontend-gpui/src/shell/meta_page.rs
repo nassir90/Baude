@@ -746,7 +746,7 @@ impl Shell {
                                 // (only a host New session can start on: as GTK's pick_new_host)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.frame.new_hosts.iter().any(|h| h.remote == key) {
-                                        this.new_host = Some(key.clone());
+                                        this.pick_new_host(key.clone(), cx);
                                         this.refresh(cx);
                                     }
                                     cx.notify();

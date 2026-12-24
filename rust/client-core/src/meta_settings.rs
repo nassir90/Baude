@@ -177,16 +177,23 @@ pub fn uses_codex(settings: &Settings) -> bool {
     crate::models::program(&model(settings)) == "codex"
 }
 
-/// Existing chats keep their provider and whether they run commands (started: as this chat was, if it's known). Either
-/// changed, Meta needs a new one.
-pub fn compatible(settings: &Settings, current: Option<&crate::wire::types::Session>, started: Option<bool>) -> bool {
-    let Some(session) = current else { return true };
-    let runs = runs_commands(settings);
-    // (only a chat that runs commands is in Auto mode)
-    let auto = session.mode.as_ref().and_then(Option::as_deref) == Some("auto");
-    session.model.as_ref().and_then(Option::as_deref).is_none_or(|value| crate::models::runs_on(value) == crate::models::runs_on(&model(settings)))
-        && started.unwrap_or(runs || auto) == runs
-        && (runs || !auto)
+/// A chat of Meta's keeps its provider and whether it runs commands: either changed since (or not known), Meta needs a
+/// new one.
+pub fn compatible(settings: &Settings, id: &str, current: Option<&crate::wire::types::Session>) -> bool {
+    let provider = |value: &str| crate::models::runs_on(value) == crate::models::runs_on(&model(settings));
+    settings.meta_started.as_ref().and_then(|s| s.get(id)) == Some(&runs_commands(settings))
+        && current.and_then(|s| s.model.as_ref()?.as_deref()).is_none_or(provider)
+}
+
+/// A chat of Meta's kept as begun, with whether it runs commands (the last 20: older ones are listed in the left bar
+/// again).
+pub fn began(settings: &mut Settings, id: &str, commands: bool) {
+    let all = settings.meta_chats.get_or_insert_with(Vec::new);
+    all.push(id.to_owned());
+    all.drain(..all.len().saturating_sub(20));
+    let started = settings.meta_started.get_or_insert_with(Default::default);
+    started.insert(id.to_owned(), commands);
+    started.retain(|id, _| all.contains(id));
 }
 
 /// The entry for a model value: its own, else the claude model an alias names (haiku → claude-haiku-4-5).

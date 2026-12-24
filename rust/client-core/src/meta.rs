@@ -102,7 +102,7 @@ pub trait Env {
     /// UI under Meta's reply: a setting's row ("setting:<name>"), or chats as rows to click ("chats", items).
     fn show(&self, what: &str, items: &[HostItem]);
     /// A capability's access rules' rows, one for each of these hosts, for the user to change.
-    fn show_access(&self, _capability: &str, _hosts: &[crate::host_filter::HostChoice]) {}
+    fn show_access(&self, _capability: &str, _hosts: &[crate::host_filter::HostChoice], _now: Option<crate::access_rules::State>) {}
     /// One of the app's forms brought up under Meta's reply (open_form): its id, name and values as it opens, drawn
     /// for the user to finish and submit (crate::meta_forms).
     fn open_form(&self, _id: &str, _name: &str, _values: &crate::meta_forms::Values) -> Result<(), String> {
@@ -128,7 +128,7 @@ pub fn system_prompt(app: &str, commands: bool) -> String {
 }
 
 /// Claude Code's own tools Meta acts with (Run commands).
-const COMMAND_TOOLS: [&str; 5] = ["Bash", "Edit", "Write", "WebFetch", "WebSearch"];
+const COMMAND_TOOLS: [&str; 6] = ["Bash", "PowerShell", "Edit", "Write", "WebFetch", "WebSearch"];
 /// Those Meta never has: a question's asked in its reply, its plan is its answer, and it starts agents with the app's
 /// own tools, where the user sees them.
 const NOT_METAS: [&str; 16] = [
@@ -919,8 +919,8 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
         "set_setting" if let Some(rule) = crate::meta_access::rule_named(&a.name) => {
             let value = a.value.as_str().map_or_else(|| a.value.to_string(), str::to_owned);
             match crate::meta_access::narrow(network, rule, &value).await {
-                Ok((host, now)) => {
-                    env.show_access(crate::access_rules::capability(rule), &[host]);
+                Ok((host, state, now)) => {
+                    env.show_access(crate::access_rules::capability(rule), &[host], Some(state));
                     text(now)
                 }
                 Err(e) => error(e),
@@ -982,7 +982,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                 let Some(rule) = crate::meta_access::rule_named(name) else {
                     return error(say("meta_prompt.no_setting", &[("setting", name.into())]));
                 };
-                env.show_access(crate::access_rules::capability(rule), &network.read(crate::host_filter::hosts_here));
+                env.show_access(crate::access_rules::capability(rule), &network.read(crate::host_filter::hosts_here), None);
                 return text(say("meta_prompt.shown", &[]));
             }
             if what == "changelog" {
@@ -1465,23 +1465,31 @@ mod tests {
         let reads = start(&of(Some(false)), &app, "/", "hello").unwrap();
         assert_eq!(reads.mode.clone().flatten().as_deref(), Some("default"));
         assert!(COMMAND_TOOLS.iter().all(|t| reads.disallowed_tools.as_ref().unwrap().iter().any(|d| d == t)));
-        // (the switch changed: a new chat, whichever way)
-        let session = |mode: &str| wire::Session { model: Some(Some("haiku".into())), mode: Some(Some(mode.into())), ..Default::default() };
-        let compatible = crate::meta_settings::compatible;
-        assert!(compatible(&of(None), Some(&session("auto")), Some(true)));
-        assert!(!compatible(&of(Some(false)), Some(&session("auto")), None));
-        assert!(!compatible(&of(None), Some(&session("default")), Some(false)));
-        assert!(compatible(&of(None), Some(&session("default")), None));
+        // (the switch changed: a new chat, whichever way; and for one that began before it was kept how)
+        for commands in [true, false] {
+            let mut settings = of(Some(commands));
+            crate::meta_settings::began(&mut settings, "m1", commands);
+            assert!(crate::meta_settings::compatible(&settings, "m1", None));
+            assert!(!crate::meta_settings::compatible(&settings, "m0", None));
+            settings.meta_commands = Some(!commands);
+            assert!(!crate::meta_settings::compatible(&settings, "m1", None));
+        }
+        let mut settings = of(None);
+        for n in 0..25 {
+            crate::meta_settings::began(&mut settings, &format!("m{n}"), true);
+        }
+        assert_eq!((settings.meta_chats.unwrap().len(), settings.meta_started.unwrap().len()), (20, 20));
     }
 
     #[test]
     fn codex_meta_uses_the_app_relay() {
         for (picked, value) in [("codex", "codex/default"), ("gpt-5.5","codex/gpt-5.5"), ("codex/gpt-5.5","codex/gpt-5.5")] {
-            let settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
+            let mut settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
+            crate::meta_settings::began(&mut settings, "m1", false);
             assert!(crate::meta_settings::uses_codex(&settings));
             let on = |model: &str| wire::Session { model: Some(Some(model.into())), ..Default::default() };
-            assert!(!crate::meta_settings::compatible(&settings, Some(&on("opus")), None));
-            assert!(crate::meta_settings::compatible(&settings, Some(&on(value)), None));
+            assert!(!crate::meta_settings::compatible(&settings, "m1", Some(&on("opus"))));
+            assert!(crate::meta_settings::compatible(&settings, "m1", Some(&on(value))));
             let empty = start(&settings,&AppState::default(),"/","").unwrap();
             assert!(empty.prompt.is_none());
             assert_eq!(empty.app_tools, Some(vec![SERVER.to_owned()]));

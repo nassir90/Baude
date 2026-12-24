@@ -9,7 +9,7 @@ use client_core::{
     meta_forms::{self as mf, Form, Kind, Values},
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, Window,
+    AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
 use gpui_kit::{

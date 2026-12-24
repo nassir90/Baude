@@ -72,8 +72,6 @@ pub(super) struct MetaPage {
     pub(super) starting: bool,
     /// Rotated: a new conversation begun with the next message, the last one kept (not taken up again).
     fresh: bool,
-    /// Whether its chat runs commands, as Settings had it when it was started or taken up.
-    commands: Option<bool>,
     /// The shell's echo of the last reply: which reply, and whether it's shown whole (Show more).
     echo: (String, bool),
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
@@ -146,7 +144,6 @@ impl MetaPage {
             resuming: false,
             starting: false,
             fresh: false,
-            commands: None,
             echo: (String::new(), false),
             note: None,
             shown: Shown::None,
@@ -245,12 +242,15 @@ impl meta::Env for GpuiEnv {
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
     }
 
-    fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice]) {
+    fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice], now: Option<client_core::access_rules::State>) {
         self.cx.update(|cx| {
             let Some(window) = self.shell.upgrade().map(|s| s.read(cx).window) else { return };
             let _ = window.update(cx, |_, window, cx| {
                 self.shell.update(cx, |this, cx| {
                     frontend_gpui::host_pages::HostPagesOps::access_want(this, hosts, window, cx);
+                    if let ([host], Some(now)) = (hosts, now) {
+                        frontend_gpui::host_pages::HostPagesOps::access_now(this, host, now);
+                    }
                     this.meta.shown = Shown::Access { capability: capability.to_owned(), hosts: hosts.to_vec() };
                     cx.notify();
                 })
@@ -414,7 +414,7 @@ impl Shell {
         self.meta.journal.next_turn();
         self.meta.shown = Shown::None;
         let chat = self.meta.chat().filter(|item| {
-            self.network.read(|app| client_core::meta_settings::compatible(&self.area.settings, app.session(item), self.meta.commands))
+            self.network.read(|app| client_core::meta_settings::compatible(&self.area.settings, &item.id, app.session(item)))
         });
         if text.is_empty() && chat.is_some() { return; }
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
@@ -454,14 +454,14 @@ impl Shell {
         .detach();
         self.meta.starting = start.is_some();
         if start.is_some() {
-            self.meta.commands = Some(client_core::meta_settings::runs_commands(&self.area.settings));
             self.meta.first_said = Some(text.clone());
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
         // (what the user did since its last turn; a new conversation knows nothing of the last one's)
-        let told = self.meta.journal.take_told();
-        let (journal, told) = (Rc::clone(&self.meta.journal), if start.is_none() { told } else { vec![] });
+        let (fresh, commands) = (start.is_some(), client_core::meta_settings::runs_commands(&self.area.settings));
+        let told = if fresh { vec![] } else { self.meta.journal.take_told() };
+        let journal = Rc::clone(&self.meta.journal);
         let text = meta::with_told(&text, &told);
         let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
@@ -474,14 +474,13 @@ impl Shell {
                 }
                 match done {
                     Ok(Ok(Some(id))) => {
-                        // (the last 20 kept: older ones are listed in the left bar again)
                         let kept = id.clone();
-                        this.save_setting(|s| {
-                            let all = s.meta_chats.get_or_insert_with(Vec::new);
-                            all.push(kept);
-                            let over = all.len().saturating_sub(20);
-                            all.drain(..over);
-                        });
+                        this.save_setting(|s| client_core::meta_settings::began(s, &kept, commands));
+                        // (its changes and the forms left open were the last conversation's, as Rotate has it)
+                        if this.meta.link.chat.borrow().is_some() {
+                            this.meta.journal = Rc::default();
+                            this.meta_forms_drop_open();
+                        }
                         *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id });
                         // (the new conversation begun: a later resume may take it up again)
                         this.meta.fresh = false;
@@ -529,7 +528,6 @@ impl Shell {
                     // (rotated meanwhile: the new conversation's, not the last one's)
                     Ok(Ok(())) if this.meta.chat().is_none() && !this.meta.fresh => {
                         *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last });
-                        this.meta.commands = Some(client_core::meta_settings::runs_commands(&this.area.settings));
                     }
                     Ok(Ok(())) => {}
                     // (gone, or not this host's: let go of, so the next message starts a new conversation)

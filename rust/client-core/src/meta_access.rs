@@ -54,16 +54,22 @@ pub async fn rows(network: &Network) -> Vec<String> {
     ar::RULES
         .into_iter()
         .map(|rule| {
-            let now: Vec<String> = hosts.iter().zip(&states).map(|(h, s)| format!("{}: {}", h.name, said(s.as_ref().ok(), rule))).collect();
+            let now: Vec<String> = hosts.iter().zip(&states).map(|(h, s)| format!("{}: {}", called(h, &hosts), said(s.as_ref().ok(), rule))).collect();
             let now = if now.is_empty() { "unknown".to_owned() } else { now.join("; ") };
             let both = if ar::split(ar::capability(rule)) { "; who may write may read too" } else { "" };
             format!(
                 "access_{rule} = {now} · {} · who may use it on each host of the mesh, as [<host>:] everybody, nobody or chosen: \
-                 <members>; you may narrow a rule, the user widens one on its row{both}",
+                 <members>; you may narrow a rule, which you can't undo: only the user widens one, on its row{both}",
                 titled(rule),
             )
         })
         .collect()
+}
+
+/// A host's name as Meta reads and writes it: with its key where another has the same one.
+fn called(host: &HostChoice, hosts: &[HostChoice]) -> String {
+    let same = hosts.iter().filter(|h| h.name.eq_ignore_ascii_case(&host.name)).count() > 1;
+    if same { format!("{} ({})", host.name, host.key) } else { host.name.clone() }
 }
 
 fn titled(rule: &str) -> String {
@@ -84,7 +90,7 @@ fn parse<'a>(text: &'a str, rule: &str, hosts: &'a [HostChoice]) -> Result<Wante
     let head = |t: &'a str| t.split_once(':').map_or((t.trim(), ""), |(a, b)| (a.trim(), b.trim()));
     let is_who = |w: &str| w.eq_ignore_ascii_case("unknown") || WHO.iter().any(|(n, _)| n.eq_ignore_ascii_case(w));
     let text = text.trim();
-    let list = || match hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ") {
+    let list = || match hosts.iter().map(|h| called(h, hosts)).collect::<Vec<_>>().join(", ") {
         names if names.is_empty() => "none is reached now".to_owned(),
         names => format!("they're {names}"),
     };
@@ -96,10 +102,16 @@ fn parse<'a>(text: &'a str, rule: &str, hosts: &'a [HostChoice]) -> Result<Wante
             let rest = text.get(name.len()..).filter(|_| text[..name.len()].eq_ignore_ascii_case(name))?;
             rest.trim_start().strip_prefix(':').map(str::trim)
         };
-        hosts
-            .iter()
-            .find_map(|h| Some((h, named(&h.name).or_else(|| named(&h.key))?)))
-            .ok_or_else(|| format!("No host {:?}: {}.", head(text).0, list()))?
+        let matched = hosts.iter().filter_map(|h| {
+            [&called(h, hosts), &h.name, &h.key].into_iter().filter_map(|n| Some((n.len(), h, named(n)?))).max_by_key(|m| m.0)
+        });
+        let matched: Vec<_> = matched.collect();
+        let longest = matched.iter().map(|m| m.0).max().ok_or_else(|| format!("No host {:?}: {}.", head(text).0, list()))?;
+        let mut best = matched.into_iter().filter(|m| m.0 == longest);
+        match (best.next(), best.next()) {
+            (Some((_, host, rest)), None) => (host, rest),
+            _ => return Err(format!("More than one host is called that: {}.", list())),
+        }
     };
     let (who, names) = head(rest);
     let bad = || format!("access_{rule} is [<host>:] everybody, nobody, or chosen: <members>.");
@@ -114,16 +126,27 @@ fn parse<'a>(text: &'a str, rule: &str, hosts: &'a [HostChoice]) -> Result<Wante
     Ok(Wanted { host, who: Some(who), names })
 }
 
-/// The rule wanted, its members by id: one it already lets in before another of the same name.
+/// The rule wanted, its members by id: one it already lets in before another of the same name; a name still two's is
+/// refused.
 fn made(who: AccessRuleWho, names: &[&str], old: &AccessRule, state: &State) -> Result<AccessRule, String> {
     if who != AccessRuleWho::Chosen {
         return Ok(AccessRule { who, members: None });
     }
-    let had = old.members.iter().flatten().map(|id| (id.clone(), ar::pill_name(id, &state.members)));
-    let known: Vec<(String, String)> = had.chain(state.members.iter().cloned()).collect();
+    let had: Vec<(String, String)> =
+        old.members.iter().flatten().map(|id| (id.clone(), ar::pill_name(id, &state.members))).collect();
     let mut members: Vec<String> = vec![];
     for name in names {
-        let Some((id, _)) = known.iter().find(|(id, n)| n.to_lowercase() == name.to_lowercase() || id == name) else {
+        let is = |(id, n): &&(String, String)| n.to_lowercase() == name.to_lowercase() || id == name;
+        let mut found: Vec<&String> = had.iter().filter(is).map(|(id, _)| id).collect();
+        if found.is_empty() {
+            found = state.members.iter().filter(is).map(|(id, _)| id).collect();
+        }
+        found.dedup();
+        if found.len() > 1 {
+            let ids: Vec<&str> = found.iter().map(|id| id.as_str()).collect();
+            return Err(format!("More than one member is called {name:?}: name it by its id, one of {}.", ids.join(", ")));
+        }
+        let Some(id) = found.pop() else {
             let all: Vec<&str> = state.members.iter().map(|(_, n)| n.as_str()).collect();
             return Err(if all.is_empty() {
                 format!("No member {name:?}: there are no others in the mesh.")
@@ -153,23 +176,30 @@ fn within(new: &AccessRule, old: &AccessRule, groups: &BTreeMap<String, Vec<Stri
     }
 }
 
-/// A host's rule made narrower, as Meta asked: the host, whose row is then shown, and its rule as it now is. One that
+/// A host's rule made narrower, as Meta asked: the host, whose row is then shown, its rules as they now are, and that one in words. One that
 /// would let more in is refused: only the user widens a rule.
-pub async fn narrow(network: &Network, rule: &'static str, value: &str) -> Result<(HostChoice, String), String> {
+pub async fn narrow(network: &Network, rule: &'static str, value: &str) -> Result<(HostChoice, State, String), String> {
     let hosts = network.read(hosts_here);
     let Wanted { host, who, names } = parse(value, rule, &hosts)?;
-    let answer = |state: &State| (host.clone(), format!("{}: {}", host.name, said(Some(state), rule)));
+    // (another machine that no longer let this one change its rules couldn't be put right from here)
+    if ar::capability(rule) == "access" && !host.local() {
+        return Err(format!("Who may change {}'s own rules is the user's: show setting:access_{rule} for them to.", host.name));
+    }
+    let answer = |state: State| {
+        let now = format!("{}: {}", called(host, &hosts), said(Some(&state), rule));
+        (host.clone(), state, now)
+    };
     let state = look(network, host).await.map_err(|e| format!("{}: {e}", host.name))?;
-    let (Some(who), Some(old)) = (who, state.rule(rule)) else { return Ok(answer(&state)) };
+    let (Some(who), Some(old)) = (who, state.rule(rule)) else { return Ok(answer(state)) };
     let new = made(who, &names, old, &state)?;
     if !within(&new, old, &state.groups) {
         return Err(format!("Only the user widens a rule: show setting:access_{rule} for them to."));
     }
     if new == *old {
-        return Ok(answer(&state));
+        return Ok(answer(state));
     }
     let set = host_ask::call::<_, AccessSetReply>(network.client(&host.remote), &ar::set_msg(rule, Some(new))).await;
-    Ok(answer(&ar::state_from_set(&set.map_err(|e| format!("{}: {e}", host.name))?)))
+    Ok(answer(ar::state_from_set(&set.map_err(|e| format!("{}: {e}", host.name))?)))
 }
 
 #[cfg(test)]
@@ -196,7 +226,31 @@ mod tests {
         for bad in ["", "Studio:", "Studio: some", "chosen", "chosen: ,", "nobody: Attic"] {
             assert!(read(bad).is_err(), "{bad}");
         }
+        // (the longest name that fits; two of one name told apart by their keys, never the first taken)
+        let hosts = [host("local", "Studio"), host("a", "Den"), host("b", "Den: upstairs"), host("c", "Attic"), host("d", "attic")];
+        let read = |t| parse(t, "shell", &hosts).map(|w| w.host.key.clone());
+        assert_eq!(read("den: upstairs: nobody"), Ok("b".into()));
+        assert_eq!(read("Den: nobody"), Ok("a".into()));
+        assert!(read("Attic: nobody").unwrap_err().contains("Attic (c), attic (d)"));
+        assert_eq!((read("Attic (c): nobody"), read("d: nobody")), (Ok("c".into()), Ok("d".into())));
         assert!(parse("nobody", "shell", &hosts[1..]).unwrap_err().starts_with("Name the host"));
+    }
+
+    #[test]
+    fn a_member_is_the_one_let_in_or_the_only_one_of_its_name() {
+        let state = State {
+            members: [("a", "Laptop"), ("b", "laptop"), ("c", "Desk")].map(|(i, n)| (i.to_owned(), n.to_owned())).into(),
+            rules: Default::default(),
+            hosts: vec![],
+            groups: BTreeMap::new(),
+            editable: true,
+            chat: None,
+        };
+        let made = |names: &[&str], old| made(AccessRuleWho::Chosen, names, &old, &state).map(|r| r.members.unwrap());
+        let everybody = || AccessRule { who: AccessRuleWho::Everybody, members: None };
+        assert!(made(&["laptop"], everybody()).unwrap_err().contains("one of a, b"));
+        assert_eq!(made(&["b", "desk"], everybody()), Ok(vec!["b".to_owned(), "c".to_owned()]));
+        assert_eq!(made(&["Laptop"], chosen(&["b"])), Ok(vec!["b".to_owned()]));
     }
 
     #[test]

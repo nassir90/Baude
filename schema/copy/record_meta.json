@@ -16,7 +16,8 @@
     "page_exists": "There's a page {$name} already",
     "notebook_needs_name": "A notebook needs a name",
     "notebook_exists": "There's a notebook called {$name} already",
-    "book_gone": "Its notebook isn't on the host picked now",
+    "book_gone": "Its notebook isn't there any more",
+    "other_host": "This is for the host that was picked when it came up: pick that one again",
     "made": "Made {$name}"
   }
 }

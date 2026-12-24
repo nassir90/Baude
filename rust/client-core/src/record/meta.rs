@@ -322,8 +322,9 @@ pub const FORMS: [(&str, &str); 2] = [
     ("new_page", "make a page in the notebook open (its name, the page it goes under, its text)"),
     ("new_notebook", "make a notebook"),
 ];
-/// The value that isn't a field: the notebook a new page goes in, the one open as its form came up.
+/// The values that aren't fields: the notebook a new page goes in, and the host picked, as its form came up.
 const IN: &str = "notebook";
+const ON: &str = "host";
 
 fn form_book<'a>(values: &Values, books: &[&'a Notebook]) -> Option<&'a Notebook> {
     let id = values.get(IN)?;
@@ -345,7 +346,7 @@ pub fn form(name: &str, values: &Values, books: &[&Notebook]) -> Option<Form> {
             Form {
                 name: "new_page",
                 heading: say("record_meta.new_page", &[]),
-                body: String::new(),
+                body: form_book(values, books).map(|b| b.full_name()).unwrap_or_default(),
                 verb: say("common.add", &[]),
                 fields: vec![
                     named("the page's own name"),
@@ -370,11 +371,12 @@ pub fn form(name: &str, values: &Values, books: &[&Notebook]) -> Option<Form> {
     })
 }
 
-/// A form's values as it opens, a new page's for the notebook open: Err says why it can't be had now.
-pub fn form_opened(name: &str, given: &Values, open: Option<&str>, books: &[&Notebook]) -> Result<Values, String> {
-    let mut values = Values::new();
+/// A form's values as it opens on the host picked, a new page's for the notebook Meta knows is open: Err says why it
+/// can't be had now.
+pub fn form_opened(name: &str, given: &Values, host: &str, open: Option<&str>, books: &[&Notebook]) -> Result<Values, String> {
+    let mut values = Values::from([(ON.to_owned(), host.to_owned())]);
     if name == "new_page" {
-        values.insert(IN.into(), open.ok_or("No notebook is open.")?.to_owned());
+        values.insert(IN.into(), open.ok_or("No notebook is open, or not the one you were told of: the user's next message says which is.")?.to_owned());
     }
     let Some(blank) = form(name, &values, books) else {
         return Err(format!("No form {name:?}: they're {}.", FORMS.map(|(n, what)| format!("{n} ({what})")).join(", ")));
@@ -390,9 +392,12 @@ pub enum Making {
     Notebook(String),
 }
 
-/// What a form would make with these values, or what's still wrong with them.
-pub fn form_makes(name: &str, values: &Values, books: &[&Notebook]) -> Result<Making, String> {
+/// What a form would make with these values on the host picked now, or what's still wrong with them.
+pub fn form_makes(name: &str, values: &Values, host: &str, books: &[&Notebook]) -> Result<Making, String> {
     let get = |k: &str| values.get(k).map(String::as_str).unwrap_or_default();
+    if get(ON) != host {
+        return Err(say("record_meta.other_host", &[]));
+    }
     match name {
         "new_page" => {
             let book = form_book(values, books).ok_or_else(|| say("record_meta.book_gone", &[]))?;
@@ -1469,19 +1474,22 @@ fn its_forms_make_pages_and_notebooks_not_there_yet() {
     book.pages = [("Home", "hi"), ("Plans", "x"), ("Plans:Later", "")].map(|(p, t)| (p.to_owned(), t.to_owned())).into();
     let books = [&book];
     let given = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Values>();
-    assert!(form_opened("new_page", &Values::new(), None, &books).is_err());
-    assert!(form_opened("nope", &Values::new(), None, &books).unwrap_err().contains("new_page"));
+    assert!(form_opened("new_page", &Values::new(), "here", None, &books).is_err());
+    assert!(form_opened("nope", &Values::new(), "here", None, &books).unwrap_err().contains("new_page"));
     // (which notebook isn't Meta's to say, a page under it is by any case)
-    let mut values = form_opened("new_page", &given(&[("under", "plans"), ("notebook", "other")]), Some(&book.id), &books).unwrap();
+    let mut values = form_opened("new_page", &given(&[("under", "plans"), ("notebook", "other"), ("host", "other")]), "here", Some(&book.id), &books).unwrap();
     assert_eq!(values["under"], "Plans");
-    assert_eq!(form_makes("new_page", &values, &books), Err(say("record_meta.page_needs_name", &[])));
+    assert_eq!(form_makes("new_page", &values, "here", &books), Err(say("record_meta.page_needs_name", &[])));
     values.insert("name".into(), " Later ".into());
     let made = Making::Page { notebook: book.id.clone(), page: "Plans:Later".into(), text: String::new() };
-    assert_eq!(form_makes("new_page", &values, &books), Ok(made), "one that's there but empty is taken");
+    assert_eq!(form("new_page", &values, &books).unwrap().body, "Work");
+    assert_eq!(form_makes("new_page", &values, "here", &books), Ok(made), "one that's there but empty is taken");
     values.insert("under".into(), String::new());
     values.insert("name".into(), "plans".into());
-    assert!(form_makes("new_page", &values, &books).is_err());
-    assert!(form_makes("new_page", &values, &[]).is_err(), "its notebook not here now");
-    assert!(form_makes("new_notebook", &given(&[("name", "work")]), &books).is_err());
-    assert_eq!(form_makes("new_notebook", &given(&[("name", " My  notes ")]), &books), Ok(Making::Notebook("My notes".into())));
+    assert!(form_makes("new_page", &values, "here", &books).is_err());
+    assert!(form_makes("new_page", &values, "here", &[]).is_err(), "its notebook not here now");
+    let new = |name| form_opened("new_notebook", &given(&[("name", name)]), "here", None, &books).unwrap();
+    assert!(form_makes("new_notebook", &new("work"), "here", &books).is_err());
+    assert_eq!(form_makes("new_notebook", &new("Notes"), "den", &[]), Err(say("record_meta.other_host", &[])), "made on the host it came up for");
+    assert_eq!(form_makes("new_notebook", &new(" My  notes "), "here", &books), Ok(Making::Notebook("My notes".into())));
 }

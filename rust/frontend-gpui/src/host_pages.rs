@@ -100,6 +100,25 @@ pub struct AccessHost {
     pub error: Option<String>,
     /// Each rule's pills as shown (a change of its own drawn at once).
     pub keys: BTreeMap<String, Vec<String>>,
+    /// Its requests so far, and its changes not answered yet: a read asked before a later request is let go of, and
+    /// the pills are as drawn till the last change is answered.
+    pub asked: u64,
+    pub setting: usize,
+}
+
+impl AccessHost {
+    fn now(&mut self, state: ar::State) {
+        self.state = Some(state);
+        self.error = None;
+        self.settle();
+    }
+
+    /// Its pills as its rules are, unless a change is on its way.
+    fn settle(&mut self) {
+        if let Some(state) = self.state.as_ref().filter(|_| self.setting == 0) {
+            self.keys = field_keys(state);
+        }
+    }
 }
 
 pub struct DepsHost {
@@ -2543,7 +2562,7 @@ pub trait HostPagesOps: HostPagesHost {
             let known = &mut self.hp_mut().access;
             match known.iter_mut().find(|a| a.host.key == host.key) {
                 Some(a) => a.host = host.clone(),
-                None => known.push(AccessHost { host: host.clone(), state: None, error: None, keys: Default::default() }),
+                None => known.push(AccessHost { host: host.clone(), state: None, error: None, keys: Default::default(), asked: 0, setting: 0 }),
             }
             self.access_load(host, cx);
         }
@@ -2551,36 +2570,47 @@ pub trait HostPagesOps: HostPagesHost {
 
     fn access_load(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let key = host.key.clone();
+        let Some(a) = self.access_of(&key) else { return };
+        a.asked += 1;
+        let n = a.asked;
         self.res_call_host::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
-            this.access_took(&key, reply.map(|r| ar::state_from_access(&r)), false, cx);
+            let Some(a) = this.access_of(&key).filter(|a| a.asked == n) else { return };
+            match reply {
+                Ok(r) => a.now(ar::state_from_access(&r)),
+                // (what's shown stays, as it was last read)
+                Err(why) if a.state.is_some() => this.res_toast(why, cx),
+                Err(why) => a.error = Some(why),
+            }
         });
     }
 
     fn access_set(&mut self, host: &HostChoice, msg: AccessSet, cx: &mut Context<Self>) {
         let key = host.key.clone();
+        let Some(a) = self.access_of(&key) else { return };
+        a.asked += 1;
+        a.setting += 1;
         self.res_call_host::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
-            this.access_took(&key, reply.map(|r| ar::state_from_set(&r)), true, cx);
+            let Some(a) = this.access_of(&key) else { return };
+            a.setting = a.setting.saturating_sub(1);
+            match reply {
+                Ok(r) => a.now(ar::state_from_set(&r)),
+                // (refused: its pills as its rules still are)
+                Err(why) => {
+                    a.settle();
+                    this.res_toast(ar::failed(&why), cx);
+                }
+            }
         });
     }
 
-    /// A host's rules as it answered; to a change it refused (set), its pills as its rules still are.
-    fn access_took(&mut self, key: &str, reply: Result<ar::State, String>, set: bool, cx: &mut Context<Self>) {
-        let Some(a) = self.hp_mut().access.iter_mut().find(|a| a.host.key == key) else {
-            return;
-        };
-        match reply {
-            Ok(state) => {
-                a.keys = field_keys(&state);
-                a.state = Some(state);
-                a.error = None;
-            }
-            Err(why) if set => {
-                if let Some(state) = &a.state {
-                    a.keys = field_keys(state);
-                }
-                self.res_toast(ar::failed(&why), cx);
-            }
-            Err(why) => a.error = Some(why),
+    fn access_of(&mut self, key: &str) -> Option<&mut AccessHost> {
+        self.hp_mut().access.iter_mut().find(|a| a.host.key == key)
+    }
+
+    /// A host's rules as Meta's change left them.
+    fn access_now(&mut self, host: &HostChoice, state: ar::State) {
+        if let Some(a) = self.access_of(&host.key) {
+            a.now(state);
         }
     }
 

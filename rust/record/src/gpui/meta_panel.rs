@@ -908,6 +908,7 @@ impl Record {
             }
             return;
         }
+        self.meta.notebook.sent(self.current.clone());
         let said = self.meta_call(tool, serde_json::from_str(args).unwrap_or_default(), window, cx);
         eprintln!("{tool}: {}", match said {
             Ok(Ok(said)) => said,
@@ -931,7 +932,7 @@ impl MetaFormsHost for Record {
     }
 
     fn form_opened(&self, name: &str, given: &Values) -> Result<Values, String> {
-        record_meta::form_opened(name, given, self.current.as_deref(), &self.meta_books())
+        record_meta::form_opened(name, given, &self.store.host, self.meta.notebook.target(self.current.as_deref()), &self.meta_books())
     }
 
     fn form_settled(&self, name: &str, values: &Values) -> Values {
@@ -939,16 +940,18 @@ impl MetaFormsHost for Record {
     }
 
     fn form_wrong(&self, name: &str, values: &Values) -> Option<String> {
-        record_meta::form_makes(name, values, &self.meta_books()).err()
+        record_meta::form_makes(name, values, &self.store.host, &self.meta_books()).err()
     }
 
     fn form_submit(&mut self, _id: &str, name: &str, values: &Values, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<String>, String> {
-        let made = match record_meta::form_makes(name, values, &self.meta_books())? {
+        let made = match record_meta::form_makes(name, values, &self.store.host, &self.meta_books())? {
             Making::Page { notebook, page, text } => {
                 let here = self.here();
                 let book = if self.hosted.has(&notebook) { self.hosted.find_mut(&notebook) } else if here { self.store.find_mut(&notebook) } else { None };
                 record_meta::add_page(book.ok_or_else(|| say("record_meta.book_gone", &[]))?, &page, &text)?;
                 if self.current.as_deref() == Some(notebook.as_str()) {
+                    // (the page there but empty, open and being typed in: its box takes the text too)
+                    self.reread_all = true;
                     self.open_note(&page, true, window, cx);
                 }
                 page

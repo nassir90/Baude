@@ -110,6 +110,7 @@ pub mod mesh_versions;
 pub mod meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_access;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
 pub mod meta_settings;
 pub mod models;

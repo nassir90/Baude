@@ -47,7 +47,7 @@ pub fn meta_target(
     })?;
     network
         .read(|app| {
-            crate::meta_settings::compatible(settings, app.session(&item), None)
+            crate::meta_settings::compatible(settings, &item.id, app.session(&item))
         })
         .then_some(item)
 }

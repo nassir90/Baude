@@ -1406,7 +1406,7 @@ pub(crate) struct Gathered {
     pub branches: Vec<Branch>,
     pub rev: String,
     pub picked: Vec<String>,
-    /// The branch picked (one alone).
+    /// The branch said where it stands: the one picked, or the chat's own among those it touched.
     pub branch: Option<Branch>,
     pub parent: Option<GitParent>,
     pub commits: Vec<Commit>,
@@ -1551,12 +1551,11 @@ fn gather_now(
             entries.push(plain(r, r));
         }
     }
-    let rev = picked[0].clone();
-    let b = if picked.len() == 1 {
-        entries.iter().find(|e| rev_of(e) == rev).cloned()
-    } else {
-        None
-    };
+    // (the branch said where it stands: the one picked, or the chat's own among those it touched)
+    let own_of_touched = mine.as_ref().filter(|m| follow && picked.contains(m));
+    let placed = if picked.len() == 1 { picked.first() } else { own_of_touched };
+    let rev = placed.unwrap_or(&picked[0]).clone();
+    let b = placed.and_then(|rev| entries.iter().find(|e| rev_of(e) == rev).cloned());
     let upstream = b.as_ref().and_then(|b| b.upstream.clone().flatten());
     let parent = match &b {
         Some(b) if name_of(b).is_some_and(|n| !n.is_empty()) => git_parent_branch(&top, &rev, upstream.as_deref(), &refs),
@@ -1670,6 +1669,21 @@ mod tests {
         commit(dir.path(), "z");
         assert!(git_parent_branch(&read.top, "alone", None, &git_refs(&read.top)).is_none());
         assert!(git_parent_branch(&read.top, "main", None, &git_refs(&read.top)).is_none());
+    }
+
+    #[test]
+    fn the_chats_own_branch_is_placed_among_those_it_touched() {
+        let dir = repo();
+        let at = dir.path().to_string_lossy();
+        let read = page(dir.path());
+        assert!(read.picked.len() > 1, "topic, and main it came from: {:?}", read.picked);
+        assert_eq!(read.branch.as_ref().map(|b| rev_of(b)), Some("topic"));
+        let parent = read.parent.as_ref().unwrap();
+        assert_eq!((parent.name.as_deref(), parent.ahead.clone(), parent.behind.clone()), (Some("main"), Some(2.into()), Some(1.into())));
+        // (several picked by hand: none's the one to place)
+        let picked = vec!["main".to_owned(), "topic".to_owned()];
+        let read = gather(&at, &ChatGit::default(), picked, false, false, None, false, GIT_LOG_LIMIT).unwrap();
+        assert!(read.branch.is_none() && read.parent.is_none());
     }
 
     #[test]

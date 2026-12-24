@@ -25,9 +25,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 // GitReply.files encodes heterogeneous [path, added|null, removed|null, renamed from|null] arrays.
 use serde_json::Value;
 
+use super::diff::Diff;
 use crate::{connection::Client, copy::say};
 use lanes::LaneRow;
-use text::{Line, Piece, plain, say_rich, styled};
+use text::{Line, Mark, Text, plain};
 
 // ------------------------------------------------------------------------------------------------- what's read --
 
@@ -417,7 +418,7 @@ impl Card {
 
 /// What the Git page keeps per chat while another's shown (P141, GitPage.keep): the branches shown (following the
 /// ones it touched, or picked), the folder pinned (a link's other repository), every branch or not, the merges opened,
-/// the card open, how many commits were read and where the log was scrolled.
+/// the commit in the dock, how many commits were read and where the log was scrolled.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatGit {
@@ -427,7 +428,10 @@ pub struct ChatGit {
     pub every_branch: bool,
     pub opened: BTreeMap<String, Vec<Commit>>,
     pub opened_for: Option<(Vec<String>, bool)>,
+    /// The commit picked (None: the branch's latest, whichever it comes to be).
     pub commit: Option<String>,
+    /// The commit's dock closed.
+    pub closed: bool,
     pub count: usize,
     pub scrolled: ScrolledTo,
 }
@@ -440,14 +444,8 @@ pub const LOG_STEP: usize = 50;
 pub const MERGE_LIMIT: usize = 200;
 /// Seconds a card's branches and pull requests are shown before they're read again (GIT_CARD_FRESH).
 pub const CARD_FRESH: Duration = Duration::from_secs(120);
-/// Pull requests' rows shown before the list scrolls (git.pulls-shown).
-pub const PULLS_SHOWN: usize = 8;
-/// An author's picture, px (git.avatar).
-pub const AVATAR: f32 = 20.;
-/// Between a log row's lane, picture and text, px (git.row-gap).
-pub const ROW_GAP: f32 = 6.;
-/// Over and under a log row's text, px (git.row-pad).
-pub const ROW_PAD: f32 = 4.;
+/// Commits' diffs kept, the last shown.
+const DIFFS_KEPT: usize = 8;
 
 // ---------------------------------------------------------------------------------------------- the page --
 
@@ -533,8 +531,13 @@ pub struct Ask {
 #[derive(Clone, Debug)]
 pub struct Token {
     round: u64,
+    /// Where it was read.
+    place: Place,
     doing: Doing,
 }
+
+/// A host, and a folder on it.
+type Place = (String, String);
 
 #[derive(Clone, Debug)]
 enum Doing {
@@ -544,84 +547,101 @@ enum Doing {
     CardGithub(String),
     More,
     Merge(String),
-    Diff,
+    /// A commit's diff, or a file's in it (its path).
+    Diff(String, Option<String>),
     Autofix(bool),
 }
 
-/// What the page shows: the log, a commit's card, a diff, or that git isn't there.
+/// What the page shows: the log (a commit's dock under it), or that git isn't there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Shown {
     #[default]
     List,
-    Card,
-    Diff,
     Missing,
 }
 
-/// A commit's card as shown: being read (card None), not there (error), or read.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// What the dock shows of its commit: a file's diff, or what the commit says and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tab {
+    /// A file, by its path.
+    File(String),
+    Commit,
+}
+
+/// The commit in the dock: being read (card None), not there (error), or read.
+#[derive(Clone, Debug, Default)]
 pub struct CardView {
     pub sha: String,
     pub card: Option<Card>,
     pub error: Option<String>,
+    /// The tab picked (None: its first file).
+    pub tab: Option<Tab>,
+    /// Its whole diff (its own words if it couldn't be read).
+    pub diff: Option<Result<Arc<Diff>, String>>,
+    /// The diffs of files its whole one was cut short before the end of, by path.
+    pub alone: HashMap<String, Option<Result<Arc<Diff>, String>>>,
 }
 
-/// A diff shown (a commit's, or one file's in it).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct DiffView {
-    pub title: String,
-    pub note: String,
-    pub text: Option<Arc<DiffText>>,
+/// A file as its tab says it: its name, with the folder it's in if another here has the same.
+pub fn tab_name(files: &[FileChange], at: usize) -> &str {
+    let path = files[at].path.as_str();
+    let last = |p: &str, n: usize| p.rmatch_indices('/').nth(n).map_or(0, |(i, _)| i + 1);
+    let name = &path[last(path, 0)..];
+    let same = |(n, f): (usize, &FileChange)| n != at && f.path[last(&f.path, 0)..] == *name;
+    if files.iter().enumerate().any(same) { &path[last(path, 1)..] } else { name }
 }
 
-/// A diff's text, its lines found once.
-#[derive(Debug, Default, PartialEq, Eq, Hash)]
-pub struct DiffText {
-    text: String,
-    lines: Vec<std::ops::Range<usize>>,
-    /// The longest line.
-    pub widest: usize,
+/// What the dock draws under its tabs.
+#[derive(Clone, Debug)]
+pub enum Pane {
+    Reading,
+    /// The commit's message, who and when, where it is.
+    Commit,
+    /// A file with no lines to show, and why (binary, only renamed, empty); or that the diff couldn't be read.
+    Said(String),
+    /// A file's rows: the diff it's in, which of its files.
+    File(Arc<Diff>, usize),
 }
 
-/// What a line of a diff is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffLine {
-    Added,
-    Removed,
-    Hunk,
-    Plain,
-}
+impl CardView {
+    /// The tab shown.
+    pub fn tab(&self) -> Tab {
+        let first = || self.card.as_ref().and_then(|c| c.files.first()).map(|f| Tab::File(f.path.clone()));
+        self.tab.clone().or_else(first).unwrap_or(Tab::Commit)
+    }
 
-impl DiffText {
-    pub fn new(text: String) -> Self {
-        let mut lines = Vec::new();
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            lines.push(at..at + line.trim_end_matches('\n').len());
-            at += line.len();
+    /// The whole diff's part for a file, if it has all of it.
+    fn part(&self, path: &str) -> Option<(&Arc<Diff>, usize)> {
+        let diff = self.diff.as_ref()?.as_ref().ok()?;
+        let at = diff.files.iter().position(|f| f.path == path)?;
+        (!diff.cut || at + 1 < diff.files.len()).then_some((diff, at))
+    }
+
+    /// Whether a file's to be read on its own: the whole diff was cut short before its end.
+    fn wants(&self, path: &str) -> bool {
+        matches!(&self.diff, Some(Ok(d)) if d.cut) && self.part(path).is_none() && !self.alone.contains_key(path)
+    }
+
+    pub fn pane(&self) -> Pane {
+        if self.card.is_none() {
+            return self.error.clone().map_or(Pane::Reading, Pane::Said);
         }
-        let widest = (0..lines.len()).max_by_key(|&n| lines[n].len()).unwrap_or(0);
-        Self { text, lines, widest }
-    }
-
-    pub fn len(&self) -> usize {
-        self.lines.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
-
-    pub fn line(&self, n: usize) -> (&str, DiffLine) {
-        let line = &self.text[self.lines[n].clone()];
-        let kind = match line.as_bytes() {
-            [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => DiffLine::Plain,
-            [b'+', ..] => DiffLine::Added,
-            [b'-', ..] => DiffLine::Removed,
-            [b'@', b'@', ..] => DiffLine::Hunk,
-            _ => DiffLine::Plain,
+        let Tab::File(path) = self.tab() else { return Pane::Commit };
+        let alone = self.alone.get(&path);
+        let (diff, at) = match (self.part(&path), alone, &self.diff) {
+            (Some((diff, at)), ..) => (Arc::clone(diff), at),
+            (None, Some(Some(Ok(diff))), _) if !diff.files.is_empty() => (Arc::clone(diff), 0),
+            (None, Some(Some(Err(e))), _) | (None, None, Some(Err(e))) => return Pane::Said(e.clone()),
+            (None, Some(None), _) | (None, None, None) => return Pane::Reading,
+            _ => return Pane::Said(say("git.no_lines", &[])),
         };
-        (line, kind)
+        let file = &diff.files[at];
+        match (&file.was, file.rows.is_empty()) {
+            (_, false) => Pane::File(diff, at),
+            _ if file.binary => Pane::Said(say("git.binary_file", &[])),
+            (Some(was), _) => Pane::Said(say("git.only_renamed", &[("was", was.as_str().into())])),
+            _ => Pane::Said(say("git.no_lines", &[])),
+        }
     }
 }
 
@@ -645,10 +665,14 @@ pub struct LogRow {
     /// One of the branch's own commits: its text a little heavier.
     pub own: bool,
     pub made: Option<Made>,
-    pub line: Line,
-    pub meta: Line,
+    /// What names it: its pull requests' pills, then its branches and tags.
+    pub refs: Vec<Mark>,
+    /// The pull request a merge brought in (#12), said before its title.
+    pub number: Option<String>,
+    pub title: String,
+    /// How long ago, in short.
+    pub when: String,
     pub tip: String,
-    pub who: String,
 }
 
 /// The log as drawn: its rows, and how many lanes across they take.
@@ -666,15 +690,38 @@ pub struct ScrolledTo {
     pub into: f32,
 }
 
-/// A row of the branch list: its label, whether the chat touched it (the rule after the last of those) and whether
-/// it's picked.
+/// A row of the branch list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BranchRow {
     pub rev: String,
     pub label: String,
-    pub touched: bool,
-    pub rule_before: bool,
+    /// The chat's checkout's own.
+    pub mine: bool,
     pub picked: bool,
+    /// Commits it has that what it tracks hasn't, and the other way.
+    pub ahead: u64,
+    pub behind: u64,
+    pub tip: String,
+}
+
+/// What's listed beside the log: the branches to choose from, those the chat touched first, and the pull requests it
+/// touches with their tooltips.
+#[derive(Debug, Default)]
+pub struct Lists {
+    pub branches: Vec<BranchRow>,
+    /// How many of them the chat touched.
+    pub touched: usize,
+    pub pulls: Vec<(Pull, String)>,
+}
+
+/// Where the branch shown stands beside another: the one it came from, or what it tracks.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Standing {
+    pub ahead: u64,
+    pub behind: u64,
+    pub of: String,
+    /// What it tracks is gone from the remote.
+    pub gone: bool,
 }
 
 #[derive(Default)]
@@ -704,17 +751,21 @@ pub struct GitView {
     /// {email: picture URL} the repository's recent commits say (gh signed in).
     pub people: HashMap<String, String>,
     pub shown: Shown,
+    /// The commit in the dock.
     pub card: Option<CardView>,
-    pub diff: Option<DiffView>,
-    cards: HashMap<(String, String), (Card, Instant)>,
-    /// A commit a link asked for: picked out, scrolled to once (scroll_found).
-    pub found: Option<String>,
+    /// The commit picked for it (None: the branch's latest).
+    picked: Option<String>,
+    /// The dock closed, till a commit's picked.
+    closed: bool,
+    cards: HashMap<(Place, String), (Card, Instant)>,
+    diffs: Vec<((Place, String), Arc<Diff>)>,
+    /// The log's to be scrolled to the commit in the dock, once (a link asked for it).
     pub scroll_found: bool,
     highlight_after: Option<String>,
     then: Option<String>,
     /// The row a link in the chat points at, lit.
     pub hover: Option<String>,
-    view_wanted: Option<(Option<String>, usize, ScrolledTo)>,
+    view_wanted: Option<(usize, ScrolledTo)>,
     /// Where the log was scrolled when its chat was left: scrolled back once it's drawn (the frontend takes it).
     pub scroll_wanted: Option<ScrolledTo>,
     /// Where the log is scrolled (the frontend says, for keep).
@@ -732,33 +783,29 @@ pub struct GitView {
     pub generation: u64,
     /// The log as last laid out, and the minute it was (its rows say how long ago): till what it shows changes.
     log: Option<(i64, Arc<Log>)>,
+    /// The branch list and the pull requests as last worked out: till what's shown changes.
+    lists: Option<Arc<Lists>>,
     /// Whether whose pictures are to be read has been asked since what's shown last changed.
     pictured: bool,
 }
 
 impl GitView {
     fn ask_git(&self, mut request: WireGit, doing: Doing) -> Option<Ask> {
-        let target = self.target.as_ref()?;
-        request.cwd = Some(self.folder()?);
+        let place = self.place()?;
+        request.cwd = Some(place.1.clone());
         Some(Ask {
-            host: target.host.clone(),
+            host: place.0.clone(),
             request: GitRequest::Git(Box::new(request)),
-            token: Token {
-                round: self.round,
-                doing,
-            },
+            token: Token { round: self.round, place, doing },
         })
     }
 
     fn ask_autofix(&self, request: Autofix, doing: Doing) -> Option<Ask> {
-        let target = self.target.as_ref()?;
+        let place = self.place()?;
         Some(Ask {
-            host: target.host.clone(),
+            host: place.0.clone(),
             request: GitRequest::Autofix(request),
-            token: Token {
-                round: self.round,
-                doing,
-            },
+            token: Token { round: self.round, place, doing },
         })
     }
 
@@ -773,6 +820,10 @@ impl GitView {
             .or_else(|| self.target.as_ref()?.folder.clone())
     }
 
+    fn place(&self) -> Option<Place> {
+        Some((self.target.as_ref()?.host.clone(), self.folder()?))
+    }
+
     /// The repository read (the page's top), once it's in.
     pub fn top(&self) -> Option<&str> {
         self.page.as_ref()?.top.as_deref()
@@ -781,6 +832,7 @@ impl GitView {
     fn changed(&mut self) {
         self.generation += 1;
         self.log = None;
+        self.lists = None;
         self.pictured = false;
     }
 
@@ -831,15 +883,8 @@ impl GitView {
 
     /// The page as it is now, to bring back when its chat's shown again (GitPage.keep).
     fn keep(&self) -> ChatGit {
-        let (card, count, scroll) = self.view_wanted.clone().unwrap_or_else(|| {
-            (
-                (self.shown == Shown::Card)
-                    .then(|| self.card.as_ref().map(|c| c.sha.clone()))
-                    .flatten(),
-                self.commits.len(),
-                self.scroll_wanted.unwrap_or(self.scroll),
-            )
-        });
+        let (count, scrolled) =
+            self.view_wanted.unwrap_or((self.commits.len(), self.scroll_wanted.unwrap_or(self.scroll)));
         ChatGit {
             follow: self.follow,
             branches: self.revs.clone(),
@@ -851,9 +896,10 @@ impl GitView {
                 .filter_map(|(sha, c)| Some((sha.clone(), c.clone()?)))
                 .collect(),
             opened_for: self.opened_for.clone(),
-            commit: card,
+            commit: self.picked.clone(),
+            closed: self.closed,
             count,
-            scrolled: scroll,
+            scrolled,
         }
     }
 
@@ -872,7 +918,9 @@ impl GitView {
             .map(|(sha, c)| (sha, Some(c)))
             .collect();
         self.opened_for = kept.opened_for;
-        self.view_wanted = Some((kept.commit, kept.count, kept.scrolled));
+        self.picked = kept.commit;
+        self.closed = kept.closed;
+        self.view_wanted = Some((kept.count, kept.scrolled));
         self.scroll_wanted = None;
         self.page = None;
         self.failed = None;
@@ -881,8 +929,6 @@ impl GitView {
         self.pulls = None;
         self.pr = None;
         self.card = None;
-        self.diff = None;
-        self.found = None;
         self.hover = None;
         self.shown = Shown::List;
         self.went = None;
@@ -893,7 +939,8 @@ impl GitView {
     /// find).
     pub fn load(&mut self, fetch: bool, then: Option<String>) -> Vec<Ask> {
         self.round += 1;
-        let count = self.view_wanted.as_ref().map_or(0, |v| v.1);
+        // (a chat at work's page, read again at each step, keeps as many commits as were read)
+        let count = self.view_wanted.map_or(self.commits.len(), |v| v.0);
         let limit = count.div_ceil(LOG_STEP).max(1) * LOG_STEP;
         let mut request = git_req(GitWhat::Page);
         request.follow = Some(self.follow);
@@ -941,17 +988,39 @@ impl GitView {
             return Vec::new();
         }
         self.every = every;
+        self.view_wanted = Some((0, ScrolledTo::default()));
         self.load(false, None)
     }
 
-    /// Show these branches (several: their histories together), as the list does once it's closed.
+    /// The branches shown, or asked for and being read: none while every one is.
+    fn picks(&self) -> &[String] {
+        if self.every {
+            return &[];
+        }
+        self.revs.as_deref().or(self.page.as_ref().map(|p| p.picked.as_slice())).unwrap_or_default()
+    }
+
+    /// A branch clicked in the list: it alone shown, or (add) with those shown already, or no longer; the last one
+    /// stays.
+    pub fn pick_branch(&mut self, rev: &str, add: bool) -> Vec<Ask> {
+        let mut revs = if add { self.picks().to_vec() } else { Vec::new() };
+        match revs.iter().position(|r| r == rev) {
+            Some(at) => drop(revs.remove(at)),
+            None => revs.push(rev.to_owned()),
+        }
+        self.pick(revs)
+    }
+
+    /// Show these branches (several: their histories together), and no longer every one.
     pub fn pick(&mut self, revs: Vec<String>) -> Vec<Ask> {
-        let picked = self.page.as_ref().map(|p| p.picked.clone());
-        if revs.is_empty() || Some(&revs) == picked.as_ref() {
+        if revs.is_empty() || revs == self.picks() {
             return Vec::new();
         }
+        self.every = false;
         self.revs = Some(revs);
         self.follow = false;
+        self.picked = None;
+        self.view_wanted = Some((0, ScrolledTo::default()));
         self.load(false, None)
     }
 
@@ -966,7 +1035,7 @@ impl GitView {
     ) -> Vec<Ask> {
         self.follow = false;
         self.pinned = folder;
-        self.view_wanted = Some((None, 0, ScrolledTo::default()));
+        self.view_wanted = Some((0, ScrolledTo::default()));
         self.scroll_wanted = None;
         if rev.is_some() || sha.is_some() {
             self.revs = rev.map(|r| vec![r]);
@@ -1050,68 +1119,82 @@ impl GitView {
             .collect()
     }
 
-    /// A commit's card: git's part, then GitHub's, each read and kept (GIT_CARDS: read again after CARD_FRESH).
+    /// A commit picked: in the dock, at its first file.
     pub fn open_card(&mut self, sha: &str) -> Vec<Ask> {
-        self.shown = Shown::Card;
-        self.diff = None;
-        let key = (self.top().unwrap_or_default().to_owned(), sha.to_owned());
-        let kept = self.cards.get(&key).cloned();
-        self.card = Some(CardView {
-            sha: sha.to_owned(),
-            card: kept.as_ref().map(|(c, _)| c.clone()),
-            error: None,
-        });
+        self.picked = Some(sha.to_owned());
+        self.closed = false;
+        self.dock(sha)
+    }
+
+    /// The dock closed, till a commit's picked.
+    pub fn close_dock(&mut self) {
+        self.closed = true;
+        self.card = None;
         self.changed();
-        match kept {
-            Some((_, at)) if at.elapsed() < CARD_FRESH => Vec::new(),
-            _ => {
-                let mut request = git_req(GitWhat::Card);
-                request.sha = Some(sha.to_owned());
-                self.ask_git(request, Doing::Card(sha.to_owned()))
-                    .into_iter()
-                    .collect()
+    }
+
+    /// The dock on the commit picked, or the branch's latest while none is.
+    fn dock_latest(&mut self) -> Vec<Ask> {
+        if self.closed {
+            return Vec::new();
+        }
+        let tip = self.page.as_ref().and_then(|p| p.branch.as_ref()?.sha.clone());
+        let latest = || self.commits.iter().find(|c| Some(&c.sha) == tip.as_ref()).or(self.commits.first());
+        match self.picked.clone().or_else(|| latest().map(|c| c.sha.clone())) {
+            Some(sha) if self.card.as_ref().is_some_and(|c| c.sha == sha) => Vec::new(),
+            Some(sha) => self.dock(&sha),
+            None => {
+                self.card = None;
+                Vec::new()
             }
         }
     }
 
-    /// Back to the log, scrolled where it was.
-    pub fn back(&mut self) {
-        if self.shown == Shown::Diff && self.card.is_some() {
-            self.shown = Shown::Card;
-        } else {
-            self.shown = Shown::List;
-            self.card = None;
+    fn dock(&mut self, sha: &str) -> Vec<Ask> {
+        let Some(place) = self.place() else { return Vec::new() };
+        let key = (place, sha.to_owned());
+        let kept = self.cards.get(&key).cloned();
+        let diff = self.diffs.iter().find(|(k, _)| *k == key).map(|(_, d)| Ok(Arc::clone(d)));
+        let mut asks = Vec::new();
+        if !kept.as_ref().is_some_and(|(_, at)| at.elapsed() < CARD_FRESH) {
+            let mut request = git_req(GitWhat::Card);
+            request.sha = Some(sha.to_owned());
+            asks.extend(self.ask_git(request, Doing::Card(sha.to_owned())));
         }
-        self.diff = None;
+        if diff.is_none() {
+            asks.extend(self.ask_diff(sha, None));
+        }
+        self.card = Some(CardView { sha: sha.to_owned(), card: kept.map(|(c, _)| c), diff, ..Default::default() });
         self.changed();
+        asks
     }
 
-    /// A commit's diff, or one file's in it (the Code page's, in Python: here, in the page itself).
-    pub fn open_diff(&mut self, sha: &str, path: Option<&str>) -> Vec<Ask> {
-        let short = &sha[..sha.len().min(9)];
-        let name = path.map(|p| p.rsplit('/').next().unwrap_or(p));
-        self.diff = Some(DiffView {
-            title: match name {
-                Some(name) => format!("{short}-{name}.diff"),
-                None => format!("{short}.diff"),
-            },
-            note: match path {
-                Some(path) => say(
-                    "git.path_in_commit",
-                    &[("path", path.into()), ("sha", short.into())],
-                ),
-                None => say("git.commit_note", &[("sha", short.into())]),
-            },
-            text: None,
-        });
-        self.shown = Shown::Diff;
-        self.changed();
+    fn ask_diff(&self, sha: &str, path: Option<&str>) -> Option<Ask> {
         let mut request = git_req(GitWhat::Diff);
         request.sha = Some(sha.to_owned());
-        if let Some(path) = path {
-            request.path = Some(path.to_owned());
+        request.path = path.map(str::to_owned);
+        self.ask_git(request, Doing::Diff(sha.to_owned(), path.map(str::to_owned)))
+    }
+
+    /// A tab of the dock's picked.
+    pub fn open_tab(&mut self, tab: Tab) -> Vec<Ask> {
+        if let Some(view) = &mut self.card {
+            view.tab = Some(tab);
         }
-        self.ask_git(request, Doing::Diff).into_iter().collect()
+        self.generation += 1;
+        self.read_alone()
+    }
+
+    /// The file shown read on its own, if the commit's whole diff was cut short before its end.
+    fn read_alone(&mut self) -> Vec<Ask> {
+        let Some(view) = &mut self.card else { return Vec::new() };
+        let Tab::File(path) = view.tab() else { return Vec::new() };
+        if !view.wants(&path) {
+            return Vec::new();
+        }
+        view.alone.insert(path.clone(), None);
+        let sha = view.sha.clone();
+        self.ask_diff(&sha, Some(&path)).into_iter().collect()
     }
 
     /// The Auto-fix switch turned (on or off) on the chat's host.
@@ -1137,7 +1220,13 @@ impl GitView {
 
     /// A reply come back: what it says taken in, and what's to be read next.
     pub fn took(&mut self, token: Token, reply: GitReply) -> Vec<Ask> {
-        if token.round != self.round && !matches!(token.doing, Doing::Autofix(_)) {
+        let stale = match token.doing {
+            Doing::Autofix(_) => false,
+            // (a commit's the same however often the page around it is read again)
+            Doing::Card(_) | Doing::CardGithub(_) | Doing::Diff(..) => Some(&token.place) != self.place().as_ref(),
+            _ => token.round != self.round,
+        };
+        if stale {
             return Vec::new();
         }
         self.changed();
@@ -1183,18 +1272,15 @@ impl GitView {
                         let github = !card.remotes.is_empty() && card.url.is_some();
                         let full = card.sha.clone();
                         view.card = Some(card.clone());
-                        let top = self.top().unwrap_or_default().to_owned();
-                        self.cards
-                            .insert((top, sha.clone()), (card, Instant::now()));
+                        self.cards.insert((token.place, sha.clone()), (card, Instant::now()));
+                        let mut asks = self.read_alone();
                         if github {
                             let mut request = git_req(GitWhat::Card);
                             request.sha = Some(full);
                             request.github = Some(true);
-                            return self
-                                .ask_git(request, Doing::CardGithub(sha))
-                                .into_iter()
-                                .collect();
+                            asks.extend(self.ask_git(request, Doing::CardGithub(sha)));
                         }
+                        return asks;
                     }
                     GitReply::Git(r) => {
                         view.error = Some(r.error.unwrap_or_else(|| {
@@ -1210,7 +1296,6 @@ impl GitView {
             }
             Doing::CardGithub(sha) => {
                 if let GitReply::Git(r) = reply {
-                    let top = self.top().unwrap_or_default().to_owned();
                     let login = r.login.flatten();
                     let prs = r
                         .prs
@@ -1224,7 +1309,7 @@ impl GitView {
                             card.prs = prs.clone();
                         }
                     };
-                    if let Some((card, _)) = self.cards.get_mut(&(top, sha.clone())) {
+                    if let Some((card, _)) = self.cards.get_mut(&(token.place, sha.clone())) {
                         update(card);
                     }
                     if let Some(card) = self
@@ -1262,20 +1347,36 @@ impl GitView {
                     _ => Vec::new(),
                 };
                 self.opened.insert(sha, Some(merged));
-                if let Some(after) = self.highlight_after.take() {
-                    self.highlight(after);
+                match self.highlight_after.take() {
+                    Some(after) => self.highlight(&after),
+                    None => Vec::new(),
                 }
-                Vec::new()
             }
-            Doing::Diff => {
-                if let Some(diff) = &mut self.diff {
-                    diff.text = Some(Arc::new(DiffText::new(match reply {
-                        GitReply::Git(r) => r.text.or(r.error).unwrap_or_default(),
-                        GitReply::Error(e) => e,
-                        GitReply::Autofix(_) => String::new(),
-                    })));
+            Doing::Diff(sha, path) => {
+                let read = match reply {
+                    GitReply::Git(r) if r.error.is_none() => {
+                        Ok(Arc::new(Diff::new(r.text.unwrap_or_default(), r.truncated == Some(true))))
+                    }
+                    GitReply::Git(r) => Err(r.error.unwrap_or_default()),
+                    GitReply::Error(e) => Err(e),
+                    GitReply::Autofix(_) => Err(String::new()),
+                };
+                if let (None, Ok(diff)) = (&path, &read) {
+                    let key = (token.place, sha.clone());
+                    self.diffs.retain(|(k, _)| *k != key);
+                    if self.diffs.len() >= DIFFS_KEPT {
+                        self.diffs.remove(0);
+                    }
+                    self.diffs.push((key, Arc::clone(diff)));
                 }
-                Vec::new()
+                let Some(view) = self.card.as_mut().filter(|c| c.sha == sha) else { return Vec::new() };
+                match path {
+                    Some(path) => {
+                        view.alone.insert(path, Some(read));
+                    }
+                    None => view.diff = Some(read),
+                }
+                self.read_alone()
             }
             Doing::Autofix(want) => {
                 self.autofix_asking = false;
@@ -1359,31 +1460,28 @@ impl GitView {
                 if !self.opened.contains_key(&merge) {
                     asks.extend(self.toggle_merge(&merge));
                 } else if let Some(after) = self.highlight_after.take() {
-                    self.highlight(after);
+                    asks.extend(self.highlight(&after));
                 }
             } else {
-                self.highlight(found.sha);
+                asks.extend(self.highlight(&found.sha));
             }
             self.view_wanted = None;
         } else if let Some(then) = self.then.take() {
             self.view_wanted = None;
             asks.extend(self.open_card(&then));
-        } else if let Some((card, _, scroll)) = self.view_wanted.take() {
-            self.scroll_wanted = Some(scroll);
-            match card {
-                Some(sha) => asks.extend(self.open_card(&sha)),
-                None => self.shown = Shown::List,
-            }
+        } else {
+            self.scroll_wanted = self.view_wanted.take().map(|(_, scrolled)| scrolled).or(self.scroll_wanted);
+            asks.extend(self.dock_latest());
         }
         asks
     }
 
-    fn highlight(&mut self, sha: String) {
+    /// A commit a link asked for: in the dock, the log scrolled to it.
+    fn highlight(&mut self, sha: &str) -> Vec<Ask> {
         self.shown = Shown::List;
-        self.card = None;
-        self.found = Some(sha);
         self.scroll_found = true;
         self.scroll_wanted = None;
+        self.open_card(sha)
     }
 
     // ------------------------------------------------------------------------------------- what's drawn --
@@ -1441,11 +1539,13 @@ impl GitView {
             .zip(lanes)
             .map(|((c, _, merge), lane)| {
                 let made = self.made(&c.sha).cloned();
+                let (number, title) = text::numbered(&c.title);
                 LogRow {
-                    line: text::commit_line(c, made.is_some(), &heads, repo),
-                    meta: text::commit_meta(c, now),
+                    number,
+                    title,
+                    refs: text::marks(c, &heads, repo),
+                    when: text::time_short(c.at, now),
                     tip: text::commit_tip(c, made.as_ref()),
-                    who: text::commit_who(c),
                     opened: merge && self.opened.contains_key(&c.sha),
                     dim: theirs.contains(c.sha.as_str()),
                     own: own.contains(c.sha.as_str()),
@@ -1459,15 +1559,10 @@ impl GitView {
         Log { rows, cols }
     }
 
-    /// Where a log row's text starts, after its lane and picture (the pull requests' list's gutter).
-    pub fn gutter(cols: usize) -> f32 {
-        lanes::width(cols) + ROW_GAP + AVATAR
-    }
-
-    /// The top line: the repository's folder when it isn't the chat's own (home as ~), "Reading the history…" while
-    /// it's read, the folder when it isn't a repository.
+    /// The top line: the repository's folder when it isn't the chat's own (home as ~), "Reading the history…" till
+    /// it's first read, the folder when it isn't a repository.
     pub fn where_said(&self, home: Option<&str>) -> String {
-        if self.reading {
+        if self.reading && self.page.is_none() {
             return say("git.reading_history", &[]);
         }
         let pretty = |p: &str| match home {
@@ -1497,144 +1592,98 @@ impl GitView {
         self.page.as_ref().is_some_and(|p| p.top.is_some())
     }
 
-    /// What the branch tracks and came from, and what GitHub adds (GitPage.info_markup), a line each; or that it
-    /// isn't a repository.
-    pub fn info(&self) -> Vec<Line> {
-        let Some(page) = &self.page else {
-            return Vec::new();
-        };
-        if page.top.is_none() {
-            return vec![vec![plain(
-                page.error
-                    .clone()
-                    .unwrap_or_else(|| say("host_errors.not_a_repo", &[])),
-            )]];
-        }
-        let bold = |s: &str| styled(s, |t| t.bold = true);
-        let mut lines = Vec::new();
-        if page.every {
-            lines.push(vec![plain(say("git.every_branch", &[]))]);
-        }
-        if let Some(b) = &page.branch
-            && let Some(up) = &b.upstream
-        {
-            let track = if b.gone {
-                say("git.gone_from_remote", &[])
-            } else {
-                Some(text::ahead_behind(b.ahead, b.behind))
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| say("git.up_to_date", &[]))
-            };
-            lines.push(say_rich(
-                "git.tracks",
-                &[("track", track.into())],
-                vec![("upstream", bold(up))],
-            ));
-        }
-        if let Some(p) = &page.parent {
-            let track = Some(text::ahead_behind(p.ahead, p.behind))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| say("git.up_to_date", &[]));
-            lines.push(say_rich(
-                "git.from_branch",
-                &[("track", track.into())],
-                vec![
-                    ("branch", bold(&p.name)),
-                    (
-                        "sha",
-                        styled(&p.base[..p.base.len().min(7)], |t| t.mono = true),
-                    ),
-                ],
-            ));
-        }
-        if let Some(pr) = &self.pr {
-            let title: String = pr.title.chars().take(60).collect();
-            lines.push(say_rich(
-                "git.pull_request",
-                &[
-                    ("title", title.into()),
-                    (
-                        "state",
-                        pr.state.clone().unwrap_or_default().to_lowercase().into(),
-                    ),
-                ],
-                vec![(
-                    "link",
-                    styled(format!("#{}", pr.number), |t| t.link = Some(pr.url.clone())),
-                )],
-            ));
-        }
-        lines
+    /// Where the branch shown stands: beside the one it came from, and what it tracks where they differ.
+    pub fn standing(&self) -> Vec<Standing> {
+        let Some(page) = self.page.as_ref().filter(|p| p.top.is_some()) else { return Vec::new() };
+        let from = page.parent.as_ref().map(|p| Standing {
+            ahead: p.ahead,
+            behind: p.behind,
+            of: p.name.strip_prefix("origin/").unwrap_or(&p.name).to_owned(),
+            gone: false,
+        });
+        let tracks = page.branch.as_ref().and_then(|b| {
+            let up = b.upstream.as_ref().filter(|_| b.gone || b.ahead + b.behind > 0)?;
+            Some(Standing { ahead: b.ahead, behind: b.behind, of: up.clone(), gone: b.gone })
+        });
+        from.into_iter().chain(tracks).collect()
     }
 
-    /// The pull requests this chat touches (the list at the top).
-    pub fn shown_pulls(&self) -> Vec<Pull> {
+    /// Where the branch shown stands, said in full: what it tracks, the branch it came from, its pull request.
+    pub fn info(&self) -> String {
+        let Some(page) = self.page.as_ref().filter(|p| p.top.is_some()) else { return String::new() };
+        let mut lines = Vec::new();
+        if page.every {
+            lines.push(say("git.every_branch", &[]));
+        }
+        lines.extend(page.branch.as_ref().and_then(text::tracks));
+        lines.extend(page.parent.as_ref().map(text::came_from));
+        lines.extend(self.pr.as_ref().map(|pr| text::pr_title(pr, page.repo.as_deref())));
+        lines.join("\n")
+    }
+
+    /// The host's words for a folder that isn't a repository.
+    pub fn not_a_repo(&self) -> Option<String> {
+        let page = self.page.as_ref().filter(|p| p.top.is_none())?;
+        Some(page.error.clone().unwrap_or_else(|| say("host_errors.not_a_repo", &[])))
+    }
+
+    /// What's listed beside the log: kept till what's shown changes.
+    pub fn lists(&mut self) -> Arc<Lists> {
+        if let Some(lists) = &self.lists {
+            return Arc::clone(lists);
+        }
+        let mut lists = Lists { pulls: self.shown_pulls(), ..Lists::default() };
+        if let Some(page) = &self.page {
+            let row = |b: &Branch| BranchRow {
+                rev: b.rev.clone(),
+                label: b.label.clone(),
+                mine: page.mine.as_deref() == Some(b.rev.as_str()),
+                picked: self.picks().contains(&b.rev),
+                ahead: b.ahead,
+                behind: b.behind,
+                tip: text::branch_tip(b),
+            };
+            lists.touched = page.branches.iter().take_while(|b| b.touched).count();
+            lists.branches = page.branches.iter().map(row).collect();
+        }
+        let lists = Arc::new(lists);
+        self.lists = Some(Arc::clone(&lists));
+        lists
+    }
+
+    /// The pull requests this chat touches, and the branch shown's own.
+    fn shown_pulls(&self) -> Vec<(Pull, String)> {
         let (Some(page), Some(prs)) = (&self.page, &self.pulls) else {
             return Vec::new();
         };
         if page.top.is_none() || page.repo.is_none() {
             return Vec::new();
         }
-        text::touched_pulls(
-            prs,
-            page.repo.as_deref(),
-            &page.heads,
-            &page.opened,
-            &page.links,
-        )
+        let repo = page.repo.as_deref();
+        let mut pulls = text::touched_pulls(prs, repo, &page.heads, &page.opened, &page.links);
+        // (the branch shown's own, first, if it's none of those)
+        if let Some(pr) = self.pr.as_ref().filter(|pr| pulls.iter().all(|p| p.number != pr.number)) {
+            let known = prs.iter().find(|p| p.number == pr.number);
+            pulls.insert(0, known.unwrap_or(pr).clone());
+        }
+        let tip = |p: &Pull| format!("{}\n{}", text::pr_title(p, repo), p.url);
+        pulls.into_iter().map(|p| { let tip = tip(&p); (p, tip) }).collect()
     }
 
-    /// The branch list, in its order, with the rule after the branches the chat touched; chosen: the ones ticked
-    /// (None: those shown).
-    pub fn branch_rows(&self, chosen: Option<&[String]>) -> Vec<BranchRow> {
-        let Some(page) = &self.page else {
-            return Vec::new();
-        };
-        let picked = chosen.unwrap_or(&page.picked);
-        let mut before_touched = false;
-        page.branches
-            .iter()
-            .map(|b| {
-                let rule_before = before_touched && !b.touched;
-                before_touched = b.touched;
-                BranchRow {
-                    rev: b.rev.clone(),
-                    label: if page.mine.as_deref() == Some(b.rev.as_str()) {
-                        say(
-                            "git.this_chat_branch",
-                            &[("branch", b.label.as_str().into())],
-                        )
-                    } else {
-                        b.label.clone()
-                    },
-                    touched: b.touched,
-                    rule_before,
-                    picked: picked.contains(&b.rev),
-                }
-            })
-            .collect()
-    }
-
-    /// The picker's words: the branch shown (or the first of them), "+ N more", and its tooltip.
-    pub fn picker(&self) -> (String, Option<String>, String) {
-        let Some(page) = &self.page else {
-            return (String::new(), None, say("git.branches_tip", &[]));
-        };
-        let names: Vec<String> = page
-            .branches
-            .iter()
-            .filter(|b| page.picked.contains(&b.rev))
-            .map(|b| b.name.clone().unwrap_or_else(|| b.label.clone()))
-            .collect();
-        let first = names.first().cloned().unwrap_or_default();
-        let more =
-            (names.len() > 1).then(|| say("git.more_branches", &[("n", (names.len() - 1).into())]));
-        let tip = if names.len() > 1 {
-            names.join("\n")
-        } else {
-            say("git.branches_tip", &[])
-        };
-        (first, more, tip)
+    /// The picker's words: the branch shown (the one it's all placed by first), how many more, and its tooltip.
+    pub fn picker(&self) -> (String, usize, String) {
+        let tip = say("git.branches_tip", &[]);
+        let Some(page) = &self.page else { return (String::new(), 0, tip) };
+        if self.every {
+            return (say("git.every", &[]), 0, tip);
+        }
+        let on = page.branch.as_ref().map(|b| b.rev.as_str());
+        let mut shown: Vec<&Branch> = page.branches.iter().filter(|b| self.picks().contains(&b.rev)).collect();
+        shown.sort_by_key(|b| Some(b.rev.as_str()) != on);
+        let name = |b: &&Branch| b.name.clone().unwrap_or_else(|| b.label.clone());
+        let names: Vec<String> = shown.iter().map(name).collect();
+        let more = names.len().saturating_sub(1);
+        (names.first().cloned().unwrap_or_default(), more, if more > 0 { names.join("\n") } else { tip })
     }
 
     /// Whether the Auto-fix row shows (a host's chat, not Claude Desktop's, not a link's folder): while it's on, or
@@ -1659,32 +1708,15 @@ impl GitView {
         chat && page.top.is_some() && (on || open)
     }
 
-    /// A commit's card's when line: author (their GitHub profile, once known) · when in full (the commit on GitHub,
-    /// if pushed), and who committed it if that's someone else or later (GitPage.when_markup).
+    /// Who made a commit (their GitHub profile, once known) · when in full, and who committed it if that's someone else
+    /// or later (GitPage.when_markup).
     pub fn card_when(card: &Card) -> Vec<Line> {
-        let who = match &card.login {
-            Some(login) => styled(&card.author, |t| {
-                t.link = Some(format!("https://github.com/{login}"))
-            }),
-            None => plain(&card.author),
-        };
-        let made = text::full_time(card.at);
-        let when = match &card.url {
-            Some(url) => styled(made, |t| t.link = Some(url.clone())),
-            None => plain(made),
-        };
-        let mut lines = vec![vec![who, plain(" · "), when]];
+        let link = card.login.as_ref().map(|login| format!("https://github.com/{login}"));
+        let mut lines =
+            vec![vec![Text { link, ..plain(&card.author) }, plain(" · "), plain(text::full_time(card.at))]];
         if card.committer != card.author || (card.ct - card.at).abs() > 60 {
-            lines.push(vec![styled(
-                say(
-                    "git.committed_by",
-                    &[
-                        ("committer", card.committer.as_str().into()),
-                        ("when", text::full_time(card.ct).into()),
-                    ],
-                ),
-                |t| t.faint = true,
-            )]);
+            let args = [("committer", card.committer.as_str().into()), ("when", text::full_time(card.ct).into())];
+            lines.push(vec![Text { faint: true, ..plain(say("git.committed_by", &args)) }]);
         }
         lines
     }
@@ -1702,27 +1734,13 @@ impl GitView {
 
     /// The card's total: "N files" (bold) +a −r, and against which parent for a merge.
     pub fn card_total(card: &Card) -> Line {
-        let added: u64 = card.files.iter().filter_map(|f| f.added).sum();
-        let removed: u64 = card.files.iter().filter_map(|f| f.removed).sum();
-        let mut line = vec![
-            styled(say("git.files", &[("n", card.files.len().into())]), |t| {
-                t.bold = true
-            }),
-            plain("  "),
-        ];
-        line.extend(text::delta(added, removed));
-        if card.parents.len() > 1 {
-            line.push(plain("  "));
-            line.push(styled(
-                say(
-                    "git.against_parent",
-                    &[(
-                        "sha",
-                        card.parents[0][..card.parents[0].len().min(7)].into(),
-                    )],
-                ),
-                |t| t.faint = true,
-            ));
+        let sum = |of: fn(&FileChange) -> Option<u64>| card.files.iter().filter_map(of).sum();
+        let files = say(if card.more_files { "git.more_files" } else { "git.files" }, &[("n", card.files.len().into())]);
+        let mut line = vec![Text { bold: true, ..plain(files) }, plain("  ")];
+        line.extend(text::delta(sum(|f| f.added), sum(|f| f.removed)));
+        if let [first, _, ..] = &card.parents[..] {
+            let sha = &first[..first.len().min(7)];
+            line.push(Text { faint: true, ..plain(format!("  {}", say("git.against_parent", &[("sha", sha.into())]))) });
         }
         line
     }
@@ -1750,22 +1768,10 @@ impl GitView {
         }
     }
 
-    /// The card's pull request lines (gh signed in): #12 <title> (<state>), #12 a link.
-    pub fn card_prs(card: &Card) -> Vec<Line> {
-        card.prs
-            .iter()
-            .flatten()
-            .map(|p| {
-                vec![
-                    styled(format!("#{}", p.number), |t| t.link = Some(p.url.clone())),
-                    plain(format!(
-                        " {} ({})",
-                        p.title,
-                        p.state.clone().unwrap_or_default()
-                    )),
-                ]
-            })
-            .collect()
+    /// The card's pull requests (gh signed in), as the log's pills are.
+    pub fn card_prs(&self, card: &Card) -> Vec<(Pull, String)> {
+        let repo = self.page.as_ref().and_then(|p| p.repo.as_deref());
+        card.prs.iter().flatten().map(|p| (p.clone(), text::pr_title(p, repo))).collect()
     }
 
     /// The authors of what's shown whose pictures are to be read now: (email, URL), each asked once.
@@ -1821,11 +1827,6 @@ pub fn title_of(subject: &str, body: &str) -> String {
         Some(branch) => format!("#{} {}", &m[1], branch.as_str()),
         None => subject.to_owned(),
     }
-}
-
-/// A piece's text (plain: tooltips).
-pub fn said(line: &[Piece]) -> String {
-    text::line_text(line)
 }
 
 #[cfg(test)]
@@ -1887,8 +1888,20 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert!(rows[0].opened);
         assert_eq!(cols, 2);
-        let branches = v.branch_rows(None);
-        assert!(branches[1].rule_before && branches[0].picked && !branches[1].picked);
+        let lists = v.lists();
+        assert!(lists.touched == 1 && lists.branches[0].picked && !lists.branches[1].picked);
+        // (one added before the first's been read, then both but it)
+        assert_eq!(v.pick_branch("x", true).len(), 1);
+        assert_eq!(v.revs.as_deref().unwrap(), ["main", "x"]);
+        assert!(v.lists().branches[1].picked);
+        v.pick_branch("main", true);
+        assert_eq!(v.revs.as_deref().unwrap(), ["x"]);
+        assert!(v.pick_branch("x", true).is_empty(), "the last one stays");
+        // (every branch shown: none's picked, till one is)
+        v.set_every(true);
+        assert!(v.lists().branches.iter().all(|b| !b.picked));
+        assert_eq!(v.pick_branch("x", false).len(), 1);
+        assert!(!v.every && v.lists().branches[1].picked);
     }
 
     #[test]
@@ -1902,16 +1915,6 @@ mod tests {
         assert!(Arc::ptr_eq(&log, &v.log()) || text::now() % 60 == 0);
         v.load(false, None);
         assert!(!Arc::ptr_eq(&log, &v.log()));
-    }
-
-    #[test]
-    fn a_diffs_lines() {
-        let diff = DiffText::new("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+newer\n same\n\n".into());
-        let kinds: Vec<_> = (0..diff.len()).map(|n| diff.line(n).1).collect();
-        use DiffLine::*;
-        assert_eq!(kinds, [Plain, Plain, Hunk, Removed, Added, Plain, Plain]);
-        assert_eq!((diff.line(diff.widest).0, diff.line(6).0), ("@@ -1 +1 @@", ""));
-        assert!(DiffText::new(String::new()).is_empty());
     }
 
     #[test]
@@ -1933,6 +1936,93 @@ mod tests {
         }));
         assert!(v.every && !v.follow);
         assert_eq!(v.revs, Some(vec!["dev".into()]));
+    }
+
+    const TWO: &str = r#"{"op": "git", "top": "/r", "folder": "/r", "branch": {"rev": "main", "sha": "b2"},
+        "commits": [{"sha": "a1"}, {"sha": "b2"}]}"#;
+    const CARD: &str = r#"{"op": "git", "sha": "b2", "message": "Two", "files": [["x.rs", 1, 0], ["y.rs", 1, 0]]}"#;
+
+    fn patch(name: &str) -> String {
+        format!("diff --git a/{name} b/{name}\\n--- a/{name}\\n+++ b/{name}\\n@@ -0,0 +1 @@\\n+{name}\\n")
+    }
+
+    fn answer(v: &mut GitView, asks: Vec<Ask>, replies: &[&str]) -> Vec<Ask> {
+        assert_eq!(asks.len(), replies.len());
+        asks.into_iter().zip(replies).flat_map(|(a, r)| v.took(a.token, wire_reply(r))).collect()
+    }
+
+    fn shown_file(v: &GitView) -> Option<String> {
+        match v.card.as_ref()?.pane() {
+            Pane::File(diff, at) => Some(diff.files[at].path.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_dock_follows_the_branch_till_a_commits_picked() {
+        let mut v = view();
+        let asks = v.load(false, None);
+        // (the branch's own tip, not the newest commit)
+        let asks = answer(&mut v, asks, &[TWO]);
+        assert_eq!(v.card.as_ref().unwrap().sha, "b2");
+        let diff = format!(r#"{{"op": "git", "text": "{}{}"}}"#, patch("x.rs"), patch("y.rs"));
+        answer(&mut v, asks, &[CARD, &diff]);
+        assert_eq!(shown_file(&v).as_deref(), Some("x.rs"));
+        assert!(v.open_tab(Tab::File("y.rs".into())).is_empty(), "one read has every file's");
+        assert_eq!(shown_file(&v).as_deref(), Some("y.rs"));
+        // (read again as the chat goes on: the tab stays)
+        let asks = v.load(false, None);
+        assert!(answer(&mut v, asks, &[TWO]).is_empty());
+        assert_eq!(shown_file(&v).as_deref(), Some("y.rs"));
+        let reading = v.open_card("a1");
+        let asks = v.load(false, None);
+        answer(&mut v, asks, &[TWO]);
+        assert_eq!(v.card.as_ref().unwrap().sha, "a1");
+        // (what was being read of it comes in, though the page was read again meanwhile)
+        let diff = format!(r#"{{"op": "git", "text": "{}"}}"#, patch("a.rs"));
+        answer(&mut v, reading, &[r#"{"op": "git", "sha": "a1", "files": [["a.rs", 1, 0]]}"#, &diff]);
+        assert_eq!(shown_file(&v).as_deref(), Some("a.rs"));
+        assert!(v.open_card("b2").is_empty(), "read already");
+        v.close_dock();
+        let asks = v.load(false, None);
+        assert!(answer(&mut v, asks, &[TWO]).is_empty() && v.card.is_none(), "closed till one's picked");
+    }
+
+    #[test]
+    fn a_file_past_the_diffs_end_is_read_alone() {
+        let mut v = view();
+        let asks = v.open_card("b2");
+        // (cut short within y.rs)
+        let diff = format!(r#"{{"op": "git", "truncated": true, "text": "{}{}"}}"#, patch("x.rs"), patch("y.rs"));
+        assert!(answer(&mut v, asks, &[CARD, &diff]).is_empty());
+        assert_eq!(shown_file(&v).as_deref(), Some("x.rs"));
+        let asks = v.open_tab(Tab::File("y.rs".into()));
+        assert!(matches!(v.card.as_ref().unwrap().pane(), Pane::Reading));
+        answer(&mut v, asks, &[&format!(r#"{{"op": "git", "text": "{}"}}"#, patch("y.rs"))]);
+        assert_eq!(shown_file(&v).as_deref(), Some("y.rs"));
+        assert!(v.open_tab(Tab::File("y.rs".into())).is_empty());
+    }
+
+    #[test]
+    fn a_files_tab() {
+        let files = ["a/b/mod.rs", "c/mod.rs", "mod.rs", "a/x.rs"].map(|p| FileChange { path: p.into(), ..Default::default() });
+        let names: Vec<_> = (0..4).map(|n| tab_name(&files, n)).collect();
+        assert_eq!(names, ["b/mod.rs", "c/mod.rs", "mod.rs", "x.rs"]);
+    }
+
+    #[test]
+    fn reading_again_keeps_what_was_read() {
+        let mut v = view();
+        let commits: Vec<_> = (0..120).map(|n| format!(r#"{{"sha": "{n}"}}"#)).collect();
+        let page = format!(r#"{{"op": "git", "top": "/r", "folder": "/r", "commits": [{}]}}"#, commits.join(","));
+        let asks = v.load(false, None);
+        answer(&mut v, asks, &[&page]);
+        let asked = |asks: &[Ask]| match &asks[0].request {
+            GitRequest::Git(r) => r.limit.as_ref().and_then(Integer::as_i64),
+            GitRequest::Autofix(_) => None,
+        };
+        assert_eq!(asked(&v.load(false, None)), Some(150));
+        assert_eq!(asked(&v.pick(vec!["x".into()])), Some(50), "another branch's from its top");
     }
 
     #[test]

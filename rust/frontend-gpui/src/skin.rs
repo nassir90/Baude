@@ -1,6 +1,6 @@
 //! A theme package's skin drawn in GPUI: the scene's sky behind the window, glass, the cards chats are drawn on
 //! (papers, liquid-glass blobs), the Inbox's foil, the side panel's shelf of presents or orbs, and 3-slice art.
-//! What it draws comes from baude_theme::Look; how, from themeskin.py's CSS.
+//! What it draws comes from baude_theme::Look; how it's drawn is here.
 
 use std::sync::Arc;
 
@@ -99,7 +99,7 @@ impl Skin {
             .and_then(baude_theme::Color::from_skin)
             .map_or_else(|| gpui::rgb(0xc8261d).into(), hsla);
         let shelf = look.shelf.as_ref();
-        // a present for each page, in turn, its icon on a label on its front (presents.rs, as themeshelf.py)
+        // a present for each page, in turn, its icon on a label on its front (presents.rs)
         let presents = shelf
             .filter(|shelf| !shelf.presents.is_empty())
             .map(|shelf| {
@@ -198,7 +198,7 @@ impl Skin {
     }
 
     /// What the package's own CSS paints on the widget at the end of `path` (from under the window, as GTK's
-    /// widget tree in the Python app has it), in the window's light or dark; empty where it says nothing.
+    /// widget tree has it), in the window's light or dark; empty where it says nothing.
     pub fn css(&self, path: &[Node<'_>]) -> Style {
         let sheet = if self.dark.get() {
             &self.css_dark
@@ -553,7 +553,7 @@ impl Skin {
         }
     }
 
-    /// The sidebar's Inbox row in foil, when the skin dresses it so (themeskin's .skin-foil; not where the row's a blob):
+    /// The sidebar's Inbox row in foil, when the skin dresses it so (not where the row's a blob):
     /// the skin's foil, else GTK's CSS's own colours for one that names foil and gives none.
     pub fn inbox_foil(&self) -> Option<baude_theme::Foil> {
         let row = self.look.surface("inboxRow").or_else(|| self.look.surface("inbox"));
@@ -570,7 +570,7 @@ impl Skin {
         }))
     }
 
-    /// A row in foil (themeskin's .skin-foil), `content` on it: red lit from its top left (radial-gradient(circle at
+    /// A row in foil, `content` on it: red lit from its top left (radial-gradient(circle at
     /// 20% 0%, from, to 120%): on a row this wide the circle's reach is nearly all across, so drawn as a sweep from left
     /// to right), a gold rule 5 px in, a drop shadow; its words and icon in the foil's ink, in the title's font 1.2
     /// times `size` (bold, without one). Lit while what it opens is shown; brighter under the pointer.
@@ -679,7 +679,7 @@ impl Skin {
             })
     }
 
-    /// A Bot's card (themeskin.bot_css): its paper, its trim (a gold rule just inside its edge; a ribbon down its right
+    /// A Bot's card: its paper, its trim (a gold rule just inside its edge; a ribbon down its right
     /// with a bow at its top; a postmarked stamp and a perforation) and its ornament (a bauble, holly, a star) at its top
     /// right, gold on greeting and evergreen paper, red on the rest; its rows kept clear of them.
     pub fn bot_card(&self, look: baude_theme::skin::BotLook, key: &str, content: Div) -> Div {
@@ -753,7 +753,7 @@ impl Skin {
         card.child(content.relative())
     }
 
-    /// A chat's row on its card (themeskin.css's .card-<kind>): its paper and what's printed on it.
+    /// A chat's row on its card (.card-<kind>): its paper and what's printed on it.
     pub fn card(&self, kind: &str, key: &str, selected: bool, content: Div) -> Div {
         let gold = self.gold();
         let card = if kind == "blob" {
@@ -909,7 +909,7 @@ impl Skin {
         let Some(shelf) = &self.look.shelf else {
             return content;
         };
-        // the board behind the tags, its snow along the top where the presents stand (themeskin's shelf)
+        // the board behind the tags, its snow along the top where the presents stand
         let board = div()
             .absolute()
             .left_0()

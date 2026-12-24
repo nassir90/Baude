@@ -1,6 +1,6 @@
-//! Claude Desktop's chats on this machine, as far as the host's folder checks need them (baudelib/desktopchats.py's
-//! desktop_index and DesktopChats.look): each chat of Desktop's own list with a transcript here that the host hasn't
-//! taken up, and its folder. A member may read the folder of one as of any chat here (serverrun.managed_folder).
+//! Claude Desktop's chats on this machine, as far as the host's folder checks need
+//! them: each chat of Desktop's own list with a transcript here that the host hasn't
+//! taken up, and its folder. A member may read the folder of one as of any chat here.
 //! Listing them to heads is the Desktop chats' port's.
 
 use std::{
@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::state::{find_transcript, home, xdg};
 
-/// Desktop's list read again this often at most (desktopchats.LOOK_S).
+/// Desktop's list read again this often at most.
 const LOOK: Duration = Duration::from_secs(5);
 
 /// The Claude desktop app's own folder: $XDG_CONFIG_HOME/Claude when that's set, else Electron's on a Mac.
@@ -98,7 +98,7 @@ struct ArchivedIdx {
     archived: Vec<String>,
 }
 
-/// A chat of Desktop's, as its own list says it (desktopchats.desktop_index).
+/// A chat of Desktop's, as its own list says it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Entry {
     pub cwd: Option<String>,
@@ -116,7 +116,7 @@ pub(crate) struct Entry {
 }
 
 impl DesktopFile {
-    /// What Desktop nests it under (desktopchats.desktop_link): none once detached; else its lineage; else the chat that
+    /// What Desktop nests it under: none once detached; else its lineage; else the chat that
     /// started it as a side session; else the one it was forked from (Desktop's own session ids).
     fn link(&self) -> Option<&str> {
         if self.lineage_detached == Some(true) {
@@ -138,7 +138,7 @@ impl DesktopFile {
         self.forked_from_session_id.as_deref()
     }
 
-    /// When it was last used (desktopchats.desktop_used): its last turn's edge, else its last activity, else its making.
+    /// When it was last used: its last turn's edge, else its last activity, else its making.
     fn used(&self) -> Option<f64> {
         [self.last_turn_edge_at, self.last_activity_at, self.created_at].into_iter().flatten().find(|ms| *ms > 0.).map(|ms| ms / 1000.)
     }

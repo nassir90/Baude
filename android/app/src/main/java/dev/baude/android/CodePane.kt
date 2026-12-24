@@ -35,7 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** Code shown read-only (codeview.CodeView): highlighted by file's name, each line numbered in a dim gutter, selectable,
+/** Code shown read-only: highlighted by file's name, each line numbered in a dim gutter, selectable,
  * scrolling down and (unless wrap) sideways; links: names in it that open something, underlined; follow: it keeps to
  * the end as text comes, and says (onFollow) when you scroll away from the end or come back to it; dim: greyed. */
 @Composable

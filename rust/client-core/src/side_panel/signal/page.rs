@@ -1,5 +1,5 @@
-//! What the Signal page, a name's card and its popovers show (sidepanel.SignalPage, refpopovers.RefPopover and
-//! LookupPopover), and what a click or a hover on a link does (windowsignal.open_ref, hover_link): worked out once
+//! What the Signal page, a name's card and its popovers show,
+//! and what a click or a hover on a link does (hover_link): worked out once
 //! here, drawn by both frontends. Rich lines are Pango markup (<b>, <tt>, <a href>, <span alpha>), which gtk-rs draws
 //! as it is and GPUI reads with runs().
 
@@ -259,7 +259,7 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
     Some(card)
 }
 
-/// The database a table's or column's link opens (windowsignal.db_target): (table, column), or None if it isn't one.
+/// The database a table's or column's link opens: (table, column), or None if it isn't one.
 pub fn db_target(
     signal: &Signal,
     surface: &str,
@@ -726,12 +726,12 @@ pub fn facts(r: &Ref) -> Vec<String> {
 
 // --------------------------------------------------------------------------------------- what a click does --
 
-/// What a click on a Signal link does (windowsignal.open_ref), in order.
+/// What a click on a Signal link does, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Click {
     /// Nothing to do (an unknown name).
     Nothing,
-    /// The file at its line (a code tab in the Python app).
+    /// The file at its line.
     Open { path: String, line: Option<i64> },
     /// Not looked up yet: the lookup popover.
     Lookup,

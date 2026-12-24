@@ -1,4 +1,4 @@
-//! The dialogs over the GPUI window (as the Python app's): Changelog, Mesh (Update, Rename, Remove), Waiting For,
+//! The dialogs over the GPUI window: Changelog, Mesh (Update, Rename, Remove), Waiting For,
 //! Send Feedback (its Capture bar and Mark regions), Bot Settings, a chat's Access, Add Subscription and the account
 //! forms with their sign-in card, the alerts; ☰'s app section (Restart Baude, Restart Daemon, Quit Baude, Copy
 //! Transcript for an Issue, Open in Record, Read-only session); the toasts.
@@ -117,7 +117,7 @@ impl Shell {
     }
 
     /// Tab (forward) or Shift+Tab: with a dialog open, the next of its own stops in its tab order, round from the
-    /// last to the first (libadwaita's dialogs, widgets.dialog_tabs); else the window's next stop, as Root's Tab.
+    /// last to the first (libadwaita's dialogs); else the window's next stop, as Root's Tab.
     pub(super) fn dialog_tab(
         &mut self,
         forward: bool,
@@ -334,7 +334,7 @@ impl Shell {
     }
 
     /// Add Host…: another machine's host by where ssh goes, which runs Baude's host there; kept from then on, reached or
-    /// not (windowremote.ask_add_host).
+    /// not.
     pub(super) fn ask_add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = cx.new(|cx| gpui_kit::input::InputState::new(window, cx).placeholder(say("new_session.host_placeholder", &[])));
         cx.subscribe(&entry, |_, _, _: &gpui_kit::input::InputEvent, cx| cx.notify()).detach();
@@ -581,15 +581,6 @@ impl Shell {
             self.view.selected_chat.clone(), typed, self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
-        // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
-        let wells = self
-            .wells_in(None)
-            .into_iter()
-            .map(|id| {
-                let (of, side) = self.well_place(id);
-                client_core::wells::WellState { id, session: self.well_chat(id).map(|c| c.id), of, side }
-            })
-            .collect();
         let window = restart::WindowState {
             cwd: self.cwd.clone().unwrap_or_default(),
             session: self.well_chat(super::wells::MAIN).map(|c| c.id),
@@ -597,8 +588,10 @@ impl Shell {
             position: kept.map(|k| k.1),
             maximized: kept.is_some_and(|k| k.2),
             panel: self.view.side_panel_open,
-            wells,
-            active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
+            // (its panes: chats, terminals and browsers opened again where they were, the one with the keys said)
+            layout: self.kept_layout(cx),
+            wells: Vec::new(),
+            active: super::wells::MAIN,
             inbox: self.inbox_state(),
         };
         window
@@ -629,6 +622,7 @@ impl Shell {
             Some(program) => restart::exec_at(program, &args),
             None => restart::exec_self(&args),
         };
+        restart::forget();
         self.toast(error.to_string(), cx);
     }
 
@@ -880,7 +874,7 @@ impl Shell {
             .unwrap_or_default();
         let name = bot_settings::first_name(bot.as_ref(), title);
         let entry = self.input(&say("common.name", &[]), &name, window, cx);
-        // (the name focused as it opens, as Python's entry.grab_focus())
+        // (the name focused as it opens)
         entry.update(cx, |s, cx| s.focus(window, cx));
         let has_picture = bot
             .as_ref()
@@ -1705,6 +1699,11 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
+}
+
+/// The messages it was still to be answered for: the first window's to send again.
+pub(super) fn take_unanswered() -> Vec<restart::Unanswered> {
+    RESTORED.with_borrow_mut(|state| state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default())
 }
 
 /// Only one window should replay a pending edit to the host.

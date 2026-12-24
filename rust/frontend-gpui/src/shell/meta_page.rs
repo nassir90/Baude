@@ -1,4 +1,4 @@
-//! Meta's page (metachat.py's column, GTK's meta_page), in the main area as the left bar's Meta opens it: its
+//! Meta's page (GTK's meta_page), in the main area as the left bar's Meta opens it: its
 //! conversation (Meta's chat on this machine's host, drawn as any chat is), the actions its tools made under it with
 //! Undo and Redo, what a tool showed (a setting's row, chats to open), its box and its status bar. Meta's tools are
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
@@ -15,6 +15,7 @@ use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     meta::{self, Journal, Link, LinkOut},
+    panes::LayoutSpec,
     state::{HostItem, Settings},
 };
 use gpui::{
@@ -172,6 +173,23 @@ impl meta::Env for GpuiEnv {
     fn frame(&self,args:&serde_json::Value)->Result<String,String>{
         self.cx.update(|cx|super::frames::command(self.shell.clone(),args,cx))
     }
+    fn layout(&self) -> Result<meta::Layout, String> {
+        self.cx.update(|cx| {
+            let shell = self.shell.upgrade().ok_or("Window closed")?;
+            let shell = shell.read(cx);
+            let (focused, hosts) = shell.pane_state();
+            Ok(meta::Layout { layout: shell.pane_layout(cx), focused: focused.to_string(), hosts })
+        })
+    }
+    fn set_layout(&self, spec: &LayoutSpec) -> Result<(LayoutSpec, LayoutSpec), String> {
+        self.cx.update(|cx| {
+            let window = self.shell.upgrade().ok_or("Window closed")?.read(cx).window;
+            window
+                .update(cx, |_, window, cx| self.shell.update(cx, |this, cx| this.set_pane_layout(spec, window, cx)))
+                .and_then(|done| done)
+                .map_err(|e| e.to_string())?
+        })
+    }
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
         let shell = self.shell.clone();
         let mut done: Result<(), String> = Err(say("meta_prompt.host_away", &[("host", "Baude".into())]));
@@ -307,7 +325,22 @@ impl Shell {
         }
     }
 
-    /// Rotate (metachat's _clear(keep)): a new conversation begun with the next message; this one kept (listed in
+    /// Meta's tools run in turn as its calls are (a scene's: no agent asks for them), each result said on stderr.
+    pub(super) fn meta_tools_run(&mut self, calls: Vec<(String, serde_json::Value)>, cx: &mut Context<Self>) {
+        let (journal, network, runtime) = (Rc::clone(&self.meta.journal), self.network.clone(), self.runtime.clone());
+        cx.spawn(async move |weak, cx| {
+            let env = GpuiEnv { shell: weak.clone(), cx: cx.clone() };
+            for (tool, args) in calls {
+                let Ok(settings) = weak.update(cx, |this, _| this.area.settings.clone()) else { return };
+                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, &tool, args)).await;
+                eprintln!("{tool}: {}", serde_json::to_string(&result).unwrap_or_default());
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
+    /// Rotate: a new conversation begun with the next message; this one kept (listed in
     /// Meta's past conversations, never taken up again unasked), what's shown for it let go of.
     pub(super) fn meta_rotate(&mut self, cx: &mut Context<Self>) {
         if self.meta.starting {
@@ -372,11 +405,11 @@ impl Shell {
             return cx.notify();
         };
         let network = self.network.clone();
-        let Some(client) = network.client(&host) else {
+        if network.client(&host).is_none() {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             self.meta_not_said(id.as_deref(), text, cx);
             return cx.notify();
-        };
+        }
         let start = match chat.is_none().then(|| {
             let cwd = std::env::var("HOME").unwrap_or_default();
             network.read(|app| meta::start(&self.area.settings, app, &cwd, &text))
@@ -407,7 +440,7 @@ impl Shell {
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
-        let task = self.runtime.spawn(client_core::meta::say_to(client, network, start, chat, text));
+        let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -588,8 +621,8 @@ impl Shell {
         .detach();
     }
 
-    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together
-    /// (metacards.batch_controls); none for a call that changed nothing.
+    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together.
+    /// None for a call that changed nothing.
     fn meta_batch_controls(&self, key: &str, card: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let batch = self.meta.journal.batch(key);
         if batch.is_empty() {
@@ -650,7 +683,7 @@ impl Shell {
                 w if w > 0. => w,
                 _ => 8.,
             };
-            let room = self.quad.as_ref().map(|q| q.chat_width(window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
+            let room = self.quad.as_ref().map(|q| q.chat_width(super::wells::MAIN, window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
             metrics.chat_max = room.max(200.);
         }
         if self.voice.drawer_frame.is_none() {
@@ -806,7 +839,7 @@ impl Shell {
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
-            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left: metachat's foot)
+            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left)
             .child(
                 div()
                     .id("meta-rotate")
@@ -1083,7 +1116,7 @@ impl Shell{
     }
 }
 
-/// A Meta call's Keep and Undo on its card (metacards.batch_controls): a view of its own, drawn as the window lays out.
+/// A Meta call's Keep and Undo on its card: a view of its own, drawn as the window lays out.
 pub(super) struct BatchSlot {
     shell: gpui::WeakEntity<Shell>,
     key: String,
@@ -1125,7 +1158,7 @@ pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::We
 }
 
 impl Shell {
-    /// Ctrl+M from anywhere in the window (windowdrafts.toggle_meta, P167-1): Meta shown, the keys in its box; or, when
+    /// Ctrl+M from anywhere in the window (P167-1): Meta shown, the keys in its box; or, when
     /// it's showing with nothing over it, closed (close_meta), back to what was shown before it (the chat's tabs or the
     /// Inbox), the keys, if they were in Meta, back where they were.
     pub(super) fn toggle_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {

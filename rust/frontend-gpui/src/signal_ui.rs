@@ -1,4 +1,4 @@
-//! Signal in the GPUI window (windowsignal.WindowSignal, sidepanel.SignalPage, refpopovers): the side panel's Signal
+//! Signal in the GPUI window: the side panel's Signal
 //! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
 //! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
 //! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
@@ -1198,7 +1198,7 @@ fn paragraph<H: SignalHost>(
                         gpui::size(px(logo_px), px(logo_px)),
                     );
                     // (a pull request's or an issue's logo in the colour of where it stands (signal.pr-*), the rest the
-                    // text's: widgets.REF_ICON_TINTS)
+                    // text's)
                     let tint = match *icon {
                         "pr_open" => crate::theme::token("signal.pr-open", cx),
                         "pr_merged" => crate::theme::token("signal.pr-merged", cx),

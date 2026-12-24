@@ -1,4 +1,4 @@
-//! A program run to its end, as Python's subprocess.run(capture_output=True, timeout=…, input=…): its output and
+//! A program run to its end, with a timeout and maybe input: its output and
 //! exit code, or `TimedOut` (its process killed) once the timeout's passed. Blocking: called off the runtime's thread.
 #![allow(dead_code)] // (used as the area ports land)
 
@@ -10,7 +10,7 @@ use std::{
 };
 
 pub(crate) struct Output {
-    /// None: killed by a signal (Python's returncode is then -signal: `signal`).
+    /// None: killed by a signal (`signal` says which).
     pub code: Option<i32>,
     pub signal: Option<i32>,
     pub stdout: Vec<u8>,
@@ -18,7 +18,7 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    /// Python's returncode: the exit code, or minus the signal that ended it.
+    /// The exit code, or minus the signal that ended it.
     pub fn returncode(&self) -> i32 {
         self.code.unwrap_or_else(|| -self.signal.unwrap_or(0))
     }
@@ -94,7 +94,7 @@ pub(crate) struct Merged {
 }
 
 impl Merged {
-    /// Python's returncode: the exit code, or minus the signal that ended it.
+    /// The exit code, or minus the signal that ended it.
     pub fn returncode(&self) -> i32 {
         self.status
             .and_then(crate::platform::exit_code)

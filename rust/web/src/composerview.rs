@@ -1,4 +1,4 @@
-//! The box a message is written in (composerview.py's Composer), one for every box: a chat's, an Inbox ask's, and a
+//! The box a message is written in, one for every box: a chat's, an Inbox ask's, and a
 //! chat's reply to its own ask. Ctrl+Enter (⌘Enter on a Mac) sends and Enter starts a new line, a list's next item;
 //! Tab and Shift+Tab move list items and code lines in or out (client-core's composer); images and PDFs are attached
 //! with + or pasted, each a chip in a tray over the box, and go with what's sent.

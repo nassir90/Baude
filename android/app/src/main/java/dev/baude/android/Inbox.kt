@@ -108,7 +108,7 @@ class AskPicture(bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = 
     val videoSize: Pair<Int, Int>? by lazy { if (isVideo) mp4Size(bytes) else null }
 }
 
-/** (width, height) an MP4's video is shown at (baudelib/inbox.py's mp4_size): its first track with a size, tkhd's,
+/** (width, height) an MP4's video is shown at: its first track with a size, tkhd's,
  * turned a quarter as its matrix has it (a phone's portrait clip); null if its bytes don't say. */
 internal fun mp4Size(b: ByteArray): Pair<Int, Int>? {
     fun u32(i: Int) = ((b[i].toLong() and 0xFF) shl 24) or ((b[i + 1].toLong() and 0xFF) shl 16) or
@@ -142,7 +142,7 @@ internal fun mp4Size(b: ByteArray): Pair<Int, Int>? {
     return null
 }
 
-/** MIME type of fetched ask media from the reply header, falling back to magic bytes (baudelib/inbox.py's mime_of). */
+/** MIME type of fetched ask media from the reply header, falling back to magic bytes. */
 internal fun askMediaMime(mime: String?, bytes: ByteArray): String {
     mime?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.lowercase(Locale.ROOT) }
     return mediaType(bytes)?.first.orEmpty()
@@ -191,7 +191,7 @@ object Inbox {
     var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
     var openChat: ((String, String) -> Unit)? = null // (a chat opened: MainActivity's, the From line's, #625)
 
-    /** An ask's comments (what the person wrote in its box, inbox.say's) not yet taken by its model (#639); the asking
+    /** An ask's comments (what the person wrote in its box) not yet taken by its model (#639); the asking
  * chat's replies (by) are never pending. */
     fun pending(a: Msg.InboxAsk) = a.comments.orEmpty().any { it.optBoolean("pending") }
 
@@ -320,7 +320,7 @@ object Inbox {
         asks.flatMap { (h, l) -> l.map { h to it } }.sortedByDescending { it.second.at?.toDouble() ?: 0.0 }
 
     /** How many asks are waiting on you, on every host. */
-    /** How many asks wait on you: not those you've written back to since their latest version (inbox.needs_you, #362). */
+    /** How many asks wait on you: not those you've written back to since their latest version (#362). */
     fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" && it.replied != it.versions?.lastOrNull()?.n } } +
         Mesh.sessions.values.sumOf { l -> l.count { it.archived != true && it.draft != true &&
             (Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty()) } }
@@ -562,7 +562,7 @@ private fun chatsWhere(keep: (Msg.Session) -> Boolean): List<Item> = nested(Mesh
 }.sortedByDescending { (it.s.said ?: it.s.updated)?.toDouble() ?: 0.0 })
 
 /** Each chat under the one that started it (spawned_by) when that one's listed too, its depth one more, as the
- * sidebar's are (inboxview.nested, #628); the rest at the top, in the order given. */
+ * sidebar's are (#628); the rest at the top, in the order given. */
 fun nested(chats: List<Item>): List<Item> {
     val ids = chats.map { it.id }.toSet()
     val kids = chats.groupBy { c -> c.s.spawnedBy?.takeIf { it in ids } }
@@ -789,7 +789,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     }
 }
 
-/** The Inbox's Asks · Pictures, two halves of one rounded bar, the one shown pressed (inboxview's toggles). */
+/** The Inbox's Asks · Pictures, two halves of one rounded bar, the one shown pressed. */
 @Composable
 private fun ViewSwitch(modifier: Modifier) {
     val c = LocalBaude.current
@@ -805,7 +805,7 @@ private fun ViewSwitch(modifier: Modifier) {
     }
 }
 
-/** Every picture of an ask's latest version (inboxview.gallery_pictures): the ones its body and buttons show, then
+/** Every picture of an ask's latest version: the ones its body and buttons show, then
  * the rest it lists. */
 internal fun galleryPictures(v: Msg.InboxVersion): List<Triple<String, String, Msg.InboxPicture>> {
     val shown = previewed(v)
@@ -814,7 +814,7 @@ internal fun galleryPictures(v: Msg.InboxVersion): List<Triple<String, String, M
         .map { Triple(it.name.orEmpty(), it.name.orEmpty(), it) }
 }
 
-/** The Inbox's Pictures (inboxview.Gallery, BaudeInternal#491): every picture in the asks shown, newest first, under a
+/** The Inbox's Pictures (BaudeInternal#491): every picture in the asks shown, newest first, under a
  * heading for each day as the sidebar's, two to a row, each its ask's title and who asked and when under it. The
  * picture opens large; the words open the ask. */
 @Composable
@@ -908,10 +908,10 @@ private fun ChatRow(item: Item, tag: String?, model: String? = null, onClick: ()
     else SessionRow(item, emptySet(), false, tag, model, onClick)
 }
 
-/** A running chat's model's name, as Running's rows say it beside its host's (inboxview.running_said). */
+/** A running chat's model's name, as Running's rows say it beside its host's. */
 private fun runningModel(item: Item): String? = modelName(item.s.model, models(item.hostId))?.ifBlank { null }
 
-/** What a working chat in Running is doing, under its row (#492, inboxview.doing_row): its turn's latest tool calls
+/** What a working chat in Running is doing, under its row (#492): its turn's latest tool calls
  * in plain words, the newest last and the older dimmed, a line each; at their right, small, what its tools look at
  * (peek: its browser's page, its terminal's last lines), fetched again every PEEK_S while it's shown; tapped, the chat. */
 @Composable
@@ -958,7 +958,7 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
 }
 
 private val PEEK_W = 72.dp
-private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
+private const val PEEK_S = 3 // (Running's pictures: fetched again this often)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
 @Composable
@@ -1024,7 +1024,7 @@ fun askTitle(v: Msg.InboxVersion): String = v.title?.ifBlank { null }
     ?: v.body.orEmpty().lineSequence().map { it.trim().trimStart('#', ' ') }.firstOrNull { it.isNotEmpty() }.orEmpty()
 
 /** Its body as shown under its title (a card's): its first heading left out where it says the title again
- * (inbox.under_title). */
+ */
 fun underTitle(v: Msg.InboxVersion): String {
     val body = v.body.orEmpty()
     val m = Regex("^\\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\\s*").find(body) ?: return body
@@ -1229,7 +1229,7 @@ private class VersionPictures(val host: String, val id: String, val version: Int
     }
 }
 
-/** Play an ask's MP4 silently on a loop, animate a GIF on API 28+, or draw a still picture (inboxview.py's show_media). */
+/** Play an ask's MP4 silently on a loop, animate a GIF on API 28+, or draw a still picture. */
 @Composable
 private fun AskMedia(pic: AskPicture, alt: String, contentScale: ContentScale, modifier: Modifier) {
     if (pic.isVideo) {
@@ -1510,7 +1510,7 @@ private fun FromRow(host: String, a: Msg.InboxAsk, all: List<Msg.InboxVersion>, 
             else -> null
         }
         // (what's at its end follows it on the line, wrapping under it where the phone's too narrow for both)
-        // (who: its face says it's from them; then where: inboxview.from_line)
+        // (who: its face says it's from them; then where)
         val who = if (Inbox.chats(a)) Inbox.asker(host, a) else Wording.InboxReply.task(task = a.taskName.orEmpty())
         Text(Wording.Senders.on(who = who, where = Mesh.label(host)) + (end?.let { " · $it" } ?: ""),
             style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis,
@@ -1575,7 +1575,7 @@ private const val PREVIEW_LEAST = 0.6f // (a preview as wide as its picture's sh
 private const val PREVIEW_MOST = 1.6f  // to height)
 private val ANY_IMAGE = Regex("!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)")
 
-/** A version's pictures, as a cut ask previews them (inboxview.previewed): (name, alt, its listing) of each in its
+/** A version's pictures, as a cut ask previews them: (name, alt, its listing) of each in its
  * body, then of its picture buttons', in the order they come, each once. */
 internal fun previewed(v: Msg.InboxVersion): List<Triple<String, String, Msg.InboxPicture>> {
     val listed = v.pictures.orEmpty().associateBy { it.name.orEmpty() }
@@ -1585,7 +1585,7 @@ internal fun previewed(v: Msg.InboxVersion): List<Triple<String, String, Msg.Inb
         .map { (name, alt) -> Triple(name, alt.ifBlank { name }, listed.getValue(name)) }
 }
 
-/** {picture: its number} for a version's picture buttons, 1, 2, 3 as they come (inboxview.numbered): what ties a
+/** {picture: its number} for a version's picture buttons, 1, 2, 3 as they come: what ties a
  * preview to its plain button while the ask's cut. */
 internal fun numbered(v: Msg.InboxVersion): Map<String, Int> =
     v.buttons.orEmpty().mapNotNull { it.picture?.ifBlank { null } }.withIndex().associate { (i, p) -> p to i + 1 }
@@ -1604,7 +1604,7 @@ private fun withoutPictures(md: String, v: Msg.InboxVersion): String {
     return ANY_IMAGE.replace(md) { m -> if (m.groupValues[2] in listed) "" else m.value }
 }
 
-/** A cut ask's pictures, a taste (inboxview.Previews): PREVIEWS of them at most (PREVIEWS_PORTRAIT if those are all
+/** A cut ask's pictures, a taste: PREVIEWS of them at most (PREVIEWS_PORTRAIT if those are all
  * portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_LEAST..PREVIEW_MOST), "+n" on the
  * last where there are more; a tap opens it in the large view. Then Show more, at the row's end; narrower than all
  * that, the pictures narrowed alike, cropped. */
@@ -1815,7 +1815,7 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 /** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
 fun inInbox(id: String) = Inbox.all().any { it.second.id == id && Inbox.open(it.second) }
 
-/** A chat's ask being answered in words from that chat's box (its card's Reply: inboxview.ReplyBar, BaudeInternal#499),
+/** A chat's ask being answered in words from that chat's box (its card's Reply, BaudeInternal#499),
  * by chat ("host/session"): what's sent there goes to the ask (inbox_say), not the chat, till × or it's sent. */
 object Replying {
     class To(val host: String, val ask: String, val subject: String)
@@ -1859,7 +1859,7 @@ fun ReplyBar(chat: Chat) {
     }
 }
 
-/** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
+/** An ask a chat's agent made, in its call's place while it's in the Inbox: as the Inbox's list
  * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
  * whole of it cut a few lines down with Show more. */
 @Composable
@@ -1977,7 +1977,7 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
 }
 
 
-/** Show thread history, folded, at an ask's foot (inboxview.AskPage.draw_thread): oldest first under Changes | Whole
+/** Show thread history, folded, at an ask's foot: oldest first under Changes | Whole
  * (for every version at once), each earlier version (what it changed from the one before, drawn as Record draws a
  * change: diffMarkdown; or the whole of it) and what you wrote back between them, as bubbles. */
 @Composable

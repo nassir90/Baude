@@ -514,7 +514,7 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
     {
         return true;
     }
-    // (in a code tab beside the chat, as markdownview.open_code: unless code_viewer's false, or it isn't one to read
+    // (in a code tab beside the chat, unless code_viewer's false, or it isn't one to read
     // there (it opens in the editor then))
     let line_at = line.and_then(|l| usize::try_from(l).ok());
     let shown = shell.update(cx, |this, cx| {

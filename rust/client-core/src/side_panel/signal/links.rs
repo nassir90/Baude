@@ -1,6 +1,6 @@
-//! Signal's links in a reply (markdownview.ref_link, ref_markup): which names in its text are drawn as links, and
+//! Signal's links in a reply (ref_markup): which names in its text are drawn as links, and
 //! how (found: plain; several matches: a count after it; looking up: faint; not found: grey; stale: amber and wavy),
-//! with the logo a found one has before it. A link's address is baude-ref:<name>#<the reply's hash>, as the Python's.
+//! with the logo a found one has before it. A link's address is baude-ref:<name>#<the reply's hash>.
 
 use super::{State, names, refs::Ref};
 
@@ -33,7 +33,7 @@ pub struct Link {
     pub pull: Option<crate::pull_links::Named>,
 }
 
-/// A reply's hash, as the Python's REF_MESSAGE has it (markdownview.message_key).
+/// A reply's hash.
 pub fn message_key(md: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(md.as_bytes());
@@ -263,7 +263,7 @@ pub fn scan(md: &str) -> Scan {
     Scan { message: message_key(md), parts }
 }
 
-/// The names linked in a reply (markdownview._inline's Signal part): code spans as a whole, and in its prose the
+/// The names linked in a reply: code spans as a whole, and in its prose the
 /// shapes rarely ordinary words and the "X tool"s; fenced code, links and addresses left alone.
 pub fn links(state: &State, md: &str) -> Vec<Link> {
     links_in(state, md, &scan(md))

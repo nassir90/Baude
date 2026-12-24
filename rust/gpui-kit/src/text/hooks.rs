@@ -175,7 +175,7 @@ pub(super) struct SharedSelection {
 }
 
 thread_local! {
-    /// A selection over many text views (Baude's chat: chatfind.ChatSelection): where it starts and ends, in window
+    /// A selection over many text views (Baude's chat): where it starts and ends, in window
     /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, SharedSelection>> = RefCell::default();

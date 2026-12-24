@@ -1,4 +1,4 @@
-//! ☰ → Ongoing Feedback, a page of the main area (fixview.FixesPage, GTK's fixes_page): the feedback and where each
+//! ☰ → Ongoing Feedback, a page of the main area (GTK's fixes_page): the feedback and where each
 //! stands on the left (Ongoing or All, + to send more, read again), the one selected on the right (its note, what's been
 //! said on it, each round of its fix with its images before and after), and under it what can be done: Fix here, Merge,
 //! Discard, Reopen, Stop, or ask for changes. Read from this machine's host (client_core::fixes_page) while it's shown,

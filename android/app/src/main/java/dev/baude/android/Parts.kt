@@ -59,7 +59,7 @@ import kotlin.math.exp
 import kotlin.math.sqrt
 
 /** Someone's or a Bot's picture, or their initials on libadwaita's gradient for their name (as AdwAvatar draws one),
- * set into the page under .picture-shade (imageviews.shaded_picture). */
+ * set into the page under .picture-shade. */
 @Composable
 fun Avatar(name: String, picture: ImageBitmap?, size: Dp = Gap.avatar) {
     if (picture != null) {
@@ -274,7 +274,7 @@ fun Button(label: String, suggested: Boolean = false, destructive: Boolean = fal
     }
 }
 
-/** Set into the frame as Baude's inside is (widgets.inside, .baude-inside): Gap.inside in from the frame's sides and
+/** Set into the frame as Baude's inside is (.baude-inside): Gap.inside in from the frame's sides and
  * bottom, square, its 1px edge the rule, the inside's fill. */
 fun Modifier.inside(c: BaudeColors): Modifier = composed {
     val g = LocalInsideGap.current

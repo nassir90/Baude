@@ -1,5 +1,5 @@
-//! schema/ui read as baudelib/uiindex.py reads it, for what the apps tell the host: each part's copy keys, by the
-//! entity it's in. Read once, from the checkout the host runs from (as Python reads it from its own).
+//! schema/ui read, for what the apps tell the host: each part's copy keys, by the
+//! entity it's in. Read once, from the checkout the host runs from.
 
 use std::{
     collections::HashMap,

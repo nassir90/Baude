@@ -1,4 +1,4 @@
-//! Meta in Record's right panel (recordchat.RecordChat): your conversation with it, whichever notebook's open. Its
+//! Meta in Record's right panel: your conversation with it, whichever notebook's open. Its
 //! chat runs on this machine's host with Record's tools relayed back here (client_core::meta's Link, answering
 //! client_core::record::meta's tools); what it changes of the pages is changed at once and undone a turn at a time,
 //! and a page's text it would change goes to the notebook's host as an edit for you to accept or reject.
@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::{HERE_HOST, Record, bots_runtime};
 
-/// The right panel's page for Meta (recordwindow's right_stack's first: "meta", Baude's icon).
+/// The right panel's page for Meta (the first: "meta", Baude's icon).
 pub(super) fn tab() -> frontend_gpui::side_pages::Tab {
     frontend_gpui::side_pages::Tab {
         key: "meta",
@@ -483,10 +483,10 @@ impl Record {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
             return cx.notify();
         };
-        let Some(client) = self.network.client(&host) else {
+        if self.network.client(&host).is_none() {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             return cx.notify();
-        };
+        }
         let question = text;
         let page = self.meta.passages.page.clone();
         let file = match (page.as_deref(), self.current.clone()) {
@@ -549,7 +549,7 @@ impl Record {
             outgoing = prompt;
         }
         let network = self.network.clone();
-        let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, outgoing));
+        let task = bots_runtime().spawn(client_core::meta::say_to(network, host.clone(), None, start, chat, outgoing));
         cx.spawn_in(window, async move |weak, cx| {
             let done = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {

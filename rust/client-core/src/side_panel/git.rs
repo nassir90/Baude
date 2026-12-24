@@ -2364,9 +2364,28 @@ mod tests {
         let mut card = Card::from_wire(&r);
         assert_eq!(GitView::card_title(&card), ("Round it".into(), "Each line.".into()));
         assert_eq!(text::together(&card.author, &card.co), "Ada with Claude and Bo");
+        // (someone it names who isn't pictured is still read; its author's account is known from what GitHub said)
+        card.message += "\nCo-authored-by: Cy";
+        card.login = Some("ada".into());
+        assert_eq!(GitView::card_title(&card).1, "Each line.\n\nCo-authored-by: Cy");
+        let people = GitView::card_people(&card);
+        assert_eq!((people[0].profile().as_deref(), people[1].profile()), (Some("https://github.com/ada"), None));
         // (an older host doesn't say who: its message whole)
         card.co.clear();
         assert!(GitView::card_title(&card).1.contains("Claude"));
+    }
+
+    #[test]
+    fn a_file_being_read_stays_when_the_chat_commits() {
+        let mut v = view();
+        let page = |tip: &str| format!(r#"{{"op": "git", "top": "/r", "folder": "/r", "commits": [{{"sha": "{tip}"}}, {{"sha": "a1"}}]}}"#);
+        let asks = v.load(false, None);
+        answer(&mut v, asks, &[&page("b2")]);
+        assert_eq!(v.card.as_ref().map(|c| c.sha.as_str()), Some("b2"));
+        v.open_tab(Tab::File("x.rs".into()));
+        let asks = v.load(false, None);
+        answer(&mut v, asks, &[&page("c3")]);
+        assert_eq!(v.card.as_ref().map(|c| (c.sha.as_str(), c.tab())), Some(("b2", Tab::File("x.rs".into()))));
     }
 
     #[test]

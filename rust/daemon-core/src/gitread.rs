@@ -1734,6 +1734,7 @@ mod tests {
             Co-authored-by: Claude <NoReply@anthropic.com>\nCo-authored-by: Ada <ada@example.com>\nCo-authored-by: nobody";
         let names: Vec<_> = co_authors(said, "ada@example.com").into_iter().filter_map(|w| w.name).collect();
         assert_eq!(names, ["Claude", "Bo Sample"]);
+        assert_eq!(co_authors("x\n\nCo-authored-by: <x@example.com>", "")[0].name.as_deref(), Some("x@example.com"));
     }
 
     #[test]
@@ -1748,6 +1749,9 @@ mod tests {
         assert_eq!(page.at, 1_795_600_800);
         let co: Vec<_> = page.co.iter().map(|w| (w.name.as_deref().unwrap(), w.email.as_deref().unwrap())).collect();
         assert_eq!(co, [("Claude", "claude@users.noreply.github.com"), ("Bo", "bo@example.com")]);
+        // (a bot opens as app/NAME and commits as NAME[bot])
+        let bot = pull_page_of(br#"{"number": 12, "author": {"login": "app/tidy"}, "commits": [{"authors": [{"login": "tidy[bot]"}]}]}"#);
+        assert!(bot.unwrap().co.is_empty());
         // (its author gone from GitHub, nothing written)
         let bare = pull_page_of(br#"{"number": 12, "author": null, "body": ""}"#).unwrap();
         assert_eq!((bare.author.as_str(), bare.at, bare.body.as_str()), ("", 0, ""));

@@ -32,6 +32,20 @@ impl Record {
             scroll.scroll_to_top_of_item(28);
             let _ = weak.update(cx, |_, cx| cx.notify());
             cx.background_executor().timer(pause).await;
+            if mode == "shared" {
+                // Use the ordinary Baude chat selection path, with no Record picks.
+                let start = scroll.bounds_for_item(30).unwrap().origin + scroll.offset() + gpui::point(px(42.), px(31.));
+                let _ = weak.update_in(cx, |_, window, cx| {
+                    gpui_kit::text::set_chat_selection(window.window_handle().window_id(), Some((start, start + gpui::point(px(100.), px(0.)))));
+                    cx.notify();
+                });
+                cx.background_executor().timer(pause * 2).await;
+                let _ = weak.update_in(cx, |_, window, _| {
+                    let pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
+                    eprintln!("Ordinary chat selection {pieces:?}");
+                });
+                return;
+            }
             let mut drags = match mode.as_str() {
                 "middle" => [(30, 75., 31., 83.), (32, 24., 10., 125.)],
                 "third" => [(30, 34., 58., 109.), (32, 24., 10., 125.)],

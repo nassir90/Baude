@@ -3409,6 +3409,7 @@ impl Record {
                             .py_1()
                             .child(
                                 TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                    .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                     .selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),

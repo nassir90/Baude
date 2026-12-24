@@ -444,11 +444,26 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
 fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Color = LocalBaude.current.inside) {
     val growing = remember { GrowingBlocks() }
     val blocks = remember(text) { growing.of(text) }
+    val linked = linkedPlan(text)
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val markerWidth = remember(density) { with(density) { measure.measure("00", Type.body.copy(fontWeight = FontWeight.Bold)).size.width.toDp() } }
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) {
-        for (b in blocks) BlockView(b, markerWidth, color, under)
+        var from = 0
+        while (from < blocks.size) {
+            // (a list whose files are shown with it is one with them; any other block's its own)
+            var to = from
+            while (blocks[to] is Block.Item && blocks.getOrNull(to + 1) is Block.Item) to++
+            val files = linked[to]
+            if (files == null) BlockView(blocks[from++], markerWidth, color, under)
+            else {
+                val some = blocks.subList(from, to + 1)
+                from = to + 1
+                WithLinked(files) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) { for (b in some) BlockView(b, markerWidth, color, under) }
+                }
+            }
+        }
     }
 }
 

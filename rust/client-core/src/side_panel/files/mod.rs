@@ -442,11 +442,17 @@ pub fn is_picture(path: &str) -> bool {
     thumbs::mime_of(path).starts_with("image/")
 }
 
-/// The pictures in path's folder, by name as listed, to go through in the large view (FilesPage.view_pictures).
+/// Whether the large view shows it: a picture, a video, a sound or a PDF.
+pub fn is_shown_large(path: &str) -> bool {
+    is_picture(path) || crate::linked_media::Kind::of(path).is_some()
+}
+
+/// The pictures (and videos, sounds and PDFs) in path's folder, by name as listed, to go through in the large view
+/// (FilesPage.view_pictures).
 pub fn pictures_beside(path: &str) -> (Vec<String>, usize) {
     let mut paths: Vec<String> = children(&parent(path))
         .into_iter()
-        .filter(|e| !e.is_dir && is_picture(&e.path))
+        .filter(|e| !e.is_dir && is_shown_large(&e.path))
         .map(|e| e.path)
         .collect();
     if !paths.iter().any(|p| p == path) {

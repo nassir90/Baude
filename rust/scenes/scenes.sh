@@ -118,6 +118,7 @@ if [ -n "${SHOT:-}" ]; then
     # seeded chat's id)
     case "$SHOT" in
         chat) shot chat default light --session "$(id login)" --panel ;;
+        chat-dark) shot chat default dark --session "$(id login)" --panel ;;
         empty) shot empty default light ;;
         markdown-file) shot markdown-file default light --session "$(id login)" --open markdown-file ;;
         reply-bar) shot reply-bar default light --session "$(id login)" --open ask-long:reply ;;

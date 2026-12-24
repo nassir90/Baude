@@ -262,7 +262,11 @@ impl Shell {
         let key = item.as_ref().map(|i| format!("{}\u{0}{}", i.host, i.id));
         let scene = self.side.scene.clone();
         if page == Page::Files {
-            self.side.files.update(cx, |files, _| files.show(key, folder, panel_width, metrics, &scene));
+            let elsewhere = item.filter(|i| !i.host.is_empty() && self.frame.local.as_deref() != Some(i.host.as_str())).map(|i| self.files_there(&i, cx));
+            self.side.files.update(cx, |files, _| {
+                files.elsewhere(elsewhere);
+                files.show(key, folder, panel_width, metrics, &scene);
+            });
             return;
         }
         let target = item.map(|item| client_core::side_panel::git::Target {

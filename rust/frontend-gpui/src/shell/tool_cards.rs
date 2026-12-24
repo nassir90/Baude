@@ -252,6 +252,7 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
     let (shell, index) = (c.shell.clone(), c.index);
     let toggle_key = (key.clone(), false);
     let line = row()
+        .w_full()
         .child(
             row()
                 .id(SharedString::from(format!("run-line:{key}")))
@@ -267,7 +268,9 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
                 .child(div().opacity(0.8).child(history::run_line(run)))
                 .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx)),
         )
-        .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)));
+        .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)))
+        // (what it read, small at the line's end: opened, its calls' cards show them)
+        .when(!open, |el| el.child(div().flex_1()).children(super::linked_media::run_thumbs(run, &key, &c.shell, cx)));
     column()
         .w_full()
         .py(px(2.))

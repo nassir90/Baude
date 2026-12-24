@@ -334,6 +334,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     Mesh.tick.value
     val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Sounds.leave() } }
     val openImage = remember(chat) { { key: String -> Viewer.openFrom(chat, key) } }
     val findKey = Find.key(chat)
     val finding = Find.open[findKey] == true && chat.sender == null
@@ -1094,7 +1095,7 @@ private fun SaidLine(line: Line, revert: RevertOffer? = null, unacked: Boolean =
         "note", "error" -> Text(line.text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth())  // (.sysnote: 0.85em, faded)
         "gitnote" -> GitNote(line.text)
-        else -> SelectionContainer { Prose(line.text) }
+        else -> SelectionContainer { androidx.compose.runtime.CompositionLocalProvider(LocalShowsLinked provides true) { Prose(line.text) } }
     }
 }
 

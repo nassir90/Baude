@@ -451,15 +451,16 @@ private fun pyJson(v: Any?): String = when (v) {
 // -------------------------------------------------------------------------------------------------- group & lines --
 
 /** Several calls in a row folded into a line, › 5 tool calls, 1 failed (a spinner after it while one runs); opened,
- * their cards under it (ToolGroup). It opens itself for a call with pictures or one asking you. */
+ * their cards under it (ToolGroup). It opens itself for a call asking you. The pictures, videos and sounds its calls
+ * read are at its end, small, folded or not (RunThumbs). */
 @Composable
 fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answer: @Composable (Ask) -> Unit, view: ((Call) -> Unit)?,
               background: ((Call) -> Unit)? = null) {
     val c = LocalBaude.current
     val key = group.first().id
     val open = calls.opened[key] == true
-    val why = group.filter { it.images.isNotEmpty() || asking(it) != null }.joinToString { it.id + if (asking(it) != null) "?" else "" }
-    LaunchedEffect(why) { // (opened once for each call that has pictures or asks; folded by you, it stays so)
+    val why = group.filter { asking(it) != null }.joinToString { it.id }
+    LaunchedEffect(why) { // (opened once for each call that asks; folded by you, it stays so)
         if (why.isNotEmpty() && calls.autoOpened[key] != why) {
             calls.autoOpened[key] = why
             calls.opened[key] = true
@@ -469,7 +470,11 @@ fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answe
     val cut = group.count { it.state == "interrupted" }
     val running = group.any { asking(it) == null && (it.state == "running" || it.state == "background") }
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Row(Modifier.clickable { calls.opened[key] = !open }.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        val place = LocalChatPlace.current
+        val known = PathCheck.version.intValue
+        val media = remember(group.map { it.images.size to it.state }, place, known) { runMedia(group, place) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f, fill = media.isNotEmpty()).clickable { calls.opened[key] = !open }.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (open) Adwaita.PanDown else Adwaita.PanEnd, null, tint = c.fg.copy(alpha = 0.75f), modifier = Modifier.size(16.dp.icon))
@@ -477,6 +482,8 @@ fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answe
                     (if (cut > 0) Wording.ToolCalls.interrupted(n = cut) else ""), style = Type.body, color = c.fg.copy(alpha = 0.8f))
             }
             if (running) RunningSpinner()
+        }
+        if (media.isNotEmpty()) RunThumbs(media)
         }
         AnimatedVisibility(open, enter = expandVertically(slide), exit = shrinkVertically(slide)) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

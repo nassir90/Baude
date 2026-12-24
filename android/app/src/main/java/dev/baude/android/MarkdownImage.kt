@@ -58,7 +58,7 @@ internal suspend fun bytesOf(place: ChatPlace?, src: String): ByteArray? {
     }
     place ?: return null
     val path = PathCheck.absolute(place, src.removePrefix("file://")) ?: return null
-    return hostFile(place.hostId, path, MAX_PICTURE_BYTES)
+    return hostFile(place.hostId, path, MAX_PICTURE_BYTES, sid = place.sid)
 }
 
 /** A `![alt](src)` line of a reply (widgets.MarkdownImage): its source as a link, the picture 4 under it (a host's

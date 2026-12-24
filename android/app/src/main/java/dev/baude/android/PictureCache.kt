@@ -96,12 +96,21 @@ suspend fun unbase64(data: String?): ByteArray? = withContext(Dispatchers.Defaul
     try { Base64.getDecoder().decode(data.orEmpty()) } catch (_: IllegalArgumentException) { null }
 }
 
-/** A host's file's bytes, [most] of them (read_file): all of it, or null; its first ones too if not [whole]. */
-suspend fun hostFile(hostId: String, path: String, most: Int = 20_000_000, whole: Boolean = true): ByteArray? {
-    val r = asked(hostId, Msg.ReadFile(path = path, limit = most).json())
-    val f = Msg.File.from(r)
-    if (r.optString("op") != Op.FILE || !f.error.isNullOrBlank() || whole && f.truncated == true) return null
-    return unbase64(f.data)
+/** A host's file's bytes, [most] of them (read_file, as many at a time as a host sends): all of it, or null; its first
+ * ones too if not [whole]. sid: the chat that links it, which is what lets one outside the chats' folders be read. */
+suspend fun hostFile(hostId: String, path: String, most: Int = 20_000_000, whole: Boolean = true, sid: String? = null): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    while (true) {
+        val r = asked(hostId, Msg.ReadFile(path = path, limit = minOf(most - out.size(), 2_000_000), offset = out.size().toLong(), session = sid).json())
+        val f = Msg.File.from(r)
+        if (r.optString("op") != Op.FILE || !f.error.isNullOrBlank()) return null
+        val total = f.size?.toLong()
+        if (whole && total != null && total > most) return null
+        val got = unbase64(f.data) ?: return null
+        out.write(got)
+        if (f.truncated != true || got.isEmpty()) return out.toByteArray()
+        if (out.size() >= most) return if (whole) null else out.toByteArray()
+    }
 }
 
 /** What came of a picture: none if it couldn't be had, or isn't one. */

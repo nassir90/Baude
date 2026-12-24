@@ -449,6 +449,117 @@
     "table-wrap-chars": {"$type": "number", "$description": "A table's long column's least width, in characters (TableScroll.MIN_CHARS).", "$value": 40},
     "code-span": {"$type": "color", "$description": "An inline code span's background (_inline_markup's bgcolor).", "$value": {"colorSpace": "srgb", "components": [0.498, 0.498, 0.498], "alpha": 0.22, "hex": "#7f7f7f"}}
   },
+  "media": {
+    "$description": "The files a reply links shown with it (LinkedMedia): pictures, videos, audio and PDFs; and those a folded run of tool calls read (ToolGroup).",
+    "$extensions": {
+      "dev.baude.android": "dp"
+    },
+    "one": {
+      "$type": "dimension",
+      "$description": "A lone picture, video or PDF's height.",
+      "$value": {
+        "value": 200,
+        "unit": "px"
+      }
+    },
+    "many": {
+      "$type": "dimension",
+      "$description": "Each one's height where there are several.",
+      "$value": {
+        "value": 120,
+        "unit": "px"
+      }
+    },
+    "gap": {
+      "$type": "dimension",
+      "$description": "Between them, and from the text they're linked in.",
+      "$value": {
+        "value": 6,
+        "unit": "px"
+      }
+    },
+    "radius": {
+      "$type": "dimension",
+      "$description": "Their corners.",
+      "$value": {
+        "value": 6,
+        "unit": "px"
+      }
+    },
+    "audio": {
+      "$type": "dimension",
+      "$description": "An audio file's card's width, at most.",
+      "$value": {
+        "value": 320,
+        "unit": "px"
+      }
+    },
+    "audio-height": {
+      "$type": "dimension",
+      "$description": "An audio file's card's height.",
+      "$value": {
+        "value": 52,
+        "unit": "px"
+      }
+    },
+    "beside-from": {
+      "$type": "dimension",
+      "$description": "Beside their paragraph (when that's the place picked), only where the text is at least this wide: under it on anything narrower.",
+      "$value": {
+        "value": 560,
+        "unit": "px"
+      }
+    },
+    "run-side": {
+      "$type": "dimension",
+      "$description": "A folded run's thumbnail's side.",
+      "$value": {
+        "value": 36,
+        "unit": "px"
+      }
+    },
+    "run-gap": {
+      "$type": "dimension",
+      "$description": "Between a folded run's thumbnails.",
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "run-radius": {
+      "$type": "dimension",
+      "$description": "A folded run's thumbnail's corners.",
+      "$value": {
+        "value": 5,
+        "unit": "px"
+      }
+    },
+    "narrowest": {
+      "$type": "number",
+      "$description": "A picture's width over its height, at least (taller ones are cropped).",
+      "$value": 0.5
+    },
+    "widest": {
+      "$type": "number",
+      "$description": "And at most.",
+      "$value": 2.4
+    },
+    "beside-share": {
+      "$type": "number",
+      "$description": "Beside their paragraph, how much of the width they take.",
+      "$value": 0.36
+    },
+    "run-most": {
+      "$type": "number",
+      "$description": "A folded run's thumbnails, at most: +N for the rest.",
+      "$value": 3
+    },
+    "fetch-most": {
+      "$type": "number",
+      "$description": "A file on another host is fetched unasked for its preview up to this many MB: past it, its icon until it's opened.",
+      "$value": 8
+    }
+  },
   "git": {
     "$description": "The Git page: its log's graph and rows, ref chips, pull-request pills, the commit card's bars (gitview.py, refkinds.LinkLabel, the .git-* CSS).",
     "$extensions": {"dev.baude.android": "dp"},

@@ -3065,8 +3065,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
-                } else if exhausted {
-                    // (Context Exhausted: send off, as a button that can't be pressed)
+                } else if exhausted || self.attach_failed() {
+                    // Keep the draft editable while sending is unavailable.
                     el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
                     let tip = say("composer.send", &[("key", send_key.as_str().into())]);
@@ -3270,7 +3270,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .when(state == baude_voice::Connection::NoAudio, |s| s.text_color(theme.danger))
                     .child(state.label()))
             })
-            .when_some(self.failure.clone(), |el, failure| {
+            .when_some(self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })
             .child(client_core::chat::cost_text(cost, model.as_deref()))

@@ -482,7 +482,11 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             spans.push((0..body, Look::Hidden));
         } else if line.starts_with('>') {
             kind = LineKind::Quote;
-            body = if line.starts_with("> ") { 2 } else { 1 };
+            // (a quote in a quote's > too: each a bar)
+            body = 0;
+            while line[body..].starts_with('>') {
+                body += if line[body..].starts_with("> ") { 2 } else { 1 };
+            }
             own = body;
             spans.push((0..body, Look::Hidden));
         } else if p.rule.is_match(line).unwrap_or(false) {
@@ -762,6 +766,7 @@ mod tests {
         // (a page's box holds real bullets in their place: the same line)
         assert_eq!(line_looks("  ◦ in", &|_| true)[0].kind, line_looks("  - in", &|_| true)[0].kind);
         assert_eq!(line_looks("• at", &|_| true)[0].marker, "• ".len());
+        assert_eq!([">", "> a", ">> a", "> > a"].map(|l| line_looks(l, &|_| true)[0].marker), [1, 2, 3, 4]);
     }
 
     #[test]

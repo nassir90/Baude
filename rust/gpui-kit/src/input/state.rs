@@ -388,8 +388,8 @@ pub struct PageLine {
 pub enum LineMark {
     #[default]
     None,
-    /// A bar down its left, the theme's quote_width.
-    Quote,
+    /// Bars down its left, the theme's quote_width each: a quote's, and one more for each it's in.
+    Quote(usize),
     /// Shaded from side to side.
     Shade(gpui::Hsla),
     /// A rule across it, this thick, if it draws no words.
@@ -571,6 +571,7 @@ impl InputState {
         if self.selecting {
             return;
         }
+        self.settle_caret();
         let mut lines = std::collections::BTreeSet::new();
         if self.focus_handle.is_focused(window) || self.is_context_menu_open(cx) {
             lines.insert(self.text.offset_to_point(self.cursor()).row);
@@ -803,6 +804,7 @@ impl InputState {
         } else {
             self.selected_range.clear();
         }
+        self.settle_caret();
 
         if self.mode.is_code_editor() {
             self._pending_update = true;
@@ -938,7 +940,7 @@ impl InputState {
     /// The cursor put at byte `offset` (a char boundary; past the end, the end), nothing selected.
     pub fn set_cursor(&mut self, offset: usize, _: &mut Window, cx: &mut Context<Self>) {
         // (a char's boundary: callers give one; past the end, the end)
-        let offset = offset.min(self.text.len());
+        let offset = self.past_lead(offset.min(self.text.len()), true);
         self.selected_range = (offset..offset).into();
         self.update_preferred_column();
         self.pause_blink_cursor(cx);
@@ -1167,7 +1169,8 @@ impl InputState {
     }
 
     pub(super) fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.past_hidden(self.previous_boundary(self.cursor()), false), cx);
+        let to = self.past_hidden(self.previous_boundary(self.cursor()), false);
+        self.select_to(self.past_lead(to, false), cx);
     }
 
     pub(super) fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
@@ -1373,7 +1376,10 @@ impl InputState {
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor()), cx)
+            match self.lead_behind() {
+                Some(mark) => self.selected_range = mark.into(),
+                None => self.select_to(self.previous_boundary(self.cursor()), cx),
+            }
         }
         self.replace_text_in_range(None, "", window, cx);
         self.pause_blink_cursor(cx);
@@ -1381,7 +1387,8 @@ impl InputState {
 
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor()), cx)
+            self.select_to(self.next_boundary(self.cursor()), cx);
+            self.selected_range = (self.selected_range.start..self.joined(self.cursor())).into();
         }
         self.replace_text_in_range(None, "", window, cx);
         self.pause_blink_cursor(cx);
@@ -1400,6 +1407,10 @@ impl InputState {
         }
 
         let mut offset = self.start_of_line();
+        offset = match self.lead_behind() {
+            Some(mark) => mark.start,
+            None => self.past_lead(offset, true).min(self.cursor()),
+        };
         if offset == self.cursor() {
             offset = offset.saturating_sub(1);
         }
@@ -1426,7 +1437,7 @@ impl InputState {
 
         let mut offset = self.end_of_line();
         if offset == self.cursor() {
-            offset = (offset + 1).clamp(0, self.text.len());
+            offset = self.joined((offset + 1).clamp(0, self.text.len()));
         }
         self.replace_text_in_range_silent(
             Some(self.range_to_utf16(&(self.cursor()..offset))),
@@ -1449,7 +1460,13 @@ impl InputState {
             return;
         }
 
-        let offset = self.previous_start_of_word();
+        let offset = match self.lead_behind() {
+            Some(lead) => lead.start,
+            None => {
+                let word = self.previous_start_of_word();
+                self.past_lead(word, true).min(self.cursor())
+            }
+        };
         self.replace_text_in_range_silent(
             Some(self.range_to_utf16(&(offset..self.cursor()))),
             "",
@@ -2034,7 +2051,7 @@ impl InputState {
     pub(crate) fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.clear_inline_completion(cx);
 
-        let offset = offset.clamp(0, self.text.len());
+        let offset = self.past_lead(offset.clamp(0, self.text.len()), true);
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -2432,6 +2449,7 @@ impl EntityInputHandler for InputState {
             .update_highlighter(&range, &self.text, &new_text, true, cx);
         self.lsp.update(&self.text, window, cx);
         self.selected_range = (new_offset..new_offset).into();
+        self.settle_caret();
         self.ime_marked_range.take();
         self.update_preferred_column();
         self.update_search(cx);

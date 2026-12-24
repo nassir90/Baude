@@ -343,7 +343,7 @@ impl Render for Frame {
                     .flex_col()
                     .children({
                         b.read(cx).visible(true);
-                        b.read(cx).page()
+                        EmissionView::frame_page(b, window, cx)
                     })
                     .into_any_element(),
                 Pane::Terminal(t) => t.clone().into_any_element(),
@@ -1284,7 +1284,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .children(q.browser.read(cx).page())
+            .children(EmissionView::frame_page(&q.browser, window, cx))
             .into_any_element();
         let (panes, grips) = q.layout(w, h, GUTTER as i32);
         let (dragging, hint) = (q.alt_drag, q.drop_hint);

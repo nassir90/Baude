@@ -1980,6 +1980,16 @@ impl EmissionView {
         .detach();
     }
 
+    /// Personal browsers in a frame or split pane sit above GPUI unless
+    /// the native view yields to the window's dialog or sheet.
+    pub(crate) fn frame_page(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+        use gpui_kit::WindowExt;
+        let over = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        let browser = view.read(cx);
+        browser.covered(over);
+        browser.page()
+    }
+
     pub fn page(&self) -> Option<impl IntoElement + use<>> {
         let drawn = Rc::clone(&self.model);
         let frozen = asks::frozen(&self.model);

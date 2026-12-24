@@ -1073,12 +1073,20 @@ impl Mesh {
     /// A peer supplies its own display name. Compare what will actually
     /// be shown, including after shortening and removing direction controls.
     pub(crate) fn member_label(&self, own: &str, name: &str, id: &str) -> Option<(String, bool)> {
+        use unicode_normalization::UnicodeNormalization;
+
         fn clean(name: &str) -> String {
             // Some invisible fillers are themselves Unicode letters.
             static DISPLAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-                regex::Regex::new(r"[\p{L}\p{Nd} .,_'’()\-&&\P{Default_Ignorable_Code_Point}]").unwrap()
+                // Keep a letter's vowel signs and accents, never standalone marks.
+                regex::Regex::new(concat!(
+                    r"[\p{L}&&\P{Default_Ignorable_Code_Point}]",
+                    r"[\p{M}&&\P{Default_Ignorable_Code_Point}]*",
+                    r"|[\p{Nd} .,_'’()\-]",
+                )).unwrap()
             });
-            let plain: String = DISPLAY.find_iter(name).map(|m| m.as_str()).collect();
+            let normalized: String = name.nfc().collect();
+            let plain: String = DISPLAY.find_iter(&normalized).map(|m| m.as_str()).collect();
             let mut short = crate::state::tidy(&plain, 33);
             if short.chars().count() > 32 {
                 short = format!("{}…", shorten(&short, 31).trim_end());
@@ -1086,7 +1094,10 @@ impl Mesh {
             short
         }
         let skeleton = |label: &str| {
-            let letters: String = label.chars().filter(|c| c.is_alphanumeric()).collect();
+            // Fold accents consistently whether NFC composed them or not.
+            let letters: String = label.nfd().filter(|c| {
+                c.is_alphanumeric() && !unicode_normalization::char::is_combining_mark(*c)
+            }).collect();
             unicase::UniCase::new(letters).to_folded_case()
         };
         let members = self.records.keys().map(String::as_str)

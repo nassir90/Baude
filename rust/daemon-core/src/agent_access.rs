@@ -211,6 +211,22 @@ mod tests {
     }
 
     #[test]
+    fn member_labels_keep_marks_on_letters_and_normalize_accents() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["प्रियंका", "น้ำฝน", "Cafe\u{301}", "\u{301}\u{94d}", "", "مُحَمَّد", "Ho\u{301}st"];
+        let found: Vec<_> = names.iter().enumerate().map(|(i, label)| {
+            serde_json::json!({"id":format!("{i:08}-peer"), "name":label})
+        }).collect();
+        std::fs::write(dir.path().join("links.json"), serde_json::json!({"found":found}).to_string()).unwrap();
+        let mesh = crate::mesh::Mesh::load(dir.path(), false).unwrap();
+        let label = |i| mesh.member_label("local", "Studio", &format!("{i:08}-peer")).unwrap();
+        for (i, expected) in ["प्रियंका", "น้ำฝน", "Café", "00000003", "00000004", "مُحَمَّد"].iter().enumerate() {
+            assert_eq!(label(i), ((*expected).to_owned(), false));
+        }
+        assert_eq!(label(6), ("Hóst".to_owned(), true));
+    }
+
+    #[test]
     fn member_labels_compare_visible_letters_and_digits_and_bound_the_notice() {
         let dir = tempfile::tempdir().unwrap();
         let mut found = Vec::new();

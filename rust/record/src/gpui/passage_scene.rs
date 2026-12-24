@@ -4,9 +4,10 @@ use super::*;
 use gpui::{MouseButton as B, PlatformInput as E};
 
 async fn frame(cx: &mut gpui::AsyncWindowContext) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    cx.on_next_frame(move |_, _| { let _ = tx.send(()); });
-    rx.await.expect("reader window closed");
+    // A hidden snapshot window has no display link to deliver on_next_frame.
+    // Drive its draw just like snapshot::once_settled, yielding for async layout.
+    cx.background_executor().timer(Duration::from_millis(16)).await;
+    cx.update(|window, cx| window.draw(cx).clear(cx)).expect("reader window closed");
 }
 
 async fn wait_for_rows(scroll: &gpui::ScrollHandle, cx: &mut gpui::AsyncWindowContext) {

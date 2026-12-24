@@ -58,10 +58,6 @@ pub(crate) fn key(name: &str) -> String {
     }
 }
 
-fn words(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn cut(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
 }
@@ -92,7 +88,7 @@ fn clean_variable(v: &VariableGiven) -> Result<wire::TaskVariable, String> {
         VariableGiven::Variable(v) => v,
         VariableGiven::Not(_) => &none,
     };
-    let name = v.name.as_deref().map(words);
+    let name = v.name.as_deref().map(|n| crate::text::words(n).join(" "));
     let Some(name) = name.filter(|n| {
         let count = n.chars().count();
         (1..=NAME_MAX).contains(&count) && !n.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
@@ -112,7 +108,7 @@ fn clean_variable(v: &VariableGiven) -> Result<wire::TaskVariable, String> {
             .description
             .clone()
             .filter(|d| !d.trim().is_empty())
-            .map(|d| Some(cut(&words(&d), DESCRIPTION_MAX))),
+            .map(|d| Some(cut(&crate::text::words(&d).join(" "), DESCRIPTION_MAX))),
     })
 }
 

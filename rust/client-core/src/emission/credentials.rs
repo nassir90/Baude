@@ -19,7 +19,7 @@ impl Profile {
 }
 
 pub fn discover() -> Vec<Profile> {
-    discover_in(&crate::terminal::pty::home())
+    discover_in(&crate::folders::home())
 }
 
 pub fn discover_in(home: &Path) -> Vec<Profile> {

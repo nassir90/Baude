@@ -565,7 +565,7 @@ impl Shared {
         remote.toggled = Some(Instant::now());
         let id = remote
             .id()
-            .filter(|id| crate::connection::valid_id(id))
+            .filter(|id| baude_wire::text::is_id(id))
             .map(str::to_owned);
         let r#where = matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix)
             .then(|| remote.address.clone());

@@ -863,7 +863,7 @@ struct Line {
 
 #[derive(Deserialize)]
 struct Said {
-    #[serde(default, deserialize_with = "blocks")]
+    #[serde(default, deserialize_with = "crate::given::each")]
     content: Vec<Block>,
 }
 
@@ -910,14 +910,6 @@ impl Output {
                 .join("\n"),
         }
     }
-}
-
-/// A message's blocks: each that reads as one (text content, a string, has none).
-fn blocks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
-    let Value::Array(all) = Value::deserialize(d)? else {
-        return Ok(Vec::new());
-    };
-    Ok(all.into_iter().filter_map(|b| serde_json::from_value(b).ok()).collect())
 }
 
 /// What a chat's own commands did to git, from its transcript.

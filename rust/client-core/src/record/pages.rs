@@ -118,13 +118,7 @@ pub fn relinked_pages(
         .collect()
 }
 
-/// A page's own name, past its parents': Ideas, of Home:Ideas.
-pub fn short_page(name: &str) -> &str {
-    match name.rsplit_once(':') {
-        Some((_, own)) if !own.is_empty() => own,
-        _ => name,
-    }
-}
+pub use baude_notesync::short_page;
 
 /// The lines in ``` fences (their fences too).
 fn fenced(lines: &[&str]) -> HashSet<usize> {

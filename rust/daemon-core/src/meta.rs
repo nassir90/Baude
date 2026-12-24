@@ -367,12 +367,13 @@ mod tests {
     use super::*;
 
     /// What a JSON value says, nulls, falses, zeros and empties left out (what reads as none either way).
+    /// value without what says nothing: a field that's null, false, 0 (or 0.0) or empty, as one left out is read.
     fn said(value: &Value) -> Value {
         match value {
             Value::Object(o) => Value::Object(
                 o.iter()
                     .map(|(k, v)| (k.clone(), said(v)))
-                    .filter(|(_, v)| !matches!(v, Value::Null | Value::Bool(false)) && *v != 0 && !empty(v))
+                    .filter(|(_, v)| !matches!(v, Value::Null | Value::Bool(false)) && v.as_f64() != Some(0.) && !empty(v))
                     .collect(),
             ),
             Value::Array(a) => Value::Array(a.iter().map(said).collect()),

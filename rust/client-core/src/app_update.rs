@@ -49,11 +49,7 @@ impl App {
         if let Some(dir) = std::env::var_os("BAUDE_APPS_DIR").filter(|d| !d.is_empty()) {
             return PathBuf::from(dir).join(self.key());
         }
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local/share"));
-        data.join("baude/apps").join(self.key())
+        crate::folders::data().join("baude/apps").join(self.key())
     }
 
     /// The program an unpacked package in dir holds: in its bundle on macOS, else at its top, in bin/ or a folder down.

@@ -8,6 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::text::is_ssh_dest;
 use baude_wire::{LineReader, constants, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -483,7 +484,7 @@ impl Mesh {
             bonjour: cfg!(target_os = "macos")
                 .then(|| output("scutil", &["--get", "LocalHostName"]))
                 .flatten()
-                .filter(|name| valid_dest(name) && !name.contains(['.', '@']))
+                .filter(|name| is_ssh_dest(name) && !name.contains(['.', '@']))
                 .map(|name| format!("{name}.local")),
             pins,
             configured,
@@ -823,7 +824,7 @@ impl Mesh {
             );
         let mut seen = BTreeSet::new();
         let by_name = names
-            .filter(|name| valid_dest(name) && !name.contains('@') && seen.insert(*name))
+            .filter(|name| is_ssh_dest(name) && !name.contains('@') && seen.insert(*name))
             .map(|name| Where { via: WhereVia::Ssh, dest: Some(name.to_owned()), strict: Some(true), ..Default::default() })
             .map(Place::At);
         self.straight_to(member).into_iter().chain(by_name).collect()
@@ -1923,7 +1924,7 @@ impl Mesh {
                             .flatten()
                             .filter(|n| !n.is_empty()),
                     )
-                    .filter(|name| valid_dest(name) && !name.contains('@'))
+                    .filter(|name| is_ssh_dest(name) && !name.contains('@'))
                     .take(4)
                     .collect::<Vec<_>>();
                 let saved = Found {
@@ -2758,14 +2759,6 @@ fn wrong_key(peer: &wire::HostHello) -> String {
     )
 }
 
-pub(crate) fn valid_dest(dest: &str) -> bool {
-    !dest.is_empty()
-        && !dest.starts_with('-')
-        && dest
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
-}
-
 /// Why an isolated host (Mesh.isolated) links to nothing.
 fn isolated_text(dir: &Path) -> String {
     format!(
@@ -2791,7 +2784,7 @@ fn leftover(link: &KeptLink) -> bool {
 fn dialable(where_: &Where) -> bool {
     match where_.via {
         WhereVia::Unix => where_.path.is_some(),
-        WhereVia::Ssh => where_.dest.as_deref().is_some_and(valid_dest),
+        WhereVia::Ssh => where_.dest.as_deref().is_some_and(is_ssh_dest),
         _ => false,
     }
 }
@@ -2928,7 +2921,7 @@ impl Transport {
         let dest = place
             .dest
             .as_deref()
-            .filter(|dest| valid_dest(dest))
+            .filter(|dest| is_ssh_dest(dest))
             .ok_or_else(|| "nowhere ssh can go".to_owned())?;
         let exe = env::var_os("BAUDE_SSH")
             .filter(|exe| !exe.is_empty())

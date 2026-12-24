@@ -98,13 +98,6 @@ fn full_name(nb: &Notebook) -> String {
     }
 }
 
-fn short_page(name: &str) -> &str {
-    name.rsplit(':')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(name)
-}
-
 /// The page a name means: its name, any case, or its own name past its parents'.
 pub(crate) fn page_named<'a>(pages: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
     let name = name.trim();
@@ -113,7 +106,7 @@ pub(crate) fn page_named<'a>(pages: &'a BTreeMap<String, String>, name: &str) ->
     }
     let lower = name.to_lowercase();
     let tests: [&dyn Fn(&str) -> bool; 2] = [&|p: &str| p.to_lowercase() == lower, &|p: &str| {
-        short_page(p).to_lowercase() == lower
+        baude_notesync::short_page(p).to_lowercase() == lower
     }];
     for test in tests {
         let found: Vec<&str> = pages

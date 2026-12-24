@@ -1,6 +1,7 @@
 //! A chat's transcript as the blocks a window shows (what the user said, Claude's replies and thinking, its tool
 //! calls with what they gave back), and how a tool call is described (toolcards.py).
 
+use baude_wire::text::{strip_reminders, unescape};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
@@ -321,17 +322,6 @@ fn ci_event(text: &str) -> Option<(String, String)> {
     Some((title, body))
 }
 
-fn unescape(text: &str) -> String {
-    // (&#39; and &#x27; both: the daemon writes the latter for an apostrophe)
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&amp;", "&")
-}
-
-/// Text a client put before what you typed: the <system-reminder> blocks at its start (transcripts.strip_reminders).
 /// text without the <app_index>…</app_index> blocks in it (Meta's index, sent with its first message), the blank
 /// lines round them closed up.
 pub fn strip_app_index(text: &str) -> String {
@@ -364,15 +354,6 @@ pub fn strip_app_index(text: &str) -> String {
         text = text.replace("\n\n\n", "\n\n");
     }
     text
-}
-
-fn strip_reminders(text: &str) -> &str {
-    let mut rest = text;
-    while let Some(after) = rest.trim_start().strip_prefix("<system-reminder>") {
-        let Some(end) = after.find("</system-reminder>") else { break };
-        rest = &after[end + "</system-reminder>".len()..];
-    }
-    if std::ptr::eq(rest, text) { text } else { rest.trim_start() }
 }
 
 /// Codex's thread taken by another of its processes ("thread-store conflict: thread … already has an active writer",

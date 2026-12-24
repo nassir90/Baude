@@ -29,11 +29,7 @@ pub const DEFAULT: &str = "Default";
 const PROFILE_SPACE: Uuid = Uuid::from_u128(0x6b1f0d3e_3c4e_4f51_9b0e_7a1e5e6d2c11);
 
 pub fn data_home() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::terminal::pty::home().join(".local/share"));
-    base.join("baude").join("emission")
+    crate::folders::data().join("baude/emission")
 }
 
 fn named_id(name: &str) -> String {

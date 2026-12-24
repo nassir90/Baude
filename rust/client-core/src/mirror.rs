@@ -37,12 +37,7 @@ struct Kept {
 }
 
 fn root() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("baude/mirrors")
+    crate::folders::data().join("baude/mirrors")
 }
 
 /// A host's id as a folder's name: only what's safe in one (ids are UUIDs; anything else isn't kept).

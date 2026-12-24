@@ -323,12 +323,7 @@ pub(crate) fn id(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| is_id(s))
 }
 
-/// Whether s is an id the host takes: 1 to 64 letters, digits, _ and -, starting with a letter or digit.
-pub(crate) fn is_id(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-}
+pub(crate) use baude_wire::text::is_id;
 
 pub(crate) fn new_id() -> String {
     Uuid::new_v4().to_string()
@@ -1130,7 +1125,7 @@ fn prompt_texts(content: &Value) -> Vec<String> {
     };
     texts
         .into_iter()
-        .map(strip_reminders)
+        .map(baude_wire::text::strip_reminders)
         .filter(|t| {
             !t.trim().is_empty()
                 && !baude_wire::is_image_scale_note(t)
@@ -1138,21 +1133,6 @@ fn prompt_texts(content: &Value) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
-}
-
-/// Text without the <system-reminder> blocks put before it.
-fn strip_reminders(text: &str) -> &str {
-    let mut rest = text;
-    loop {
-        let t = rest.trim_start();
-        let Some(after) = t.strip_prefix("<system-reminder>") else {
-            return if std::ptr::eq(rest, text) { text } else { t };
-        };
-        let Some(end) = after.find("</system-reminder>") else {
-            return if std::ptr::eq(rest, text) { text } else { t };
-        };
-        rest = &after[end + "</system-reminder>".len()..];
-    }
 }
 
 /// A user record the person typed (Python's _is_prompt).

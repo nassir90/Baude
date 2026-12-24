@@ -343,6 +343,22 @@ pub fn read_only(settings: &crate::state::Settings, id: &str) -> bool {
         .is_some_and(|ids| ids.iter().any(|i| i == id))
 }
 
+/// The menu check and its lock. An archive must never overwrite the user's preference.
+pub fn read_only_state(settings: &crate::state::Settings, id: &str, archived: bool) -> (bool, bool) {
+    (archived || read_only(settings, id), archived)
+}
+
+#[test]
+fn archive_locks_the_chat_without_changing_its_preference() {
+    let mut settings = crate::state::Settings::default();
+    settings.read_only_sessions = read_only_kept(&settings, "watch", true);
+    for id in ["watch", "write"] {
+        assert_eq!(read_only_state(&settings, id, true), (true, true));
+    }
+    assert_eq!(read_only_state(&settings, "write", false), (false, false));
+    assert_eq!(read_only_state(&settings, "watch", false), (true, false));
+}
+
 /// read_only_sessions with id on or off.
 pub fn read_only_kept(settings: &crate::state::Settings, id: &str, on: bool) -> Option<Vec<String>> {
     let mut ids: Vec<String> = settings

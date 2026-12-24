@@ -6,7 +6,7 @@ import org.junit.Test
 
 class PermissionModeTest {
     @Test fun heldDeliveryFollowsTheListingAndCoexistsWithErrors() {
-        val hold = "Inbox reply on hold. Shell access is required"
+        val hold = "Inbox reply from Studio Laptop on hold. Shell access is required"
         val error = Wording.ChatTurns.couldntRevert(why = Wording.HostStatus.noAnswer)
         val chat = Msg.Session(id = "chat", deliveryHold = hold)
         assertEquals(listOf(error, hold), modeStatus(chat, error, null).lines)

@@ -2561,7 +2561,7 @@ Which one leads the listing?
     @Test fun deliveryOnHold() {
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.id == "a") Msg.Session.from(it.json().put("mode", "bypassPermissions")
-                .put("delivery_hold", "Inbox reply on hold. Shell access is required")) else it
+                .put("delivery_hold", "Inbox reply from Studio Laptop on hold. Shell access is required")) else it
         }
         val chat = Mesh.openChat("h1", "a")
         fill(chat)

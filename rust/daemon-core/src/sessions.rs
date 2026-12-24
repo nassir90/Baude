@@ -1428,7 +1428,11 @@ fn session_request(
             let same = |w: &crate::meta::WaitOn| {
                 w.session == on_session && w.host.as_deref() == on_host && w.key == key
             };
-            let asked = waits.iter().any(|w| same(w) && w.asked);
+            let previous = waits.iter().find(|w| same(w));
+            let asked = previous.is_some_and(|w| w.asked);
+            if let Some(old) = previous.filter(|_| waits_on.done == Some(true) || on.notify != Some(true)) {
+                crate::waits::cancel(&sid, old);
+            }
             waits.retain(|w| !same(w));
             if waits_on.done != Some(true) {
                 let notify = on.notify == Some(true);
@@ -1856,6 +1860,13 @@ pub(crate) fn control(request_id: &Value, response: Value) -> Value {
     json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
 }
 
+/// Rebuild the entire agent response, retaining only its original prompt ID.
+pub(crate) fn restricted_denial(request_id: &Value) -> Value {
+    control(request_id, json!({
+        "behavior": "deny", "message": crate::wording::say("agent_access.denied_tool", &[])
+    }))
+}
+
 /// Check again at delivery because the periodic listing can be stale.
 /// An idle Claude process must resume the newer transcript after Desktop
 /// stops writing. Never replace a process in the middle of its own turn.
@@ -1912,9 +1923,7 @@ fn input(
             // A denial with text is the protocol for a free-form answer.
             return Err(refused());
         }
-        value = control(&pending["request_id"], json!({
-            "behavior": "deny", "message": crate::wording::say("agent_access.denied_tool", &[])
-        }));
+        value = restricted_denial(&pending["request_id"]);
     }
     match said.kind.as_deref() {
         // A completed Realtime utterance is already answered by the audio

@@ -1,6 +1,7 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
+use super::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
@@ -67,6 +68,8 @@ pub(super) struct Voice {
     press: u64,
     pub(super) held: bool,
     pub controls: Controls,
+    /// A call's live caption, as the box shows it while nothing's typed.
+    caption: std::cell::OnceCell<Entity<InputState>>,
     ask: Option<String>,
     cursor: usize,
     rebuilds: u64,
@@ -82,6 +85,19 @@ impl Voice {
             ..Default::default()
         }
     }
+    /// The field a live caption's drawn in, holding it: laid out as the draft is, muted, its newest lines in sight.
+    pub(super) fn caption_field(&self, caption: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        let field = self.caption.get_or_init(|| cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10)
+            .styled(std::rc::Rc::new(|text, cx| {
+                let color = Some(cx.theme().muted_foreground);
+                vec![(0..text.len(), gpui::HighlightStyle { color, ..Default::default() })]
+            }))));
+        if field.read(cx).value().as_ref() != caption {
+            field.update(cx, |field, cx| field.set_transcript(caption.to_owned(), window, cx));
+        }
+        field.clone()
+    }
+
     pub(super) fn widget_active(&self, epoch: u64) -> bool {
         self.epoch == epoch && self.floating
             && (self.call.is_some() || self.dictation.as_ref().is_some_and(|d| d.listening()))
@@ -1981,6 +1997,13 @@ impl Shell {
             self.voice.clear_dictation();
         }
         self.voice.draft_menu = None;
+    }
+
+    /// What draft_action puts in the box's corner: its button, or the held key's chip in its place.
+    pub(super) fn draft_corner(&self, input: &Entity<InputState>) -> Corner {
+        let held = self.voice.dictation.as_ref()
+            .is_some_and(|d| self.voice.draft_target == Some(input.entity_id()) && !d.label.is_empty());
+        Corner { buttons: usize::from(!held), chip: held }
     }
 
     pub(super) fn draft_action(&self, input: &Entity<InputState>,

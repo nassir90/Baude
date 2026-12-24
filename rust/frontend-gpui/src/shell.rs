@@ -45,6 +45,7 @@ mod attachments;
 mod resources_host;
 mod bookmarks;
 mod chat_login;
+mod composer_corner;
 mod chat_select;
 mod revert;
 mod desktop_tell;

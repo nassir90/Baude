@@ -64,10 +64,10 @@ pub(super) struct TextWrapper {
     /// The lines by split \n
     pub(super) lines: Vec<LineItem>,
 
-    // Inline controls only affect the last visual rows. Restore their normal
-    // ranges before an incremental edit moves them up the page.
-    corner: Option<(Pixels, usize, usize)>,
-    full_rows: Vec<(usize, Vec<Range<usize>>)>,
+    // Controls in the corner: their width, and the most rows shown. They split
+    // the last visual line; joined again before an edit moves it up the page.
+    corner: Option<(Pixels, usize)>,
+    split_tail: bool,
     pub(super) footer: bool,
     _initialized: bool,
 }
@@ -87,7 +87,7 @@ impl TextWrapper {
             longest_row: LongestRow::default(),
             lines: Vec::new(),
             corner: None,
-            full_rows: Vec::new(),
+            split_tail: false,
             footer: false,
             _initialized: false,
         }
@@ -110,7 +110,7 @@ impl TextWrapper {
         self.lines.iter().skip(row).next()
     }
 
-    pub(super) fn set_corner(&mut self, corner: Option<(Pixels, usize, usize)>, cx: &mut App) -> bool {
+    pub(super) fn set_corner(&mut self, corner: Option<(Pixels, usize)>, cx: &mut App) -> bool {
         if self.corner == corner {
             return false;
         }
@@ -135,55 +135,56 @@ impl TextWrapper {
     }
 
     fn restore_rows(&mut self) {
-        for (row, ranges) in self.full_rows.drain(..) {
-            self.lines[row].wrapped_lines = ranges;
+        if std::mem::take(&mut self.split_tail)
+            && let Some(ranges) = self.lines.last_mut().map(|item| &mut item.wrapped_lines)
+            && let Some(split) = ranges.pop()
+            && let Some(tail) = ranges.last_mut()
+        {
+            tail.end = split.end;
+            self.soft_lines -= 1;
         }
     }
 
-    /// Keep shaping, hit testing, selection and caret movement on one set of
-    /// byte ranges. Once scrolling is necessary, any row can be at the bottom,
-    /// so the controls get their own space below the full-width viewport.
+    /// Wrap the last visual line round the controls in the corner. Every line above it has the full width: what doesn't
+    /// fit beside the controls goes down a line, as little of it as can. Shaping, hit testing, selection and caret
+    /// movement stay on one set of byte ranges.
+    ///
+    /// Once the text fills the box it can scroll, and any row can be at the bottom, so the controls get their own space
+    /// below it. That's told from the lines before the split: controls growing or shrinking never change it.
     fn wrap_corner<F>(&mut self, wrap: &mut F)
     where
         F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
     {
         self.footer = false;
-        let (Some((width, mut rows, max)), Some(full)) = (self.corner, self.wrap_width) else {
+        let (Some((width, max)), Some(full)) = (self.corner, self.wrap_width) else {
             return;
         };
         let narrow = full - width;
-        let count = self.soft_lines;
-        if count <= max && narrow >= self.font_size * 3. {
-            for (row, item) in self.lines.iter_mut().enumerate().rev() {
-                if rows == 0 { break; }
-                let lines = &mut item.wrapped_lines;
-                let start = lines.len().saturating_sub(rows);
-                let Some(tail) = lines.get(start) else { continue };
-                let offset = tail.start;
-                let text = item.line.slice(offset..).to_string();
-                let breaks = wrap(&text, narrow);
-                if !breaks.is_empty() {
-                    self.full_rows.push((row, lines.clone()));
-                    self.soft_lines -= lines.len() - start;
-                    lines.truncate(start);
-                    let mut from = offset;
-                    for boundary in breaks {
-                        let to = offset + boundary.ix;
-                        if to > from && to < item.line.len() {
-                            lines.push(from..to);
-                            from = to;
-                        }
-                    }
-                    lines.push(from..item.line.len());
-                    self.soft_lines += lines.len() - start;
-                }
-                rows = rows.saturating_sub(lines.len());
-            }
-            if self.soft_lines <= max { return; }
+        if self.soft_lines >= max || narrow < self.font_size * 3. {
+            self.footer = true;
+            return;
         }
-        self.restore_rows();
-        self.soft_lines = count;
-        self.footer = true;
+        let Some(item) = self.lines.last_mut() else { return };
+        let Some(tail) = item.wrapped_lines.last_mut() else { return };
+        let text = item.line.slice(tail.clone()).to_string();
+        let Some(fits) = wrap(&text, narrow).last().map(|b| b.ix) else { return };
+        // The last word, if it fits beside them; else (one too long, or a script without spaces) what does.
+        let word = text
+            .char_indices()
+            .zip(text.chars().skip(1))
+            .filter(|((_, a), b)| a.is_whitespace() && !b.is_whitespace())
+            .last()
+            .map(|((ix, a), _)| ix + a.len_utf8())
+            .filter(|ix| wrap(&text[*ix..], narrow).is_empty());
+        let at = word.unwrap_or(fits);
+        if at == 0 || at >= text.len() {
+            return;
+        }
+        let split = tail.start + at;
+        let end = std::mem::replace(&mut tail.end, split);
+        item.wrapped_lines.push(split..end);
+        self.split_tail = true;
+        self.soft_lines += 1;
     }
 
     pub(super) fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
@@ -650,32 +651,79 @@ mod tests {
     use super::*;
     use gpui::{Boundary, FontFeatures, FontStyle, FontWeight, px};
 
-    #[test]
-    fn inline_controls_follow_the_tail_and_clear_the_scrolling_viewport() {
-        let mut wrapper = TextWrapper::new(gpui::font("Arial"), px(12.), Some(px(100.)));
-        wrapper.corner = Some((px(40.), 2, 5));
-        let mut wrap = |text: &str, width: Pixels| {
-            let count = (f32::from(width) / 10.) as usize;
-            text.char_indices().enumerate()
-                .filter(|(i, _)| *i > 0 && *i % count == 0)
-                .map(|(_, (ix, _))| Boundary { ix, next_indent: 0 })
-                .collect::<Vec<_>>()
-        };
-        let mut text = Rope::from("first line\nabcdeféghi\nend");
-        wrapper._update(&text, &(0..0), &text, &mut wrap);
-        assert_eq!(wrapper.lines[0].wrapped_lines, vec![0..10]);
-        assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..6, 6..11]);
-        assert_eq!(wrapper.len(), 4);
-        assert!(!wrapper.footer);
-
-        for extra in ["\nnew", "\nmore\nrows"] {
-            let at = text.len();
-            text = Rope::from(format!("{text}{extra}"));
-            wrapper._update(&text, &(at..at), &Rope::from(extra), &mut wrap);
-            assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..11]);
+    /// Ten pixels a character, broken after the last space that fits, or inside a word longer than the line.
+    fn wrap_tens(text: &str, width: Pixels) -> Vec<Boundary> {
+        let count = (f32::from(width) / 10.) as usize;
+        let (mut out, mut start, mut word) = (Vec::new(), 0, 0);
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        for i in 0..chars.len() {
+            if i > 0 && chars[i - 1].1 == ' ' && chars[i].1 != ' ' { word = i; }
+            if i - start >= count {
+                start = if word > start { word } else { i };
+                out.push(Boundary { ix: chars[start].0, next_indent: 0 });
+            }
         }
-        assert!(wrapper.footer);
-        assert_eq!(wrapper.len(), 6);
+        out
+    }
+
+    fn cornered(text: &Rope, corner: Pixels, max: usize) -> TextWrapper {
+        let mut wrapper = TextWrapper::new(gpui::font("Arial"), px(12.), Some(px(200.)));
+        wrapper.corner = Some((corner, max));
+        wrapper._update(text, &(0..0), text, &mut wrap_tens);
+        wrapper
+    }
+
+    #[test]
+    fn controls_growing_move_only_the_words_they_cover() {
+        // (three full lines, a short one, and a last that ends at 90 of 200)
+        let text = Rope::from("aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj\nshort\nlast line");
+        let full = vec![0..20, 20..40, 40..49];
+        for corner in [px(0.), px(40.), px(100.)] {
+            let wrapper = cornered(&text, corner, 10);
+            assert_eq!(wrapper.lines[0].wrapped_lines, full);
+            assert_eq!(wrapper.lines[2].wrapped_lines, vec![0..9]);
+            assert_eq!(wrapper.len(), 5);
+        }
+        // A last line that runs under them gives up its last word, and no more.
+        let text = Rope::from("aaaa bbbb cccc dddd eeee ffff gggg");
+        assert_eq!(cornered(&text, px(40.), 10).lines[0].wrapped_lines, vec![0..20, 20..34]);
+        assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines, vec![0..20, 20..30, 30..34]);
+        // One too long to go beside them is broken where they start, on a character.
+        let text = Rope::from("ééééééééééééééé");
+        assert_eq!(cornered(&text, px(100.), 10).lines[0].wrapped_lines, vec![0..20, 20..30]);
+    }
+
+    #[test]
+    fn controls_growing_never_move_them_under_the_text() {
+        let nine = Rope::from("a\nb\nc\nd\ne\nf\ng\nh\naaaa bbbb cccc dddd");
+        let ten = Rope::from(format!("{nine}\nmore"));
+        for corner in [px(0.), px(40.), px(100.)] {
+            assert!(!cornered(&nine, corner, 10).footer);
+            assert!(cornered(&ten, corner, 10).footer);
+            assert_eq!(cornered(&ten, corner, 10).len(), 10);
+        }
+        assert_eq!(cornered(&nine, px(100.), 10).len(), 10);
+    }
+
+    #[test]
+    fn an_edit_joins_the_split_line_again_first() {
+        let mut text = Rope::from("first\naaaa bbbb cccc dddd");
+        let mut wrapper = cornered(&text, px(100.), 10);
+        assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..15, 15..19]);
+        // (typing after it, a new line under it, an edit above it, and the new line gone)
+        for (range, new, wants) in [
+            (25..25, " ee", vec![0..20, 20..22]),
+            (28..28, "\nend", vec![0..20, 20..22]),
+            (0..5, "f", vec![0..20, 20..22]),
+            (21..28, "", vec![0..15, 15..17]),
+        ] {
+            let changed = format!("{}{new}{}", text.slice(..range.start), text.slice(range.end..));
+            let changed = Rope::from(changed);
+            wrapper._update(&changed, &range, &Rope::from(new), &mut wrap_tens);
+            text = changed;
+            assert_eq!(wrapper.lines[1].wrapped_lines, wants, "{text}");
+            assert_eq!(wrapper.len(), wrapper.lines.iter().map(|l| l.lines_len()).sum::<usize>());
+        }
     }
 
     #[test]

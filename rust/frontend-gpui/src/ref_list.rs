@@ -49,6 +49,7 @@ pub struct AtList {
     pub mark: char,
     pub at: usize,
     pub typed: Option<String>,
+    pub refresh: bool,
     pub shown: Rc<Vec<Row>>,
     matched: usize,
     total: usize,
@@ -194,6 +195,7 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             mark,
             at,
             typed: None,
+            refresh: false,
             shown: Rc::default(),
             matched: 0,
             total: 0,
@@ -209,7 +211,8 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         *this.at_list() = None;
         return;
     };
-    if this.at_list_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str())) {
+    let same_query = this.at_list_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str()));
+    if same_query && !this.at_list_ref().is_some_and(|l| l.refresh) {
         return;
     }
     let (found, matched, total) = match mark {
@@ -231,14 +234,18 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             (found, matched, items.len())
         }
     };
+    let pick = this.at_list_ref().filter(|l| same_query && l.moved).map_or(0, |l| {
+        ref_search::refreshed_pick(l.shown.get(l.pick).map(|row| &row.item), l.pick, &found)
+    });
     let rows = this.at_rows(found);
     if let Some(l) = this.at_list().as_mut() {
         l.shown = Rc::new(rows);
         l.matched = matched;
         l.total = total;
-        l.pick = 0;
+        l.pick = pick;
+        l.refresh = false;
         l.typed = Some(q);
-        l.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
     }
 }
 

@@ -36,6 +36,15 @@ pub struct Palette {
     scroll: UniformListScrollHandle,
 }
 
+impl Palette {
+    /// Replace the project's cached rows, keeping the query and keyboard selection.
+    pub fn replace_items(&mut self, items: Vec<RefItem>, host: String) {
+        self.items = Rc::new(items);
+        self.host = host;
+        self.refresh = true;
+    }
+}
+
 /// The window ⌘K is open over: where it keeps it, what it searches (its @ list's, by default), how a name picked
 /// opens, and the dialogs' stack it's kept in (Baude's).
 pub trait PaletteHost: AtHost {
@@ -133,9 +142,9 @@ pub trait PaletteOps: PaletteHost {
         let changed = p.typed.as_deref() != Some(q.as_str());
         if changed || p.refresh {
             let (found, matched) = ref_search::search(&p.items, &q, ref_search::SEARCH_LIMIT, &p.host);
-            // Keep a keyboard selection on the same chat as folder names arrive.
+            // Keep a keyboard selection on the same item as folder names arrive.
             let keep = if p.navigated && !changed { p.shown.get(p.pick) } else { None };
-            let pick = keep.and_then(|row| found.iter().position(|item| item.target == row.item.target)).unwrap_or(0);
+            let pick = ref_search::refreshed_pick(keep.map(|row| &row.item), p.pick, &found);
             let navigated = keep.is_some();
             let rows = self.at_rows(found);
             if let Some(p) = self.palette().as_mut() {

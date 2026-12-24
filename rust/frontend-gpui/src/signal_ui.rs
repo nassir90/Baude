@@ -47,6 +47,7 @@ pub trait SignalHost: Sized + 'static {
     /// The chat shown, and its folder (the chat's own, else the window's).
     fn signal_chat(&self) -> Option<HostItem>;
     fn signal_cwd(&self) -> Option<String>;
+    fn signal_place(&self) -> Option<core::glossary::Place> { None }
     /// How long the chat's history is, and the history as Signal's reader reads it (chat_events).
     fn signal_history_len(&self) -> usize;
     fn signal_events(&self) -> Vec<core::reader::Event>;
@@ -368,7 +369,10 @@ pub fn set_signal<H: SignalHost>(
         core::keep_chat_switches(&chat.id, on, links);
     }
     let keep = !cwd.is_empty() && (on || links);
-    let signal = keep.then(|| Signal::for_folder(&cwd, !on));
+    let signal = keep.then(|| match shell.signal_place() {
+        Some(place) => Signal::for_place(&cwd, place, !on),
+        None => Signal::for_folder(&cwd, !on),
+    });
     // (what it asks the chat's host: the running databases, the name catalogue)
     if let (Some(s), Some(chat)) = (&signal, &chat)
         && let Some(client) = shell.signal_client(&chat.host)

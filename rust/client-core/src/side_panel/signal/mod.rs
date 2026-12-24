@@ -152,7 +152,10 @@ impl Signal {
     /// The Signal that searches folder (one a repository's checkout and package: signal_place), made halted (only
     /// what's known drawn) if it's new and halted.
     pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
-        let place = glossary::place(folder);
+        Self::for_place(folder, glossary::place(folder), halted)
+    }
+
+    pub fn for_place(folder: &str, place: glossary::Place, halted: bool) -> Arc<Signal> {
         let key = Self::place_key(&place);
         let mut all = SIGNALS.lock().unwrap();
         if let Some(found) = all.get(&key) {

@@ -61,6 +61,8 @@ mod meta_panel;
 mod pending;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
+#[cfg(feature = "snapshot")]
+mod reading_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -198,9 +200,9 @@ pub struct Record {
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
-    /// The right panel's look at the disk for the chat read: its transcript, when looked, its folder (real), its length.
-    /// Looked again every couple of seconds or as another chat's read, not on every frame drawn.
-    panel_probe: Option<(String, std::time::Instant, Option<String>, u64)>,
+    project: Reading,
+    /// Recheck the transcript length every couple of seconds while the viewer is open.
+    panel_probe: Option<u64>,
     selected: usize,
     side: bool,
     dress: frontend_gpui::scene::Dress,
@@ -348,6 +350,8 @@ pub struct Record {
     decided: std::collections::HashSet<String>,
 }
 
+use client_core::record::reading::{Loaded, Reading};
+
 impl Tab {
     fn target(&self) -> TabTarget<gpui::EntityId> {
         match self {
@@ -433,6 +437,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             chat_scroll: gpui::ScrollHandle::new(),
             cited: None,
+            project: Reading::default(),
             panel_probe: None,
             selected: 0,
             side: true,
@@ -817,6 +822,7 @@ impl Record {
         if let Some(chat) = launch.chat.clone() {
             me.open_chat(&chat, true, cx);
         }
+        me.remember_reading(cx);
         // (the Record running here: later starts' requests, other hosts' changes: record.sock, client-core listen)
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         match client_core::record::listen::listen(tx) {
@@ -842,6 +848,8 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
@@ -939,6 +947,9 @@ impl Record {
                 tick += 1;
                 let go = this.update(cx, |this, cx| {
                     this.writes_back(cx);
+                    if tick % 2 == 0 && this.right_open && this.right_page != 0 {
+                        this.check_panel_folder(cx);
+                    }
                     // (what failed sent again; a host out of reach tried again every 5 s, not each second)
                     if tick % 5 == 0 {
                         this.save_hosted();
@@ -1406,6 +1417,7 @@ impl Record {
                 if this.current.as_ref() == Some(&id) {
                     this.tabs.retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
                     this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
+                    this.remember_reading(cx);
                 }
                 this.read_once = false;
                 this.save_failed.remove(&key);
@@ -1549,6 +1561,8 @@ impl Record {
                     self.open_note(&name, false, window, cx);
                 }
                 self.open_note(&shown, true, window, cx);
+            } else {
+                self.remember_reading(cx);
             }
         }
         cx.notify();
@@ -2027,6 +2041,7 @@ impl Record {
                 this.tabs
                     .retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
                 this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
+                this.remember_reading(cx);
                 if let Some(n) = this.notebook_mut() {
                     n.delete_page(&page);
                 }
@@ -2094,16 +2109,25 @@ impl Record {
     /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
     /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
     fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.reading.is_some() {
+            self.project.pending = Some(name.to_owned());
+            if !self.project.loading { self.reload_project(cx); }
+        } else {
+            self.resolve_ref(name, window, cx);
+        }
+    }
+
+    fn resolve_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         use frontend_gpui::palette::PaletteHost;
         let (items, _) = self.palette_space();
         if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) {
             return self.palette_open(&item, window, cx);
         }
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty());
+        let folder = self.project.folder.clone();
         // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
-        if let (Some((repo, n)), Some(f)) = (name.rsplit_once('#'), folder.as_deref()) {
+        if let (Some((repo, n)), Some(origin)) = (name.rsplit_once('#'), self.project.github.as_deref()) {
             if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && repo.contains('/') {
-                if client_core::side_panel::signal::resolve::github_repo(f).is_some_and(|r| r.eq_ignore_ascii_case(repo)) {
+                if origin.eq_ignore_ascii_case(repo) {
                     return cx.open_url(&format!("https://github.com/{repo}/issues/{n}"));
                 }
             }
@@ -2138,13 +2162,13 @@ impl Record {
         let path = std::fs::canonicalize(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string());
-        if let Some(at) = self
-            .tabs
-            .iter()
-            .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
-        {
-            if select && at != self.selected {
-                self.selected = at;
+        let existing = Reading::existing_tab(self.tabs.iter().map(|t| match t {
+            Tab::Chat(c) => Some(&c.chat),
+            _ => None,
+        }), &path);
+        if let Some(at) = existing {
+            if select {
+                return self.pick_tab(at, cx);
             }
             cx.notify();
             return;
@@ -2162,12 +2186,12 @@ impl Record {
         let mut records = Records::default();
         records.read_on(Path::new(&path));
         self.tabs.push(Tab::Chat(Chat {
-            chat: chat.clone(),
+            chat,
             records,
         }));
         if select {
             self.selected = self.tabs.len() - 1;
-            self.store.reading = Some(chat);
+            self.remember_reading(cx);
         }
         // (followed as it's written)
         let watched = path.clone();
@@ -2513,6 +2537,7 @@ impl Record {
         } else if at < self.selected {
             self.selected -= 1;
         }
+        self.remember_reading(cx);
         self.keep_open(cx);
     }
 
@@ -2557,7 +2582,16 @@ impl Record {
             return;
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
-        frontend_gpui::ref_list::follow(self, &value, caret, before.as_deref(), None);
+        self.follow_reference(&value, caret, before.as_deref(), cx);
+    }
+
+    fn follow_reference(&mut self, value: &str, caret: usize, before: Option<&str>, cx: &mut Context<Self>) {
+        let was = self.at_list.as_ref().map(|l| (l.mark, l.at));
+        frontend_gpui::ref_list::follow(self, value, caret, before, None);
+        let now = self.at_list.as_ref().map(|l| (l.mark, l.at));
+        if let Some(request) = self.project.at_open(was, now) {
+            self.load_project(request, cx);
+        }
         if self.at_list.as_ref().is_some_and(|l| l.mark == '#') {
             self.ask_issues(cx);
         }
@@ -2607,11 +2641,12 @@ impl Record {
     fn ask_issues(&mut self, cx: &mut Context<Self>) {
         use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
         use frontend_gpui::resources::ResourcesHost;
-        let Some(folder) = self.panel_probe.as_ref().and_then(|p| p.2.clone()).filter(|f| !f.is_empty()) else { return };
+        let Some(folder) = self.project.folder.clone() else { return };
         if self.issues_asked.as_deref() == Some(folder.as_str()) {
             return;
         }
         let Some(host) = self.res_local() else { return };
+        let selection = self.project.selection;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
         let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
@@ -2621,10 +2656,11 @@ impl Record {
             let entries = client_core::side_panel::signal::live::catalogue_entries(reply);
             let items = client_core::ref_search::issue_items(&entries, &host);
             let _ = this.update(cx, |this, cx| {
+                if this.project.selection != selection || this.issues_asked.as_ref() != Some(&folder) { return; }
                 this.issues = Some((folder, items));
                 // (what's typed after the # searched again, the list now having what to list)
                 if let Some(l) = this.at_list.as_mut() {
-                    l.typed = None;
+                    l.refresh = true;
                 }
                 this.at_last = None;
                 cx.notify();
@@ -3343,9 +3379,83 @@ impl Record {
         frontend_gpui::tab_strip::strip(looks, self.selected, cx.entity(), actions, cx)
     }
 
+    // A note uses the last chat selected, including an already-open tab.
+    fn remember_reading(&mut self, cx: &mut Context<Self>) {
+        let visible = match self.tabs.get(self.selected) {
+            Some(Tab::Chat(c)) => Some(&c.chat),
+            _ => None,
+        };
+        if !self.project.select(visible, &mut self.store.reading) { return; }
+        self.name_card = None;
+        self.at_last = None;
+        self.at_list = None;
+        self.issues_asked = None;
+        self.issues = None;
+        self.panel_probe = None;
+        self.reload_project(cx);
+    }
+
+    fn reload_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.project.open() {
+            self.load_project(request, cx);
+        }
+    }
+
+    fn load_project(&mut self, request: client_core::record::reading::Load, cx: &mut Context<Self>) {
+        let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default());
+        let load = cx.background_executor().spawn(async move { request.run(&host) });
+        cx.spawn(async move |weak, cx| {
+            let (generation, result) = load.await;
+            let _ = weak.update(cx, |this, cx| this.names_loaded(generation, result, cx));
+        }).detach();
+    }
+
+    fn names_loaded(&mut self, generation: u64, result: Loaded, cx: &mut Context<Self>) {
+        use frontend_gpui::palette::PaletteHost;
+        let old = self.project.folder.clone();
+        if !self.project.loaded(generation, result) { return; }
+        self.name_card = None;
+        if old != self.project.folder {
+            self.issues_asked = None;
+            self.issues = None;
+        }
+        if self.palette.is_some() {
+            let (items, host) = self.palette_space();
+            if let Some(p) = self.palette.as_mut() { p.replace_items(items, host); }
+        }
+        if let Some(list) = self.at_list.as_mut().filter(|l| matches!(l.mark, '@' | '#')) {
+            list.refresh = true;
+            self.at_last = None;
+        }
+        cx.notify();
+    }
+
+    // Only the visible viewers need a periodic stat. A changed folder invalidates the names too.
+    fn check_panel_folder(&mut self, cx: &mut Context<Self>) {
+        if self.project.loading { return; }
+        let Some(chat) = self.chat_read().cloned() else { return };
+        let generation = self.project.generation;
+        let probe = cx.background_executor().spawn(async move {
+            let len = std::fs::metadata(&chat.path).map_or(0, |m| m.len());
+            (chat.folder(), len)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (folder, len) = probe.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.project.generation != generation { return; }
+                if this.project.folder != folder { this.reload_project(cx); }
+                if this.panel_probe != Some(len) {
+                    this.panel_probe = Some(len);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     /// A tab clicked: shown, the line being written in the one left taken in and let go of.
     fn pick_tab(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at;
+        self.remember_reading(cx);
         self.keep_open(cx);
     }
 
@@ -3737,6 +3847,10 @@ impl Render for Record {
             self.window_logo.sync("record", self.res_settings.accent(), window);
         }
         frontend_gpui::fixes_ui::watch_notes(self, cx);
+        self.resume_meta_send(window, cx);
+        if !self.project.loading && let Some(name) = self.project.pending.take() {
+            self.resolve_ref(&name, window, cx);
+        }
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)
         if let Some(wanted) = self.files.update(cx, |files, _| files.take_code()) {
@@ -4269,26 +4383,8 @@ impl Record {
             return right_panel::panel(width, switcher, body, &skin, cx).into_any_element();
         }
         let chat = self.chat_read().cloned();
-        let (folder, length) = match &chat {
-            Some(c) => {
-                let fresh = self
-                    .panel_probe
-                    .as_ref()
-                    .filter(|(path, at, ..)| *path == c.path && at.elapsed() < std::time::Duration::from_secs(2));
-                match fresh {
-                    Some((_, _, folder, len)) => (folder.clone(), *len),
-                    None => {
-                        let folder = Some(c.cwd.clone())
-                            .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
-                            .map(|cwd| std::fs::canonicalize(&cwd).map_or(cwd, |p| p.to_string_lossy().into_owned()));
-                        let len = std::fs::metadata(&c.path).map_or(0, |m| m.len());
-                        self.panel_probe = Some((c.path.clone(), std::time::Instant::now(), folder.clone(), len));
-                        (folder, len)
-                    }
-                }
-            }
-            None => (None, 0),
-        };
+        let folder = self.project.folder.clone();
+        let length = self.panel_probe.unwrap_or_default();
         let scene = self.scene.clone();
         let body = match RIGHT_PAGES[shown - 1] {
             client_core::side_panel::Page::Git => {
@@ -5028,22 +5124,17 @@ impl frontend_gpui::ref_list::AtHost for Record {
     }
 
     fn at_issues(&self, query: &str) -> Vec<client_core::ref_search::RefItem> {
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.as_deref());
+        let folder = self.project.folder.clone();
         match &self.issues {
-            Some((f, items)) if Some(f.as_str()) == folder => client_core::ref_search::issue_search(items, query),
+            Some((f, items)) if Some(f.as_str()) == folder.as_deref() => client_core::ref_search::issue_search(items, query),
             _ => Vec::new(),
         }
     }
 
     fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let folder = self.panel_probe.as_ref().and_then(|p| p.2.clone());
-        self.network.read(|app| {
-            let (mut items, host) = client_core::ref_search::space(app, None);
-            if let Some(folder) = folder.filter(|f| !f.is_empty()) {
-                items.extend(client_core::ref_search::name_items(&folder, &host));
-            }
-            (items, host)
-        })
+        let (mut items, host) = self.network.read(|app| client_core::ref_search::space(app, None));
+        items.extend(self.project.names.iter().cloned());
+        (items, host)
     }
 }
 
@@ -5059,11 +5150,15 @@ impl frontend_gpui::palette::PaletteHost for Record {
         self.palette.as_ref()
     }
 
+    fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open { self.reload_project(cx); }
+    }
+
     fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        use frontend_gpui::ref_list::AtHost;
-        let (mut items, host) = self.at_space();
+        let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
+        items.extend(self.project.names.iter().cloned());
         (items, host)
     }
 
@@ -5106,8 +5201,11 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_cwd(&self) -> Option<String> {
-        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
-        Some(c.chat.cwd.clone()).filter(|cwd| !cwd.is_empty())
+        self.project.folder.clone()
+    }
+
+    fn signal_place(&self) -> Option<client_core::side_panel::signal::glossary::Place> {
+        self.project.place.clone()
     }
 
     fn signal_history_len(&self) -> usize {

@@ -343,6 +343,33 @@ pub struct OpenChat {
     pub cwd: String,
 }
 
+impl OpenChat {
+    /// Record references and viewers share the chat's real folder, if still available.
+    pub fn folder(&self) -> Option<String> {
+        if self.cwd.is_empty() || !std::path::Path::new(&self.cwd).is_dir() {
+            return None;
+        }
+        Some(std::fs::canonicalize(&self.cwd)
+            .map_or_else(|_| self.cwd.clone(), |p| p.to_string_lossy().into_owned()))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn record_chat_folder_tracks_the_chat_and_disappears_with_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut chat = OpenChat::default();
+    assert_eq!(chat.folder(), None);
+    for name in ["first", "second"] {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        chat.cwd = path.join("..").join(name).to_string_lossy().into_owned();
+        assert_eq!(chat.folder().unwrap(), path.canonicalize().unwrap().to_string_lossy());
+    }
+    drop(dir);
+    assert_eq!(chat.folder(), None);
+}
+
 #[derive(Default, Deserialize)]
 struct RawStoreFile {
     #[serde(default)]

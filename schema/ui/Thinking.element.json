@@ -7,12 +7,6 @@
   "opens": [
     "A thinking block with words in it, live or from history"
   ],
-  "code": [
-    "toolcards.py:ThinkingView",
-    "windowview.py:WindowView.add_thought",
-    "windowdrafts.py:WindowDrafts.h_stream_event",
-    "windowdrafts.py:WindowDrafts.render_assistant"
-  ],
   "copy": [],
   "parts": [
     {
@@ -33,9 +27,5 @@
       "name": "between tool calls",
       "shows": "It stands on its own line in the chat and splits a run of tool calls: calls before and after it are grouped separately (ToolGroup)."
     }
-  ],
-  "scenes": [
-    "02-turn-complete",
-    "28-tool-group"
   ]
 }

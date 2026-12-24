@@ -1,4 +1,4 @@
-//! The Memory page (schema/ui/Memory.panel.json): whose docs the open chat shows (botmemory.memory_of), drawn by the
+//! The Memory page (schema/ui/Memory.panel.json): whose docs the open chat shows, drawn by the
 //! docs view (crate::docs::DocsView) that any notebook of docs is shown in.
 
 use crate::{
@@ -55,7 +55,7 @@ pub fn working(chat: &Session) -> bool {
     matches!(chat.state, Some(crate::wire::types::SessionState::Working))
 }
 
-/// Full-width text, as the Memory page has it (botmemory.fit_width: on unless it's been turned off).
+/// Full-width text, as the Memory page has it (on unless it's been turned off).
 pub fn full_width(settings: &crate::state::Settings) -> bool {
     settings.full_width.unwrap_or(true)
 }

@@ -561,7 +561,7 @@
     }
   },
   "git": {
-    "$description": "The Git page: its log's graph and rows, ref chips, pull-request pills, the commit card's bars (gitview.py, refkinds.LinkLabel, the .git-* CSS).",
+    "$description": "The Git page: its log's graph and rows, ref chips, pull-request pills, the commit card's bars.",
     "$extensions": {"dev.baude.android": "dp"},
     "lane-step": {"$type": "dimension", "$description": "A graph lane's step across (GitLane.STEP).", "$value": {"value": 12, "unit": "px"}},
     "lane-pad": {"$type": "dimension", "$description": "The graph's edge, before the first lane (GitLane.PAD).", "$value": {"value": 9, "unit": "px"}},

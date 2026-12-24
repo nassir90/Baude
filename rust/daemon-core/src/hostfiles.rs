@@ -1,4 +1,4 @@
-//! What a head elsewhere reads of a session's folder here (baudelib/hostfiles.py): its folders listed (list_dir), its
+//! What a head elsewhere reads of a session's folder here: its folders listed (list_dir), its
 //! git history, the Git page's whole read, a commit and its diff, GitHub's pull requests (git), and the names Signal's
 //! glossary has for it (signal_names). Each only inside one of this host's sessions' folders (git's log also of this
 //! host's own checkout). Nothing is written; only git's page and pulls fetch (when asked) and ask gh.
@@ -40,7 +40,7 @@ fn say(key: &str) -> String {
     wording::say(key, &[])
 }
 
-/// git's output (its first limit bytes: stopped past that), or Err(why) if it failed (hostfiles._git).
+/// git's output (its first limit bytes: stopped past that), or Err(why) if it failed.
 fn host_git(cwd: &str, args: &[&str], timeout: u64, limit: usize) -> Result<String, String> {
     let mut child = Command::new("git")
         .arg("-C")
@@ -597,7 +597,7 @@ struct Place {
     top: Option<String>,
 }
 
-/// Where a folder's names are kept, and which are its own (lookup.signal_place).
+/// Where a folder's names are kept, and which are its own.
 fn signal_place(folder: &str) -> Place {
     static PLACES: OnceLock<Mutex<HashMap<String, Place>>> = OnceLock::new();
     let places = PLACES.get_or_init(Default::default);

@@ -56,7 +56,7 @@ object Stopping {
     /** Milliseconds it's still said for, or 0 (nothing said, or said long ago). */
     fun left(at: String): Long = said[at]?.let { (SAID_MS - (SystemClock.elapsedRealtime() - it.second)).coerceAtLeast(0) } ?: 0
 
-    /** What it said as it stopped, as a banner says it (client.stopping_line), or null. */
+    /** What it said as it stopped, as a banner says it, or null. */
     fun line(at: String): String? {
         if (left(at) <= 0) return null
         val q = said[at]!!.first
@@ -80,11 +80,11 @@ fun isWorking(chat: Chat): Boolean {
     return state == "working" || state == "waiting" || chat.thinking.value
 }
 
-/** A turn's error that says the window was outgrown (meta.OVERFLOW_RE). */
+/** A turn's error that says the window was outgrown. */
 private val OVERFLOW = Regex("prompt is too long|context (window|length|size)|exceed\\w*[^.]{0,40}\\b(context|tokens)\\b|" +
     "too many tokens|maximum context", RegexOption.IGNORE_CASE)
 
-/** What a result adds to what's been spent (claude.spent_since): its total is the session's so far; one lower than
+/** What a result adds to what's been spent: its total is the session's so far; one lower than
  * the last seen is a count started again. */
 fun spentSince(chrome: Chrome, m: JSONObject): Double {
     val spent = m.optDouble("total_cost_usd", 0.0).let { if (it.isNaN()) 0.0 else it }

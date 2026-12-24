@@ -6,7 +6,7 @@ use gpui::Context;
 
 use super::super::Shell;
 
-/// A file at a line in a code tab beside the chat (markdownview.open_code). Until the code tab is built: the file in
+/// A file at a line in a code tab beside the chat. Until the code tab is built: the file in
 /// its own app (a picture in the large view).
 pub fn open_code(shell: &mut Shell, path: &str, line: Option<i64>, cx: &mut Context<Shell>) {
     // (a Markdown file, no line asked: shown rendered over the window, its editor a click away (BaudeInternal#642);
@@ -23,7 +23,7 @@ pub fn open_code(shell: &mut Shell, path: &str, line: Option<i64>, cx: &mut Cont
         });
         return;
     }
-    // (in a code tab, at its line (windowsignal.open_code: show_code); code_viewer off: the Files page's way)
+    // (in a code tab, at its line (show_code); code_viewer off: the Files page's way)
     if !shell.want_code(path, line.and_then(|l| usize::try_from(l).ok()), cx) {
         shell.side.files.update(cx, |files, _| files.open_file(path));
     }

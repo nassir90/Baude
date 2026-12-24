@@ -1,5 +1,5 @@
-//! A chat's MCP servers that are a head's own (start's app_tools: Meta's tools, which act on the app that started it;
-//! agentproxy.py's AppTools): each run by the chat's claude here as a relay (`baude-daemon mcp-relay`), its lines carried
+//! A chat's MCP servers that are a head's own (start's app_tools: Meta's tools, which act on the app that started
+//! it): each run by the chat's claude here as a relay (`baude-daemon mcp-relay`), its lines carried
 //! to and from the head over its connection, as an agent's MCP servers go to and from its caller (agentproxy.rs):
 //! mcp_open {session, conn, name}, then mcp {conn, line} either way, mcp_close {conn} from either side. The head's
 //! connection gone, its calls are answered as failed till it attaches again (attach's app_tools: bind); they're let go
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::server::Server;
 
-/// Every relay's number, none the same as another's (agentproxy's are its own: these start far from them).
+/// Every relay's number, none the same as another's (agentproxy.rs's are its own: these start far from them).
 static NUMBERS: AtomicU64 = AtomicU64::new(1 << 40);
 
 /// The host's own tool servers' names (agenttools.rs): not an app tool's.

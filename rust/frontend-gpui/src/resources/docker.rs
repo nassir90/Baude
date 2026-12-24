@@ -1,4 +1,4 @@
-//! ☰ → Docker (dockerview.DockerView, GTK's resources::docker), on the frame Kubernetes uses: its categories in the
+//! ☰ → Docker (GTK's resources::docker), on the frame Kubernetes uses: its categories in the
 //! sidebar (Containers, running and all; Images; Volumes; Networks; Compose Projects), a category's objects in the
 //! table, an object inspected beside it (JSON or YAML), its log followed and a shell in a container in the dock under
 //! them, and a container or Compose project started, stopped, restarted or removed (a remove asked first). Everything
@@ -571,7 +571,7 @@ impl DockerView {
         self.pages = sections.iter().flat_map(|s| s.pages.iter().flatten().cloned()).collect();
         let known = self.page.as_ref().is_some_and(|p| self.pages.iter().any(|q| q.key == p.key));
         if !known {
-            // (Running, the first, as Python opens on)
+            // (Running, the first)
             self.page = self.pages.iter().find(|p| p.key == "running").cloned().or(first);
         }
         self.frame.page = self.page.as_ref().map(|p| p.key.clone()).unwrap_or_default();

@@ -1,5 +1,5 @@
 {
-  "description": "Usage alerts (baudelib.usagealerts): a subscription at 95% or more of a whole window, in the Inbox's Warnings and said once in a toast (Baude's and the Android app's).",
+  "description": "Usage alerts: a subscription at 95% or more of a whole window, in the Inbox's Warnings and said once in a toast (Baude's and the Android app's).",
   "messages": {
     "warnings": "Warnings",
     "five_hour": "{$name} is at {$percent}% of its 5-hour limit",

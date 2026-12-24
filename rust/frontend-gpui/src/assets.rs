@@ -1,4 +1,4 @@
-//! Icons: Baude's own (schema/icons, the Python app's Adwaita and Baude symbolics), then gpui-kit's Lucide set
+//! Icons: Baude's own (schema/icons, Adwaita's and Baude's symbolics), then gpui-kit's Lucide set
 //! for those Adwaita has no copy of here (the window controls, the sidebar toggles, the main menu).
 
 use std::borrow::Cow;
@@ -7,7 +7,7 @@ use gpui::{AssetSource, SharedString};
 
 pub struct Assets;
 
-/// schema/icons, whole: every icon the Python app has, by its path under there (adwaita/…, baude/…, kube/…).
+/// schema/icons, whole: every icon, by its path under there (adwaita/…, baude/…, kube/…).
 static ICONS: include_dir::Dir<'static> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../schema/icons");
 
@@ -24,7 +24,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         match baude(path) {
             Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
-            // (the rest of Baude's icons, from the checkout's schema/icons as the Python app reads them)
+            // (the rest of Baude's icons, from the checkout's schema/icons)
             None if ["adwaita/", "baude/", "models/", "apps/", "kube/", "links/"]
                 .iter()
                 .any(|g| path.starts_with(g)) =>

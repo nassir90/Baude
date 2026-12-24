@@ -477,7 +477,7 @@ impl Shell {
                     return true;
                 }
                 done(self, cx);
-                // (on the chat's own host, in its folder: windowproc's new_session_on)
+                // (on the chat's own host, in its folder)
                 let cwd = self.current().and_then(|c| c.cwd.clone().flatten()).or_else(|| self.cwd.clone());
                 if let Some(item) = self.view.selected_chat.clone() {
                     self.new_host = Some(item.host);

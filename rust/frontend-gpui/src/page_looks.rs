@@ -72,7 +72,7 @@ pub fn style(look: Look, cx: &App) -> HighlightStyle {
         }
         Look::Highlight => HighlightStyle { background_color: Some(gpui::hsla(0.14, 0.92, 0.57, 0.35)), ..none },
         Look::Code => HighlightStyle { background_color: Some(code_shade(cx)), ..none },
-        // (links in the accent's words, light or dark, the picked one's: diaryeditor's accent_text_rgba)
+        // (links in the accent's words, light or dark, the picked one's)
         Look::Link => {
             let accent = crate::theme::accent_text(cx);
             HighlightStyle { color: Some(accent), underline: line(Some(accent)), ..none }

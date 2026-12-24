@@ -1,4 +1,4 @@
-//! This process's terminals as a Bot's terminal tools reach them (multiplexterm.Terminals, GTK's terminal::bots): its
+//! This process's terminals as a Bot's terminal tools reach them (GTK's terminal::bots): its
 //! socket (client_core::terminal::link), each request answered from the terminals here (every pane's, Multiplex's
 //! window's or Baude's ☰ → Terminal's), a wait's once it has its answer. app: whose they are ("multiplex", "baude");
 //! an opener: a new terminal in a window for open (Multiplex's window has one; Baude's view doesn't, so a Bot's open

@@ -106,9 +106,9 @@ pub enum Overlay {
         original: String,
         name: Entity<InputState>,
     },
-    /// Add Host…: another machine's host by where ssh goes (windowremote.ask_add_host), its entry.
+    /// Add Host…: another machine's host by where ssh goes, its entry.
     AddHost { name: Entity<InputState> },
-    /// Open a folder on another host (windowremote.ask_host_folder): its host, the chat it moves (none: its New
+    /// Open a folder on another host: its host, the chat it moves (none: its New
     /// session), the path's entry, the host's home, the folder listed and its folders shown, the listing's number.
     HostFolder {
         host: String,
@@ -203,7 +203,7 @@ pub struct Recent {
     pub button: Option<(String, ToastAction)>,
 }
 
-/// How many notices Recent keeps (healthlight.RECENT_MOST).
+/// How many notices Recent keeps.
 pub const RECENT_MOST: usize = 30;
 
 #[derive(Clone)]
@@ -223,7 +223,7 @@ pub struct Area {
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
     pub toasts: Vec<Toast>,
-    /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent (widgets.TOAST_LOG).
+    /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent.
     pub recent: std::collections::VecDeque<Recent>,
     pub drop: Option<String>,
     /// Settings' host pages (frontend_gpui::host_pages): the page shown and each page's state.
@@ -294,7 +294,7 @@ impl Shell {
         self.tick_area(cx);
     }
 
-    /// A turn sent in the chat open (telemetryview.Recorder.turn_sent).
+    /// A turn sent in the chat open.
     pub(super) fn telemetry_turn_sent(&mut self, cx: &mut Context<Self>) {
         let chat = self.view.selected_chat.clone().and_then(|item| {
             let id = self.network.read(|app| {
@@ -312,7 +312,7 @@ impl Shell {
         }
     }
 
-    /// Telemetry's chat events as the window changes (telemetryview.Recorder.look), told to this machine's host
+    /// Telemetry's chat events as the window changes, told to this machine's host
     /// while it collects.
     pub(super) fn telemetry_look(&mut self, window_active: bool, cx: &mut Context<Self>) {
         let Some(here) = self.network.read(|app| {

@@ -1,6 +1,6 @@
-//! Meta, the helper in the app's right bar (meta.py, metaagent.py, metatools.py, baudemeta.py): a Claude chat its host
+//! Meta, the helper in the app's right bar: a Claude chat its host
 //! runs (start's system and as_meta), whose tools are the app's own (start's app_tools: one MCP server, "app", relayed
-//! to the app by its host, answered here with baude_mcp's server). Here: what it's started with, the index it reads the
+//! to the app by its host, answered here). Here: what it's started with, the index it reads the
 //! app through (its parts, opened in full with app_index), the settings it may change, its tools' calls, and the
 //! actions they make, each undone and done again by its id. What a head draws (the conversation, the actions under a
 //! reply, a setting's row, a highlighted chat) is the head's: it's told through Env.
@@ -23,7 +23,7 @@ pub use baude_mcp::server::{RpcId, result_line};
 
 /// The app's tool server's name, as the chat's claude knows it (mcp__app__*).
 pub const SERVER: &str = "app";
-/// Its tools (tools/meta.json: Meta's own, as metaagent.py's and baudemeta.py's said them).
+/// Its tools (tools/meta.json: Meta's own).
 const TOOLS: &str = include_str!("../tools/meta.json");
 /// The most of a chat read_chat gives, from its end.
 const READ_MOST: usize = 12_000;
@@ -373,7 +373,7 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
 
 const PARTS: [&str; 6] = ["settings", "chats", "groups", "hosts", "forms", "buttons"];
 
-/// The buttons show offers (button:<action>): what each does (baudemeta.buttons).
+/// The buttons show offers (button:<action>): what each does.
 const BUTTONS: [(&str, &str); 2] = [
     ("trash", "Move to Trash… a chat (items: its id), to the system's trash or its host's; asks first, and can't be undone here"),
     ("host", "Open a host (items: its name): the left bar lists its chats, and New session's on it"),

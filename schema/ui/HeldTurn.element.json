@@ -6,12 +6,6 @@
   "opens": [
     "The open chat's host lists held messages for it"
   ],
-  "code": [
-    "chatparts.py:HeldTurn",
-    "windowproc.py:WindowProc.show_held",
-    "windowproc.py:WindowProc.held_send",
-    "windowproc.py:WindowProc.held_drop"
-  ],
   "copy": [
     "held",
     "held_send",

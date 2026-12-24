@@ -6,10 +6,6 @@
   "opens": [
     "right-click the host dropdown"
   ],
-  "code": [
-    "recordhosts.py:RecordHosts.host_menu",
-    "recordhosts.py:RecordHosts.deactivate_host"
-  ],
   "copy": [
     "hosts"
   ],

@@ -1372,6 +1372,10 @@ impl Shell {
             shell.voice.dictating_meta = meta;
             shell.voice.dictation = Some(gesture);
             shell.scene_busy = !meta && launch.chat.is_some();
+            if shell.voice.dictation.as_ref().is_some_and(|d| d.listening()) {
+                shell.voice.dictation_owner = shell.box_key();
+                shell.watch_dictation(shell.composer.clone(), window, cx);
+            }
         }
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {

@@ -5,18 +5,53 @@
 //! (asked), and followed on to its turn's end. Each followed on a thread of its own, once.
 
 use std::{
-    collections::BTreeSet,
-    sync::{Mutex, Weak},
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, Weak},
 };
 
 use baude_wire::types as wire;
 
-use crate::meta::WaitOn;
+use crate::{meta::WaitOn, tools::client::Channel};
 
 static HOST: Mutex<Option<Weak<crate::ownwatch::ServerLock>>> = Mutex::new(None);
 /// Match the persisted registration, including the target host.
 type FollowKey = (String, Option<String>, String, Option<String>);
-static FOLLOWING: Mutex<BTreeSet<FollowKey>> = Mutex::new(BTreeSet::new());
+static FOLLOWING: Mutex<BTreeMap<FollowKey, Arc<Subscription>>> = Mutex::new(BTreeMap::new());
+
+/// One attachment per registration. Closing it wakes a blocked read. A
+/// replacement that arrives during connection setup also prevents reattach.
+pub(crate) struct Subscription(Mutex<Option<Weak<Channel>>>);
+
+impl Subscription {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Some(Weak::new()))))
+    }
+
+    pub(crate) fn attach(&self, channel: &Arc<Channel>) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        let Some(active) = slot.as_mut() else { return false };
+        *active = Arc::downgrade(channel);
+        true
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.0.lock().unwrap().is_none()
+    }
+
+    fn cancel(&self) {
+        if let Some(channel) = self.0.lock().unwrap().take().and_then(|weak| weak.upgrade()) {
+            channel.shutdown();
+        }
+    }
+}
+
+/// A cancelled wait or a replacement owned by a synchronous call has
+/// no new follower. Wake the old one so it releases its slot.
+pub(crate) fn cancel(sid: &str, w: &WaitOn) {
+    if let Some(active) = FOLLOWING.lock().unwrap().get(&followed(sid, w)) {
+        active.cancel();
+    }
+}
 
 /// How long a notify wait is kept for (meshtools' NOTIFY_S): when it was made is its until less this.
 const NOTIFY_S: f64 = 86400.0;
@@ -157,15 +192,25 @@ pub(crate) fn follow(sid: &str, w: WaitOn) {
 
 /// follow's; resumed: taken up again as the host started (one whose chat's had a later turn since is dropped).
 fn follow_as(sid: &str, w: WaitOn, resumed: bool) {
-    if !FOLLOWING.lock().unwrap().insert(followed(sid, &w)) {
+    let key = followed(sid, &w);
+    let watch = Subscription::new();
+    let mut following = FOLLOWING.lock().unwrap();
+    if let Some(active) = following.get_mut(&key) {
+        // A delayed startup scan must never replace a new registration.
+        if !resumed {
+            std::mem::replace(active, watch).cancel();
+        }
         return;
     }
+    following.insert(key.clone(), watch.clone());
     eprintln!("baude-server: {sid}: following its wait on {}", w.session);
     let sid = sid.to_owned();
-    let _ = std::thread::Builder::new().name("wait".into()).spawn(move || answer_wait(&sid, w, resumed));
+    if std::thread::Builder::new().name("wait".into()).spawn(move || answer_wait(&sid, w, resumed, watch)).is_err() {
+        following.remove(&key);
+    }
 }
 
-fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
+fn answer_wait(sid: &str, mut w: WaitOn, mut resumed: bool, mut watch: Arc<Subscription>) {
     let key = followed(sid, &w);
     let done = || {
         FOLLOWING.lock().unwrap().remove(&key);
@@ -174,7 +219,7 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
     loop {
         // (as from the waiting chat: what's asked again is from it)
         let mesh = crate::tools::mesh::Mesh::new(Some(sid.to_owned()), Some(socket.clone()), false, None);
-        let got = mesh.follow(&w, w.notify && !w.asked, resumed);
+        let got = mesh.follow(&w, w.notify && !w.asked, resumed, watch.clone());
         let Some(host) = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return done() };
         let mut server = host.lock().unwrap();
         // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone, archived, or going)
@@ -186,12 +231,20 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
         {
             return done();
         }
-        // The network read may span a replacement or cancellation. Use
-        // the latest registration for both attribution and displayed sender.
+        // A result (including expiry) belongs only to its own attachment.
+        // Re-read every field and start over on the same thread if replaced.
         let Some(current) = server.sessions[sid].meta.waits_on.iter().find(|other| same(other, &w)) else {
             return done();
         };
-        w = current.clone();
+        if watch.cancelled() || current != &w {
+            if !current.notify {
+                return done();
+            }
+            w = current.clone();
+            watch = FOLLOWING.lock().unwrap()[&key].clone();
+            resumed = false;
+            continue;
+        }
         let sender = wire::StoredSender {
             kind: if w.kind == crate::meta::WaitKind::Chat {
                 wire::StoredSenderKind::Chat
@@ -266,7 +319,7 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
 
 /// Whether the host follows this wait of sid's now.
 fn is_followed(sid: &str, w: &WaitOn) -> bool {
-    FOLLOWING.lock().unwrap().contains(&followed(sid, w))
+    FOLLOWING.lock().unwrap().get(&followed(sid, w)).is_some_and(|watch| !watch.cancelled())
 }
 
 /// A turn of sid's over (or its agent gone otherwise than by the host's stop): its agent's own waits let go of (its

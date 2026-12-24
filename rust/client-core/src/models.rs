@@ -189,7 +189,9 @@ fn claude_version(value: &str) -> Option<String> {
 }
 
 fn alias_version(model: &RawModel) -> Option<String> {
-    let alias = model.value.trim_end_matches("[1m]");
+    if model.value.len() > "sonnet[1m]".len() { return None; }
+    let lower = model.value.to_ascii_lowercase();
+    let alias = lower.trim_end_matches("[1m]");
     if !matches!(alias, "opus" | "sonnet" | "haiku" | "fable") {
         return None;
     }
@@ -205,7 +207,7 @@ fn alias_version(model: &RawModel) -> Option<String> {
             Some(format!("{}-{}{}", alias, m[2].replace('.', "-"), long))
         })?
     };
-    if model.value.ends_with("[1m]") && !version.ends_with("[1m]") {
+    if lower.ends_with("[1m]") && !version.ends_with("[1m]") {
         version.push_str("[1m]");
     }
     Some(version)
@@ -233,7 +235,7 @@ impl ModelChoices {
         let mut aliases = HashMap::new();
         for model in listed {
             if let Some(version) = alias_version(model) {
-                aliases.entry(model.value.as_str()).or_insert(version);
+                aliases.entry(model.value.to_ascii_lowercase()).or_insert(version);
             }
         }
         let versions: BTreeSet<_> = aliases.values().collect();
@@ -245,16 +247,17 @@ impl ModelChoices {
                 choices.default = choices.default.take().or(choice.resolved);
                 continue;
             }
-            if !aliases.is_empty() && runs_on(&choice.value) == "claude" {
-                let identity = aliases.get(choice.value.as_str()).cloned()
+            let name = choice.value.to_lowercase();
+            if !aliases.is_empty() && runs_on(&name) == "claude" {
+                let identity = aliases.get(&name).cloned()
                     .or_else(|| claude_version(&choice.value).filter(|id| versions.contains(id)));
                 if let Some(id) = identity {
                     let row = *choices.claude_rows.entry(id).or_insert(choices.models.len());
-                    choices.claude_rows.insert(choice.value.to_ascii_lowercase(), row);
+                    choices.claude_rows.insert(name.clone(), row);
                     if row < choices.models.len() { continue; }
                 }
             }
-            let group = names.entry(choice.value.to_lowercase()).or_default();
+            let group = names.entry(name).or_default();
             if let Some(&i) = group.iter().find(|&&i| choices.models[i].same_as(&choice)) {
                 let same = &mut choices.models[i];
                 // (the same model listed again: its digest learnt where the first didn't say it)
@@ -365,13 +368,13 @@ impl ModelChoices {
         self.models
             .iter()
             .find(|choice| choice.value.eq_ignore_ascii_case(model))
-            .or_else(|| self.models.iter().find(|choice| choice.is(model)))
             .or_else(|| {
                 if self.claude_rows.is_empty() { return None; }
                 let row = self.claude_rows.get(&model.to_ascii_lowercase())
                     .or_else(|| self.claude_rows.get(&claude_version(model)?))?;
                 self.models.get(*row)
             })
+            .or_else(|| self.models.iter().find(|choice| choice.is(model)))
     }
 
     /// The model shown picked: the one chosen (None or "default": what claude's default resolves to); one the list
@@ -659,6 +662,9 @@ mod tests {
         let reversed = ModelChoices::new(&listed);
         assert_eq!(reversed.find(Some("opus")).unwrap().value, "claude-opus-5-5-20261001");
         assert_eq!(reversed.find(Some("opus[1m]")).unwrap().value, "claude-opus-5-5[1m]");
+        listed.insert(0, RawModel { value: "Opus".into(), ..RawModel::default() });
+        let mixed = ModelChoices::new(&listed);
+        assert_eq!(mixed.find(Some("claude-opus-5-5")).unwrap().value, "Opus");
         let reloaded = ModelChoices::new(&[
             ollama("ollama/qwen", Some("digest"), Some(32768)),
             ollama("ollama/qwen", Some("digest"), Some(65536)),

@@ -968,9 +968,17 @@ impl InputState {
 
     /// Apply a reviewed change separately from typing before and after it.
     pub fn apply_review(&mut self, range: Range<usize>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (a decision's, not typing: made in a box that's only read too, as set_value is)
+        let was_disabled = std::mem::take(&mut self.disabled);
         self.history.break_group();
         self.replace_range(range, text, window, cx);
         self.history.break_group();
+        self.disabled = was_disabled;
+    }
+
+    /// Nothing before now can be undone (the text's another's, or another page's).
+    pub fn forget_history(&mut self) {
+        self.history.clear();
     }
 
     /// Where the text at byte `offset` was last drawn (window coordinates): a line's height tall, no wider.

@@ -97,7 +97,7 @@ pub fn new_input_changed<T>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
-    let shown = client_core::markdown_box::with_bullets(text);
+    let shown = shown(text);
     let base = page_looks::styler(empty);
     let ranges = changed.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
@@ -118,20 +118,25 @@ pub fn new_input_changed<T>(
     })
 }
 
-/// A page's box given its Markdown as a decision on a change left it: only what differs is put in, so the caret keeps
-/// its place, and undo takes back what was typed as before.
-pub fn change_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
-    let next = client_core::markdown_box::with_bullets(text);
+/// A page's box given its Markdown as it's become with the page open: only what differs is put in, so the caret and
+/// the page keep their place. undoable: a decision made here; else it's somebody else's doing, and nothing before it can
+/// be undone either.
+pub fn change_text(input: &Entity<InputState>, text: &str, undoable: bool, window: &mut Window, cx: &mut App) {
+    let next = shown(text);
     let now = input.read(cx).value().to_string();
     if now == next {
         return;
     }
     let (range, put) = difference(&now, &next);
+    SET.with(|s| s.borrow_mut().insert(input.entity_id(), next.clone()));
     input.update(cx, |i, cx| {
         let caret = i.cursor();
         let caret = if caret >= range.end { caret + put.len() - range.len() } else { caret.min(range.start) };
         i.apply_review(range, put.to_owned(), window, cx);
         i.set_cursor(caret, window, cx);
+        if !undoable {
+            i.forget_history();
+        }
     });
 }
 
@@ -141,6 +146,35 @@ fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
     let tail = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b);
     let tail = tail.map(|(c, _)| c.len_utf8()).sum::<usize>();
     (head..now.len() - tail, &next[head..next.len() - tail])
+}
+
+/// A page's Markdown as its box holds it: real bullets, and a line's end one character, as the box makes it.
+fn shown(text: &str) -> String {
+    client_core::markdown_box::with_bullets(&text.replace("\r\n", "\n"))
+}
+
+/// A page's Markdown now its box holds value, kept being what it was: a line that wasn't touched as it was written, to
+/// the byte (a bullet that's a • in the file, its line's end), so a change waiting on it still finds it.
+pub fn written_over(kept: &str, value: &str) -> String {
+    let markdown = client_core::markdown_box::to_markdown(value);
+    let (was, now): (Vec<&str>, Vec<&str>) = (kept.split('\n').collect(), value.split('\n').collect());
+    let before = shown(kept);
+    let before: Vec<&str> = before.split('\n').collect();
+    let head = before.iter().zip(&now).take_while(|(a, b)| a == b).count();
+    let tail = before[head..].iter().rev().zip(now[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let ends = if kept.contains("\r\n") { "\r" } else { "" };
+    let mut lines: Vec<String> = markdown.split('\n').map(str::to_owned).collect();
+    let last = lines.len() - 1;
+    for (n, line) in lines.iter_mut().enumerate() {
+        if n < head {
+            *line = was[n].to_owned();
+        } else if n >= now.len() - tail {
+            *line = was[was.len() - (now.len() - n)].to_owned();
+        } else if n < last && !line.ends_with(ends) {
+            line.push_str(ends);
+        }
+    }
+    lines.join("\n")
 }
 
 /// A page's box's text as Markdown (its bullets "-" again).
@@ -156,7 +190,7 @@ thread_local! {
 
 /// A page's box given its Markdown again (changed elsewhere), unless it shows that already.
 pub fn set_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
-    let shown = client_core::markdown_box::with_bullets(text);
+    let shown = shown(text);
     if input.read(cx).value().as_ref() != shown {
         SET.with(|s| s.borrow_mut().insert(input.entity_id(), shown.clone()));
         input.update(cx, |t, cx| t.set_value(shown, window, cx));
@@ -330,19 +364,19 @@ pub fn view(
         // listener: taken here where Alt is down on a heading; Ctrl, the same moves elsewhere, left alone)
         .capture_action({
             let input = input.clone();
-            move |_: &gpui_kit::input::MoveToPreviousWord, window, cx| word_key(&input, "left", false, window, cx)
+            move |_: &gpui_kit::input::MoveToPreviousWord, window, cx| if writing { word_key(&input, "left", false, window, cx) }
         })
         .capture_action({
             let input = input.clone();
-            move |_: &gpui_kit::input::MoveToNextWord, window, cx| word_key(&input, "right", false, window, cx)
+            move |_: &gpui_kit::input::MoveToNextWord, window, cx| if writing { word_key(&input, "right", false, window, cx) }
         })
         .capture_action({
             let input = input.clone();
-            move |_: &gpui_kit::input::SelectToPreviousWordStart, window, cx| word_key(&input, "left", true, window, cx)
+            move |_: &gpui_kit::input::SelectToPreviousWordStart, window, cx| if writing { word_key(&input, "left", true, window, cx) }
         })
         .capture_action({
             let input = input.clone();
-            move |_: &gpui_kit::input::SelectToNextWordEnd, window, cx| word_key(&input, "right", true, window, cx)
+            move |_: &gpui_kit::input::SelectToNextWordEnd, window, cx| if writing { word_key(&input, "right", true, window, cx) }
         })
         .capture_action(move |e: &Enter, window, cx| {
             if writing && !e.secondary && enter_continues_list(&enter_input, window, cx) {
@@ -375,6 +409,19 @@ pub fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_not_written_in_are_kept_to_the_byte() {
+        let kept = "* star\n• dot\n- dash\r\nend";
+        assert_eq!(written_over(kept, &shown(kept)), kept, "as it was");
+        let typed = shown(kept).replace("end", "end now");
+        assert_eq!(written_over(kept, &typed), "* star\n• dot\n- dash\r\nend now");
+        assert_eq!(written_over("a\r\nb\r\nc", "a\nb and\nnew\nc"), "a\r\nb and\r\nnew\r\nc");
+        assert_eq!(written_over("- a\n- b", "• a\n• c\n• b"), "- a\n- c\n- b");
+        assert_eq!(written_over("a\nb\nc", "a\nc"), "a\nc");
+        assert_eq!(written_over("", "new"), "new");
+        assert_eq!(written_over("gone", ""), "");
+    }
 
     #[test]
     fn a_change_is_put_in_where_it_differs() {

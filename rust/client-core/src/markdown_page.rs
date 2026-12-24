@@ -282,6 +282,18 @@ impl Tracked {
     /// it.
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
         let grown = text.len() as isize - range.len() as isize;
+        // (lines put in after a passage that stays: written in there, they go on being put in after it)
+        for p in self.proposals.iter_mut().filter(|p| p.adds()) {
+            let passage = p.start..p.start + p.old.len();
+            if passage.start <= range.start && range.end <= passage.end && self.kept.get(passage) == Some(p.old.as_str()) {
+                let mut old = p.old.clone();
+                old.replace_range(range.start - p.start..range.end - p.start, text);
+                if old.ends_with('\n') {
+                    p.new = format!("{old}{}", p.green());
+                    p.old = old;
+                }
+            }
+        }
         self.kept.replace_range(range.clone(), text);
         for p in &mut self.proposals {
             if p.start >= range.end {
@@ -757,6 +769,24 @@ fn normalize(path: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lines an agent puts in after a line stay after it as that line's written in, and are saved there.
+    #[test]
+    fn a_change_put_in_after_a_line_goes_with_it() {
+        let mut page = Tracked::new("one\ntwo\n", "one\nnew\ntwo\n");
+        assert!(page.proposals[0].adds());
+        page.replace(3..3, " more");
+        assert_eq!(page.written(), "one more\nnew\ntwo\n");
+        // (a line broken in two: after both)
+        page.replace(3..4, "\n");
+        assert_eq!(page.written(), "one\nmore\nnew\ntwo\n");
+        page.decide(0, true);
+        assert_eq!(page.kept, "one\nmore\nnew\ntwo\n");
+        // (its own line joined to the next: nowhere to go, as a passage that's gone)
+        let mut page = Tracked::new("one\ntwo\n", "one\nnew\ntwo\n");
+        page.replace(3..4, "");
+        assert_eq!(page.kept, "onetwo\n");
+    }
 
     #[test]
     fn a_lines_own_mark_is_drawn_not_written() {

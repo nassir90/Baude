@@ -47,15 +47,16 @@ impl LineItem {
 
     /// Get the height of this line item with given line height.
     pub(super) fn height(&self, line_height: Pixels) -> Pixels {
-        self.preview.unwrap_or_else(|| {
+        let words = self.preview.unwrap_or_else(|| {
             let rows = self.lines_len() as f32 * line_height;
-            self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below + p.room)
-        })
+            self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below)
+        });
+        words + self.room()
     }
 
     /// The space under its words kept clear (PageLine::room).
     pub(super) fn room(&self) -> Pixels {
-        self.page.as_ref().filter(|_| self.preview.is_none()).map_or(px(0.), |p| p.room)
+        self.page.as_ref().map_or(px(0.), |p| p.room)
     }
 
     fn map(&self) -> Option<&(Rc<DisplayMap>, Vec<Range<usize>>)> {
@@ -954,8 +955,9 @@ impl LineLayout {
 
     pub(super) fn size(&self, line_height: Pixels) -> Size<Pixels> {
         let rows = self.wrapped_lines.len() as f32 * line_height;
-        let height = self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below + p.room);
-        size(self.longest_width, self.preview.unwrap_or(height))
+        let height = self.page.as_ref().map_or(rows, |p| rows * p.scale + p.above + p.below);
+        let room = self.page.as_ref().map_or(px(0.), |p| p.room);
+        size(self.longest_width, self.preview.unwrap_or(height) + room)
     }
 
     /// size's height, less the room kept clear under its words.

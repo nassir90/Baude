@@ -172,6 +172,8 @@ pub struct DocsView {
     listed: bool,
     doc_base: Option<BotDocsReply>,
     doc_sending: bool,
+    /// That's a whole page's change decided, not what's written saved.
+    deciding: bool,
     doc_save_due: Option<Instant>,
     index: usize,
     toasts: Vec<String>,
@@ -467,6 +469,11 @@ impl DocsView {
         }
     }
 
+    /// Its page's being saved: written in as ever, what's written meanwhile taken (typed) once it has been.
+    pub fn saving(&self) -> bool {
+        self.doc_sending && self.editable && !self.deciding
+    }
+
     /// When the next save is due (the frontend's timer), if one is.
     pub fn due(&self) -> Option<Instant> {
         match (self.save_due, self.doc_save_due) {
@@ -733,6 +740,8 @@ impl DocsView {
                     return Vec::new();
                 }
                 match reply {
+                    // (written in since it was asked for: what's written is saved over the revision it was written on)
+                    Ok(DocsReply::BotDocs(_)) if self.doc_base.is_some() && self.doc_save_due.is_some() => Vec::new(),
                     Ok(DocsReply::BotDocs(r)) => {
                         self.doc_read(&page, r, now);
                         Vec::new()
@@ -1046,6 +1055,7 @@ impl DocsView {
             })
         };
         self.doc_sending = true;
+        self.deciding = decision.is_some();
         self.sensitive = false;
         vec![self.ask(
             request,
@@ -1221,6 +1231,47 @@ mod tests {
         view.took(asks[0].token.clone(), Err("closed".into()), Instant::now());
         assert!(view.status.is_some());
         assert!(!view.sensitive);
+    }
+
+    fn doc(text: &str, revision: &str) -> Result<DocsReply, String> {
+        Ok(DocsReply::BotDocs(BotDocsReply {
+            op: BotDocsReplyOp::Value,
+            req: None,
+            session: "s".into(),
+            entries: None,
+            path: None,
+            text: Some(text.into()),
+            changes: None,
+            seen: Some(text.into()),
+            revision: Some(revision.into()),
+            change: None,
+            from: None,
+        }))
+    }
+
+    /// A page of docs is written in while it's saved, and what's read of it meanwhile doesn't take the place of that.
+    #[test]
+    fn a_page_is_written_in_while_its_saved() {
+        let now = Instant::now();
+        let mut view = DocsView::new();
+        view.show(target());
+        let read = view.pick("Notes").pop().unwrap().token;
+        assert!(!view.saving());
+        view.took(read, doc("a\n", "1"), now);
+        view.typed("a\nb\n", now);
+        let later = now + Duration::from_secs(5);
+        let save = view.tick(later).pop().unwrap().token;
+        assert!(view.saving() && !view.sensitive, "written in, and held");
+        view.took(save, doc("a\nb\n", "2"), later);
+        assert!(!view.saving() && view.sensitive);
+        assert_eq!(view.tracked().kept, "a\nb\n");
+
+        let again = view.refresh();
+        view.typed("a\nb\nc\n", later);
+        for ask in again {
+            view.took(ask.token, doc("a\nb\n", "2"), later);
+        }
+        assert_eq!(view.tracked().kept, "a\nb\nc\n", "what's written stays");
     }
 
     #[test]

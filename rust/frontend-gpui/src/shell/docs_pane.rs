@@ -105,9 +105,13 @@ pub struct DocsPane {
     empty: frontend_gpui::page_looks::EmptyLinks,
     /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
     editor_stale: bool,
-    /// That was by a change decided here, or by another page picked: given even while it's being typed in.
+    /// That was by a change decided here: it can be undone.
     decided: bool,
-    picked: bool,
+    /// The page the box shows (its notebook's host and session, its name), and its Markdown as the core last had it.
+    given: Option<(DocsTarget, String)>,
+    given_text: String,
+    /// Written in while the page was being saved: handed to the core once it has been.
+    held: bool,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -173,7 +177,9 @@ impl DocsPane {
             empty: Default::default(),
             editor_stale: false,
             decided: false,
-            picked: false,
+            given: None,
+            given_text: String::new(),
+            held: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -408,7 +414,6 @@ impl DocsPane {
 
     fn pick(&mut self, page: String, cx: &mut Context<Self>) {
         self.menu = None;
-        self.picked = true;
         let asks = self.core.pick(&page);
         self.send(asks, cx);
         self.after(cx);
@@ -439,7 +444,8 @@ impl DocsPane {
     }
 
     fn decide(&mut self, accept: bool, all: bool, cx: &mut Context<Self>) {
-        self.decided = true;
+        // (a whole page put in or taken away isn't undone in its box, which would leave it empty, or back)
+        self.decided = self.core.current().is_some();
         let asks = self.core.decide(accept, all, Instant::now());
         self.send(asks, cx);
         self.after(cx);
@@ -509,41 +515,61 @@ impl DocsPane {
         tracked.proposals.iter().enumerate().map(change).collect()
     }
 
-    /// Whether the page may be written in now.
+    /// Whether the page may be written in now (while it's saved too: what's written then is held till it has been).
     fn can_write(&self) -> bool {
-        self.core.sensitive && self.core.editable
+        self.core.editable && (self.core.sensitive || self.core.saving())
     }
 
-    /// The page's box, made as it's first drawn, given its text again if it's changed other than by typing here.
+    /// The page's box, made as it's first drawn, and given what the core has whenever that's changed other than by
+    /// typing here, typed in or not: the core reads nothing over what's written and not saved yet.
     fn editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<gpui_kit::input::InputState> {
-        let kept = self.core.tracked().kept.clone();
+        let page = self.core.target().map(|t| (t.clone(), self.core.shown_page().to_owned()));
         let Some(editor) = self.editor.clone() else {
+            let kept = self.core.tracked().kept.clone();
             let rows = self.struck.clone();
             let struck = std::rc::Rc::new(move |text: &str| page_editor::row_bytes(text, &rows.borrow()));
             let editor =
                 page_editor::new_input_changed(&kept, &self.scroll, struck, page_editor::struck, self.empty.clone(), window, cx);
-            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
-                if text != this.core.tracked().kept {
-                    this.core.typed(&text, Instant::now());
-                    this.arm(cx);
+            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, input, _, cx| {
+                if this.core.sensitive {
+                    this.take_written(input, cx);
+                } else {
+                    this.held = true;
                 }
             }));
-            (self.editor_stale, self.decided, self.picked) = (false, false, false);
+            (self.editor_stale, self.decided, self.held) = (false, false, false);
+            (self.given, self.given_text) = (page, kept);
             self.editor = Some(editor.clone());
             return editor;
         };
-        // (read again from its host: given to the box unless it's being typed in, so nothing typed since the last
-        // save is lost; given once it's left)
-        let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
-        if self.editor_stale && (self.picked || self.decided || !typing) {
-            if self.decided && !self.picked && self.can_write() {
-                page_editor::change_text(&editor, &kept, window, cx);
+        let same = page == self.given;
+        // (written in while the page was being saved, and it was saved as it was: that's the page now)
+        if self.core.sensitive && std::mem::take(&mut self.held) && same && self.core.tracked().kept == self.given_text {
+            self.take_written(&editor, cx);
+            self.editor_stale = false;
+        }
+        if std::mem::take(&mut self.editor_stale) || !same {
+            let kept = self.core.tracked().kept.clone();
+            if same {
+                page_editor::change_text(&editor, &kept, self.decided, window, cx);
             } else {
                 page_editor::set_text(&editor, &kept, window, cx);
+                editor.update(cx, |e, _| e.forget_history());
             }
-            (self.editor_stale, self.decided, self.picked) = (false, false, false);
+            (self.given, self.given_text) = (page, kept);
+            self.decided = false;
         }
         editor
+    }
+
+    /// What's written in the box taken into the page, and saved a moment after.
+    fn take_written(&mut self, editor: &gpui::Entity<gpui_kit::input::InputState>, cx: &mut Context<Self>) {
+        let text = page_editor::written_over(&self.core.tracked().kept, &editor.read(cx).value());
+        if text != self.core.tracked().kept {
+            self.core.typed(&text, Instant::now());
+            self.given_text = text;
+            self.arm(cx);
+        }
     }
 
     /// What the changes waiting put in, each under its passage, in the room the page's box leaves for it; the one
@@ -649,11 +675,25 @@ impl DocsPane {
         };
         let editor = self.editor(window, cx);
         let (under, over) = self.changes(&editor, window, cx);
+        // (where its lines were as this was laid out: drawn again if they've moved since, the page narrower, say)
+        let rows: Vec<usize> = self.waiting().iter().flat_map(|w| w.struck.iter().map(|r| r.start).chain([w.under])).collect();
+        let spots = {
+            let editor = editor.downgrade();
+            move |cx: &App| editor.upgrade().map(|e| rows.iter().map(|r| e.read(cx).line_spot(*r)).collect::<Vec<_>>())
+        };
+        let (before, pane) = (spots(cx), cx.weak_entity());
         let me = cx.entity().downgrade();
         let text = page_editor::view("docs-text", &editor, self.body, self.can_write(), move |to, _, cx| {
             let _ = me.update(cx, |this, cx| this.follow(to, cx));
         });
-        let lines = div().relative().w_full().children(under).child(text).children(over);
+        let lines = div().relative().w_full().children(under).child(text).children(over).on_children_prepainted(move |_, _, cx| {
+            if spots(cx) != before {
+                let pane = pane.clone();
+                cx.defer(move |cx| {
+                    let _ = pane.update(cx, |_, cx| cx.notify());
+                });
+            }
+        });
         let width = if self.full_width { 100_000. } else { WIDTH };
         div()
             .id("docs-page")

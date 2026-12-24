@@ -508,3 +508,22 @@ fn room_under_a_line_moves_what_follows(cx: &mut TestAppContext) {
     assert_eq!(at(&input, cx, 8), before);
     assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "one\ntwo\nsix");
 }
+
+/// A decision's text goes into a box that's only read, and what was before it can be forgotten.
+#[gpui::test]
+fn a_review_is_applied_to_a_box_only_read(cx: &mut TestAppContext) {
+    let (input, cx) = page("one", &Spans::default(), cx);
+    act(&input, cx, |i, w, cx| {
+        i.replace_range(3..3, " more".to_owned(), w, cx);
+        i.disabled = true;
+        i.apply_review(0..3, "two".to_owned(), w, cx);
+        assert!(i.disabled);
+        i.disabled = false;
+    });
+    assert_eq!(value(&input, cx), "two more");
+    act(&input, cx, |i, w, cx| {
+        i.forget_history();
+        i.undo(&Undo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "two more");
+}

@@ -80,11 +80,11 @@ struct Green {
     height: gpui::Pixels,
 }
 
-/// A change waiting on the page: the rows it takes away, if any, and what it puts in under row `under`.
+/// A change waiting on the page: the rows it takes away, if any, and what it puts in under row `under`, if anything.
 struct Waiting {
     struck: Option<Range<usize>>,
     under: usize,
-    green: String,
+    green: Option<String>,
     current: bool,
 }
 
@@ -246,7 +246,7 @@ impl DocsPane {
             .filter(|a| {
                 *a == "pages"
                     || *a == "host:gone"
-                    || ["pick:", "crumb-menu:", "hold:"]
+                    || ["pick:", "crumb-menu:", "hold:", "decide:", "step:", "type:"]
                         .iter()
                         .any(|p| a.starts_with(p))
             })
@@ -311,6 +311,8 @@ impl DocsPane {
                     let (which, at) = rest.split_once(':').unwrap_or((rest, "0.5"));
                     self.hold = Some((which == "accept", Hold::frozen(at.parse().unwrap_or(0.5))));
                 }
+            } else if ["decide:", "step:", "type:"].iter().any(|p| ask.starts_with(p)) {
+                self.scene_changes(ask, cx);
             } else if ask == "host:gone" {
                 self.host_gone(cx);
             } else if ask == "pages" {
@@ -330,6 +332,37 @@ impl DocsPane {
             }
         }
         cx.notify();
+    }
+
+    /// The scenes' decide:accept, decide:reject (:all: every one), step:N and type:LINE:TEXT (written at a line's end as
+    /// a hand would, the box focused), done a moment after the page is drawn with its changes.
+    fn scene_changes(&mut self, ask: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let Some(window) = cx.update(|cx| cx.windows().first().copied()) else { return };
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |pane, cx| {
+                    if let Some(which) = ask.strip_prefix("decide:") {
+                        pane.decide(which.starts_with("accept"), which.ends_with(":all"), cx);
+                    } else if let Some(n) = ask.strip_prefix("step:") {
+                        pane.core.step(n.parse().unwrap_or(1));
+                    } else if let Some((line, text)) = ask.strip_prefix("type:").and_then(|t| t.split_once(':'))
+                        && let Some(editor) = pane.editor.clone()
+                    {
+                        editor.update(cx, |e, cx| {
+                            let at = e.value().split('\n').take(line.parse::<usize>().unwrap_or(0) + 1).map(|l| l.len() + 1).sum::<usize>();
+                            e.set_cursor(at.saturating_sub(1), window, cx);
+                            e.focus(window, cx);
+                            let at = e.cursor();
+                            e.replace_range(at..at, text.to_owned(), window, cx);
+                        });
+                    }
+                    cx.notify();
+                    pane.after(cx);
+                });
+            });
+        })
+        .detach();
     }
 
     /// Its host put out of reach (the scenes' host:gone): deactivated through the network, so its link and client go,
@@ -469,7 +502,7 @@ impl DocsPane {
             Waiting {
                 under: rows.as_ref().map_or(last, |r| r.end - 1),
                 struck: rows.filter(|_| !p.adds()),
-                green: green.strip_suffix('\n').unwrap_or(green).to_owned(),
+                green: (!green.is_empty()).then(|| green.strip_suffix('\n').unwrap_or(green).to_owned()),
                 current: current == Some(i),
             }
         };
@@ -525,22 +558,23 @@ impl DocsPane {
         *self.struck.borrow_mut() = waiting.iter().filter_map(|w| w.struck.clone()).collect();
         self.greens.truncate(waiting.len());
         for (i, w) in waiting.iter().enumerate() {
+            let text = w.green.clone().unwrap_or_default();
             match self.greens.get_mut(i) {
-                Some(green) if green.text == w.green => {}
+                Some(green) if green.text == text => {}
                 Some(green) => {
-                    green.text = w.green.clone();
-                    page_editor::set_text(&green.input, &w.green, window, cx);
+                    page_editor::set_text(&green.input, &text, window, cx);
+                    green.text = text;
                 }
                 None => {
                     let all = std::rc::Rc::new(|text: &str| page_editor::row_bytes(text, &[0..usize::MAX]));
                     let input = page_editor::new_input_changed(
-                        &w.green, &self.scroll, all, page_editor::added, self.empty.clone(), window, cx,
+                        &text, &self.scroll, all, page_editor::added, self.empty.clone(), window, cx,
                     );
-                    self.greens.push(Green { text: w.green.clone(), input, height: px(0.) });
+                    self.greens.push(Green { text, input, height: px(0.) });
                 }
             }
         }
-        let rooms = waiting.iter().zip(&self.greens).filter(|(_, g)| g.height > px(0.)).map(|(w, g)| (w.under, g.height)).collect();
+        let rooms = waiting.iter().zip(&self.greens).filter(|(w, g)| w.green.is_some() && g.height > px(0.)).map(|(w, g)| (w.under, g.height)).collect();
         editor.update(cx, |input, cx| input.set_page_rooms(rooms, cx));
         let tint = cx.theme().primary.opacity(0.1);
         let (mut under, mut over) = (Vec::new(), Vec::new());
@@ -556,6 +590,9 @@ impl DocsPane {
                 && let Some((top, _)) = editor.read(cx).line_spot(rows.start)
             {
                 under.push(div().absolute().left_0().right_0().top(top).h(foot - top).bg(tint).into_any_element());
+            }
+            if w.green.is_none() {
+                continue;
             }
             let before = taken.entry(w.under).or_default();
             let top = foot + *before;

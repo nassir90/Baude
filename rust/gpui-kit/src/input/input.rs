@@ -206,7 +206,8 @@ impl Input {
             .size_full()
             .children(state.search_panel.clone())
             .child(div().flex_1().child(input_state.clone()).map(|this| {
-                if let Some(last_layout) = state.last_layout.as_ref() {
+                // (one that grows in a page is scrolled by the page)
+                if let Some(last_layout) = state.last_layout.as_ref().filter(|_| state.outer_scroll.is_none()) {
                     let left = if last_layout.line_number_width.is_zero() {
                         px(0.)
                     } else {

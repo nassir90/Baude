@@ -71,13 +71,15 @@ pub fn added(cx: &App) -> HighlightStyle {
     HighlightStyle { background_color: Some(cx.theme().success.opacity(0.24)), ..Default::default() }
 }
 
-/// The bytes of rows of text, a line at a time.
+/// The bytes of rows of a page's box's text, a line at a time, each from its words on: a list's bullet isn't struck.
 pub fn row_bytes(text: &str, rows: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut at = 0;
     let mut out = Vec::new();
     for (row, line) in text.split('\n').enumerate() {
         if !line.is_empty() && rows.iter().any(|r| r.contains(&row)) {
-            out.push(at..at + line.len());
+            let words = line.trim_start();
+            let words = words.strip_prefix(['•', '◦', '-', '*', '+']).and_then(|l| l.strip_prefix(' ')).unwrap_or(words);
+            out.push(at + line.len() - words.len()..at + line.len());
         }
         at += line.len() + 1;
     }
@@ -365,7 +367,7 @@ mod tests {
 
     #[test]
     fn rows_of_a_page_are_its_lines_bytes() {
-        assert_eq!(row_bytes("one\n\n• two\nsix", &[1..3]), [5..5 + "• two".len()]);
+        assert_eq!(row_bytes("one\n\n• two\nsix", &[1..3]), [5 + "• ".len()..5 + "• two".len()]);
         assert!(row_bytes("one", &[1..2]).is_empty());
     }
 

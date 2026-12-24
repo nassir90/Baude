@@ -83,7 +83,6 @@ impl TextElement {
         let is_selected_all = selected_range.len() == state.text.len();
 
         let mut cursor = state.cursor();
-        if state.text_wrapper.page_layout.is_some() { return None; }
         if state.masked {
             // Because masked use `*`, 1 char with 1 byte.
             selected_range.start = state.text.offset_to_char_index(selected_range.start);

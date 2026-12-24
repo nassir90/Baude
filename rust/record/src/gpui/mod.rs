@@ -575,9 +575,21 @@ impl Record {
         if recovering {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
                 let name = me.host_name(&b.key);
-                // Already-refused pages have a persistent row mark and review menu.
-                if b.pending_ids().any(|id| b.review_pages(id).iter().any(|p| b.refusal(id,p).is_some())) { continue; }
-                let text = say("hosts.pending_notes", &[("host", name.into())]);
+                let mut marked = false;
+                let bots = me.store.books_tab == "bots" && b.books.iter().any(|n| n.id != hosted::SHARED_BOOK);
+                let hidden = b.pending_ids().find_map(|id| {
+                    let why = b.book_refusal(id, &[])?;
+                    let row = if bots { me.bot_rows.iter().any(|r| r.book == *id) }
+                        else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
+                    if me.side && me.hosted.key == b.key && row {
+                        marked = true;
+                        None
+                    } else { Some(why) }
+                });
+                let text = if let Some(why) = hidden {
+                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
+                } else if marked { continue }
+                else { say("hosts.pending_notes", &[("host", name.into())]) };
                 window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
             }
         }
@@ -3119,19 +3131,24 @@ impl Record {
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let marker = |kind: &'static str, i: usize, label: &str, reason: &str| {
+            let description = say("hosts.unsent_mark", &[("name",label.into()), ("why",reason.into())]);
+            div().id((kind, i)).role(gpui::Role::Image).aria_label(description.clone())
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(description.clone()).build(window, cx))
+                .child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
+                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground))
+        };
+        let book_mark = |id: &str, i: usize, label: &str| {
+            let visible: &[String] = if self.current.as_deref() == Some(id) { &order } else { &[] };
+            self.hosted.book_refusal(id, visible).map(|why| marker("unsent-book",i,label,why))
+        };
         for (i, name) in order.iter().enumerate() {
             let picked = shown.as_deref() == Some(name.as_str());
             let geometry = tree::Geometry::pages(&depths, i);
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
-            let inner = inner.when_some(refusal, |el, reason| {
-                let reason = reason.to_owned();
-                el.child(div().id(("unsent", i)).tooltip(move |window, cx| {
-                    gpui_kit::tooltip::Tooltip::new(reason.clone()).build(window, cx)
-                }).child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
-                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground)))
-            });
+            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.primary.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
@@ -3225,7 +3242,7 @@ impl Record {
                     .hover(|el| el.bg(ink.opacity(0.05)))
                     .cursor_pointer()
                     .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
-                    .child(line);
+                    .child(line.children(book_mark(&r.book,i,&r.name)));
                 list.push(wrap(inner.into_any_element(), geometry.segments(height, ink.opacity(0.35))));
             }
         } else {
@@ -3247,7 +3264,9 @@ impl Record {
             for (i, (id, name)) in books.into_iter().enumerate() {
                 let picked = current.as_deref() == Some(id.as_str());
                 let geometry = tree::Geometry::of_depths(&flat, i, |_| 0., |_| 0.);
+                let mark = book_mark(&id,i,&name);
                 let (inner, segments) = row(("book", i).into(), name, 0, picked, false, geometry);
+                let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
                 let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)));

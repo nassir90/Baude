@@ -516,6 +516,14 @@ impl Books {
         (self.review_text(id, page) == r.text.as_ref()).then_some(&r.reason)
     }
 
+    /// Deletions and renames have no page row. Closed books also need a mark.
+    pub fn book_refusal(&self, id: &str, visible_pages: &[String]) -> Option<&str> {
+        self.refused.get(id)?.keys().find_map(|page| {
+            if !page.is_empty() && self.review_text(id,page).is_some() && visible_pages.contains(page) { return None; }
+            self.refusal(id,page)
+        })
+    }
+
     pub fn review_pages(&self, id: &str) -> Vec<String> {
         let Some(n) = self.find(id) else { return vec![] };
         let mut pages: BTreeSet<_> = n.pages.iter().filter(|(p, t)| {
@@ -1171,6 +1179,37 @@ mod tests {
             assert_eq!(out.change.was.flatten().unwrap(),host);
             assert_eq!(out.change.pages.flatten().unwrap()["Home"],Some(format!("revised\n{last}")));
         }
+    }
+
+    #[test]
+    fn notebook_marks_survive_relaunch_and_clear_on_discard_or_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        for page in ["","Plan"] {
+            let mut b = Books::new("remote");
+            b.took(vec![nb("a",&[("Plan","old")])],0,None);
+            if page.is_empty() { b.books[0].name = "changed".into(); }
+            else { b.books[0].pages.clear(); }
+            let sent = b.books[0].pages.clone();
+            b.failure("a",Some(&sent),&Failure::Refused("missing".into(),vec![page.into()]));
+            Books::keep(&path,[&b].into_iter()).unwrap();
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            assert_eq!(b.book_refusal("a",&[]),Some("missing"));
+            assert!(b.discard_page("a",page));
+            assert_eq!(b.book_refusal("a",&[]),None);
+        }
+        let mut b = Books::new("remote");
+        b.took(vec![nb("a",&[("Plan","old")])],0,None);
+        b.books[0].pages.insert("Plan".into(),"mine".into());
+        let sent = b.books[0].pages.clone();
+        b.failure("a",Some(&sent),&Failure::Refused("conflict".into(),vec!["Plan".into()]));
+        assert_eq!(b.book_refusal("a",&["Plan".into()]),None);
+        assert!(b.refusal("a","Plan").is_some());
+        b.books[0].pages.insert("Plan".into(),"resolved".into());
+        let o = b.outgoing().pop().unwrap();
+        b.wrote("a",o.now,true);
+        assert!(b.refusal("a","Plan").is_none());
+        assert!(b.book_refusal("a",&[]).is_none());
     }
 
     #[test]

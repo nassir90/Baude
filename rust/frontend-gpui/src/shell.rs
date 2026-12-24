@@ -726,6 +726,8 @@ struct Shell {
     /// What had the focus as the mouse went down, kept only till the click it makes is done: a press on a picture gives
     /// the focus to the transcript, or to the window, before the click opens anything (focus_before).
     pressed_from: Option<gpui::WeakFocusHandle>,
+    /// The Escape now held closed the large view: its repeats aren't the dialog's under it, till it's let go of.
+    escape_spent: bool,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
     /// The menu-cycle[:N] scene (C-13): every menu opened and closed N times over, a frame each; its step, how many
@@ -1248,6 +1250,7 @@ impl Shell {
             put_in_box: None,
             chat_focus: cx.focus_handle(),
             pressed_from: None,
+            escape_spent: false,
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
                 // (drag:X,Y, one point: a double-click there, its word selected)
@@ -1427,6 +1430,8 @@ impl Shell {
                 shell.scene_escape_media(Some(path), window, cx);
             } else if scene == "voice:click-media" {
                 shell.scene_click_media(window, cx);
+            } else if scene == "voice:web-picture" {
+                shell.scene_web_picture(window, cx);
             } else if scene == "voice:click-media:frame" {
                 shell.scene_click_media_frame(window, cx);
             }

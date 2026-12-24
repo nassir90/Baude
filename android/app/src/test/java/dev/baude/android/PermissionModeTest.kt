@@ -3,7 +3,9 @@ package dev.baude.android
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.json.JSONObject
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 class PermissionModeTest {
     @Test fun savedChoiceFollowsTheListingAcrossLaunchAndCancellation() {
         val saved = Msg.Session(id = "chat", mode = "default", nextPermissionMode = "bypassPermissions")
@@ -26,5 +28,29 @@ class PermissionModeTest {
         assertNull(answered.waiting)
         assertEquals(listOf(error), answered.lines)
         assertEquals(emptyList<String>(), modeStatus(chat, null, answered.waiting).lines)
+    }
+
+    @Test fun delayedRefusalAndDenialClearOnlyTheirOwnWait() {
+        val chrome = Chrome()
+        val listed = Msg.Session(id = "chat", mode = "bypassPermissions", nextPermissionMode = "plan")
+        val stale = ModePick("default", "bypassPermissions", "claude")
+        val pick = ModePick("plan", "bypassPermissions", "claude")
+        chrome.modePick = pick
+        pick.slow(chrome)
+        val refused = JSONObject().put("request_id", stale.id).put("subtype", "error").put("error", "Unavailable.")
+        assertNull(pick.answer(chrome, refused, listed))
+        assertNull(stale.finish(chrome, listed, "denied"))
+        assertEquals("plan", chrome.waitingMode.value)
+        val reason = pick.answer(chrome, refused.put("request_id", pick.id), listed)
+        assertNull(chrome.waitingMode.value)
+        assertEquals("Couldn't switch to Plan: Unavailable (still Bypass permissions)", reason)
+        assertEquals(listOf(reason, nextModeLine(listed)), modeStatus(listed, reason, null).lines)
+        chrome.modePick = stale
+        stale.slow(chrome)
+        val denial = stale.finish(chrome, listed, "access denied")
+        assertEquals("Couldn't switch to Manual: access denied (still Bypass permissions)", denial)
+        assertNull(chrome.waitingMode.value)
+        stale.slow(chrome)
+        assertNull(chrome.waitingMode.value)
     }
 }

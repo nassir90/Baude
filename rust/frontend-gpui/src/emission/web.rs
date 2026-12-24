@@ -97,6 +97,16 @@ impl WryWeb {
         }
     }
 
+    /// A picture of the page for a watcher: no bigger than it asked for, where the engine can draw it so.
+    pub fn frame(&self, within: (u32, u32)) -> Fut<Result<Picture, String>> {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.view() {
+            return snapshot_mac(&v, Some(within));
+        }
+        let _ = within;
+        self.snapshot()
+    }
+
     pub fn progress(&self) -> f64 {
         #[cfg(target_os = "macos")]
         if let Some(v) = self.view() {
@@ -310,7 +320,7 @@ impl Web for WryWeb {
     fn snapshot(&self) -> Fut<Result<Picture, String>> {
         #[cfg(target_os = "macos")]
         if let Some(v) = self.view() {
-            return snapshot_mac(&v);
+            return snapshot_mac(&v, None);
         }
         Box::pin(async { Err("this browser can't take a picture of its page".to_string()) })
     }
@@ -370,10 +380,10 @@ impl Web for WryWeb {
 
     fn wheel(&self, x: f64, y: f64, dx: i64, dy: i64) -> Result<(), String> {
         // (a window on screen only: a wheel's event finds its window by where it is on the screen, and a Bot's is
-        // never shown; there the page's scrolled by script)
+        // never shown (in unseen while it's watched: unseen.rs); there the page's scrolled by script)
         #[cfg(target_os = "macos")]
         if let Some(v) = self.ns_view()
-            && v.window().is_some_and(|w| w.isVisible())
+            && v.window().is_some_and(|w| w.isVisible() && w.alphaValue() > 0.0)
         {
             return client_core::mac_input::wheel(&v, x, y, dx, dy);
         }
@@ -391,7 +401,7 @@ impl Web for WryWeb {
 }
 
 #[cfg(target_os = "macos")]
-fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
+fn snapshot_mac(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Result<Picture, String>> {
     use block2::RcBlock;
     use objc2_app_kit::NSImage;
     use objc2_foundation::NSError;
@@ -419,10 +429,19 @@ fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
             let _ = tx.send(got);
         }
     });
-    unsafe {
-        view.webview()
-            .takeSnapshotWithConfiguration_completionHandler(None, &done)
-    };
+    let page = view.webview();
+    let conf = within.zip(objc2::MainThreadMarker::new()).and_then(|((w, h), mtm)| {
+        let size = page.bounds().size;
+        let dots = page.window().map_or(1.0, |w| w.backingScaleFactor());
+        let fit = (f64::from(w) / (size.width * dots)).min(f64::from(h) / (size.height * dots));
+        // (never made bigger than it is; its width in points)
+        (fit < 1.0).then(|| unsafe {
+            let conf = objc2_web_kit::WKSnapshotConfiguration::new(mtm);
+            conf.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64((size.width * fit).floor())));
+            conf
+        })
+    });
+    unsafe { page.takeSnapshotWithConfiguration_completionHandler(conf.as_deref(), &done) };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
 }
 

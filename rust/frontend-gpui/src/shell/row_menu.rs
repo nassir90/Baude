@@ -235,7 +235,7 @@ impl Shell {
     /// A group right-clicked in the Groups filter: its menu, if it's one the settings hold (made, or a chat's; not a
     /// host's own, as Claude Desktop's).
     /// Rename Group…, Delete Group.
-    pub(super) fn group_menu_at(&mut self, group: String, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn group_menu_at(&mut self, group: String, at: gpui::Point<gpui::Pixels>, on: Option<gpui::Bounds<gpui::Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.area.settings;
         let ours = s.group_names.as_ref().is_some_and(|g| g.contains(&group))
             || s.chat_groups.as_ref().is_some_and(|g| g.values().any(|v| *v == group));
@@ -245,7 +245,7 @@ impl Shell {
         }
         let (rename, delete) = (cx.entity(), cx.entity());
         let (g1, g2) = (group.clone(), group);
-        self.show_popup(at, None, window, cx, move |menu, _, _| {
+        self.show_popup(at, on, window, cx, move |menu, _, _| {
             menu.item(PopupMenuItem::new(format!("{}…", say("sidebar.rename_group_ellipsis", &[]))).on_click(move |_, window, cx| {
                 rename.update(cx, |this, cx| {
                     this.menu = None;

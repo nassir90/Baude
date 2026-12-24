@@ -76,7 +76,10 @@ fn window(cx: &mut TestAppContext) -> (Picked, &mut VisualTestContext) {
     cx.update(crate::init);
     let picked = Picked::default();
     let ours = picked.clone();
-    let (_, cx) = cx.add_window_view(|_, _| Menus { picked: ours, open: false });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let menus = gpui::AppContext::new(cx, |_| Menus { picked: ours, open: false });
+        crate::Root::new(menus, window, cx)
+    });
     cx.simulate_resize(gpui::size(px(800.), px(600.)));
     cx.run_until_parked();
     (picked, cx)
@@ -184,4 +187,16 @@ fn a_letter_alone_picks_its_item(cx: &mut TestAppContext) {
     assert!(taken(&picked).is_empty());
     cx.simulate_keystrokes("r");
     assert_eq!(taken(&picked), ["Rename"], "open still");
+}
+
+#[gpui::test]
+fn a_press_ends_with_its_release_whatever_became_of_its_menu(cx: &mut TestAppContext) {
+    let (picked, cx) = window(cx);
+    let at = point(px(20.), px(210.));
+    down(cx, at, RIGHT);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|window, _| press::held(window)), "the button's still down");
+    up(cx, at, RIGHT);
+    assert!(!cx.update(|window, _| press::held(window)));
+    assert!(taken(&picked).is_empty());
 }

@@ -14,7 +14,7 @@ use std::{
 
 use gpui::{
     App, Bounds, ClickEvent, Div, InteractiveElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement, Pixels, PlatformInput, Point, Stateful, StatefulInteractiveElement, Styled, Window, WindowId, canvas,
+    ParentElement, Pixels, PlatformInput, Point, Stateful, StatefulInteractiveElement, Styled, Window, WindowId, canvas, px, size,
 };
 
 use crate::button::Button;
@@ -23,6 +23,10 @@ use crate::button::Button;
 pub const HOLD: Duration = Duration::from_millis(250);
 /// Moved less than this, the pointer is still where it was pressed.
 const STILL: f64 = 4.;
+/// What was right-clicked, where its place isn't known (a link, words picked) or it's no one row (a whole chat): this
+/// far round the pointer.
+const NEAR: f32 = 12.;
+const ROW: f32 = 96.;
 
 /// The press that opened a menu.
 #[derive(Clone, Copy)]
@@ -56,6 +60,8 @@ pub(crate) fn begin_button(at: Point<Pixels>, on: Option<Bounds<Pixels>>, window
 
 fn start(at: Point<Pixels>, on: Option<Bounds<Pixels>>, button: bool, window: &Window) {
     let window = window.window_handle().window_id();
+    let near = || Bounds::centered_at(at, size(px(NEAR * 2.), px(NEAR * 2.)));
+    let on = if button { on } else { Some(on.filter(|b| b.size.height <= px(ROW)).unwrap_or_else(near)) };
     PRESS.set(Some(Press { window, at, began: Instant::now(), on, button, picked: false, over: false }));
 }
 
@@ -66,6 +72,22 @@ pub fn held(window: &Window) -> bool {
 
 fn now(window: &Window) -> Option<Press> {
     PRESS.with_borrow(|p| *p).filter(|p| !p.over && p.window == window.window_handle().window_id())
+}
+
+/// The window's button went up: whatever menu it opened or didn't, its press is over once this release has been heard.
+pub(crate) fn went_up(window: &mut Window, cx: &mut App) {
+    if let Some(press) = now(window) {
+        window.defer(cx, move |_, _| mark(press.began, |p| p.over = true));
+    }
+}
+
+/// A button's going down: any press before it is over (let go of outside the app, its release never heard).
+pub(crate) fn goes_down() {
+    PRESS.with_borrow_mut(|p| {
+        if let Some(p) = p {
+            p.over = true;
+        }
+    });
 }
 
 /// As if the button had been down for HOLD already.
@@ -97,11 +119,11 @@ fn let_go(ev: &MouseUpEvent, window: &mut Window, cx: &mut App) -> Option<Press>
 }
 
 /// close run if the press that opened a menu is let go of outside both the menu (whose panel takes it otherwise) and
-/// what was pressed.
-fn closes_outside<E: InteractiveElement>(el: E, close: impl Fn(&mut Window, &mut App) + 'static) -> E {
+/// what was pressed. mine: whether that press is this menu's to close on.
+fn closes_outside<E: InteractiveElement>(el: E, mine: impl Fn(&Press) -> bool + Clone + 'static, close: impl Fn(&mut Window, &mut App) + 'static) -> E {
     let close = Rc::new(close);
     let out = move |ev: &MouseUpEvent, window: &mut Window, cx: &mut App| {
-        let Some(press) = let_go(ev, window, cx) else { return };
+        let Some(press) = let_go(ev, window, cx).filter(|p| mine(p)) else { return };
         if press.on.is_some_and(|b| b.contains(&ev.position)) {
             return;
         }
@@ -143,7 +165,7 @@ pub trait PicksOnRelease: InteractiveElement + Sized {
 
     /// This menu closed by close when the press that opened it is let go of outside it.
     fn closes_on_release(self, close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        closes_outside(self, close)
+        closes_outside(self, |_| true, close)
     }
 }
 
@@ -161,7 +183,7 @@ impl OpensOnPress for Stateful<Div> {
         let toggle: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(toggle);
         let bounds = Rc::new(Cell::new(None));
         let (press, key, out) = (toggle.clone(), toggle.clone(), toggle);
-        let (measured, on) = (bounds.clone(), bounds);
+        let (measured, on, own) = (bounds.clone(), bounds.clone(), bounds);
         let el = self
             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                 // (the menu takes the focus as it opens: not taken back by what's pressed)
@@ -181,9 +203,25 @@ impl OpensOnPress for Stateful<Div> {
             })
             .child(canvas(move |b, _, _| measured.set(Some(b)), |_, _, _, _| {}).absolute().size_full().top_0().left_0());
         // (only while its menu's drawn: a press that opened nothing has nothing to close)
-        if open { closes_outside(el, move |window, cx| out(&ClickEvent::default(), window, cx)) } else { el }
+        // (nor has another's: a menu's own list opened from it, a right-click on one of its rows)
+        let mine = move |p: &Press| p.button && own.get().is_some_and(|b: Bounds<Pixels>| b.contains(&p.at));
+        if open { closes_outside(el, mine, move |window, cx| out(&ClickEvent::default(), window, cx)) } else { el }
     }
 }
+
+/// A row with a right-click menu.
+pub trait OpensOnRightClick: InteractiveElement + ParentElement + Styled + Sized {
+    /// open told where the right button went down, and where this is ([`begin`]'s on).
+    fn opens_on_right_click(self, open: impl Fn(Point<Pixels>, Option<Bounds<Pixels>>, &mut Window, &mut App) + 'static) -> Self {
+        let bounds = Rc::new(Cell::new(None));
+        let measured = bounds.clone();
+        self.relative()
+            .on_mouse_down(MouseButton::Right, move |ev, window, cx| open(ev.position, bounds.get(), window, cx))
+            .child(canvas(move |b, _, _| measured.set(Some(b)), |_, _, _, _| {}).absolute().size_full().top_0().left_0())
+    }
+}
+
+impl OpensOnRightClick for Stateful<Div> {}
 
 impl OpensOnPress for Button {
     fn opens_on_press(self, open: bool, toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {

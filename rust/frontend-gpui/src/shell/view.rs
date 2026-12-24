@@ -1001,12 +1001,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
     // Release cancels the timer. Check the pointer against the button itself because GPUI suppresses hover while pressed.
     fn begin_host_press(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu == Some(Menu::Host) { return; }
         let key = self.host_for_new();
         self.host_press = Some(cx.spawn_in(window, async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                let inside = window.is_window_active() && this.host_button_bounds.get()
+                let inside = (window.is_window_active() || frontend_gpui::snapshot::hidden(true)) && this.host_button_bounds.get()
                     .is_some_and(|b| b.contains(&window.mouse_position()));
                 if (inside || this.scene_host_hold) && this.sidebar && key == this.host_for_new() {
                     this.menu = None;
@@ -1879,15 +1878,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     this.host_press = None;
                                     this.show_host_actions(ev.position, window, cx);
                                 }))
-                                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                                    // (held where it is, its actions in its list's place; dragged off, an item of the list)
-                                    this.begin_host_press(ev.position, window, cx);
-                                }))
                                 .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
                                 .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
-                                .opens_on_press(self.menu == Some(Menu::Host), cx.listener(|this, _, window, cx| {
+                                .opens_on_press(self.menu == Some(Menu::Host), cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
                                     this.toggle_menu(Menu::Host, cx);
-                                    if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) }
+                                    if this.menu == Some(Menu::Host) {
+                                        this.host_list_opened(window, cx);
+                                        // (held where it is, its actions in its list's place; dragged off, an item of the list)
+                                        if matches!(ev, gpui::ClickEvent::Mouse(_)) { this.begin_host_press(window.mouse_position(), window, cx); }
+                                    }
                                     else { this.host_list_closed(window, cx) }
                                 })))
                         },
@@ -2515,8 +2514,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 });
                 entries = if menu == Menu::Groups {
                     // (a group right-clicked: Rename Group…, Delete Group)
-                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, window: &mut Window, cx: &mut Context<Shell>| {
-                        this.group_menu_at(key, at, window, cx);
+                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, on, window: &mut Window, cx: &mut Context<Shell>| {
+                        this.group_menu_at(key, at, on, window, cx);
                     });
                     entries.child(self.host_list_menu("groups", items, &picked, true, on_pick, on_menu, cx))
                 } else {
@@ -2682,7 +2681,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when(matches!(menu, Menu::Host | Menu::Hosts | Menu::Groups), |el| el.p(px(6.)))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 // (a group's own menu, over the Groups list it came from: a click there's its alone)
-                if this.row_menu_open.is_some() {
+                if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
                     return;
                 }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));

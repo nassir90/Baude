@@ -22,7 +22,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
-use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, thumbnail::{Visit, visible}, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, press::OpensOnRightClick as _, thumbnail::{Visit, visible}, tooltip::Tooltip};
 
 use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};
@@ -983,10 +983,10 @@ fn tree_view(
                     }
                     cx.notify();
                 }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| open_menu(this, &p2, e.position, window, cx)),
-                ).into_any_element(),
+                .opens_on_right_click({
+                    let page = cx.entity();
+                    move |at, on, window, cx| page.update(cx, |this, cx| open_menu(this, &p2, at, on, window, cx))
+                }).into_any_element(),
             lines,
         ));
     }
@@ -1221,7 +1221,7 @@ fn gallery_view(
 }
 
 /// A row's menu (FilesPage.menu): Show as a gallery (a folder's), Copy Path, Open in your file manager.
-fn open_menu(page: &mut FilesPage, path: &str, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<FilesPage>) {
+fn open_menu(page: &mut FilesPage, path: &str, at: gpui::Point<gpui::Pixels>, on: Option<gpui::Bounds<gpui::Pixels>>, window: &mut Window, cx: &mut Context<FilesPage>) {
     use gpui_kit::menu::{MenuAt, PopupMenuItem};
     let is_dir = if page.elsewhere.is_some() { page.state.items.get(path).is_some_and(|i| i.dir) } else { std::path::Path::new(path).is_dir() };
     let here = page.elsewhere.is_none();
@@ -1252,7 +1252,7 @@ fn open_menu(page: &mut FilesPage, path: &str, at: gpui::Point<gpui::Pixels>, wi
             menu.item(PopupMenuItem::new(Copy::file_manager()).on_click(move |_, _, _| core::launch(&manager, true)))
         })
     };
-    page.state.menu = Some(MenuAt::open(at, None, window, cx, fill, |page: &mut FilesPage| page.state.menu = None));
+    page.state.menu = Some(MenuAt::open(at, on, window, cx, fill, |page: &mut FilesPage| page.state.menu = None));
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 {
-  "description": "The main area in panes (tiling.py): a pane's bar.",
+  "description": "The main area in panes: a pane's bar.",
   "messages": {
     "close": "Close Pane"
   }

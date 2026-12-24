@@ -1,7 +1,7 @@
 {
   "description": "A Claude Code chat read in a tab: its prose only, live. Record has no tool calls, tool output or thinking in this view. You select passages in it to ask Meta about them, or copy them as citation links for the notes. A chat is read whichever notebook is open; a notebook has no chat of its own; one chat is \"the chat read\", the one shown last, and its folder is what @, ⌘K, Files, Git and the GitHub lists look in.",
   "apps": ["record"],
-  "opens": ["☰ → Open a Chat…", "an @chat in the notes, ⌘K or Meta's reply linking a chat", "a citation link in the notes", "Baude's \"Open in Record\" (record.py --chat), or record.py --chat from the command line", "the chats open when Record last closed come back in their tabs"],
+  "opens": ["☰ → Open a Chat…", "an @chat in the notes, ⌘K or Meta's reply linking a chat", "a citation link in the notes", "Baude's \"Open in Record\" (record --chat), or record --chat from the command line", "the chats open when Record last closed come back in their tabs"],
   "copy": ["find", "chats", "tabs", "common", "compaction"],
   "parts": [
     {

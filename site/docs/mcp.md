@@ -1,12 +1,12 @@
 # Baude's MCP server and wire API
 
-Made by `baude-mcp docs` from the tools' definitions (`baudelib/meshtools.py`, `baude_mcp.py`) and `schema/`. Run it again after changing either.
+What the tools' definitions (`rust/daemon-core/tools/mesh.json`) and `schema/` have. Changing either, change this page too.
 
 ## baude-mcp
 
-`baude-mcp` is an MCP server on stdin and stdout. Any agent on a machine of the mesh can run it: it needs no Baude window and no GTK. It reaches the machine's host process (`baude-headless`), and through it every member of the mesh. Being in the mesh is being trusted: no tool asks first.
+`baude-mcp` is an MCP server on stdin and stdout. Any agent on a machine of the mesh can run it: it needs no Baude window. It reaches the machine's host process (`baude-headless`), and through it every member of the mesh. Being in the mesh is being trusted: no tool asks first.
 
-Installing Baude writes it to `~/.local/bin` with the other commands (`baude-headless install`, or an app's `--install`). To give it to Claude Code:
+Installing Baude writes it to `~/.local/bin` with the other commands (an app's `--install`). To give it to Claude Code:
 
 ```sh
 claude mcp add baude -- ~/.local/bin/baude-mcp
@@ -703,7 +703,7 @@ The edits waiting on the pages of the notebooks here (one notebook's, one page's
 
 #### `emission` (Emission)
 
-A Bot's browser tool's request (baudelib.emissiontools) to the Emission that has the Bot's own profile here, started for it if none has (or to the phone showing it).
+A Bot's browser tool's request to the Emission that has the Bot's own profile here, started for it if none has (or to the phone showing it).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -1169,7 +1169,7 @@ A line for a relayed MCP server, or from it.
 
 #### `mcp_relay` (McpRelay)
 
-One of an agent's MCP servers (a relay, baude_headless.py mcp-relay): carried to its caller.
+One of an agent's MCP servers (a relay, baude-daemon mcp-relay): carried to its caller.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -1192,7 +1192,7 @@ A Bot's memory (the file its agent keeps it in, on the host), after writing text
 
 #### `multiplex` (Multiplex)
 
-A Bot's terminal tool's request (baudelib.multiplextools) to the terminals here (baudelib.multiplexlink): Multiplex's window's and the Kubernetes view's pod shells.
+A Bot's terminal tool's request to the terminals here: Multiplex's window's and the Kubernetes view's pod shells.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -1629,7 +1629,7 @@ A host's telemetry switched on or off, its line profiling or memory tracing swit
 
 #### `terminal` (Terminal)
 
-A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a pty here, or attach: one already running here seen again. One a connection: its answers are terminal_opened, then terminal_out as the program writes (first, on attach, what it wrote lately) and terminal_end once it ends. The connection going leaves the program running a while (TERMINAL_KEEP_S) to be attached to again.
+A terminal on this host (Multiplex's): a program run in a pty here, or attach: one already running here seen again. One a connection: its answers are terminal_opened, then terminal_out as the program writes (first, on attach, what it wrote lately) and terminal_end once it ends. The connection going leaves the program running a while (TERMINAL_KEEP_S) to be attached to again.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -3442,7 +3442,7 @@ One of a decision's questions, as System One has them: noul (yes or no: the prob
 
 #### Decider
 
-A decider a host knows (baudelib/deciders.py): a server that answers Strands Decider's System One API (POST /v1/systemone, GET /health), as the deciders op lists it, and as a member's record says it (no url). What a task's decider variable binds, and what decide's decider names, is its value.
+A decider a host knows: a server that answers Strands Decider's System One API (POST /v1/systemone, GET /health), as the deciders op lists it, and as a member's record says it (no url). What a task's decider variable binds, and what decide's decider names, is its value.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -3654,7 +3654,7 @@ An app on a host's own machine connected to its host process (one that's subscri
 
 #### Health
 
-A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take. Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its items.
+A host's health: what's wrong on its machine now, and the memory it and its agents take. Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its items.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -4389,7 +4389,7 @@ A tab of a Bot's browser.
 
 #### Task
 
-One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a trigger fires, its form filled, its Bot asked when it can't decide or fails.
+One of a Bot's tasks: a script its host runs, by hand or as a trigger fires, its form filled, its Bot asked when it can't decide or fails.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -4549,7 +4549,7 @@ How many times one thing in a process was used or ran over a stretch, and how lo
 |---|---|---|---|
 | `app` | `host` \| `baude` \| `record` \| `phone` \| `emission` |  | The process (a telemetry_read's counted: added up over the stretch, by process, kind and name). |
 | `kind` | `part` \| `menu` \| `screen` \| `op` \| `callback` \| `function` \| `subprocess` | yes | What it is: a button or row used (part), a menu's item picked (menu), a screen opened (a page, a dialog, a side panel's page: screen), a wire op a host answered (op), a main-loop callback (callback), a function of Baude's own code (function), a program started (subprocess). |
-| `name` | string | yes | Which, by the index every app shares: a part or menu item as Entity.kind/part name (schema/ui's: "Composer.region/send button"; Entity.kind/(what tells it apart) where it isn't one of its entity's parts), a screen as its entity ("Telemetry.dialog"), an op by its name, a callback by its function's (module.Class.method), a function as module:function ("baudelib.telemetry:Telemetry.flush_counts"), a program by its file's name. |
+| `name` | string | yes | Which, by the index every app shares: a part or menu item as Entity.kind/part name (schema/ui's: "Composer.region/send button"; Entity.kind/(what tells it apart) where it isn't one of its entity's parts), a screen as its entity ("Telemetry.dialog"), an op by its name, a callback by its function's (module.Class.method), a function as module:function ("daemon_core::telemetry:flush_counts"), a program by its file's name. |
 | `count` | integer | yes | Times. |
 | `seconds` | number | yes | Their time added up: a part's or menu item's from its click till the app was free again (its handlers, and what they drew at once); a screen's in front, with someone at the machine; an op's handling; a callback's running; a function's running, added up (its calls' time with theirs in it); a program's from its start till it was waited for (0 in rows from before programs were timed). |
 | `max` | number/null |  | The longest of them (a screen's: its longest stretch in front). |
@@ -4668,19 +4668,19 @@ A chat in front on a host's machine: shown in one of its apps' windows or screen
 
 #### TelemetryHeld
 
-What a process holds of one kind, in a memory snapshot: a Python type's objects (Baude's, Record's, the host's), or one of the phone's app's caches and lists.
+What a process holds of one kind, in a memory snapshot: one of an app's or the host's caches and lists.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | The type's (module.Class; builtins' bare) or the cache's name. |
 | `count` | integer | yes | How many it holds. |
-| `bytes` | integer/null |  | About how many bytes they take (a Python type's measured from one object in 64, scaled up; null: not known). |
+| `bytes` | integer/null |  | About how many bytes they take (null: not known). |
 | `count_change` | integer/null |  | Its count's change since the snapshot before (null: the first; a rolled-up row's, added up over its span). |
 | `bytes_change` | integer/null |  | Its bytes' change since the snapshot before, as count_change. |
 
 #### TelemetryLine
 
-A line of code line_profiler timed.
+A line of code the line profiler timed.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -4753,11 +4753,11 @@ What a process held, in a memory snapshot taken while telemetry is on: every 30 
 | `at` | number | yes | When, in seconds since the epoch. |
 | `app` | `host` \| `baude` \| `record` \| `phone` | yes | Whose: the host's process, Baude's, Record's, or the phone's app (its host too). |
 | `pid` | integer/null |  | Its process id. |
-| `took` | number/null |  | How long the snapshot took, in seconds (a Python process's off its main loop, letting it run between). |
-| `objects` | integer/null |  | A Python process's objects that the garbage collector follows (null: a phone). |
+| `took` | number/null |  | How long the snapshot took, in seconds. |
+| `objects` | integer/null |  | How many objects it holds, where that's known (else null). |
 | `trim` | integer/null |  | The phone's: the last level Android asked its app to trim its memory to (ComponentCallbacks2's onTrimMemory), since it started (null: none yet). |
 | `totals` | array of TelemetryTotal |  | Its memory totals. |
-| `held` | array of TelemetryHeld |  | What it holds: a Python process's 25 most numerous types and 25 largest, and the 10 that changed most since the snapshot before; the phone's app's caches and lists, each. |
+| `held` | array of TelemetryHeld |  | What it holds: its caches and lists, each. |
 | `sites` | array of TelemetrySite |  | While memory's traced (trace_memory): the 25 lines that allocated most of what it holds (left out while it isn't). |
 | `commit` | string/null |  | The commit its code is (its first 12 characters). |
 | `wire` | integer/null |  | The wire's version its code speaks. |
@@ -4809,7 +4809,7 @@ A process's use of its machine, in one sample.
 
 #### TelemetryProfile
 
-What line_profiler timed in a process over a stretch (saved every 30 seconds while profiling, and as it's switched off).
+What the line profiler timed in a process over a stretch (saved every 30 seconds while profiling, and as it's switched off).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -4830,7 +4830,7 @@ What a process profiles while line profiling's on.
 | `app` | `host` \| `baude` \| `record` | yes | The process: the host's, Baude's or Record's. |
 | `functions` | array of string | yes | What's profiled: functions (module.function, module.Class.method) and modules (every function in it): what telemetry_set named for it, else what its counts picked (picked), else Baude's developers' pick (lineprofile.DEFAULTS) till there are counts. |
 | `default` | boolean | yes | Nothing's named for it by telemetry_set: what it profiles is picked by its counts (or the developers' pick, before there are any). |
-| `error` | string/null |  | Why it isn't profiling what it's told to (a name not found; line_profiler not installed). |
+| `error` | string/null |  | Why it isn't profiling what it's told to (a name not found). |
 | `picked` | array of TelemetryPick |  | What its counts picked for it now, each with the count that picked it (none while something's named, or nothing's counted yet). |
 
 #### TelemetrySample
@@ -5025,7 +5025,7 @@ Its own updater has a newer version ready, and waits for those commands to end b
 
 #### UsageAlert
 
-A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.
+A subscription in use on a host at 95% or more of one of its whole windows: every head lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -5127,7 +5127,7 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `EPHEMERAL_S` | `1` | A side question whose head's gone (or detached): gone this soon, in seconds. |
 | `FRAME_QUALITY` | `72` | A watched browser's frames' JPEG quality (emission_frame). |
 | `GRACE_MAX_S` | `86400` | start's grace, at most, in seconds. |
-| `HOST_COMMAND` | `~/.local/bin/baude-headless` | What ssh runs on a host to reach its host process, with connect after it: the command Baude installs on every machine (baudelib/bins.py), its ~ the host's home. |
+| `HOST_COMMAND` | `~/.local/bin/baude-headless` | What ssh runs on a host to reach its host process, with connect after it: the command Baude installs on every machine, its ~ the host's home. |
 | `IMAGE_BYTES_MAX` | `3750000` | An image attached to a message, at most, in bytes (5 MB once base64-encoded). |
 | `IMAGE_EDGE_MAX` | `1568` | An image attached to a message: its longest side, in pixels, larger ones scaled down. |
 | `INFER_S` | `600` | A provider has this long to answer infer, in seconds. |

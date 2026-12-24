@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "What line_profiler timed in a process over a stretch (saved every 30 seconds while profiling, and as it's switched off).",
+  "description": "What the line profiler timed in a process over a stretch (saved every 30 seconds while profiling, and as it's switched off).",
   "properties": {
     "at": {
       "type": "number",

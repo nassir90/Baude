@@ -1,6 +1,6 @@
 # Task scripts: the baudetask SDK
 
-Made by `python3 -m baudelib.tasksdk` from `schema/types` (the wire's requests and answers, the ones Baude, Record and the phone use) and the Bot's own tools' definitions (`baudelib/emissiontools.py`, `baudelib/multiplextools.py`). Run it again after changing either: it writes this page and `sdk/python/baudetask_sdk/generated.py`.
+What `sdk/python` has: the wire's requests and answers in `schema/types` (the ones Baude, Record and the phone use) and the Bot's own tools (`rust/daemon-core/tools/emission.json`, `multiplex.json`). Changing either, change this page and `sdk/python/baudetask_sdk/generated.py` too.
 
 A Bot's task is a script its host runs (see [docs/tasks-design.md](../../docs/tasks-design.md)). Its Python scripts `import baudetask`, and through it reach whatever the Bot itself can: Emission tabs, Multiplex terminals, Kubernetes and Docker objects, databases, every host of the mesh and its models, chats and sessions (chats of their own, in the left bar), beside asking the Bot (`ask`, `fallback`), asking a person (`inbox`) and starting agents (`agent`).
 
@@ -227,7 +227,7 @@ The Claude and Codex subscriptions host's chats run on (this one's if none's giv
 
 ## `baudetask.emission`
 
-A chat's browser tools: an MCP server on stdin and stdout (as baudelib.meshtools is), run on the chat's host. Every chat has them (BaudeInternal#338): a Bot drives its own profile, a chat of a Bot's that Bot's, one started with a named profile that, any other chat the chats' shared one (Session.browser_as; BAUDE_BROWSER_AS). Each call drives the Bot's own Emission profile on a host of the mesh (this one if none's named): through that host's process (wire's emission op), which starts Emission there for the Bot when it isn't running. A Bot only ever reaches its own profile; the sites it's signed in to are the ones its owner signed in to there, or copied in. Each is called by the agent as mcp__emission__<tool>. Each method is one of the Bot's own emission tools, as its emission op takes it, to host: this one if none's given.
+A chat's browser tools: an MCP server on stdin and stdout (as the mesh's are), run on the chat's host. Every chat has them (BaudeInternal#338): a Bot drives its own profile, a chat of a Bot's that Bot's, one started with a named profile that, any other chat the chats' shared one (Session.browser_as; BAUDE_BROWSER_AS). Each call drives the Bot's own Emission profile on a host of the mesh (this one if none's named): through that host's process (wire's emission op), which starts Emission there for the Bot when it isn't running. A Bot only ever reaches its own profile; the sites it's signed in to are the ones its owner signed in to there, or copied in. Each is called by the agent as mcp__emission__<tool>. Each method is one of the Bot's own emission tools, as its emission op takes it, to host: this one if none's given.
 
 Besides the generated calls below:
 
@@ -484,7 +484,7 @@ Answer prompt id: accept (false: Cancel), text for a prompt, user and password f
 
 ## `baudetask.terminal`
 
-A Bot's terminal tools: an MCP server on stdin and stdout (as baudelib.emissiontools is), run on the Bot's host. Each call reaches the terminals of a host of the mesh (this one if none's named) through that host's process (wire's multiplex op): Multiplex's own (multiplex.py, started there for open if it isn't running) and the shells Baude's and Record's Kubernetes view has open in pods. The terminal glows round its edges while the Bot's at it. Each is called by the agent as mcp__multiplex__<tool>. Each method is one of the Bot's own multiplex tools, as its multiplex op takes it, to host: this one if none's given.
+A Bot's terminal tools: an MCP server on stdin and stdout (as the browser tools are), run on the Bot's host. Each call reaches the terminals of a host of the mesh (this one if none's named) through that host's process (wire's multiplex op): Multiplex's own (multiplex.py, started there for open if it isn't running) and the shells Baude's and Record's Kubernetes view has open in pods. The terminal glows round its edges while the Bot's at it. Each is called by the agent as mcp__multiplex__<tool>. Each method is one of the Bot's own multiplex tools, as its multiplex op takes it, to host: this one if none's given.
 
 Besides the generated calls below:
 

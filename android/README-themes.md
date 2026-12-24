@@ -2,15 +2,13 @@
 
 A theme package is one file, `<name>.baudetheme`: a zip the phone installs and draws whole. It brings its
 colours, a skin for the app's surfaces and a 3D scene with its own models, textures and shaders, drawn with OpenGL
-ES 3 behind Home and the Inbox (`dev.baude.android.scene`). `tools/themes/sample.py` builds a small one, Lanterns,
-the tests install it.
+ES 3 behind Home and the Inbox (`dev.baude.android.scene`). The tests install a small one, Lanterns.
 
 ## Getting one onto the phone
 
 - **From a file:** Settings → Theme → Install from File, or open a `.baudetheme` from a file manager or a download
   (Baude takes `VIEW` for `application/x-baudetheme`, or a name ending `.baudetheme`; not other zips). It's unpacked into `files/themes/<name>/` and drawn at once.
-- **From a host:** put it in the host's themes folder, `python3 -m baudelib.themes install <file.baudetheme>`
-  (it lands in `$XDG_DATA_HOME/baude/themes/<name>/package.baudetheme`). The host's `themes` listing then gives
+- **From a host:** it's in the host's themes folder, `$XDG_DATA_HOME/baude/themes/<name>/package.baudetheme`. The host's `themes` listing then gives
   the theme a `package` (`{size, sha256, version}`); picking it in Settings → Theme fetches it with `theme_file`
   (a MiB a piece, base64), checks its sha256 and installs it. A newer one on the host is fetched again when the
   themes are next listed. The desktop apps draw the whole package too (below).
@@ -34,7 +32,7 @@ the tests install it.
   and every hour. Each theme installed here that the site has a newer version of, made for this Baude, is downloaded
   (on an unmetered network, unless Update on metered connections is on), checked and installed by itself; the one
   drawn is redrawn at once. Settings → Theme lists the site's themes beside the host's.
-- **A host** keeps the packages in its themes folder up to date from the same index (`baudelib.themes.site_update`,
+- **A host** keeps the packages in its themes folder up to date from the same index (`rust/daemon-core/src/themes.rs`,
   at most hourly, as its themes are listed), so a desktop or phone attached to it gets updates through it too. The
   phone takes a host's package only if it's newer than the one it has (never an older one over it).
 
@@ -45,7 +43,7 @@ manifest.json     {"format": 1, "name", "title", "version", "description", "baud
                    "tokens": "tokens.json", "colours": "colours.json", "skin": "skin.json", "scene": "scene.json",
                    "credits": [{"asset", "title", "author", "license", "url"?}]}
 tokens.json       the colours, as a host theme's tokens.json (schema/tokens' resolver format)
-colours.json      those colours worked out, {"light": {path: hex}, "dark": {...}} (baudelib.themes.colours):
+colours.json      those colours worked out, {"light": {path: hex}, "dark": {...}}:
                   what a phone that installs it from a file draws
 skin.json         the app's surfaces' looks (below)
 scene.json        the scene (below)
@@ -247,18 +245,16 @@ Baude and Record draw the same package: its colours (`tokens.json`, as any host 
 Settings → Theme lists this machine's host's themes, then those with a package that the mesh's other hosts keep
 (Name on Host), made for this Baude: picking one of those fetches it with `theme_file`, checks its SHA-256 and keeps
 it on this machine. A package made for another Baude (its manifest's `baude`) has its colours drawn and nothing more.
-The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>/` (`themepackage.py`).
+The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>/`.
 
-- **The scene** (`scenerender.py`, with `scenegl.py`, `sceneglb.py`, `sceneshaders.py`, `scenephysics.py`) is
-  the phone's renderer ported to Python and desktop OpenGL 3.3 core, called through libepoxy (GTK's own GL
-  loader) by ctypes in a `Gtk.GLArea`: the same scene.json, glTF reading, shaders, hooks, slots, bloom and tone
-  mapping, so a package looks the same in both. The engine's and the hooks' GLSL ES 3.00 is given to the desktop
-  as GLSL 3.30 core (its `#version` line, no precision statements), so hooks are written once.
-- **Behind the window** (`themescene.py`): the GLArea goes under everything in the window's top overlay, and the
-  frame, the sidebar and the bar go see-through over it. The shot follows the window: `home` while the chat's
-  empty (the inside left clear: the scene is its stage), `chat` once it has messages (the inside on glass),
-  `inbox` while the Inbox is open (on glass too: the skin's `glass.pane`). A shot is framed in the chat's area (a lens shift), not behind the sidebar.
-  Record takes `home` while no notebook's open, `chat` otherwise.
+- **The scene** (`rust/scene`) is the phone's renderer on desktop OpenGL: the same scene.json, glTF reading, shaders,
+  hooks, slots, bloom and tone mapping, so a package looks the same in both. It's drawn offscreen (a headless EGL or CGL
+  context) and shown as an image behind the window. The engine's and the hooks' GLSL ES 3.00 is given to the desktop as
+  desktop GLSL (its `#version` line, no precision statements), so hooks are written once.
+- **Behind the window**: the frame, the sidebar and the bar go see-through over the scene. The shot follows the window:
+  `home` while the chat's empty (the inside left clear: the scene is its stage), `chat` once it has messages (the inside
+  on glass), `inbox` while the Inbox is open (on glass too: the skin's `glass.pane`). A shot is framed in the chat's
+  area (a lens shift), not behind the sidebar. Record takes `home` while no notebook's open, `chat` otherwise.
 - **Its window's classes**: while the scene's drawn behind a window, the window has `scene-on` (taken off when it's
   taken away or can't be drawn; kept while paused), and `scene-home`, `scene-chat` or `scene-inbox` for the shot. A
   package's `theme.css` scopes a still picture of its scene (a fallback for desktops that don't draw it) to
@@ -267,16 +263,16 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
   nothing of the window's own is and the scene's clear (the stage, the Inbox), opens its chat; a drag pulls it on
   its string.
 - **Running**: it draws only while its window is shown, in front and not minimised (paused otherwise, its last
-  frame kept); 30 frames a second at rest, 60 while a present's held or falling; with animations off
-  (`gtk-enable-animations`) a still frame, drawn again only when something changes.
-- **The skin** (`themeskin.py`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
+  frame kept); 30 frames a second at rest, 60 while a present's held or falling; with animations off a still frame,
+  drawn again only when something changes.
+- **The skin** (`rust/theme/src/skin.rs`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
   row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks on the `cards`' set (by their Bot), the
   side panel's pages as the `shelf`'s presents, Emission's address bar and Emission's and Multiplex's tabs on the
   `address` and `tabs` art. One CSS provider over the theme's colours; the few small pictures it
   needs (stamps, labels) are drawn into the package's cache folder.
-- **Fonts**: every font in the package's `fonts/` is given to Pango as it's drawn, so its theme.css can name the
-  family (`font-family: "DejaVu Sans"`) on a machine that doesn't have it.
+- **Fonts**: every font in the package's `fonts/` can be named by its theme.css (`font-family: "DejaVu Sans"`) on a
+  machine that doesn't have it.
 - **Terminals**: Multiplex's (and the Terminal's) colours are the theme's window colours, or the theme.css's own
   `@define-color terminal_bg_color` and `terminal_fg_color` if it names them.
-- **Off**: with no package picked, or one without a scene, none of it's loaded: no GLArea, no GL, no ticks, none of
-  these modules imported. Picking another theme deletes every GL object the scene made.
+- **Off**: with no package picked, or one without a scene, none of it's loaded: no GL context, no ticks. Picking
+  another theme lets go of everything the scene made.

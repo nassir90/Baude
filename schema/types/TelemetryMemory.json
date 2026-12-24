@@ -28,14 +28,14 @@
         "number",
         "null"
       ],
-      "description": "How long the snapshot took, in seconds (a Python process's off its main loop, letting it run between)."
+      "description": "How long the snapshot took, in seconds."
     },
     "objects": {
       "type": [
         "integer",
         "null"
       ],
-      "description": "A Python process's objects that the garbage collector follows (null: a phone)."
+      "description": "How many objects it holds, where that's known (else null)."
     },
     "trim": {
       "type": [
@@ -56,7 +56,7 @@
       "items": {
         "$ref": "TelemetryHeld.json"
       },
-      "description": "What it holds: a Python process's 25 most numerous types and 25 largest, and the 10 that changed most since the snapshot before; the phone's app's caches and lists, each."
+      "description": "What it holds: its caches and lists, each."
     },
     "sites": {
       "type": "array",

@@ -134,7 +134,7 @@
       "actions": [
         {
           "by": "click",
-          "does": "launches record.py (detached) with --chat <this chat's transcript> when it exists"
+          "does": "launches Record (detached) with --chat <this chat's transcript> when it exists"
         }
       ]
     },

@@ -27,7 +27,7 @@
         "string",
         "null"
       ],
-      "description": "Why it isn't profiling what it's told to (a name not found; line_profiler not installed)."
+      "description": "Why it isn't profiling what it's told to (a name not found)."
     },
     "picked": {
       "type": "array",

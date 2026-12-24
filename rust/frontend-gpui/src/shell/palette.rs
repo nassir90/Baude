@@ -234,8 +234,12 @@ impl Shell {
             if this.at_list_up(cx) {
                 let at = this.at_list.as_ref().map_or(0, |l| l.pick);
                 this.at_accept(at, window, cx);
-                cx.stop_propagation();
+                return cx.stop_propagation();
             }
+            super::markdown_input::indent_message(&this.composer, 1, window, cx);
+        }))
+        .capture_action(cx.listener(|this, _: &gpui_kit::input::OutdentInline, window, cx| {
+            super::markdown_input::indent_message(&this.composer, -1, window, cx);
         }))
         .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
             // (the / list's pick put in on Enter; ⌘Enter / Ctrl+Enter sends as ever)

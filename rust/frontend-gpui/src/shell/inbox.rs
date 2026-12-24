@@ -73,23 +73,6 @@ const GALLERY_GAP: f32 = 14.;
 pub(super) const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const FADE: f32 = 48.;
 
-fn indent_reply(input: &Entity<InputState>, step: i32, window: &mut Window, cx: &mut Context<Shell>) {
-    let editor = input.read(cx);
-    if editor.is_composing() {
-        return;
-    }
-    let text = editor.value().to_string();
-    let selection = editor.selection_range();
-    let reversed = !selection.is_empty() && editor.cursor() == selection.start;
-    if let Some((next, kept)) = client_core::composer::indent_selection(&text, selection, step) {
-        input.update(cx, |editor, cx| {
-            editor.replace_range(0..text.len(), next, window, cx);
-            editor.restore_selection(kept, reversed, cx);
-        });
-        cx.stop_propagation();
-    }
-}
-
 fn form_editor(text: String, window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
     let editor = cx.new(|cx| InputState::new(window, cx).default_value(text));
     cx.subscribe_in(&editor, window, |_, _, event: &InputEvent, _, cx| {
@@ -2158,11 +2141,11 @@ impl Shell {
             .child(div().flex_1().min_w_0()
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| indent_reply(&input, 1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| super::markdown_input::indent_message(&input, 1, window, cx))
                 })
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| indent_reply(&input, -1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| super::markdown_input::indent_message(&input, -1, window, cx))
                 })
                 .capture_action({
                     let (input, item) = (write.clone(), item.clone());

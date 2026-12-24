@@ -31,6 +31,10 @@
       "type": ["string", "null"],
       "description": "Its permission mode."
     },
+    "next_permission_mode": {
+      "type": "string",
+      "description": "A permission mode saved for the next launch. Absent when there is no pending change. The active mode remains in mode."
+    },
     "group": {
       "type": ["string", "null"],
       "description": "Its group."

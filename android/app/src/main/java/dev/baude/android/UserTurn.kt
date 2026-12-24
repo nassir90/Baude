@@ -187,7 +187,7 @@ fun commitRevert(chat: Chat, r: Reverting, text: String, files: List<Picked>, do
         r.asked = false
         if (why != null || response?.optBoolean("rewound") != true) {
             val other = response?.keys()?.asSequence()?.filter { it != "rewound" }?.mapNotNull { response.opt(it) as? String }?.firstOrNull()
-            chat.said.value = Wording.ChatTurns.couldntRevert(why = why ?: other ?: Wording.ChatHeader.claudeSaidNo)
+            chat.said.value = Wording.ChatTurns.couldntRevert(why = why ?: other ?: Wording.ChatHeader.agentDeclined)
             done(false)
             return@controlAnswer
         }

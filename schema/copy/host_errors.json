@@ -1,7 +1,7 @@
 {
   "description": "What a host process says back when it can't do what it's asked (shown by the app that asked: Baude, Record, Emission or the Android app).",
   "messages": {
-    "agent_replaced": "The chat restarted before the agent answered.",
+    "agent_replaced": "The agent stopped before answering",
     "trash_failed": "{$path} couldn't be moved to the trash: {$why}",
     "trash_failed_some": "{$path} couldn't be moved to the trash: {$why} ({$moved} moved already)",
     "feedback_no_target": "this host can't tell where to file it: is its gh signed in?",

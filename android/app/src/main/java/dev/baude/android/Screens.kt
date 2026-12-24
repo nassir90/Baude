@@ -429,7 +429,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             }
         }
         }
-        chat.said.value?.let { Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH)) }
+        (nextModeLine(session) ?: chat.said.value)?.let {
+            Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
+        }
         if (chat.sender == null && exhausted(chat)) Text(Wording.ContextUsage.exhausted, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = Gap.chatH))
         overBox?.invoke()

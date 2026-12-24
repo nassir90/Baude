@@ -65,6 +65,21 @@ impl Hands<'_> {
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
+    /// A click as the app has one: the next draw a frame after it, what it left for its end done by then.
+    async fn click_then_draw(&mut self, position: Point<gpui::Pixels>) {
+        let button = MouseButton::Left;
+        for event in [
+            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
+            PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }),
+        ] {
+            let _ = self.cx.update(|window, cx| {
+                window.dispatch_event(event, cx);
+            });
+            self.cx.background_executor().timer(Duration::from_millis(16)).await;
+        }
+    }
+
     /// A click on a link, another chat's folder the last that was drawn as it's let go of.
     async fn press(&mut self, position: Point<gpui::Pixels>, button: MouseButton) {
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
@@ -405,6 +420,63 @@ impl Shell {
             eprintln!("voice:frame-keys passed");
             let app: &mut gpui::AsyncApp = hands.cx;
             app.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:files-picture` (#747): a picture clicked in the Files page beside the chat, opened large at the next draw, and
+    /// left with Escape: the box dictated into has its keys again, and what's said there goes on into it.
+    pub(in crate::shell) fn scene_files_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's box", |shell, _, _| shell.box_key().is_some() && !shell.shown.is_empty()).await;
+            hands
+                .until("Files at the photos", |shell, _, cx| {
+                    let photos = std::env::current_dir().expect("the chat's folder").join("photos");
+                    shell.open_in_files(&photos, true, cx);
+                    true
+                })
+                .await;
+            hands.dictate().await;
+            hands.write().await;
+            hands.hear("before".into()).await;
+            let at = hands.spotted("dawn.jpg in Files", [0xd9, 0x8a, 0x5b], 60).await;
+            for n in 0..2 {
+                hands.click_then_draw(at).await;
+                hands.until("the picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+                if n == 0 {
+                    hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                hands.key("escape", false);
+                hands.key("escape", true);
+                hands.up("escape");
+                hands.back("a picture in Files").await;
+                hands.hear(format!("before after {n}")).await;
+            }
+            // (one of a host's, asked for by the click and there a while later; this machine's asked as another's is)
+            let button = MouseButton::Left;
+            hands.event(PlatformInput::MouseDown(MouseDownEvent { position: at, button, click_count: 1, ..Default::default() }));
+            hands
+                .until("asked of its host", |shell, window, cx| {
+                    let Some(chat) = shell.view.selected_chat.clone() else { return false };
+                    let dusk = std::env::current_dir().expect("the chat's folder").join("photos/dusk.jpg");
+                    shell.open_there((chat.host, chat.id), dusk, Vec::new(), window.window_handle(), cx);
+                    shell.press_ended(window, cx);
+                    true
+                })
+                .await;
+            hands.until("its picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.back("a host's picture").await;
+            eprintln!("voice:files-picture: a host's");
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            eprintln!("voice:files-picture passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();
     }

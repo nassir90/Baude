@@ -75,6 +75,13 @@ pub(super) struct ChatSel {
     ticking: bool,
 }
 
+impl ChatSel {
+    /// Dragged, or all of it: not only a press that may yet be one.
+    pub(super) fn selects(&self) -> bool {
+        self.moved
+    }
+}
+
 impl Shell {
     /// The conversation shown now: Meta's while its page is in the chat's place, else the chat's.
     fn pane(&self) -> SelPane {

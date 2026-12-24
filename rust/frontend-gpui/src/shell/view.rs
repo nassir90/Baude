@@ -191,7 +191,8 @@ impl Shell {
         {
             return true;
         }
-        if self.chat_sel.is_some() {
+        // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
+        if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
@@ -704,12 +705,20 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
             // (a mouse press or a key in this window: its own page state read by what it does)
-            .capture_any_mouse_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                super::side_panel::signal::enter(cx.entity_id());
+                this.pressed_from = window.focused(cx).map(|f| f.downgrade());
+            }))
+            // (after what the click opens has read it: never left for one a key, or a file come later, opens)
+            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |this, _, _| this.pressed_from = None);
+            }))
             .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,_,cx|{
                 this.voice_key_up(ev, cx);
             }))
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
                 super::side_panel::signal::enter(cx.entity_id());
+                this.pressed_from = None;
                 let key=&ev.keystroke;
                 // Leave Escape to the focused view first. In particular a lightbox
                 // restores focus to the composer while it is still closing.

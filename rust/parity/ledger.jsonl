@@ -203,7 +203,7 @@
 {"id": "P146-1", "pr": 146, "area": "desktop", "feature": "In Baude, Meta is the first page of the side panel, under a filled spanner", "overridden_by": 845, "schema_ui": "Meta.panel"}
 {"id": "P146-2", "pr": 146, "area": "desktop", "feature": "Meta: a helper agent in Baude and Record that operates the app through its own tools over a socket, with a light app index; every change undoable", "overridden_by": null, "schema_ui": "Meta.panel"}
 {"id": "P146-3", "pr": 146, "area": "Record", "feature": "In Record, Meta is the first page of the right bar", "overridden_by": null, "schema_ui": "RecordMeta.panel"}
-{"id": "P146-4", "pr": 146, "area": "Record", "feature": "Record Settings → Meta: Code mode switch (tooltip: Meta acts by writing up to N lines of Python)", "overridden_by": null, "schema_ui": "RecordSettings.dialog"}
+{"id": "P146-4", "pr": 146, "area": "Record", "feature": "Record Settings → Meta: Code mode switch (tooltip: Meta acts by writing up to N lines of Python)", "overridden_by": 1410, "schema_ui": "RecordSettings.dialog"}
 {"id": "P146-5", "pr": 146, "area": "desktop", "feature": "Groups menu: right-click a group for Rename Group… (its chats move to the new name) and Delete Group", "overridden_by": null, "schema_ui": "GroupByMenu.menu"}
 {"id": "P146-6", "pr": 146, "area": "desktop", "feature": "Groups menu: New Group… makes a group, listed even while empty", "overridden_by": null, "schema_ui": "GroupByMenu.menu"}
 {"id": "P147-1", "pr": 147, "area": "desktop", "feature": "Meta's foot: Clear at bottom left, context-used bar at bottom right, the same ContextUsage widget with the chat status line", "overridden_by": 845, "schema_ui": "Meta.panel"}

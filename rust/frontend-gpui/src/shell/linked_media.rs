@@ -875,6 +875,11 @@ fn visible_sound(
     lightbox::with_menu(el, file.shown(), None, None, shell.clone()).into_any_element()
 }
 
+/// A folded run's thumbnail's side.
+pub(super) fn run_side() -> gpui::Pixels {
+    px(token("run-side"))
+}
+
 /// What a folded run's calls read, small at the end of its line: the first few, then +N for the rest; each opens the
 /// large view on it among all the run's, +N on the first it stands for.
 pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: &WeakEntity<Shell>, cx: &mut App) -> Option<AnyElement> {
@@ -920,7 +925,7 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
     }
     let theme = cx.theme().clone();
     let most = token("run-most") as usize;
-    let (side, radius) = (px(token("run-side")), px(token("run-radius")));
+    let (side, radius) = (run_side(), px(token("run-radius")));
     let square = |id: String| {
         div()
             .id(SharedString::from(id))

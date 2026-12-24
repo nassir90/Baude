@@ -2,6 +2,7 @@ mod blink_cursor;
 mod change;
 mod clear_button;
 mod cursor;
+mod display_map;
 mod element;
 mod indent;
 mod input;
@@ -12,6 +13,8 @@ mod movement;
 mod number_input;
 mod otp_input;
 mod page_tables;
+#[cfg(test)]
+mod page_tests;
 pub(crate) mod popovers;
 mod rope_ext;
 mod search;
@@ -21,6 +24,7 @@ mod selection;
 
 pub(crate) use clear_button::*;
 pub use cursor::*;
+pub use display_map::*;
 pub use indent::TabSize;
 pub use input::*;
 pub use lsp::*;

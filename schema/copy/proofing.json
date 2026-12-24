@@ -1,0 +1,12 @@
+{
+  "description": "Record note spelling and grammar",
+  "messages": {
+    "check": "Check Spelling",
+    "ignore": "Ignore",
+    "learn": "Learn Spelling",
+    "missing": "Spelling needs Enchant 2 with a dictionary. Grammar needs harper-ls.",
+    "grammar": "Spelling uses Enchant. Grammar needs harper-ls.",
+    "spelling": "Grammar uses harper-ls. Spelling needs Enchant 2 with a dictionary.",
+    "unsupported": "Spelling and grammar checks are unavailable on this system."
+  }
+}

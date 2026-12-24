@@ -968,7 +968,9 @@ impl Model {
             let view = view.inspect(|v| {
                 use wry::WebViewExtMacOS;
                 // The native child has just been created on the AppKit thread.
-                unsafe { v.webview().setAllowsMagnification(true) };
+                let page = v.webview();
+                unsafe { page.setAllowsMagnification(true) };
+                debug_assert!(unsafe { page.allowsMagnification() && page.allowsBackForwardNavigationGestures() });
                 if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {
                     unseen::never_covered(v);
                 }
@@ -1835,6 +1837,9 @@ impl Render for EmissionView {
             };
             return div().child(bar).children(Root::render_dialog_layer(window, cx)).into_any_element();
         }
+        // The native child sits above GPUI, even above an absolute suggestion list.
+        #[cfg(target_os = "macos")]
+        self.covered(!self.offers.is_empty() || window_overlay(window, cx));
         let page = self.page();
         let offers = (!self.offers.is_empty()).then(|| {
             let mut list = div()
@@ -2033,6 +2038,12 @@ impl Render for EmissionView {
 }
 
 
+pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
+    use gpui_kit::WindowExt;
+    window.has_active_dialog(cx) || window.has_active_sheet(cx)
+        || (cfg!(target_os = "macos") && !window.notifications(cx).is_empty())
+}
+
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
@@ -2062,9 +2073,8 @@ impl EmissionView {
 
     /// Personal browsers in a frame or split pane sit above GPUI unless
     /// the native view yields to the window's dialog or sheet.
-    pub fn frame_page(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-        use gpui_kit::WindowExt;
-        let over = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+    pub fn frame_page(view: &Entity<Self>, shell_overlay: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+        let over = window_overlay(window, cx) || shell_overlay;
         let browser = view.read(cx);
         browser.covered(over);
         browser.page()

@@ -260,7 +260,17 @@ fn real_key(view: &NSView, name: &str, mods: &[String]) -> Result<(), String> {
                 return Ok(());
             }
         }
-        if let Some(c) = command {
+        // A child WKWebView has no undo: or redo: action. Like AppKit's Edit
+        // menu, use its undo manager while this page is first responder.
+        if command == Some(sel!(undo:)) || command == Some(sel!(redo:)) {
+            if let Some(manager) = view.undoManager() {
+                if command == Some(sel!(undo:)) && manager.canUndo() {
+                    manager.undo();
+                } else if command == Some(sel!(redo:)) && manager.canRedo() {
+                    manager.redo();
+                }
+            }
+        } else if let Some(c) = command {
             let _: () = unsafe { msg_send![view, doCommandBySelector: c] };
         }
         return Ok(());

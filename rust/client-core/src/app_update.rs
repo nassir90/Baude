@@ -195,6 +195,44 @@ impl BuildInfo {
     }
 }
 
+impl BuildInfo {
+    /// Identify the outgoing binary even when a rebuild has already replaced it on disk.
+    pub fn restart_version(&self) -> Option<String> {
+        match self.source {
+            BuildSource::Packaged { code, .. } => Some(format!("release-{code}")),
+            BuildSource::Checkout { .. } => self.commit.clone(),
+            BuildSource::Unknown => None,
+        }
+    }
+
+    /// Compare the two running builds, never the checkout's current HEAD. Called off the UI thread.
+    pub fn restarted_notice(&self, app: &str, previous: &str) -> Option<String> {
+        match &self.source {
+            BuildSource::Packaged { code, .. } => {
+                let old = previous.strip_prefix("release-")?.parse::<u64>().ok()?;
+                if old >= *code {
+                    return None;
+                }
+            }
+            BuildSource::Checkout { top, .. } => {
+                let now = self.commit.as_deref()?;
+                if previous == now || !matches!(previous.len(), 40 | 64) || !previous.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let ancestor = |a, b| git_in(top, &["merge-base", "--is-ancestor", a, b]).is_some_and(|o| o.status.success());
+                if ancestor(now, previous) {
+                    return None;
+                }
+                if ancestor(previous, now) && let Some(n) = commit_count(top, previous, now).filter(|n| *n > 0) {
+                    return Some(crate::copy::say("updates.updated_commits", &[("app", app.into()), ("n", n.into())]));
+                }
+            }
+            BuildSource::Unknown => return None,
+        }
+        Some(crate::copy::say("updates.updated", &[("app", app.into())]))
+    }
+}
+
 /// A release's name (0.1.N) from its version code (1000 + N).
 fn release_name(code: u64) -> String {
     format!("0.1.{}", code.saturating_sub(1000))
@@ -336,6 +374,10 @@ fn release_in(top: &Path, commit: &str, name: &str, release: Option<&str>) -> Op
 /// How many commits release name has that the checkout's commit hasn't (git rev-list --count), if it can be told.
 fn commits_behind(top: &Path, commit: &str, name: &str, release: Option<&str>) -> Option<u32> {
     let release = release_commit(top, name, release)?;
+    commit_count(top, commit, &release)
+}
+
+fn commit_count(top: &Path, commit: &str, release: &str) -> Option<u32> {
     let out = git_in(top, &["rev-list", "--count", &format!("{commit}..{release}")])?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok()).flatten()
 }
@@ -837,6 +879,20 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "B"]).unwrap();
         git(&["tag", "rust-v0.1.2"]).unwrap();
         let b = git(&["rev-parse", "HEAD"]).unwrap();
+        let build = |commit: &str| BuildInfo {
+            source: BuildSource::Checkout { top: top.clone(), dirty: false },
+            commit: Some(commit.to_owned()),
+            program: None,
+            built_at: None,
+        };
+        let old = build(&a).restart_version().unwrap();
+        assert_eq!(build(&b).restarted_notice("Record", &old).as_deref(), Some("Record updated: 1 new commit"));
+        assert_eq!(build(&a).restarted_notice("Record", &old), None);
+        assert_eq!(build(&a).restarted_notice("Record", &b), None);
+        assert_eq!(build(&b).restarted_notice("Record", "--all"), None);
+        let release = packaged(1052, None);
+        assert_eq!(release.restarted_notice("Record", "release-1051").as_deref(), Some("Record updated"));
+        assert_eq!(release.restarted_notice("Record", &release.restart_version().unwrap()), None);
         // (built from B, the latest: both releases in it; built from A: the later one isn't)
         assert_eq!(release_in(&top, &b, "0.1.2", None), Some(true));
         assert_eq!(release_in(&top, &b, "0.1.1", None), Some(true));
@@ -844,6 +900,13 @@ mod tests {
         // (the feed's commit for it, where the checkout has it: used without the tag)
         assert_eq!(release_in(&top, &a, "0.1.9", Some(&b)), Some(false));
         assert_eq!(commits_behind(&top, &a, "0.1.2", None), Some(1));
+        git(&["commit", "-q", "--allow-empty", "-m", "C"]).unwrap();
+        let c = git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(build(&c).restarted_notice("Record", &a).as_deref(), Some("Record updated: 2 new commits"));
+        git(&["checkout", "-q", "--detach", &a]).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "D"]).unwrap();
+        let d = git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(build(&d).restarted_notice("Record", &c).as_deref(), Some("Record updated"));
         // (a release not cut yet, nowhere to fetch it from: not known)
         assert_eq!(release_in(&top, &b, "0.1.3", None), None);
         let _ = std::fs::remove_dir_all(&top);

@@ -1255,14 +1255,16 @@ pub trait HostPagesOps: HostPagesHost {
         } else {
             "sign_in.signing_in"
         };
-        form.card = Some(if codex {
+        let card = if codex {
             SignInCard::codex(
                 form.host.local(),
                 msg.method == Some(client_core::wire::types::AccountsMethod::Device),
             )
         } else {
             SignInCard::code(signing)
-        });
+        };
+        let attempt = card.attempt();
+        form.card = Some(card);
         form.sign_in = None;
         let host = form.host.clone();
         let Some(address) = self.res_network().read(|app| {
@@ -1282,6 +1284,9 @@ pub trait HostPagesOps: HostPagesHost {
                     let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
                         return false;
                     };
+                    if !f.card.as_ref().is_some_and(|card| card.belongs_to(&attempt)) {
+                        return false;
+                    }
                     match started {
                         Ok(Ok(s)) => {
                             f.sign_in = Some(Arc::new(tokio::sync::Mutex::new(s)));
@@ -1314,7 +1319,7 @@ pub trait HostPagesOps: HostPagesHost {
                         let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
                             return true;
                         };
-                        let Some(card) = f.card.as_mut() else {
+                        let Some(card) = f.card.as_mut().filter(|card| card.belongs_to(&attempt)) else {
                             return true;
                         };
                         let mut end = false;

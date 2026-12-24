@@ -1010,7 +1010,11 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        replaced || earlier
+        // (what was said here before the first of its pages came, as the app starts on a message to send again: they're
+        // before it)
+        let before = self.pages.is_empty() && self.live > 0 && !transcript.chunks.is_empty()
+            && transcript.live.iter().take(self.live).all(|f| f.kind == crate::state::LiveKind::Said);
+        replaced || earlier || before
     }
 
     /// Take under the network lock, then apply to this same history after releasing it.
@@ -2114,6 +2118,23 @@ mod tests {
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(p), ChatBlock::User(t)]
             if &p[0].data[..] == b"GIF8" && t == "new"));
         assert!(!history.update(&transcript));
+    }
+
+    #[test]
+    fn a_message_said_before_the_first_page_comes_is_after_it() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(r#"{"type":"_said","uuid":"m1","message":{"content":"buy milk"}}"#));
+        let mut history = ChatHistory::read(&transcript);
+        let said = |history: &ChatHistory| history.blocks.iter().filter_map(|b| match b {
+            ChatBlock::User(text) => Some(text.to_string()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(said(&history), ["buy milk"]);
+        let first = page(0, &[r#"{"type":"user","uuid":"m0","message":{"content":"list the files"}}"#]);
+        transcript.size = first.size;
+        transcript.chunks.insert(0, first);
+        assert!(history.update(&transcript));
+        assert_eq!(said(&history), ["list the files", "buy milk"]);
     }
 
     #[test]

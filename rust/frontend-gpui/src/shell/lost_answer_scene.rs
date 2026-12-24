@@ -30,6 +30,8 @@ impl Shell {
                 while from.elapsed() < Duration::from_secs(16) {
                     let now = owner.update(cx, |s, cx| {
                         let drawn = s.scene_drawn(cx);
+                        // (after what was there before)
+                        assert_ne!(drawn.iter().position(|t| t == WORDS), Some(0), "{drawn:?}");
                         let times = |words: &str| drawn.iter().filter(|t| *t == words).count();
                         (s.composer.read(cx).value().to_string(), times(WORDS), times(BEHIND), s.scene_unanswered())
                     }).unwrap();

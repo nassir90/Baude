@@ -7,6 +7,9 @@ pub mod artifacts;
 pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code;
+/// A diff as rows with line numbers and colours: the Git page's.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod diff;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod files;
 #[cfg(not(target_arch = "wasm32"))]
@@ -285,15 +288,12 @@ pub fn scene_width(ask: &str) -> Option<SceneWidth> {
 }
 
 /// Where a page's detail goes back to (schema/ui/SidePanel.region: list to detail): its back button's tooltip, and its
-/// place: a list row's detail has it at the header's end, where the row's › was; Git's commit and Signal's name cards at
-/// the start.
+/// place: a list row's detail has it at the header's end, where the row's › was; Signal's name cards at the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackTo {
     Subagents,
     Processes,
     SideQuestions,
-    /// Git's log.
-    Log,
     /// Signal's names.
     Names,
     /// Signal's names, from its reader's page (a row's header: back at the end).
@@ -307,7 +307,6 @@ impl BackTo {
                 BackTo::Subagents => "side_panel.all_subagents",
                 BackTo::Processes => "side_panel.all_processes",
                 BackTo::SideQuestions => "side_questions.all",
-                BackTo::Log => "git.the_log",
                 BackTo::Names | BackTo::Reader => "signal.all_names",
             },
             &[],
@@ -316,7 +315,7 @@ impl BackTo {
 
     /// The back button at the header's start (a card's) rather than its end (a row's).
     pub fn at_start(self) -> bool {
-        matches!(self, BackTo::Log | BackTo::Names)
+        self == BackTo::Names
     }
 }
 

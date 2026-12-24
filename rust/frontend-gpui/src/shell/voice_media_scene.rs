@@ -16,7 +16,7 @@ const MOST: Duration = Duration::from_secs(15);
 fn shoot(suffix: &str, window: &mut Window, cx: &mut gpui::App) {
     window.draw(cx).clear(cx);
     let to = std::env::args().skip_while(|a| a != "--snapshot").nth(1);
-    if let (Some(to), Ok(image)) = (to, crate::shell::snapshot_image(window)) {
+    if let (Some(to), Ok(image)) = (to, frontend_gpui::snapshot::image(window)) {
         let _ = image.save(to.replace(".png", &format!("{suffix}.png")));
     }
 }
@@ -167,7 +167,7 @@ impl Hands<'_> {
         loop {
             let found = self.cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                let image = crate::shell::snapshot_image(window).ok()?;
+                let image = frontend_gpui::snapshot::image(window).ok()?;
                 let near = |p: &image::Rgba<u8>| (0..3).all(|i| p[i].abs_diff(colour[i]) <= 3);
                 let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);
                 for (px, py, p) in image.enumerate_pixels() {

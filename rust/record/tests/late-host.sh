@@ -1,5 +1,5 @@
 set -eu
-sandbox=$(mktemp -d /private/tmp/latehost.XXXXXX)
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/latehost.XXXXXX")
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude

@@ -1,5 +1,5 @@
 set -eu
-sandbox=$(mktemp -d /private/tmp/read26.XXXXXX)
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/read26.XXXXXX")
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
@@ -17,7 +17,7 @@ from pathlib import Path
 import json,sqlite3
 schema=Path('rust/client-core/src/side_panel/signal/glossary.rs').read_text().split('pub const SCHEMA: &str = "')[1].split('";')[0]
 for folder,word in [('Studio','Lighthouse'),('Garden','Sunflower')]:
- assert str(Path.home()).startswith('/private/tmp/read26.')
+ assert Path.home().parent.name.startswith('read26.')
  project=Path.home()/'projects'/folder
  repo=project/'.baude'
  repo.mkdir(parents=True)

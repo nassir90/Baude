@@ -325,8 +325,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// --snapshot: the window drawn into path once it's settled (its ready file written: its chat shown, a scene's
-/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back (gpui's
-/// render_to_image, the snapshot feature).
+/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back
+/// (snapshot::image).
 fn snapshot_once_settled(
     opening: gpui::Task<gpui::Result<gpui::WindowHandle<Root>>>,
     path: PathBuf,
@@ -403,7 +403,7 @@ fn snapshot_once_settled(
         }
         #[cfg(feature = "snapshot")]
         disclosure_probe::measure(any, &path, cx).await;
-        let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
+        let drawn = cx.update_window(any, |_, window, _| frontend_gpui::snapshot::image(window));
         match drawn {
             Ok(Ok(image)) => {
                 if let Err(error) = image.save(&path) {
@@ -443,16 +443,6 @@ fn time_frames((count, at): (usize, gpui::Point<gpui::Pixels>), window: &mut Win
     took.sort_by(f64::total_cmp);
     let part = |p: f64| took[((took.len() - 1) as f64 * p) as usize];
     println!("frames: {} drawn, p50 {:.2} ms, p95 {:.2} ms, worst {:.2} ms", took.len(), part(0.5), part(0.95), part(1.));
-}
-
-#[cfg(feature = "snapshot")]
-fn snapshot_image(window: &mut Window) -> gpui::Result<image::RgbaImage> {
-    window.render_to_image()
-}
-
-#[cfg(not(feature = "snapshot"))]
-fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
-    gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
 /// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's on the main

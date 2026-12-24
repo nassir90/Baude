@@ -1,12 +1,10 @@
-"""Run with the snapshot-enabled record-gpui binary as the only argument on macOS."""
+"""Run with the snapshot-enabled record-gpui binary as the only argument."""
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-if sys.platform != "darwin":
-    raise SystemExit("This offscreen driver requires the macOS snapshot backend")
 with tempfile.TemporaryDirectory() as root:
     env = os.environ.copy()
     for key in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",

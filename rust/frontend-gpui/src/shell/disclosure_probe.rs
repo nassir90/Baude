@@ -129,7 +129,7 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
         cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
     };
     let save = |name: &str, cx: &mut gpui::AsyncApp| {
-        if let Ok(Ok(image)) = cx.update_window(window, |_, window, _| window.render_to_image()) {
+        if let Ok(Ok(image)) = cx.update_window(window, |_, window, _| frontend_gpui::snapshot::image(window)) {
             let _ = image.save(shot.with_extension(format!("{name}.png")));
         }
     };

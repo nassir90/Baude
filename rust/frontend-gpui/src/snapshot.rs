@@ -37,12 +37,25 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
     .detach();
 }
 
-#[cfg(feature = "snapshot")]
-fn image(window: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
+/// The window's own frame. gpui reads one back only on macOS (and Windows), so on Linux it's asked of the X server,
+/// which has what was last put on screen: the window's on a screen of its own there (scenes.sh), nothing over it.
+#[cfg(all(feature = "snapshot", not(target_os = "linux")))]
+pub fn image(window: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
     window.render_to_image()
 }
 
+#[cfg(all(feature = "snapshot", target_os = "linux"))]
+pub fn image(window: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let id = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
+        Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
+        _ => return Err(std::io::Error::other("--snapshot on Linux needs an X11 window (no WAYLAND_DISPLAY)").into()),
+    };
+    crate::capture::x11_window(id).ok_or_else(|| std::io::Error::other("the X server gave no picture of the window").into())
+}
+
 #[cfg(not(feature = "snapshot"))]
-fn image(_: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
+pub fn image(_: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
     Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }

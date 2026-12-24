@@ -274,6 +274,7 @@ impl Network {
     }
 
     /// Revalidate and install under one lock so incoming host bytes win.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn seed_transcript(
         &self,
         item: &crate::state::HostItem,

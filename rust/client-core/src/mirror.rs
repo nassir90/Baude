@@ -159,6 +159,7 @@ pub fn keep_now(network: &crate::network::Network, item: &crate::state::HostItem
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, PartialEq)]
 pub(crate) struct Source {
     slot: u64,
@@ -167,6 +168,7 @@ pub(crate) struct Source {
     pub(crate) size: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn source(app: &crate::state::AppState, item: &crate::state::HostItem) -> Option<Source> {
     let remote = app.hosts.remotes.get(&item.host)?;
     if remote.transcripts.get(&item.id).is_some_and(|t| t.held().is_some()) {
@@ -181,6 +183,7 @@ pub(crate) fn source(app: &crate::state::AppState, item: &crate::state::HostItem
 
 /// Only cold opens need disk. Check the original pane lifetime again when
 /// installing bytes, since both the host and the selection can change meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn restore(
     network: &crate::network::Network,
     item: &crate::state::HostItem,
@@ -200,6 +203,7 @@ pub async fn restore(
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn slow_mirror_yields_to_host_bytes_or_changed_session() {
         use crate::hosts::{FoundBy, Remote};

@@ -825,7 +825,9 @@ impl Model {
             let builder = {
                 use wry::WebViewBuilderExtDarwin;
                 let id = uuid_bytes(&pid);
-                wry::WebViewBuilder::new().with_data_store_identifier(id)
+                wry::WebViewBuilder::new()
+                    .with_data_store_identifier(id)
+                    .with_back_forward_navigation_gestures(true)
             };
             #[cfg(target_os="macos")]
             let builder={
@@ -964,6 +966,9 @@ impl Model {
             // (a Bot's page counts as seen with its window in unseen, under everything: unseen.rs)
             #[cfg(target_os = "macos")]
             let view = view.inspect(|v| {
+                use wry::WebViewExtMacOS;
+                // The native child has just been created on the AppKit thread.
+                unsafe { v.webview().setAllowsMagnification(true) };
                 if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {
                     unseen::never_covered(v);
                 }

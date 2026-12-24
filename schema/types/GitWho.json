@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Someone who made a commit with its author, or worked on a pull request with whoever opened it.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Their name."
+    },
+    "email": {
+      "type": "string",
+      "description": "Their email (GitHub's noreply one where only their login is known)."
+    }
+  },
+  "additionalProperties": false
+}

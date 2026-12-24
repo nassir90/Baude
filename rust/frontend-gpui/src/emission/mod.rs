@@ -548,6 +548,11 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     let can_change = may_change(&req.op);
                     model.command.replace(Some((asked, can_change)));
                     let _pending = PendingCommand(&model);
+                    // Hold a real socket click at dispatch in the headless interruption test.
+                    #[cfg(test)]
+                    if pid_here == "personal-test" && req.op == "click" {
+                        std::future::pending::<()>().await;
+                    }
                     let mut reply = control.run(req).await;
                     let Some((asked, _)) = model.command.take() else { break };
                     if let Some(note) = note {

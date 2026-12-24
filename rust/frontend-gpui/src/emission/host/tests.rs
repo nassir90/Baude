@@ -27,7 +27,7 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
         }
         cmd.env("BAUDE_TEST_TAKEOVER", "1")
             .args(["takeover_and_interrupted_commands", "--nocapture"]);
-        for mode in ["close", "quit", "hidden", "idle", "moved", "cancel"] {
+        for mode in ["close", "quit", "hidden", "idle", "moved", "cancel", "personal"] {
             assert!(
                 cmd.env("BAUDE_TEST_END", mode).status().unwrap().success(),
                 "{mode}"
@@ -73,21 +73,42 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
     let hosted = here(bot, None).unwrap();
     assert_eq!(hosted.window, last.window_id());
     standalone.join().unwrap();
-    let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mode = std::env::var("BAUDE_TEST_END").unwrap();
+    let mut socket = path;
+    let active = cx.update(|app| {
+        if mode != "personal" {
+            return hosted.view.read(app).model.clone();
+        }
+        let pid = "personal-test";
+        socket = profile_socket(pid).unwrap();
+        let m = super::super::Model::new("Test".into(), pid.into(), false, true, app);
+        let control = super::super::Control::new(m.clone());
+        super::super::listen(&m, &control, pid, app);
+        m
+    });
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     client
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
-    writeln!(client, "{}", r#"{"op":"wait","seconds":15}"#).unwrap();
+    let request = if mode == "personal" {
+        r#"{"op":"click","x":10,"y":10}"#
+    } else {
+        r#"{"op":"wait","seconds":15}"#
+    };
+    writeln!(client, "{request}").unwrap();
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(5));
         cx.run_until_parked();
-        if cx.update(|app| hosted.view.read(app).model.command.borrow().is_some()) {
+        if active.command.borrow().is_some() {
             break;
         }
     }
-    assert!(cx.update(|app| hosted.view.read(app).model.command.borrow().is_some()));
-    let mode = std::env::var("BAUDE_TEST_END").unwrap();
+    assert!(active.command.borrow().is_some());
     let expected = match mode.as_str() {
+        "personal" => {
+            active.leave(None);
+            "hosted browser closed"
+        }
         "quit" => {
             cx.quit();
             "Baude quit"
@@ -139,5 +160,5 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
     BufReader::new(client).read_line(&mut answer).unwrap();
     eprintln!("Interrupted command: {answer}");
     assert!(answer.contains(expected));
-    assert!(!answer.contains("Check the page before repeating it"));
+    assert_eq!(answer.contains("Check the page before repeating it"), mode == "personal");
 }

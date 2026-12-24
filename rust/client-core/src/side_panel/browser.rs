@@ -328,6 +328,7 @@ pub struct Pane {
     pub acting: bool,
     pub pointer: pointer::BotPointer,
     pointer_seen: Option<i64>,
+    capture_delay: u64,
     watch: Option<Watch>,
     /// Counts each watch and each browser shown: what a stale one says is let be.
     generation: u64,
@@ -411,6 +412,7 @@ impl Pane {
             acting: false,
             pointer: pointer::BotPointer::default(),
             pointer_seen: None,
+            capture_delay: 0,
             watch: None,
             generation: 0,
             shown: false,
@@ -673,7 +675,9 @@ impl Pane {
             );
             return;
         };
-        self.status(say("bot_browser.connecting", &[]), String::new());
+        if self.capture_delay == 0 {
+            self.status(say("bot_browser.connecting", &[]), String::new());
+        }
         self.pointer_seen = None;
         self.generation += 1;
         self.watch = Some(Watch::start(
@@ -706,6 +710,7 @@ impl Pane {
 
     /// No more watching (keep: the same browser's, watched again once the page is shown again).
     fn stop(&mut self, keep: bool) {
+        self.capture_delay = 0;
         self.sized_to = None;
         self.watch = None;
         self.stop_idle();
@@ -759,6 +764,8 @@ impl Pane {
     fn ended(&mut self, why: Ended) {
         self.watch = None;
         let capture = matches!(why, Ended::Capture(_));
+        let retrying = capture && self.capture_delay != 0;
+        self.capture_delay = if capture { (self.capture_delay * 2).clamp(RETRY_S, 60) } else { 0 };
         let why = match why {
             Ended::Capture(reason) => Some(reason),
             Ended::Idle => return self.show_idle(),
@@ -777,7 +784,8 @@ impl Pane {
             say("bot_browser.restarts_on_open", &[])
         };
         if soon {
-            self.later(Timer::Retry, Duration::from_secs(RETRY_S));
+            self.later(Timer::Retry, Duration::from_secs(self.capture_delay.max(RETRY_S)));
+            if retrying { return; }
         }
         match (&why, &self.frame) {
             (Some(why), None) => {
@@ -877,6 +885,7 @@ impl Pane {
     }
 
     fn got_frame(&mut self, frame: Frame) {
+        self.capture_delay = 0;
         self.quiet_ends = 0;
         let first = self.frame.is_none();
         if !self.scene_stepping && !self.scene_steps.is_empty() {

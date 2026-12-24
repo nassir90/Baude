@@ -6,6 +6,7 @@ members = [
     "notesync",
     "testkit",
     "pipe",
+    "plaintext",
     "baude-daemon",
     "baude-server",
     "baude-wire",
@@ -44,6 +45,7 @@ baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
 baude-toolnames = { path = "toolnames" }
 baude-clears = { path = "clears" }
+baude-plaintext = { path = "plaintext" }
 baude-sitefeed = { path = "sitefeed" }
 baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }

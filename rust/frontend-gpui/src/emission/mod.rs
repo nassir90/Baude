@@ -524,6 +524,10 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         profiles::pending_note(&pid_here, Some(""), "reopen");
                         told.join(" ")
                     });
+                    let mut asked = asked;
+                    if model.hosted {
+                        asked.on_cancel("The hosting window closed before the browser answered");
+                    }
                     let mut reply = control.run(req).await;
                     if let Some(note) = note {
                         reply.set_note(note);

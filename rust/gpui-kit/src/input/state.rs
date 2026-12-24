@@ -342,6 +342,7 @@ pub struct InputState {
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) styler: Option<Styler>,
+    format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
 
 /// A text's styles, the app's theme at hand: (bytes, style), in any order, overlapping or not; what none covers is
@@ -429,6 +430,7 @@ impl InputState {
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
             styler: None,
+            format_paste: None,
         }
     }
 
@@ -1602,21 +1604,31 @@ impl InputState {
         self.last_edit
     }
 
-    /// text put in as a paste is (in place of what's selected, its line breaks made ours, no completions asked for,
-    /// the cursor kept in view): a paste whose words were made elsewhere (a copy's HTML as Markdown).
+    /// Format pasted text before recording it, with the current text and
+    /// selection available for context. The result is one undoable edit.
+    pub fn format_paste(mut self, format: fn(&str, Range<usize>, &str) -> String) -> Self {
+        self.format_paste = Some(format);
+        self
+    }
+
+    /// The clipboard and converted HTML use the same insertion path.
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_text_in_range_silent(None, text, window, cx);
+        let cleaned = clean_line_breaks(text, self.mode.is_single_line());
+        if let Some(format) = self.format_paste {
+            let range = self.ime_marked_range.map(Into::into).unwrap_or_else(|| self.selection_range());
+            let formatted = format(&self.text.to_string(), range, &cleaned);
+            self.history.break_group();
+            self.replace_text_in_range_silent(None, &formatted, window, cx);
+            self.history.break_group();
+        } else {
+            self.replace_text_in_range_silent(None, &cleaned, window, cx);
+        }
         self.scroll_to(self.cursor(), None, cx);
     }
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(clipboard) = cx.read_from_clipboard() {
-            // (other apps' line breaks made ours: Windows' \r\n, old Macs' \r, Word's and Notes' line and paragraph
-            // separators; kept, they ran a paste's lines together)
-            let new_text = clean_line_breaks(&clipboard.text().unwrap_or_default(), self.mode.is_single_line());
-
-            self.replace_text_in_range_silent(None, &new_text, window, cx);
-            self.scroll_to(self.cursor(), None, cx);
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(&text, window, cx);
         }
     }
 

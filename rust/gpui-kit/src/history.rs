@@ -70,6 +70,13 @@ where
         self
     }
 
+    /// Keep adjacent edits on opposite sides of an explicit undo boundary,
+    /// even inside the typing interval.
+    pub(crate) fn break_group(&mut self) {
+        self.grouping = false;
+        self.version += 1;
+    }
+
     /// Start grouping changes, this will prevent the version from being incremented until `end_grouping` is called.
     pub fn start_grouping(&mut self) {
         self.grouping = true;
@@ -208,6 +215,23 @@ mod tests {
         fn set_version(&mut self, version: usize) {
             self.version = version;
         }
+    }
+
+    #[test]
+    fn paste_is_separate_from_typing_on_both_sides() {
+        let mut history: History<TabIndex> = History::new().group_interval(Duration::from_secs(60));
+        history.push(1.into());
+        history.break_group();
+        history.push(2.into());
+        history.break_group();
+        history.push(3.into());
+        for expected in [3, 2, 1] {
+            let changes = history.undo().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].tab_index, expected);
+        }
+        assert_eq!(history.redo().unwrap()[0].tab_index, 1);
+        assert_eq!(history.redo().unwrap()[0].tab_index, 2);
     }
 
     #[test]

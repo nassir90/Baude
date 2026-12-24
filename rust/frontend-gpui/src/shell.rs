@@ -903,7 +903,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+        let composer = cx.new(|cx| InputState::new(window, cx)
+            .auto_grow(1, 10)
+            .styled(frontend_gpui::markdown_style::styler())
+            .format_paste(client_core::markdown_box::pasted_list));
         // (the Git page's requests, to the open chat's host over the network; a commit the chat made shown in it)
         let git_link: side_panel::git::Link = {
             let (network, runtime) = (network.clone(), runtime.clone());

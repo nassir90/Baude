@@ -1,0 +1,111 @@
+//! Headless regression scene. No picks are seeded. All selections and removals
+//! go through the window's normal reader and text-view mouse handlers.
+use super::*;
+use gpui::{MouseButton as B, PlatformInput as E};
+
+impl Record {
+    pub(super) fn passage_scene(&mut self, mode: String, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == "bars" {
+            self.meta.first_said = Some("> Review the outline\n\nWhat does this mean?".into());
+        }
+        let mut records = Records::default();
+        for i in 0..60 {
+            let text = match (mode.as_str(), i) {
+                ("numbered", 30) => "1. Review the outline\n2. Share the draft".into(),
+                ("third", 30) => "```rust\nlet count = 2;\nlet next = count + 1;\nlet draft = outline;\n```".into(),
+                ("list", 30) => "- Review the outline\n- Review the outline".into(),
+                ("line" | "three", 30) => "Review the outline and send a draft to the team.".into(),
+                ("table" | "column", 30) => "| Task | Owner |\n| --- | --- |\n| Review the outline | Mira |".into(),
+                ("code", 30) => "```rust\nlet draft = outline;\n```".into(),
+                _ => format!("Day {i}   Review the outline and send a draft to the team. Check the revised milestones before publication."),
+            };
+            records.items.push(Said::Start { text, id: Some(format!("day-{i}")) });
+        }
+        let chat = OpenChat { path: "studio-session.jsonl".into(), title: "Project journal".into(), cwd: String::new() };
+        self.tabs.push(Tab::Chat(Chat { chat, records }));
+        self.selected = self.tabs.len() - 1;
+        let scroll = self.chat_scroll.clone();
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            let pause = Duration::from_millis(180);
+            cx.background_executor().timer(pause).await;
+            scroll.scroll_to_top_of_item(28);
+            let _ = weak.update(cx, |_, cx| cx.notify());
+            cx.background_executor().timer(pause).await;
+            if mode == "shared" {
+                // Use the ordinary Baude chat selection path, with no Record picks.
+                let start = scroll.bounds_for_item(30).unwrap().origin + scroll.offset() + gpui::point(px(42.), px(31.));
+                let _ = weak.update_in(cx, |_, window, cx| {
+                    gpui_kit::text::set_chat_selection(window.window_handle().window_id(), Some((start, start + gpui::point(px(100.), px(0.)))));
+                    cx.notify();
+                });
+                cx.background_executor().timer(pause * 2).await;
+                let _ = weak.update_in(cx, |_, window, _| {
+                    let pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
+                    eprintln!("Ordinary chat selection {pieces:?}");
+                });
+                return;
+            }
+            let mut drags = match mode.as_str() {
+                "middle" => [(30, 75., 31., 83.), (32, 24., 10., 125.)],
+                "third" => [(30, 34., 58., 109.), (32, 24., 10., 125.)],
+                "column" => [(30, 398., 43., 50.), (32, 24., 10., 125.)],
+                "numbered" => [(30, 37., 14., 107.), (30, 37., 34., 105.)],
+                "three" => [(30, 24., 12., 50.), (30, 98., 12., 45.)],
+                "wrap" => [(30, 22., 31., 100.), (32, 24., 10., 125.)],
+                "list" => [(30, 26., 14., 118.), (30, 26., 38., 118.)],
+                "line" => [(30, 24., 12., 96.), (30, 170., 12., 99.)],
+                "table" => [(30, 33., 43., 109.), (32, 24., 10., 125.)],
+                "code" => [(30, 34., 21., 109.), (32, 24., 10., 125.)],
+                _ => [(30, 24., 10., 214.), (32, 24., 10., 214.)],
+            }.to_vec();
+            if mode == "three" { drags.push((30, 165., 12., 60.)); }
+            for (step, (ix, x, y, width)) in drags.into_iter().enumerate() {
+                let b = scroll.bounds_for_item(ix).unwrap();
+                let pos = b.origin + scroll.offset() + gpui::point(px(x + 20.), px(y));
+                let end = pos + gpui::point(px(width), px(0.));
+                let modifiers = gpui::Modifiers { platform: step > 0, ..Default::default() };
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent { position: pos, modifiers, ..Default::default() }),
+                    E::MouseDown(gpui::MouseDownEvent { position: pos, button: B::Left, click_count: 1, modifiers, ..Default::default() }),
+                    E::MouseMove(gpui::MouseMoveEvent { position: end, pressed_button: Some(B::Left), modifiers, ..Default::default() }),
+                    E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Left, click_count: 1, modifiers, ..Default::default() }),
+                    E::MouseMove(gpui::MouseMoveEvent { position: end + gpui::point(px(41.), px(50.)), ..Default::default() }),
+                ] {
+                    let _ = cx.update(|w,c| { w.dispatch_event(event,c); });
+                    cx.background_executor().timer(pause).await;
+                }
+                let _ = weak.update(cx, |this, _| eprintln!("Record selection {step} {:?}", this.meta.passages.label()));
+            }
+            if mode == "away" {
+                scroll.scroll_to_top_of_item(40);
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+            if matches!(mode.as_str(), "wide" | "remove") {
+                let _ = weak.update(cx, |this,cx| { this.side = false; cx.notify(); });
+                cx.background_executor().timer(pause * 2).await;
+                scroll.scroll_to_top_of_item(28);
+                let _ = weak.update(cx, |_,cx| cx.notify());
+                cx.background_executor().timer(pause * 2).await;
+                if mode == "remove" {
+                    let position = scroll.bounds_for_item(30).unwrap().origin + scroll.offset() + gpui::point(px(65.),px(10.));
+                    let modifiers = gpui::Modifiers { platform:true, ..Default::default() };
+                    for event in [
+                        E::MouseMove(gpui::MouseMoveEvent { position, modifiers, ..Default::default() }),
+                        E::MouseDown(gpui::MouseDownEvent { position, button:B::Left, click_count:1, modifiers, ..Default::default() }),
+                        E::MouseUp(gpui::MouseUpEvent { position, button:B::Left, click_count:1, modifiers, ..Default::default() }),
+                    ] {
+                        let _ = cx.update(|w,c| { w.dispatch_event(event,c); });
+                        cx.background_executor().timer(pause).await;
+                    }
+                    let _ = weak.update(cx, |this,_| {
+                        assert_eq!(this.meta.marks.count(), 1);
+                        assert_eq!(this.meta.passages.picks.len(), 1);
+                        assert!(this.meta.passages.picks[0].contains("32"));
+                        eprintln!("Record passage removal passed");
+                    });
+                }
+            }
+        }).detach();
+    }
+}

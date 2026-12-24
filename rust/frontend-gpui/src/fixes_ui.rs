@@ -681,7 +681,7 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
                 .into_any_element();
         }
         if let Some(data) = data {
-            return gpui::img(crate::picture::source_in(&data, px(360.)))
+            return gpui_kit::thumbnail::image(crate::picture::source_in(&data, px(360.)), cx)
                 .size_full()
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element();

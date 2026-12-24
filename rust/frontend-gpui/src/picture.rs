@@ -572,40 +572,24 @@ pub fn thumbnail(data: &Arc<[u8]>, tall: Pixels) -> impl gpui::IntoElement + gpu
     use gpui::{IntoElement as _, Styled as _, StyledImage as _};
     let data = data.clone();
     gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, cx| {
-        let loading = loading(cx);
-        gpui::img(source_in(&data, tall))
+        gpui_kit::thumbnail::image(source_in(&data, tall), cx)
             .size_full()
+            .rounded(gpui::px(4.))
             .object_fit(gpui::ObjectFit::Contain)
-            .with_loading(move || loading())
             .into_any_element()
     })
 }
 
-pub fn loading(cx: &App) -> impl Fn() -> gpui::AnyElement + use<> {
-    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
-    use gpui_kit::ActiveTheme as _;
-    let color = cx.theme().muted_foreground;
-    move || {
-        gpui::div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(color.opacity(0.08))
-            .text_color(color)
-            .child("…")
-            .into_any_element()
-    }
-}
+pub use gpui_kit::thumbnail::loading;
 
 /// Outlining feedback captures involves rendering SVG and encoding a new PNG.
 /// Keep it in the same background asset as the thumbnail decode.
 pub fn capture(cap: client_core::feedback::Capture, color: [f32; 3]) -> impl gpui::IntoElement + gpui::Styled {
     use gpui::{IntoElement as _, Styled as _};
     let cap = Arc::new(cap);
-    gpui_kit::thumbnail::visible(Arc::as_ptr(&cap) as u64, move |_, _| {
+    gpui_kit::thumbnail::visible(Arc::as_ptr(&cap) as u64, move |_, cx| {
         let digest = crate::ui::hash((&cap.png, &cap.regions, color.map(f32::to_bits)));
-        gpui::img(ImageSource::Custom(Arc::new(move |window, cx| {
+        gpui_kit::thumbnail::image(ImageSource::Custom(Arc::new(move |window, cx| {
             let file = File {
                 marks: Some((cap.clone(), color)),
                 data: Arc::default(),
@@ -613,7 +597,7 @@ pub fn capture(cap: client_core::feedback::Capture, color: [f32; 3]) -> impl gpu
                 tall: Some((160. * window.scale_factor()) as u32),
             };
             drawn::<Decode>(&Of::File(file.clone()), &file, window, cx)
-        })))
+        })), cx)
         .size_full()
         .into_any_element()
     })

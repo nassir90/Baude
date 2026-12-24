@@ -866,9 +866,9 @@ impl Shell {
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
         let text = inboxask::body(ask, &version, cutting);
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
-        let weak=cx.entity().downgrade();
-        let (body,_) = inboxask::with_kept_pictures(&text,&version,|name|{
-            let path=inboxask::kept_picture(&host,&id,number,name);
+        let weak = cx.entity().downgrade();
+        let (body, _) = inboxask::with_kept_pictures(&text, &version, |name| {
+            let path = inboxask::kept_picture(&host, &id, number, name);
             if path.is_file() {
                 if let Some(shown) = frontend_gpui::looping_video::shown(&path) {
                     return Some(shown);
@@ -2443,7 +2443,7 @@ impl Shell {
         let weak = cx.entity().downgrade();
         gpui_kit::thumbnail::visible(frontend_gpui::ui::hash((&host, &id, number, &name)), move |visit, cx| {
             if let Some(path) = path {
-                return gpui::StyledImage::object_fit(gpui::img(path).size_full(), gpui::ObjectFit::Cover).into_any_element();
+                return gpui::StyledImage::object_fit(gpui_kit::thumbnail::image(path.into(), cx).size_full().rounded(px(8.)), gpui::ObjectFit::Cover).into_any_element();
             }
             cx.defer(move |cx| {
                 if visit.current() {

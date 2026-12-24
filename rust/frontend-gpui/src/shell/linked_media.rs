@@ -22,7 +22,7 @@ use client_core::{
 use frontend_gpui::media::{self, Preview, play::{self, Playing}};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, StyledImage as _,
-    Task, WeakEntity, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
+    Task, WeakEntity, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
 };
 use gpui_kit::{
     ActiveTheme as _,
@@ -680,7 +680,8 @@ fn forget(file: &File, visit: &Visit) {
 fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, cx: &mut App) -> AnyElement {
     match made {
         Some(p) => match &p.picture {
-            Some(data) => img(frontend_gpui::picture::source_in(data, tall))
+            Some(data) => gpui_kit::thumbnail::image(frontend_gpui::picture::source_in(data, tall), cx)
+                .rounded(px(token("radius")))
                 .size_full()
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),

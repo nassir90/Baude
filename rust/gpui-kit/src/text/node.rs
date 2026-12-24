@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight, Half,
     HighlightStyle, InteractiveElement as _, IntoElement, ListState, ObjectFit,
     ParentElement, SharedString, SharedUri, StatefulInteractiveElement, Styled, StyledImage as _,
-    Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    Window, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 use markdown::mdast;
 use ropey::Rope;
@@ -731,7 +731,7 @@ impl Paragraph {
                         .when_some(image.width, |this, width| this.w(width))
                         .child(
                             crate::thumbnail::visible(ix as u64, move |_, cx| match source {
-                                Some(source) => img(source).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                                Some(source) => crate::thumbnail::image(source, cx).size_full().object_fit(ObjectFit::Contain).into_any_element(),
                                 None => {
                                     if let Some(ask) = pending {
                                         ask(cx);

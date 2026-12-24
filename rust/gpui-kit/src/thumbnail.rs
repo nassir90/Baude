@@ -88,6 +88,30 @@ pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut App) -> AnyElement + 'sta
     )
 }
 
+/// GPUI tracks loading state only for images with an element ID. The
+/// containing tile supplies the unique parent ID for each slot.
+pub fn image(source: gpui::ImageSource, cx: &App) -> impl IntoElement + Styled + gpui::StyledImage + use<> {
+    use gpui::{InteractiveElement as _, StyledImage as _};
+    gpui::img(source).id("thumbnail-image").with_loading(loading(cx))
+}
+
+pub fn loading(cx: &App) -> impl Fn() -> gpui::AnyElement + use<> {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+    use crate::ActiveTheme as _;
+    let color = cx.theme().muted_foreground;
+    move || {
+        gpui::div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color.opacity(0.08))
+            .text_color(color)
+            .child("…")
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

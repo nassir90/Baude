@@ -20,7 +20,7 @@ use client_core::{
 use gpui::{
     AnyElement, App, AppContext as _, Task, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder, px,
 };
 use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, thumbnail::{Visit, visible}, tooltip::Tooltip};
 
@@ -237,7 +237,8 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
         });
         match hit {
             Some((_, Some(bytes))) if bytes.is_empty() => icon(icon_asset(core::file_icon(&key.0))).into_any_element(),
-            Some((_, Some(bytes))) => img(crate::picture::source(&bytes))
+            Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), cx)
+                .rounded(px(if size == core::THUMB * 2 { 3. } else { 6. }))
                 .size_full()
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),

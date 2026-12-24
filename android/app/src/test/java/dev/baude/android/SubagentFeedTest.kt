@@ -199,7 +199,7 @@ class SubagentFeedTest {
         val req1 = feed.request("s1")
         assertEquals("agent-azzz99.jsonl", req1.optString("name"))
         val err = WireCheck.refused(WireCheck.INVALID, 1, "subagents.name: subagents has no such field")
-        assertTrue(feed.rejectedName(err))
+        assertTrue(feed.refused(err))
         assertFalse(feed.useName)
 
         // Retry omits `name`
@@ -217,6 +217,56 @@ class SubagentFeedTest {
         assertFalse(feed.take(reply(listOf(file("agent-azzz99.jsonl", mine)), more = false)))
         assertEquals(listOf("you", "thinking", "bot"), feed.shownLines().map { it.kind })
         assertEquals("Target answer", feed.shownLines().last().text)
+    }
+
+    @Test fun asksForMetasAloneTillItsAgentIdIsKnown() = runBlocking {
+        val agent = Subagent("toolu_m", "Metas", "Explore", "Look")
+        val feed = SubagentFeed(agent)
+        val req = feed.request("s1")
+        assertTrue(req.getBoolean("metas"))
+        assertFalse(req.has("name"))
+        assertEquals(SUBAGENT_METAS_LIMIT, req.getInt("limit"))
+
+        val again = feed.take(reply(listOf(
+            file("agent-aother.meta.json", """{"toolUseId":"toolu_x"}"""),
+            file("agent-am1.meta.json", """{"toolUseId":"toolu_m"}""")), more = false))
+        assertTrue(again)
+        assertEquals("am1", agent.agentId.value)
+        // (known: its transcript alone, and metas no more)
+        val next = feed.request("s1")
+        assertEquals("agent-am1.jsonl", next.optString("name"))
+        assertFalse(next.has("metas"))
+        assertEquals(SUBAGENT_CHUNK_LIMIT, next.getInt("limit"))
+    }
+
+    @Test fun olderHostRefusingMetasIsAskedWithout() = runBlocking {
+        val feed = SubagentFeed(Subagent("toolu_r", "Refused", "Explore", "Look"))
+        assertTrue(feed.request("s1").has("metas"))
+        assertTrue(feed.refused(WireCheck.refused(WireCheck.INVALID, 1, "subagents.metas: subagents has no such field")))
+        val req = feed.request("s1")
+        assertFalse(req.has("metas"))
+        assertEquals(SUBAGENT_OLD_HOST_LIMIT, req.getInt("limit"))
+        // (refused again: nothing left to go without, so not asked at once for ever)
+        assertFalse(feed.refused(WireCheck.refused(WireCheck.INVALID, 2, "subagents: refused")))
+        // (its own found: asked for by name still, as a host can know name and not metas)
+        assertTrue(feed.take(reply(listOf(file("agent-ar1.meta.json", """{"toolUseId":"toolu_r"}""")), more = false)))
+        assertEquals("agent-ar1.jsonl", feed.request("s1").optString("name"))
+    }
+
+    @Test fun olderHostIgnoringMetasIsToldTheTranscriptsAreHad() = runBlocking {
+        val agent = Subagent("toolu_i", "Ignored", "Explore", "Look")
+        val feed = SubagentFeed(agent)
+        // Its first answer is the start of a transcript of 5 MB: said to be had whole, so no more of it comes
+        assertTrue(feed.take(reply(listOf(file("agent-abig.jsonl", "{}\n", size = 5_000_000L)), more = true)))
+        val req = feed.request("s1")
+        assertEquals(5_000_000L, req.getJSONObject("have").getJSONArray("agent-abig.jsonl").getLong(0))
+        assertEquals(SUBAGENT_OLD_HOST_LIMIT, req.getInt("limit"))
+        // Its own it turns out: read from its start
+        assertTrue(feed.take(reply(listOf(file("agent-abig.meta.json", """{"toolUseId":"toolu_i"}""")), more = false)))
+        val own = feed.request("s1")
+        assertEquals("agent-abig.jsonl", own.optString("name"))
+        assertFalse(own.getJSONObject("have").has("agent-abig.jsonl"))
+        assertEquals(SUBAGENT_CHUNK_LIMIT, own.getInt("limit"))
     }
 
     @Test fun meshPreservesAgentIdAcrossLiveEventsTranscriptReplayAndToolUseResult() {

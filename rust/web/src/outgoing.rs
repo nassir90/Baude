@@ -250,10 +250,7 @@ pub fn Unsent(#[prop(into)] messages: Signal<Vec<Going>>) -> impl IntoView {
             let under = {
                 let (shell, id, kept) = (shell.clone(), id.clone(), g.message.named.clone());
                 Memo::new(move |_| shell.read(|app| {
-                    if !app.unanswered.contains(&id) { return None; }
-                    let name = label(app, &on).unwrap_or_else(|| kept.clone());
-                    let there = app.hosts.remotes.get(&on).is_some_and(|r| r.client.is_some());
-                    Some((say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]), !there))
+                    client_core::resend::unconfirmed(app, &on, &id, &kept).map(|(why, there)| (why, !there))
                 }))
             };
             let pictures = g.message.files.iter().cloned().filter_map(client_core::resend::KeptFile::attachment)

@@ -457,12 +457,7 @@ impl Shell {
         let ours = self.outbox.get(id).filter(|m| m.going());
         let queued = ours.map(|m| m.queued);
         self.network.read(|app| {
-            if !app.unanswered.contains(id) { return None; }
-            let remote = app.hosts.remotes.get(host);
-            let there = remote.is_some_and(|r| r.client.is_some());
-            let kept = ours.map(|m| m.with.named.as_str()).filter(|n| !n.is_empty());
-            let name = remote.and_then(|r| r.label()).or(kept).unwrap_or(host).to_owned();
-            let why = say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]);
+            let (why, there) = client_core::resend::unconfirmed(app, host, id, ours.map_or("", |m| &m.with.named))?;
             // (one its host's been given just now is its to take, unless it can be taken out of its queue)
             Some(Unconfirmed { why, cancel: queued.filter(|queued| *queued || !there).map(|_| id.to_owned()) })
         })
@@ -830,7 +825,7 @@ impl Shell {
         };
         let files = m.with.attachments.iter().map(|h| h.attachment().into()).collect();
         let (SentTo::Chat(HostItem { host, .. }) | SentTo::Ask(HostItem { host, .. })) = &to;
-        let named = self.network.read(|app| app.hosts.remotes.get(host).and_then(|r| r.label()).map(str::to_owned)).unwrap_or_else(|| m.with.named.clone());
+        let named = self.network.read(|app| app.hosts.remotes.get(host).filter(|r| r.info.is_some() || m.with.named.is_empty()).and_then(|r| r.label()).map(str::to_owned)).unwrap_or_else(|| m.with.named.clone());
         Unanswered { id: m.id.clone(), to, text: m.text.clone(), queued: m.queued, chat, files, named }
     }
 

@@ -65,6 +65,17 @@ impl Hands<'_> {
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
+    /// A click on a link, another chat's folder the last that was drawn as it's let go of.
+    async fn press(&mut self, position: Point<gpui::Pixels>, button: MouseButton) {
+        self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
+        let _ = self.cx.update(|window, cx| {
+            crate::shell::md_links::set_base(Some(crate::shell::md_links::Base::Here("/private/tmp".into())));
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }), cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
     async fn dictate(&mut self) {
         self.until("the dictation starts", |shell, window, cx| {
             shell.voice.dictation = baude_voice::Dictation::scene("listening");
@@ -132,6 +143,11 @@ impl Hands<'_> {
 
     /// Where a picture of one colour is drawn: the middle of it, once it's there.
     async fn seen(&mut self, colour: [u8; 3]) -> Point<gpui::Pixels> {
+        self.spotted("the picture in the document", colour, 5000).await
+    }
+
+    /// The middle of what's drawn in a colour, once there's that much of it.
+    async fn spotted(&mut self, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
         let start = Instant::now();
         loop {
             let found = self.cx.update(|window, cx| {
@@ -145,13 +161,13 @@ impl Hands<'_> {
                     }
                 }
                 let scale = window.scale_factor();
-                (n > 5000).then(|| gpui::point(px((x / n) as f32 / scale), px((y / n) as f32 / scale)))
+                (n > least).then(|| gpui::point(px((x / n) as f32 / scale), px((y / n) as f32 / scale)))
             });
             if let Ok(Some(at)) = found {
                 return at;
             }
             if start.elapsed() > MOST {
-                fail("the picture in the document", self.cx);
+                fail(what, self.cx);
             }
             self.cx.background_executor().timer(Duration::from_millis(200)).await;
         }
@@ -389,6 +405,77 @@ impl Shell {
             eprintln!("voice:frame-keys passed");
             let app: &mut gpui::AsyncApp = hands.cx;
             app.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:frame-links` (#745), with linked-web: in a chat in a window of its own, a web picture and a file's link clicked
+    /// and the link right-clicked, all in that window, the Baude window's chat being another folder's.
+    pub(in crate::shell) fn scene_frame_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let main = self.window;
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            let _ = hands.cx.update(|window, _| window.resize(gpui::size(px(940.), px(900.))));
+            // (nothing here's opened outside: a link nobody takes would be the desktop's to open)
+            hands
+                .until("links here are Baude's to open", |_, window, _| crate::shell::md_links::shell_of(window.window_handle().window_id()).is_some())
+                .await;
+            let at = hands.spotted("the web picture in the reply", [0xe8, 0xe2, 0xd0], 5000).await;
+            hands.click(at).await;
+            hands.until("the web picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            hands.apart(main).await;
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("the picture gone", |shell, _, _| shell.lightbox.is_none()).await;
+            eprintln!("voice:frame-links: the web picture");
+            let link = hands.cx.update(|_, cx| gpui::Rgba::from(gpui_kit::ActiveTheme::theme(&*cx).link)).expect("a theme");
+            let at = hands.spotted("the link", [link.r, link.g, link.b].map(|c| (c * 255.).round() as u8), 300).await;
+            hands.press(at, MouseButton::Left).await;
+            hands.until("the file opened in a dialog here", |shell, window, cx| shell.dialog_up(window, cx)).await;
+            hands.cx.background_executor().timer(Duration::from_millis(700)).await;
+            let _ = hands.cx.update(|window, cx| shoot("-file", window, cx));
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("the dialog closed", |shell, window, cx| !shell.dialog_up(window, cx)).await;
+            eprintln!("voice:frame-links: the file");
+            hands.press(at, MouseButton::Right).await;
+            hands.until("the link's menu", |shell, _, _| shell.link_menu.is_some()).await;
+            hands.cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = hands.cx.update(|window, cx| shoot("-menu", window, cx));
+            let _ = hands.cx.update(|_, cx| main.update(cx, |_, window, cx| shoot("-menu-main", window, cx)));
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape closes the menu", |shell, _, _| shell.link_menu.is_none()).await;
+            // (Open in Files, its third: the Baude window's page)
+            hands.press(at, MouseButton::Right).await;
+            hands.until("the link's menu again", |shell, _, _| shell.link_menu.is_some()).await;
+            hands.click(at + gpui::point(px(40.), px(78.))).await;
+            hands
+                .until("Open in Files shows them beside the chat", |shell, _, _| {
+                    shell.link_menu.is_none() && shell.side.page == client_core::side_panel::Page::Files
+                })
+                .await;
+            eprintln!("voice:frame-links: its menu");
+            // (a passage's menu here too, and Escape one thing at a time: the menu, the passage, then the dictation)
+            hands.dictate().await;
+            hands.until("the chat's text selected", |shell, _, cx| { shell.chat_select_all(cx); true }).await;
+            hands.write().await;
+            hands.press(at + gpui::point(px(0.), px(90.)), MouseButton::Right).await;
+            hands.until("the passage's menu", |shell, window, _| shell.sel_menu.is_some_and(|(_, over)| over == window.window_handle())).await;
+            let _ = hands.cx.update(|window, cx| shoot("-passage", window, cx));
+            hands.write().await;
+            for (what, menu, passage, dictating) in [("the menu", false, true, true), ("the passage", false, false, true), ("the dictation", false, false, false)] {
+                hands.key("escape", false);
+                hands.up("escape");
+                hands
+                    .until(&format!("Escape lets go of {what} alone"), |shell, _, _| {
+                        (shell.sel_menu.is_some(), shell.chat_sel.as_ref().is_some_and(|s| s.selects()), shell.voice.dictation.is_some()) == (menu, passage, dictating)
+                    })
+                    .await;
+            }
+            eprintln!("voice:frame-links passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();
     }

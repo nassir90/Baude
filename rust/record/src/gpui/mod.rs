@@ -913,7 +913,7 @@ impl Record {
                         cx.spawn_in(window, async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(2)).await;
                             let _ = this.update_in(cx, |this, window, cx| {
-                                if let Some(host) = this.host_pages.access.first().map(|a| a.host.clone()) {
+                                if let Some(host) = this.host_pages.access_listed.first().cloned() {
                                     this.edit_group(&host, None, window, cx);
                                 }
                             });

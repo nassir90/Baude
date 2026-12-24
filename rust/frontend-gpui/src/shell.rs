@@ -2963,7 +2963,7 @@ impl Shell {
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
     fn open_asked_runs(&mut self) {
-        self.open_asked(self.chat_asks(), Rc::new(self.shown.clone()), self.list.clone());
+        self.open_asked(self.chat_asks(), Rc::clone(&self.shown), self.list.clone());
         self.open_asked(self.meta_asks(), Rc::clone(&self.meta.blocks), self.meta.list().clone());
     }
 

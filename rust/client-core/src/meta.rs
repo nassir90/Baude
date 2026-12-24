@@ -85,6 +85,8 @@ pub trait Env {
     fn highlight(&self, chats: &[HostItem]);
     /// UI under Meta's reply: a setting's row ("setting:<name>"), or chats as rows to click ("chats", items).
     fn show(&self, what: &str, items: &[HostItem]);
+    /// A capability's access rules' rows, one for each of these hosts, for the user to change.
+    fn show_access(&self, _capability: &str, _hosts: &[crate::host_filter::HostChoice]) {}
     /// One of the app's forms brought up under Meta's reply (open_form): its id, name and values as it opens, drawn
     /// for the user to finish and submit (crate::meta_forms).
     fn open_form(&self, _id: &str, _name: &str, _values: &crate::meta_forms::Values) -> Result<(), String> {
@@ -813,8 +815,9 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let Some(rows) = network.read(|app| section(settings, app, part)) else {
                 return error(say("meta_prompt.no_part", &[("part", part.into()), ("parts", PARTS.join(", ").as_str().into())]));
             };
+            let access = if part == "settings" { crate::meta_access::rows(network).await } else { vec![] };
             let f = a.filter.trim().to_lowercase();
-            let rows: Vec<String> = rows.into_iter().filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
+            let rows: Vec<String> = rows.into_iter().chain(access).filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
             text(if rows.is_empty() { say("kube.no_value", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
         }
         "layout" => match env.layout() {
@@ -879,6 +882,16 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                 format!("Filled. {state}")
             })
         }
+        "set_setting" if let Some(rule) = crate::meta_access::rule_named(&a.name) => {
+            let value = a.value.as_str().map_or_else(|| a.value.to_string(), str::to_owned);
+            match crate::meta_access::narrow(network, rule, &value).await {
+                Ok((host, now)) => {
+                    env.show_access(crate::access_rules::capability(rule), &[host]);
+                    text(now)
+                }
+                Err(e) => error(e),
+            }
+        }
         "set_setting" => {
             let Some(def) = SETTINGS.iter().find(|s| s.name == a.name.trim()) else {
                 return error(say("meta_prompt.no_setting", &[("setting", a.name.as_str().into())]));
@@ -929,6 +942,13 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                         return error(format!("There's no button {action}: they're {} (app_index buttons).", names.join(", ")));
                     }
                 }
+                return text(say("meta_prompt.shown", &[]));
+            }
+            if let Some(name) = what.strip_prefix("setting:").filter(|n| n.starts_with("access_")) {
+                let Some(rule) = crate::meta_access::rule_named(name) else {
+                    return error(say("meta_prompt.no_setting", &[("setting", name.into())]));
+                };
+                env.show_access(crate::access_rules::capability(rule), &network.read(crate::host_filter::hosts_here));
                 return text(say("meta_prompt.shown", &[]));
             }
             if what == "changelog" {

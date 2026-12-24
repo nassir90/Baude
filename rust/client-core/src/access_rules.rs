@@ -384,6 +384,11 @@ pub fn state_from_set(reply: &AccessSetReply) -> State {
 }
 
 impl State {
+    /// The host's rule by name.
+    pub fn rule(&self, name: &str) -> Option<&AccessRule> {
+        rule_in_rules(&self.rules, name)
+    }
+
     /// Whether the host has all of a capability's rules.
     pub fn has(&self, cap: &str) -> bool {
         rules_of(cap)

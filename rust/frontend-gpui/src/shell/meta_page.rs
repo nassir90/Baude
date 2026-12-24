@@ -41,6 +41,8 @@ pub(super) enum Shown {
     None,
     /// A setting's row: its title, opening Settings.
     Setting(String),
+    /// A capability's access rules, a row a host.
+    Access { capability: String, hosts: Vec<client_core::host_filter::HostChoice> },
     /// Chats to open, as rows.
     Chats(Vec<HostItem>),
     /// Its changelog's link (show changelog).
@@ -239,6 +241,19 @@ impl meta::Env for GpuiEnv {
                 window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_fill(&id, &values, window, cx))).ok()?.ok()
             })
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
+    }
+
+    fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice]) {
+        self.cx.update(|cx| {
+            let Some(window) = self.shell.upgrade().map(|s| s.read(cx).window) else { return };
+            let _ = window.update(cx, |_, window, cx| {
+                self.shell.update(cx, |this, cx| {
+                    frontend_gpui::host_pages::HostPagesOps::access_want(this, hosts, window, cx);
+                    this.meta.shown = Shown::Access { capability: capability.to_owned(), hosts: hosts.to_vec() };
+                    cx.notify();
+                })
+            });
+        });
     }
 
     fn show(&self, what: &str, items: &[HostItem]) {
@@ -728,6 +743,13 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
                     .into_any_element(),
             ),
+            // (not while Settings, which has the same fields, is open over it)
+            Shown::Access { capability, hosts } => {
+                use frontend_gpui::host_pages::{HostPagesHost as _, HostPagesOps as _};
+                let look = frontend_gpui::prefs_kit::Look::of(cx);
+                let rows = if self.hp_open() { vec![] } else { self.access_rows(&hosts, &capability, look, cx) };
+                (!rows.is_empty()).then(|| frontend_gpui::prefs_kit::group(None, None, rows, look).into_any_element())
+            }
             // (Meta's changelog: its link, opening the app's changelog)
             Shown::Changelog => Some(
                 div()

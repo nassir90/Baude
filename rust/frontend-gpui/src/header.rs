@@ -168,8 +168,8 @@ impl RenderOnce for Header {
             .on_mouse_up(MouseButton::Left, window.listener_for(&moving, |m, _, _, _| m.0 = false))
             .on_mouse_down_out(window.listener_for(&moving, |m, _, _, _| m.0 = false))
             .on_mouse_move(window.listener_for(&moving, |m, _, window, _| {
-                if m.0 {
-                    m.0 = false;
+                // (a menu opened by the press, dragged to its item: not the window's drag)
+                if std::mem::take(&mut m.0) && !gpui_kit::press::held(window) {
                     window.start_window_move();
                 }
             }))

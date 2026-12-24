@@ -88,12 +88,14 @@ data=subprocess.check_output(["ffmpeg","-v","error","-i",sys.argv[1],"-vf","scal
 # Find blue highlight runs in the note, between its title and the next heading.
 bands=[]
 for y in range(117,400):
-    xs=[]
+    xs,blue=[],[]
     for x in range(250,660):
         i=(1100*y+x)*3
         r,g,b=data[i:i+3]
-        if b-r>32 and g-r>12:
-            xs.append(x)
+        blue.append(b-r>32 and g-r>12)
+        # (three in a row: a letter's own edge can have one)
+        if all(blue[-3:]) and len(blue)>2:
+            xs.extend([x-2,x-1,x])
     if len(xs)<4:
         continue
     if not bands or bands[-1][1]+1<y:

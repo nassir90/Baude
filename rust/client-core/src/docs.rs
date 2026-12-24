@@ -545,7 +545,8 @@ impl DocsView {
     /// What's written in the editor now (what's accepted of the page, without the changes shown in it): saved a
     /// moment after.
     pub fn typed(&mut self, kept: &str, now: Instant) {
-        if self.target.is_none() || !(self.sensitive || self.saving()) || kept == self.tracked.kept {
+        // (a page put in or taken away whole isn't written in till that's decided)
+        if self.target.is_none() || !self.editable || !(self.sensitive || self.saving()) || kept == self.tracked.kept {
             return;
         }
         set_kept(&mut self.tracked, kept);

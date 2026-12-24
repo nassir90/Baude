@@ -48,8 +48,16 @@ impl Head {
     }
 
     fn choose(&mut self, sid: &str, mode: &str) {
+        self.select(sid, mode, Some(true));
+    }
+
+    fn select(&mut self, sid: &str, mode: &str, save: Option<bool>) {
+        let mut request = json!({"subtype":"set_permission_mode","mode":mode});
+        if let Some(value) = save {
+            request["save_for_next_launch"] = json!(value);
+        }
         let pick = json!({"op":"input","session":sid,"req":43,"msg":{"type":"control_request",
-            "request_id":mode,"request":{"subtype":"set_permission_mode","mode":mode}}});
+            "request_id":mode,"request":request}});
         writeln!(self.0, "{pick}").unwrap();
     }
 
@@ -63,18 +71,50 @@ impl Head {
 }
 
 #[test]
-#[ignore = "build the companion first with cargo build -p baude-testkit --bin fake-claude"]
 fn permission_mode_saved_launched_and_cancelled() {
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let socket = home.path().join("run/host.sock");
-    let fake = Path::new(env!("CARGO_BIN_EXE_baude-daemon")).with_file_name("fake-claude");
-    assert!(fake.is_file(), "build fake-claude first");
-    std::os::unix::fs::symlink(fake, home.path().join("claude")).unwrap();
+    let cli = home.path().join("claude");
     let log = home.path().join("agent.log");
+    // Run in the standalone daemon suite too. With BAUDE_TEST_FAKE_CLAUDE
+    // set, exercise the full testkit CLI instead of the two scripted turns.
+    if let Some(fake) = std::env::var_os("BAUDE_TEST_FAKE_CLAUDE") {
+        std::os::unix::fs::symlink(fs::canonicalize(fake).unwrap(), &cli).unwrap();
+    } else {
+        fs::write(&cli, r#"#!/bin/sh
+case " $* " in
+  *" --permission-mode bypassPermissions "*) echo 'START ["--permission-mode","bypassPermissions"]' >> "$FAKE_CLAUDE_LOG" ;;
+esac
+while IFS= read -r line; do
+    echo "$line" >> "$FAKE_CLAUDE_LOG"
+    case "$line" in
+      *control_request*)
+        id=$(echo "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+        case "$line" in
+          *set_permission_mode*bypassPermissions*|*bypassPermissions*set_permission_mode*)
+            result='"subtype":"error","error":"Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"' ;;
+          *) result='"subtype":"success","response":{}' ;;
+        esac
+        printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$result" ;;
+      *user*) echo '{"type":"result","subtype":"success","result":"ok"}' ;;
+    esac
+done
+"#).unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let _daemon = serve(home, &socket);
     let mut desktop = Head::new(&socket, None);
     let mut phone = Head::new(&socket, None);
     let sid = desktop.start();
+    for opt_in in [None, Some(false)] {
+        desktop.select(&sid, "bypassPermissions", opt_in);
+        let refused = desktop.reply("bypassPermissions");
+        assert_eq!(refused["subtype"], "error", "{refused}");
+        assert!(refused.get("next_permission_mode").is_none());
+        let listing = phone.listing(&sid);
+        assert!(listing.get("next_permission_mode").is_none());
+        assert_eq!(listing["mode"], "default");
+    }
     desktop.choose(&sid, "bypassPermissions");
     let saved = desktop.reply("bypassPermissions");
     assert_eq!(
@@ -97,6 +137,7 @@ fn permission_mode_saved_launched_and_cancelled() {
     assert_eq!(listing["mode"], "bypassPermissions");
     assert!(listing.get("next_permission_mode").is_none());
     let launches = fs::read_to_string(log).unwrap();
+    assert!(!launches.contains("save_for_next_launch"));
     assert!(launches.lines().any(|line| line.starts_with("START ")
         && line.contains(r#""--permission-mode","bypassPermissions""#)));
     let second = desktop.start();

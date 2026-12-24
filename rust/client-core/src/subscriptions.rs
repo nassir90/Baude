@@ -1299,6 +1299,8 @@ pub fn sign_in_again_msg(account: &Account) -> Accounts {
 /// (with the page's link), then what can be done now.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignInCard {
+    /// A clone used for rendering still belongs to this attempt. A retry gets a new identity.
+    attempt: std::sync::Arc<()>,
     pub codex: bool,
     pub signing_in_key: &'static str,
     pub title: String,
@@ -1343,6 +1345,14 @@ fn split_link(
 }
 
 impl SignInCard {
+    pub fn attempt(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(&self.attempt)
+    }
+
+    pub fn belongs_to(&self, attempt: &std::sync::Weak<()>) -> bool {
+        self.attempt().ptr_eq(attempt)
+    }
+
     /// Claude's (or Antigravity's: signing_in "subscriptions.antigravity_signing_in") code-paste sign-in, starting.
     pub fn code(signing_in_key: &'static str) -> Self {
         let mut card = SignInCard {
@@ -1972,6 +1982,35 @@ mod tests {
         let mut settings = Settings::default();
         settings.subscription_view = Some(View::Provider);
         assert_eq!(set_view(&settings, View::Provider), View::None);
+    }
+
+    #[test]
+    fn signin_retries_isolate_browser_device_and_pasted_code_events() {
+        let mut card = SignInCard::codex(false, false);
+        let first = card.attempt();
+        assert!(card.clone().belongs_to(&first));
+        card.login(&serde_json::from_str(r#"{"state":"signing_in","method":"browser","url":"https://example.invalid/login","port":1455}"#).unwrap());
+        assert_eq!(card.relay_port, Some(1455));
+        assert!(card.address_box && card.cancel && !card.again);
+        assert!(card.body.as_ref().unwrap().1.is_some());
+        card.ended(Err("cancelled"));
+        assert!(card.again && !card.cancel && !card.address_box);
+        assert_eq!(card.relay_port, None);
+        drop(card);
+        let mut retry = SignInCard::codex(false, true);
+        assert!(!retry.belongs_to(&first));
+        retry.login(&serde_json::from_str(r#"{"state":"signing_in","method":"device","url":"https://example.invalid/device","code":"SAMPLE"}"#).unwrap());
+        assert_eq!(retry.device_code.as_deref(), Some("SAMPLE"));
+        assert!(!retry.address_box);
+        retry.login(&serde_json::from_str(r#"{"state":"signed_in","method":"device"}"#).unwrap());
+        assert!(retry.done && retry.device_code.is_none());
+        let mut claude = SignInCard::code("sign_in.signing_in");
+        claude.heard("Open https://example.invalid/login");
+        assert!(claude.code_box && claude.cancel);
+        claude.code_sent();
+        assert!(claude.checking);
+        claude.ended(Err("cancelled"));
+        assert!(claude.again && !claude.code_box && !claude.cancel);
     }
 
     #[test]

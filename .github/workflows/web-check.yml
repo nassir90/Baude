@@ -64,7 +64,7 @@ jobs:
         with:
           workspaces: rust
           key: check
-          save-if: true
+          save-if: ${{ github.event_name == 'push' }}
       - name: The daemon
         working-directory: rust
         run: cargo check --locked -p baude-daemon --features integrations

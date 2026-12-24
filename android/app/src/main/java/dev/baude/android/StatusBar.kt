@@ -162,6 +162,9 @@ fun rememberWindow(hostId: String, model: String?, tokens: Int) {
 
 private fun usedOf(u: JSONObject) = if (u.has("totalTokens") && !u.isNull("totalTokens")) u.optInt("totalTokens") else null
 
+/** More used than its window holds, where that's known. */
+private fun over(u: JSONObject) = u.optInt("maxTokens", 0).let { it > 0 && (usedOf(u) ?: 0) > it }
+
 fun contextShown(chat: Chat, model: String? = Mesh.session(chat.hostId, chat.sid)?.model?.ifBlank { null },
                  usage: JSONObject? = Mesh.session(chat.hostId, chat.sid)?.context?.json()): ContextShown {
     val at = chat.hostId
@@ -182,14 +185,14 @@ fun contextShown(chat: Chat, model: String? = Mesh.session(chat.hostId, chat.sid
         .joinToString("\n") { "${it.optString("name")}: ${fmtTokens(it.optInt("tokens"))}" }
     return ContextShown(Wording.ContextUsage.label,
         Wording.ContextUsage.count(used = fmtTokens(n), total = fmtTokens(total)), minOf(1f, n.toFloat() / total),
-        Wording.ContextUsage.usagePercent(percent = "${Math.round(n * 100.0 / total)}%", categories = lines), n > total)
+        Wording.ContextUsage.usagePercent(percent = "${Math.round(n * 100.0 / total)}%", categories = lines), over(u))
 }
 
 /** Context Exhausted (show_context): the window's outgrown or used up (Codex can compact before its next turn), and
  * no turn running. */
 fun exhausted(chat: Chat): Boolean {
-    val model = Mesh.session(chat.hostId, chat.sid)?.model?.ifBlank { null }
-    val over = contextShown(chat).over && program(model) != "codex"
+    val session = Mesh.session(chat.hostId, chat.sid)
+    val over = session?.context?.json()?.let(::over) == true && program(session.model?.ifBlank { null }) != "codex"
     return (over || chat.chrome.outgrown.value) && !isWorking(chat)
 }
 

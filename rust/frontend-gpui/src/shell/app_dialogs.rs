@@ -835,10 +835,7 @@ impl Shell {
                 .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
                 .is_some_and(|s| s.archived == Some(true))
         });
-        (
-            client_core::main_menu::read_only(&self.area.settings, &item.id) || archived,
-            archived,
-        )
+        client_core::main_menu::read_only_state(&self.area.settings, &item.id, archived)
     }
 
     pub(super) fn toggle_read_only(&mut self, cx: &mut Context<Self>) {

@@ -135,6 +135,7 @@ impl Shell {
         // Offline attempts must leave Escape and retry available. Each new
         // preview owns a distinct Rc, even when revisiting the same message.
         rev.asked = true;
+        self.cutting.push((chat.clone(), uuid.clone()));
         let (id, target) = (chat.id.clone(), uuid.to_string());
         let task = self.runtime.spawn(async move {
             client
@@ -144,15 +145,18 @@ impl Shell {
         });
         cx.spawn(async move |weak, cx| {
             let asked = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            // (said, and the revert left waiting: Esc puts it back, sending asks again)
+            // (said, and the revert left waiting: Esc puts it back, sending asks again; its chat left since, only said)
             let refused = |weak: &gpui::WeakEntity<Shell>, cx: &mut gpui::AsyncApp, why: String| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.with_well(well, |this| {
-                        let Some(r) = this.reverting.as_mut().filter(|r| Rc::ptr_eq(&r.uuid, &uuid)) else { return };
-                        if this.view.selected_chat.as_ref() != Some(&chat) { return; }
+                    this.cutting.retain(|(_, u)| !Rc::ptr_eq(u, &uuid));
+                    let why = say("chat_turns.couldnt_revert", &[("why", why.into())]);
+                    let shown = this.with_well(well, |this| {
+                        let Some(r) = this.reverting.as_mut().filter(|r| Rc::ptr_eq(&r.uuid, &uuid)) else { return false };
                         r.asked = false;
-                        this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+                        this.failure = Some(why.clone());
+                        true
                     });
+                    if shown != Some(true) { this.toast(why, cx); }
                     this.give_back_waiting(&chat, cx);
                     cx.notify();
                 });
@@ -160,39 +164,21 @@ impl Shell {
             if let Err(why) = asked {
                 return refused(&weak, cx, why);
             }
-            // (cut back once its history's dropped it (the well that asked, whichever's active now); a turn it stopped
-            // given a moment to end, then what's in its box sent)
+            // (cut back once its history's dropped it, in every well that shows it; a turn it stopped given a moment to
+            // end, then what was sent since goes. Another chat opened there meanwhile: nothing here reads this one's
+            // history, so it's given that moment whatever)
+            let mut left = false;
             for tick in 0..100 {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
-                let state = weak
-                    .update(cx, |this, _| {
-                        this.with_well(well, |this| {
-                            if this.view.selected_chat.as_ref() != Some(&chat) || this.reverting.as_ref().is_none_or(|r| !Rc::ptr_eq(&r.uuid, &uuid)) {
-                                return None;
-                            }
-                            let gone = !this.history.has_user_turn(&uuid);
-                            Some((gone, this.chat_busy()))
-                        })
-                        .flatten()
-                    })
-                    .ok()
-                    .flatten();
-                let Some((gone, busy)) = state else {
-                    // (another chat's open there: let go of, what was sent with it kept as its chat's draft)
+                let state = weak.update(cx, |this, _| {
+                    left |= this.well_chat(well).as_ref() != Some(&chat);
+                    (this.histories_of(&chat).all(|h| !h.has_user_turn(&uuid)), this.busy_at(&chat))
+                });
+                let Ok((gone, busy)) = state else { return };
+                if gone && (!(busy || left) || tick > 15) {
                     let _ = weak.update(cx, |this, cx| {
-                        this.with_well(well, |this| {
-                            if this.reverting.as_ref().is_some_and(|r| Rc::ptr_eq(&r.uuid, &uuid)) { this.reverting = None; }
-                        });
-                        this.give_back_waiting(&chat, cx);
-                    });
-                    return;
-                };
-                if gone && (!busy || tick > 15) {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.with_well(well, |this| {
-                            this.reverting = None;
-                            this.list.remeasure();
-                        });
+                        this.revert_over(&uuid);
+                        this.with_well(well, |this| this.list.remeasure());
                         this.pump(&client_core::outbox::To::Chat(chat.clone()), cx);
                         cx.notify();
                     });

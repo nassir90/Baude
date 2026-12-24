@@ -831,6 +831,7 @@ impl Shell {
                             return false;
                         }
                         let input = wanted.map(|s| s.input);
+                        let owner_open = this.box_key().is_some();
                         let Some(d) = this.voice.dictation.as_mut() else {
                             return false;
                         };
@@ -858,6 +859,11 @@ impl Shell {
                         // (Call from Space held, no →: its turns sent by Space or Enter; Shift's Call →, after a pause)
                         let manual = !d.is_hands_free();
                         if let Ok(SpaceAction::Send { now }) = result {
+                            // (a chat being started or moved: sent once it is, where ⌘↵ leaves what's typed)
+                            if chat && this.pending && owner_open {
+                                d.ask_again(now);
+                                return true;
+                            }
                             if meta {
                                 this.meta_send(window, cx);
                             } else {
@@ -1086,7 +1092,7 @@ impl Shell {
                         self.toast("Could not start Meta voice chat", cx);
                     } else {
                         self.voice.started_meta = true;
-                        self.meta_say(String::new(), cx);
+                        self.meta_say(None, String::new(), cx);
                     }
                     return;
                 }
@@ -1174,6 +1180,7 @@ impl Shell {
                     self.voice.controls.preview.sent(&text);
                 }
                 Event::Said(text) => self.voice_said(text, cx),
+                Event::Cut => {}
             }
             cx.notify()
         }

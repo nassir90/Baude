@@ -1148,6 +1148,7 @@ fn waited(d: &mut Dictation) {
 #[test]
 fn a_pause_never_sends_space_does_and_dictation_goes_on() {
     let (mut d, tx) = recording(Dictation::gesture("Typed"));
+    d.received.store(false, Ordering::Relaxed);
     assert!(!d.receiving());
     d.received.store(true, Ordering::Relaxed);
     assert!(d.receiving());

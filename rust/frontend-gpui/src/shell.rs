@@ -724,6 +724,10 @@ struct Shell {
     /// Words to go back in a chat's box (a message refused, a call hung up with words not sent) as the window's next
     /// drawn, in whichever well shows it.
     put_in_box: Vec<outgoing::PutBack>,
+    /// Messages taken back whose last words are still coming (outgoing.rs).
+    coming_back: Vec<outgoing::ComingBack>,
+    /// The chats being cut back, each by the uuid of the message taken back: what's sent to them waits (revert.rs).
+    cutting: Vec<(HostItem, Rc<str>)>,
     /// What's been sent, however it was, till its chat shows it (outgoing.rs).
     outbox: client_core::outbox::Outbox<outgoing::Parts>,
     /// One of Baude's own commands couldn't be done: left as written (outgoing.rs).
@@ -1254,6 +1258,8 @@ impl Shell {
             sidebar_width: view::SIDEBAR_WIDTH,
             sidebar_drag: None,
             put_in_box: Vec::new(),
+            coming_back: Vec::new(),
+            cutting: Vec::new(),
             outbox: Default::default(),
             command_left: false,
             chat_focus: cx.focus_handle(),
@@ -3373,6 +3379,12 @@ impl Shell {
     /// A new chat on the host picked beside New session, in cwd; what's been written for it (To::New) sent once it's
     /// there.
     fn start(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
+        self.start_from(cwd, None, cx);
+    }
+
+    /// start; sent: the well whose new-chat page a message was sent from, the chat started with it. It opens there, if
+    /// that page is still shown: one left meanwhile leaves the window as it is, the new chat in the left bar.
+    fn start_from(&mut self, cwd: Option<String>, sent: Option<client_core::wells::WellId>, cx: &mut Context<Self>) {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
@@ -3381,25 +3393,28 @@ impl Shell {
         if self.pending {
             return;
         }
+        let well = sent.unwrap_or_else(|| self.active_well());
+        let left = move |this: &Self| sent.is_some() && (!this.has_well(well) || this.well_chat(well).is_some());
         // (any other start takes a grey row away; this one's own shows once it goes ahead)
-        self.pending_parent = None;
-        self.pending_chat = None;
+        if !left(self) {
+            self.pending_parent = None;
+            self.pending_chat = None;
+        }
         let Some(host) = self.host_for_new() else {
             return;
         };
-        // (on another machine: the folder picked there (Open a folder on <host>), else its home; this machine's folder
-        // isn't one there; a right-click → New session's (its chat's own there) kept)
-        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
-        let remote = here.as_deref() != Some(host.as_str());
-        let cwd = if parent.is_none() && remote && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(&host).cloned() } else { cwd };
+        // (a right-click → New session's, its chat's own there, kept)
+        let cwd = if parent.is_none() { self.new_chat_cwd(&host, cwd) } else { cwd };
+        let remote = !self.is_here(&host);
         let Some(client) = self.network.client(&host) else {
             return;
         };
         // A child is selected only after the start succeeds. Ordinary starts
         // still allow their caller to supply replacement text via draft_put.
-        if parent.is_none() {
+        // (one a message starts: what's in the box by now is written after it)
+        if parent.is_none() && sent.is_none() {
             self.save_box_before_switch(cx);
-            if !self.outbox.busy(&To::New) { self.draft_put = Some(String::new()); }
+            self.draft_put = Some(String::new());
         }
         self.pending = true;
         self.failure = None;
@@ -3410,14 +3425,12 @@ impl Shell {
         if let Some(cwd) = cwd.as_ref().filter(|_| !remote) {
             self.cwd = Some(cwd.clone());
         }
-        let mut options = self.draft_options.clone();
         // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed:
         // sessionsidebar.new_chat's new_group and put_in)
-        if child.is_none() {
-            let group = self.network.read(|app| desktop::new_chat_group(app, &self.view, &self.frame.groups));
-            desktop::put_in(&mut self.view, &group);
+        let mut options = if child.is_none() { self.new_chat_options() } else { self.draft_options.clone() };
+        if child.is_none() && let Some(group) = &options.group {
+            desktop::put_in(&mut self.view, group);
             self.save_group_filter();
-            options.group = Some(group);
         }
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
@@ -3447,7 +3460,25 @@ impl Shell {
                             id: session.id,
                         };
                         if parent.is_some() && this.pending_parent != parent {
-                            for m in this.outbox.not_started() { this.give_back(m, None, cx); }
+                            this.pump(&To::New, cx);
+                            return;
+                        }
+                        // (a chat's child takes nothing written for a chat of its own)
+                        let takes = parent.is_none();
+                        if left(this) || (sent.is_some() && well != this.active_well()) {
+                            this.voice.bind_new(&chat, voice_epoch);
+                            if !left(this) {
+                                this.with_well(well, |this| {
+                                    this.view.selected_chat = Some(chat.clone());
+                                    this.history = Rc::new(ChatHistory::default());
+                                    this.history_key = None;
+                                    this.reshape(None);
+                                });
+                            }
+                            this.refresh(cx);
+                            this.new_started(well, &chat, cx);
+                            this.pump(&To::New, cx);
+                            cx.notify();
                             return;
                         }
                         if let Some(parent) = parent {
@@ -3474,27 +3505,48 @@ impl Shell {
                         this.history_key = None;
                         this.reshape(None);
                         this.refresh(cx);
-                        this.outbox.started(&chat);
-                        this.pump(&To::Chat(chat), cx);
+                        if takes { this.new_started(well, &chat, cx); }
                     }
-                    Ok(Err(error)) => {
-                        this.failure = Some(error.to_string());
+                    failed => {
+                        let why = match failed {
+                            Ok(Err(error)) => error.to_string(),
+                            Err(error) => error.to_string(),
+                            Ok(Ok(_)) => unreachable!("taken above"),
+                        };
+                        if left(this) { this.toast(why, cx); } else {
+                            this.failure = Some(why);
+                            this.pending_parent = None;
+                        }
                         this.voice.failed_start(voice_epoch);
-                        this.pending_parent = None;
-                        for m in this.outbox.not_started() { this.give_back(m, None, cx); }
-                    }
-                    Err(error) => {
-                        this.failure = Some(error.to_string());
-                        this.voice.failed_start(voice_epoch);
-                        this.pending_parent = None;
-                        for m in this.outbox.not_started() { this.give_back(m, None, cx); }
+                        if parent.is_none() { this.new_not_started(well, cx); }
                     }
                 }
+                this.pump(&To::New, cx);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn is_here(&self, host: &str) -> bool {
+        self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).is_some_and(|r| r.key == host))
+    }
+
+    /// Where a new chat on host starts, asked for cwd: on another machine, the folder picked there (Open a folder on
+    /// <host>), else its home; this machine's folder isn't one there.
+    fn new_chat_cwd(&self, host: &str, cwd: Option<String>) -> Option<String> {
+        if !self.is_here(host) && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(host).cloned() } else { cwd }
+    }
+
+    /// A new chat's options as picked, its group the one picked or listed, its mode (none picked) its model's.
+    fn new_chat_options(&self) -> client_core::chat::ChatOptions {
+        let mut options = self.draft_options.clone();
+        options.group = Some(self.network.read(|app| desktop::new_chat_group(app, &self.view, &self.frame.groups)));
+        if options.mode.is_none() {
+            options.mode = Some(if options.model.is_some() { options.mode_or_default() } else { self.new_mode() });
+        }
+        options
     }
 
     /// Whether the open chat's conversation is more than its model's window holds (client_core's, as GTK's): "Context

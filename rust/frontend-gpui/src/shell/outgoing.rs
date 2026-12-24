@@ -3,7 +3,10 @@
 //! shown as said at once; the last of a dictated message's are settled into it on its way out. Only a refused message
 //! comes back, to the box it was written in.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use client_core::{
     copy::say,
@@ -11,6 +14,7 @@ use client_core::{
     inbox::AskRef,
     outbox::{Message, To},
     state::{HostItem, Transcript},
+    wells::WellId,
     wire::types::{QueuedMessage, SessionState},
 };
 use gpui::{Context, Window};
@@ -20,6 +24,9 @@ use super::{QueueChange, Shell, attachments, side_panel};
 /// How long a message nothing's been heard of yet waits to be shown (as "…"): most have no words to come, or give them
 /// sooner than this.
 const UNHEARD: Duration = Duration::from_millis(150);
+
+/// How long one taken back waits for its last words before it's put back as heard.
+const COMING_BACK: Duration = Duration::from_secs(5);
 
 /// What goes with a message, kept to give back if it's refused.
 #[derive(Default)]
@@ -31,6 +38,15 @@ pub(super) struct Parts {
     spoken: bool,
     /// As the chat shows it.
     blocks: Vec<Arc<ChatBlock>>,
+    /// The well it was sent from: a new chat's opens there.
+    well: WellId,
+}
+
+/// A message taken back (refused, its chat not started) before its last words were in: put back once they are.
+pub(super) struct ComingBack {
+    message: Message<Parts>,
+    why: Option<String>,
+    since: Instant,
 }
 
 /// How what's in a box is sent.
@@ -167,6 +183,7 @@ impl Shell {
 
     /// The one way out: text on its way to `to`, the words a recogniser still has for it to come.
     fn put_out(&mut self, to: To, text: String, words: Option<super::voice::Leaves>, now: bool, parts: Parts, cx: &mut Context<Self>) {
+        let parts = Parts { well: self.active_well(), ..parts };
         let text = words.as_ref().map_or(text, |w| w.words.heard());
         let id = self.outbox.add(to.clone(), text, words.is_some(), now, parts);
         self.outgoing_changed(&id, cx);
@@ -181,7 +198,7 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             loop {
                 let more = weak.update(cx, |this, cx| {
-                    let Some(m) = this.outbox.get(&id) else { return false };
+                    let Some(m) = this.outbox.get(&id) else { return this.hear_back(&id, &mut leaving, cx) };
                     // (looked up each time: a new chat's message is that chat's once it's started)
                     let (to, before, quiet) = (m.to.clone(), m.text.clone(), m.at.elapsed() < UNHEARD * 2);
                     match leaving.words.poll() {
@@ -215,6 +232,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// hear_out, of one taken back meanwhile: put back whole. false: done, or it was let go of altogether.
+    fn hear_back(&mut self, id: &str, leaving: &mut super::voice::Leaves, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.coming_back.iter().position(|b| b.message.id == id) else { return false };
+        let text = match leaving.words.poll() {
+            Some((text, _)) => text,
+            None if self.coming_back[at].since.elapsed() < COMING_BACK => return true,
+            None => leaving.words.heard(),
+        };
+        let ComingBack { message, why, .. } = self.coming_back.remove(at);
+        self.give_back(message.settled(text), why, cx);
+        false
+    }
+
     /// A message's words changed: drawn as they are now.
     fn outgoing_changed(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(m) = self.outbox.get_mut(id) else { return };
@@ -230,6 +260,8 @@ impl Shell {
         loop {
             match to {
                 To::Meta if self.meta.starting || self.meta.resuming => return,
+                // (another chat's start under way: this one's after it)
+                To::New if self.pending => return,
                 To::Chat(chat) if self.revert_going(chat) => return,
                 _ => {}
             }
@@ -269,23 +301,22 @@ impl Shell {
         }
         match to {
             To::Meta => {
-                self.outbox.take(id);
                 let text = text.trim().to_owned();
                 // ("clear" or "/clear": a new conversation, as Rotate, never sent)
                 if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+                    self.outbox.take(id);
                     return self.meta_rotate(cx);
                 }
-                self.meta_say(text, cx);
+                self.meta_say(Some(id.to_owned()), text, cx);
             }
             To::Ask(ask) => self.deliver_reply(id, ask, text.trim().to_owned(), cx),
             To::New => {
-                // (one already being started, by New session or by the message before: this goes to it)
-                if self.pending { return; }
+                let Some(well) = self.outbox.get(id).map(|m| m.with.well) else { return };
                 if spoken { self.voice_starting(); }
-                self.start(self.cwd.clone(), cx);
+                self.start_from(self.cwd.clone(), Some(well), cx);
                 if !self.pending {
                     if spoken { self.voice_not_started(); }
-                    for m in self.outbox.not_started() { self.give_back(m, None, cx); }
+                    self.new_not_started(well, cx);
                 }
             }
             To::Chat(chat) if !attached && self.would_wait(&chat, behind, cx) => {
@@ -294,6 +325,24 @@ impl Shell {
             }
             To::Chat(chat) => self.deliver(chat, id.to_owned(), text.trim().to_owned(), cx),
         }
+    }
+
+    /// The new chat well's page was starting couldn't be: what was written for it given back.
+    pub(super) fn new_not_started(&mut self, well: WellId, cx: &mut Context<Self>) {
+        for m in self.outbox.not_started(|p| p.well == well) { self.give_back(m, None, cx); }
+    }
+
+    /// The new chat well's page was starting is there: what was written for it goes to it.
+    pub(super) fn new_started(&mut self, well: WellId, chat: &HostItem, cx: &mut Context<Self>) {
+        self.outbox.started(chat, |p| p.well == well);
+        self.pump(&To::Chat(chat.clone()), cx);
+    }
+
+    /// What's on its way to Meta that its page doesn't show itself yet (a conversation being started shows its first).
+    pub(super) fn outgoing_meta_blocks(&self) -> Vec<Arc<ChatBlock>> {
+        self.outbox.iter().filter(|m| m.to == To::Meta && !(m.text.trim().is_empty() && m.at.elapsed() < UNHEARD))
+            .filter(|m| m.waiting() || !self.meta.starting)
+            .flat_map(|m| m.with.blocks.iter().cloned()).collect()
     }
 
     /// What's on its way to Meta, the last of it, till it's said to it.
@@ -310,12 +359,15 @@ impl Shell {
     /// sent as the turn ends: P288-1), behind another beginning one, or its subscription's disabled or used up (held by
     /// its host till it's back, a zzz beside it).
     fn would_wait(&self, chat: &HostItem, behind: bool, cx: &mut Context<Self>) -> bool {
-        let busy = if self.view.selected_chat.as_ref() == Some(chat) {
-            self.chat_busy()
-        } else {
-            self.network.read(|app| app.session(chat).is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting))))
-        };
-        behind || busy || self.chat_asleep(chat, cx)
+        behind || self.busy_at(chat) || self.chat_asleep(chat, cx)
+    }
+
+    /// Whether chat's agent is at a turn, the open one or not.
+    pub(super) fn busy_at(&self, chat: &HostItem) -> bool {
+        if self.view.selected_chat.as_ref() == Some(chat) {
+            return self.chat_busy();
+        }
+        self.network.read(|app| app.session(chat).is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting))))
     }
 
     /// The messages on their way to the open chat (or the new one being written) that it doesn't show itself yet: those
@@ -324,10 +376,12 @@ impl Shell {
         let open = self.box_key();
         let to = open.clone().map_or(To::New, To::Chat);
         let (mut said, mut waiting) = (Vec::new(), Vec::new());
-        for m in self.outbox.iter().filter(|m| m.to == to) {
+        // (a reply to one of the chat's asks, written in its box, too)
+        let its = |m: &&Message<Parts>| m.to == to || m.with.reply.as_ref().is_some_and(|(chat, _)| Some(chat) == open.as_ref());
+        for m in self.outbox.iter().filter(its) {
             let unheard = m.text.trim().is_empty() && m.with.attachments.is_empty() && m.at.elapsed() < UNHEARD;
             if unheard || self.history.shows_turn(&m.id) || queued.iter().any(|q| q.id == m.id) { continue; }
-            let queues = m.waiting() && m.with.attachments.is_empty()
+            let queues = m.waiting() && m.with.attachments.is_empty() && m.with.reply.is_none()
                 && open.as_ref().is_some_and(|chat| self.would_wait(chat, m.behind, cx));
             if queues {
                 let text = if m.text.trim().is_empty() { "…" } else { m.text.trim() };
@@ -363,6 +417,18 @@ impl Shell {
             self.pump(&m.to, cx);
         }
         cx.notify();
+        true
+    }
+
+    /// A queued message's ⟳, on one not given to its host yet: back in its box, its last words with it. false: its
+    /// host's to do.
+    pub(super) fn take_back(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.outbox.get(id).is_some_and(Message::waiting) { return false; }
+        let Some(m) = self.outbox.take(id) else { return false };
+        let to = m.to.clone();
+        self.give_back(m, None, cx);
+        self.focus_box = true;
+        self.pump(&to, cx);
         true
     }
 
@@ -513,12 +579,16 @@ impl Shell {
 
     /// A message back in the box it was written in, with what went with it, after anything written there since.
     pub(super) fn give_back(&mut self, m: Message<Parts>, why: Option<String>, cx: &mut Context<Self>) {
+        if m.hearing() {
+            return self.coming_back.push(ComingBack { message: m, why, since: Instant::now() });
+        }
         let Message { to, text, with: Parts { attachments, reply, .. }, .. } = m;
         cx.notify();
         let nothing = text.trim().is_empty();
         let owner = match (to, reply) {
             (To::Chat(chat), _) => Some(chat),
-            (To::New, _) => None,
+            // (another chat opened since where it was written: in that one's box, its words and files said nowhere else)
+            (To::New, _) => self.box_key(),
             (To::Ask(_), Some((chat, ask))) => {
                 // (still replying, while it's the same chat: sent again, it goes to the ask)
                 if self.view.selected_chat.as_ref() == Some(&chat) && self.replying.is_none() {
@@ -549,7 +619,7 @@ impl Shell {
         }
         let shown = match &owner {
             Some(chat) => self.well_for_chat(chat),
-            None => self.view.selected_chat.is_none().then(|| self.active_well()),
+            None => Some(self.active_well()),
         };
         match (shown, owner) {
             (Some(well), owner) => {
@@ -562,11 +632,7 @@ impl Shell {
                 self.drafts.insert(chat.clone(), after(&kept, &text).into());
                 self.carried_children.insert(chat);
             }
-            // (written for a new chat, another opened since: its words said nowhere else)
-            (None, None) => {
-                if let Some(why) = why { self.toast(why, cx); }
-                self.put_in_box.push(PutBack { owner: self.box_key(), text, message: true });
-            }
+            (None, None) => {}
         }
     }
 
@@ -596,26 +662,68 @@ impl Shell {
         }
     }
 
-    /// What's written for a new chat not there yet, then what's in its box.
-    pub(super) fn unsent_new(&self, draft: &str) -> String {
-        let sent = self.outbox.iter().filter(|m| m.to == To::New).fold(String::new(), |all, m| after(&all, &m.text));
-        after(&sent, draft)
+    /// What's not been taken by its host yet as the app restarts, for its boxes to hold after it: nothing's left here to
+    /// send it, or to hear whether it was taken. (Meta's box and an ask's own aren't kept over a restart.)
+    pub(super) fn keep_unsent(&self, drafts: &mut client_core::restart::RestartDrafts) {
+        let back = self.coming_back.iter().map(|b| &b.message);
+        for m in back.chain(self.outbox.iter().filter(|m| !m.arrived())) {
+            let chat = match (&m.to, &m.with.reply) {
+                (To::Chat(chat), _) | (To::Ask(_), Some((chat, _))) => Some(chat.clone()),
+                (To::New, _) => None,
+                _ => continue,
+            };
+            let seen = chat.as_ref().map(|c| self.draft_seen(c)).unwrap_or_default();
+            drafts.unsent(chat, &m.text, seen);
+        }
     }
 
-    /// The window closing, or the app quitting, on messages not given to their chats yet (their last words still
-    /// coming): given to them now, as they were heard.
+    /// The window closing, or the app quitting, on messages not given to their hosts yet (their last words still
+    /// coming, a chat being started or cut back): given to them now, as they were heard, each place's in order. Meta's
+    /// aren't: what it does, it does through this window.
     pub(super) fn send_unsent(&mut self) {
+        let mut lines: Vec<(To, Vec<Message<Parts>>)> = Vec::new();
         for m in std::mem::take(&mut self.outbox).into_waiting() {
-            let To::Chat(chat) = m.to else { continue };
-            let text = client_core::markdown_box::to_markdown(&m.text).trim().to_owned();
-            let attached: Vec<_> = m.with.attachments.iter().map(attachments::Held::attachment).collect();
-            let Some(client) = self.network.client(&chat.host) else { continue };
-            if (text.is_empty() && attached.is_empty()) || client_core::slash::local(&text).is_some() { continue; }
+            // (Baude's own commands are for a window to do)
+            let command = client_core::slash::local(&m.text).is_some() || client_core::side_panel::side_questions::btw(&m.text).is_some();
+            if (m.text.trim().is_empty() && m.with.attachments.is_empty()) || (command && !m.with.spoken) { continue; }
+            match lines.iter_mut().find(|(to, _)| *to == m.to) {
+                Some((_, line)) => line.push(m),
+                None => lines.push((m.to.clone(), vec![m])),
+            }
+        }
+        for (to, line) in lines {
+            let host = match &to {
+                To::Chat(item) | To::Ask(item) => Some(item.host.clone()),
+                To::New => self.host_for_new(),
+                To::Meta => None,
+            };
+            let Some(client) = host.as_ref().and_then(|h| self.network.client(h)) else { continue };
+            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options()));
             self.runtime.spawn(async move {
-                if attached.is_empty() {
-                    let _ = client.queue_add(&chat.id, client_core::queue::message_as(m.id, &text)).await;
-                } else {
-                    let _ = client.send_chat_as(&chat.id, &m.id, &text, &attached).await;
+                let mut chat = match &to {
+                    To::Chat(item) => Some(item.id.clone()),
+                    _ => None,
+                };
+                for m in line {
+                    let text = client_core::markdown_box::to_markdown(&m.text).trim().to_owned();
+                    let attached: Vec<_> = m.with.attachments.iter().map(attachments::Held::attachment).collect();
+                    if let To::Ask(ask) = &to {
+                        let _ = client.inbox_say(&ask.id, &text, &attached).await;
+                        continue;
+                    }
+                    if chat.is_none() && let Some((cwd, options)) = &new {
+                        // (its words with the request that starts it: one trip to its host, not two)
+                        let prompt = if attached.is_empty() { text.as_str() } else { "" };
+                        let Ok(started) = client.start_chat_of(cwd.as_deref(), options, prompt, None, None).await else { return };
+                        chat = Some(started.id);
+                        if !prompt.is_empty() { continue; }
+                    }
+                    let Some(chat) = &chat else { return };
+                    if attached.is_empty() {
+                        let _ = client.queue_add(chat, client_core::queue::message_as(m.id, &text)).await;
+                    } else {
+                        let _ = client.send_chat_as(chat, &m.id, &text, &attached).await;
+                    }
                 }
             });
         }

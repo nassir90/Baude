@@ -103,6 +103,10 @@ impl WryWeb {
         if let Some(v) = self.view() {
             return snapshot_mac(&v, Some(within));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(v) = self.view() {
+            return capture::picture(&v, Some(within));
+        }
         let _ = within;
         self.snapshot()
     }
@@ -322,6 +326,10 @@ impl Web for WryWeb {
         if let Some(v) = self.view() {
             return snapshot_mac(&v, None);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(v) = self.view() {
+            return capture::picture(&v, None);
+        }
         Box::pin(async { Err("this browser can't take a picture of its page".to_string()) })
     }
 
@@ -521,3 +529,6 @@ pub fn forget_store(profile: &str, done: impl FnOnce(Option<String>) + 'static) 
     });
     let _: () = unsafe { msg_send![store, removeDataStoreForIdentifier: &*id, completionHandler: &*finished] };
 }
+
+#[cfg(target_os = "linux")]
+mod capture;

@@ -855,6 +855,8 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     "late-host" => this.late_host_scene(window,cx),
                     #[cfg(feature = "snapshot")]
+                    "page-decisions" => this.decision_scene(window, cx),
+                    #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),

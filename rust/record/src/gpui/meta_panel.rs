@@ -844,3 +844,33 @@ fn gone_after(change: &PagesChange, there: impl Fn(&str, &str) -> bool) -> Vec<S
         .map(|(_, p)| p.to_owned())
         .collect()
 }
+
+#[cfg(feature = "snapshot")]
+impl Record {
+    pub(super) fn decision_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::wire::types::{Edit, EditStatus};
+        assert!(std::path::Path::new(&std::env::var("RECORD_DATA").unwrap()).join(".decisions").is_file());
+        let id = self.store.add("Field notebook");
+        let book = self.store.find_mut(&id).unwrap();
+        book.pages.insert("Archive".into(), "The previous trail crosses the old bridge.".into());
+        book.pages.insert("Route".into(), "Meet at the station on Tuesday morning.
+
+Bring a map and a compass.
+
+The ferry leaves at eight.".into());
+        let changes = [
+            record_meta::add_page(book, "Weather", "Overcast").unwrap(),
+            record_meta::edit_page(book, "Route", "eight", "nine").unwrap(),
+            record_meta::delete_page(book, "Archive").unwrap(),
+        ];
+        self.show(Some(&id), window, cx);
+        self.open_note("Route", true, window, cx);
+        self.meta.turn = changes.into_iter().map(|change| Done::Pages { host: self.store.host.clone(), change }).collect();
+        self.edits = [("Tuesday", "Wednesday"), ("a map", "two maps")].into_iter().map(|(old, new)| Edit {
+            id: old.into(), notebook: id.clone(), page: "Route".into(), old: old.into(), new: new.into(),
+            status: EditStatus::Pending, ..Default::default()
+        }).collect();
+        self.mark_edits();
+        cx.notify();
+    }
+}

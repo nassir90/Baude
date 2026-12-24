@@ -5,14 +5,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 
-/** What a line carried as base64 in its data field, decoded as it was read: a transcript's bytes, never made text on the
- * way. As text (what reads it as any other field) it's that base64 again. */
+/** What a line carried as base64 in a field, decoded as it was read: a transcript's bytes (data), a browser frame's
+ * (jpeg), never made text on the way. As text (what reads it as any other field) it's that base64 again. */
 class Carried(val bytes: ByteArray) {
     override fun toString(): String = Base64.getEncoder().encodeToString(bytes)
 }
 
-/** The bytes a reply carries as its data, taken out of it (what's left of it is small). */
-fun carried(r: JSONObject): ByteArray = when (val data = r.remove("data")) {
+/** The bytes a reply carries as its data (or another field), taken out of it (what's left of it is small). */
+fun carried(r: JSONObject, field: String = "data"): ByteArray = when (val data = r.remove(field)) {
     is Carried -> data.bytes
     is String -> bytesOf(data)
     else -> ByteArray(0)
@@ -33,7 +33,9 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
 
     /** On to the next line: false once the stream's ended. */
     fun next(): Boolean {
-        if (bytes.size > KEPT && have - next <= KEPT) { // (a long line's buffer, let go of before what's next is waited for)
+        // (a long line's buffer, let go of before what's next is waited for; kept while lines as long keep coming, as a
+        // watched browser's frames do)
+        if (bytes.size > KEPT && have - next <= KEPT && to - from < bytes.size / 4) {
             bytes = ByteArray(KEPT).also { bytes.copyInto(it, 0, next, have) }
             have -= next
             next = 0
@@ -67,9 +69,10 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
         return true
     }
 
-    /** The line as JSON, null if it isn't an object (a shell's greeting, say); a transcript's data Carried. */
+    /** The line as JSON, null if it isn't an object (a shell's greeting, say); a transcript's data and a frame's jpeg
+     * Carried. */
     fun json(): JSONObject? = try {
-        transcript() ?: JSONObject(String(bytes, from, to - from, Charsets.UTF_8))
+        carrying() ?: JSONObject(String(bytes, from, to - from, Charsets.UTF_8))
     } catch (_: Exception) {
         null
     }
@@ -83,12 +86,17 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
         return op.orEmpty()
     }
 
-    private fun transcript(): JSONObject? {
-        if (to - from < LONG || op() != Op.TRANSCRIPT) return null
+    private fun carrying(): JSONObject? {
+        if (to - from < LONG) return null
+        val field = when (op()) {
+            Op.TRANSCRIPT -> DATA
+            Op.EMISSION_FRAME -> JPEG
+            else -> return null
+        }
         var at = -1
         var past = -1
         JsonBytes.fields(bytes, from, to) { key, keyEnd, value, end ->
-            if (JsonBytes.same(bytes, key, keyEnd, DATA)) { at = value + 1; past = end - 1 }
+            if (JsonBytes.same(bytes, key, keyEnd, field)) { at = value + 1; past = end - 1 }
         }
         if (at < 0 || bytes[at - 1] != '"'.code.toByte()) return null
         val n = past - at
@@ -96,7 +104,7 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
         val data = try { Base64.getDecoder().decode(room) } catch (_: IllegalArgumentException) { return null }
         val whole = if (data.remaining() == data.array().size) data.array() else ByteArray(data.remaining()).also { data.get(it) }
         return JSONObject(String(bytes, from, at - from, Charsets.UTF_8) + String(bytes, past, to - past, Charsets.UTF_8))
-            .put("data", Carried(whole))
+            .put(String(field), Carried(whole))
     }
 
     companion object {
@@ -104,6 +112,7 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
         private const val LONG = 1 shl 14
         private val OP = "op".toByteArray()
         private val DATA = "data".toByteArray()
+        private val JPEG = "jpeg".toByteArray()
     }
 }
 

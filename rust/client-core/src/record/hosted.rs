@@ -176,8 +176,7 @@ pub fn pages_change(id: String, pages: BTreeMap<String, Option<String>>, was: BT
     NotebookChange { id, name: None, pages: Some(Some(pages)), was: Some(Some(was)), new: None, drop: None }
 }
 
-/// A missed reply can mean that the first write already landed. Only use
-/// that revision as the merge base where the host still has it verbatim.
+/// Check whether a lost reply hid an accepted or merged write.
 pub async fn retry_base(client: &Client, change: &mut NotebookChange, previous: &BTreeMap<String, String>) -> Result<(), String> {
     let reply = ask(client, Notes {
         op: NotesOp::Value, req: None, trace: None, action: None,
@@ -192,9 +191,18 @@ pub async fn retry_base(client: &Client, change: &mut NotebookChange, previous: 
 fn advance_base(change: &mut NotebookChange, previous: &BTreeMap<String, String>, current: &BTreeMap<String, String>) {
     if let Some(Some(base)) = &mut change.was {
         for (page, text) in previous {
-            if current.get(page) == Some(text) {
-                base.insert(page.clone(), text.clone());
+            let Some(here) = current.get(page) else { continue };
+            let applied = here == text || base.get(page).is_some_and(|old| {
+                baude_notesync::clean_merge(old, here, text).as_ref() == Some(here)
+            });
+            if !applied { continue; }
+            if let Some(Some(edit)) = change.pages.as_mut().and_then(Option::as_mut).and_then(|p| p.get_mut(page)) {
+                let Some(merged) = baude_notesync::clean_merge(text, here, edit) else { continue };
+                *edit = merged;
+            } else if here != text {
+                continue;
             }
+            base.insert(page.clone(), here.clone());
         }
     }
 }
@@ -202,6 +210,7 @@ fn advance_base(change: &mut NotebookChange, previous: &BTreeMap<String, String>
 /// A change written to a host's notebooks.
 pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String> {
     let id = change.id.clone();
+    let dropping = change.drop.flatten() == Some(true);
     let reply = ask(
         client,
         Notes {
@@ -215,7 +224,18 @@ pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String
         },
     )
     .await?;
+    if dropping && acknowledged(&id, &reply).is_err() && reply.conflicts.is_none() {
+        let listing = ask(client, Notes {
+            op: NotesOp::Value, req: None, trace: None, action: None,
+            have: Some(BTreeMap::new()), changes: None, moved: None,
+        }).await?;
+        if absent(&id, &listing) { return Ok(()); }
+    }
     acknowledged(&id, &reply)
+}
+
+fn absent(id: &str, listing: &NotesReply) -> bool {
+    listing.ids.as_ref().is_some_and(|ids| !ids.iter().any(|i| i == id))
 }
 
 fn acknowledged(id: &str, reply: &NotesReply) -> Result<(), String> {
@@ -725,6 +745,42 @@ mod tests {
         assert!(acknowledged("a", &reply).is_ok());
         reply.conflicts = Some(BTreeMap::from([("a".into(), "Plan".into())]));
         assert!(acknowledged("a", &reply).is_err());
+    }
+
+    #[test]
+    fn old_host_drop_requires_a_positive_listing() {
+        let mut listing = NotesReply::default();
+        assert!(!absent("a", &listing));
+        listing.ids = Some(vec!["a".into()]);
+        assert!(!absent("a", &listing));
+        listing.ids = Some(vec![]);
+        assert!(absent("a", &listing));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn replay_after_the_host_merged_a_write_keeps_both_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending.json");
+        for last in ["E2", "later"] {
+            let mut b = Books::new("remote");
+            b.took(vec![nb("bot:a", &[("Home","L1\nL2")])],0,None);
+            b.books[0].pages.insert("Home".into(),"L1\nE2".into());
+            let o = b.outgoing().pop().unwrap();
+            b.attempting(&o);
+            let host = baude_notesync::clean_merge("L1\nL2","H1\nL2","L1\nE2").unwrap();
+            b.books[0].pages.insert("Home".into(),format!("L1\n{last}"));
+            Books::keep(&path,[&b].into_iter()).unwrap();
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            let mut retry = b.outgoing().pop().unwrap();
+            advance_base(&mut retry.change,&retry.previous.unwrap(),&BTreeMap::from([("Home".into(),host.clone())]));
+            let base = retry.change.was.flatten().unwrap();
+            let pages = retry.change.pages.flatten().unwrap();
+            let merged = baude_notesync::clean_merge(&base["Home"], &host, pages["Home"].as_ref().unwrap()).unwrap();
+            assert_eq!(merged,format!("H1\n{last}"));
+            b.wrote("bot:a",retry.now,true);
+            assert!(!Books::keep(&path,[&b].into_iter()).unwrap());
+        }
     }
 
     #[test]

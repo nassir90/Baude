@@ -293,8 +293,6 @@ impl Shell {
         }
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };
         self.cancel_jump(cx);
-        // (the box a press took the focus from is the chat left's)
-        self.pressed_from = None;
         // (the one left: its box kept by its host now, and as its chat's draft, as a chat left is)
         self.leave_draft(cx);
         if let Some(chat) = self.view.selected_chat.clone() {
@@ -307,6 +305,9 @@ impl Shell {
         let (left_id, left_frame) = (self.active_well(), self.active_frame);
         self.trade(&mut well);
         self.active_frame = well.frame;
+        // (a press that took the focus from the box of the chat left, or another's: not given back to it)
+        let box_focus = gpui::Focusable::focus_handle(self.composer.read(cx), cx).downgrade();
+        self.pressed_from.take_if(|f| *f != box_focus);
         self.well_ids.activate(id);
         well.id = left_id;
         well.frame = left_frame;
@@ -316,7 +317,7 @@ impl Shell {
         if self.active_frame.is_none() {
             self.aside = None;
             self.view.inbox_open = false;
-            self.lightbox = None;
+            self.lightbox_left(None);
             if focus {
                 self.focus_box = true;
             }
@@ -411,9 +412,9 @@ impl Shell {
                 self.leave_draft(cx);
                 self.trade(&mut well);
                 self.well_ids.activate(MAIN);
-                self.active_frame = None;
+                let frame = self.active_frame.take();
                 self.aside = None;
-                self.lightbox = None;
+                self.lightbox_left(frame);
                 well.id = id;
                 self.wells.insert(at, well);
             }

@@ -1105,7 +1105,7 @@ impl Shell {
     /// it's showing with nothing over it, closed (close_meta), back to what was shown before it (the chat's tabs or the
     /// Inbox), the keys, if they were in Meta, back where they were.
     pub(super) fn toggle_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.aside == Some(super::Aside::Meta) && self.lightbox.is_none() {
+        if self.aside == Some(super::Aside::Meta) && !self.lightbox_over(window) {
             let (inbox, focus) = self.meta_back.take().unwrap_or((false, None));
             let in_meta = gpui::Focusable::focus_handle(self.meta.input.read(cx), cx).contains_focused(window, cx);
             self.aside = None;
@@ -1121,7 +1121,7 @@ impl Shell {
             return;
         }
         // (what's over the chat put away first: the large picture, the @ and / lists (show_meta))
-        self.lightbox = None;
+        self.lightbox_left(None);
         self.at_list = None;
         self.slash_list = None;
         let focus = window.focused(cx);

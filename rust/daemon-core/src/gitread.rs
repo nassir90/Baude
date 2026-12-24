@@ -1298,6 +1298,60 @@ fn pull_info(p: GhPull) -> Option<PullInfo> {
     })
 }
 
+/// A pull request and what it says.
+pub(crate) struct PullPage {
+    pub info: PullInfo,
+    pub author: String,
+    /// When it was opened.
+    pub at: i64,
+    pub base: String,
+    pub body: String,
+}
+
+/// gh pr view's: GhPull's fields, and what it says.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhPullPage {
+    #[serde(flatten)]
+    pull: GhPull,
+    body: Option<String>,
+    author: Option<GhLogin>,
+    base_ref_name: Option<String>,
+    created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhLogin {
+    login: Option<String>,
+}
+
+/// A pull request read from GitHub, or why it couldn't be, in gh's words.
+pub(crate) fn pull_page(repo: &str, number: i64) -> Result<PullPage, String> {
+    let gh = gh_path().ok_or_else(|| wording::say_with("deps.not_installed", &[("dep", "gh".into())]))?;
+    let (number, fields) = (number.to_string(), format!("{PULLS_FIELDS},body,author,baseRefName,createdAt"));
+    let mut asked = Command::new(gh);
+    asked
+        .args(["pr", "view", &number, "--repo", repo, "--json", &fields])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+    let out = procs::run(&mut asked, None, Some(Duration::from_secs(GITHUB_TIMEOUT_S))).map_err(|e| e.to_string())?;
+    if out.returncode() != 0 {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    pull_page_of(&out.stdout)
+}
+
+fn pull_page_of(said: &[u8]) -> Result<PullPage, String> {
+    let page: GhPullPage = serde_json::from_slice(said).map_err(|e| e.to_string())?;
+    Ok(PullPage {
+        info: pull_info(page.pull).ok_or("no number")?,
+        author: page.author.and_then(|a| a.login).unwrap_or_default(),
+        at: ref_epoch(page.created_at.as_deref()).unwrap_or_default() as i64,
+        base: page.base_ref_name.unwrap_or_default(),
+        body: page.body.unwrap_or_default().replace("\r\n", "\n"),
+    })
+}
+
 /// A repository's pull requests, read now if it's due (fresh: whether or not), else as last read.
 pub(crate) fn pulls_read(repo: &str, fresh: bool) -> Option<Vec<PullInfo>> {
     let gh = gh_path()?;
@@ -1621,6 +1675,20 @@ fn gather_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_pull_request_says() {
+        let said = br#"{"number": 12, "title": "Totals", "state": "OPEN", "isDraft": true, "headRefName": "totals", "url": "u",
+            "body": "**Why**\r\nOnce", "author": {"login": "ada"}, "baseRefName": "main", "createdAt": "2026-11-25T10:00:00Z"}"#;
+        let page = pull_page_of(said).unwrap();
+        assert_eq!((page.info.state.as_deref(), page.info.head), (Some("draft"), Some(Some("totals".to_owned()))));
+        assert_eq!((page.author.as_str(), page.base.as_str(), page.body.as_str()), ("ada", "main", "**Why**\nOnce"));
+        assert_eq!(page.at, 1_795_600_800);
+        // (its author gone from GitHub, nothing written)
+        let bare = pull_page_of(br#"{"number": 12, "author": null, "body": ""}"#).unwrap();
+        assert_eq!((bare.author.as_str(), bare.at, bare.body.as_str()), ("", 0, ""));
+        assert!(pull_page_of(b"{}").is_err());
+    }
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let mut c = Command::new(git_exe());

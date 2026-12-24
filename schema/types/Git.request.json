@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A session's folder's git: log (the host's own checkout's too, for a changelog), card (sha), diff (sha, path?), page (the Git page's whole read, fetching first and asking gh if asked), pulls (GitHub's pull requests, asked of gh).",
+  "description": "A session's folder's git: log (the host's own checkout's too, for a changelog), card (sha), diff (sha, path?), page (the Git page's whole read, fetching first and asking gh if asked), pulls (GitHub's pull requests, asked of gh), pull (one of them, what it says).",
   "properties": {
     "op": {
       "const": "git",
@@ -28,7 +28,8 @@
         "card",
         "diff",
         "page",
-        "pulls"
+        "pulls",
+        "pull"
       ],
       "description": "What to read."
     },
@@ -85,7 +86,11 @@
     },
     "repo": {
       "type": "string",
-      "description": "pulls: owner/name, else the folder's own."
+      "description": "pulls, pull: owner/name, else the folder's own."
+    },
+    "number": {
+      "type": "integer",
+      "description": "pull: which."
     },
     "head": {
       "type": "string",

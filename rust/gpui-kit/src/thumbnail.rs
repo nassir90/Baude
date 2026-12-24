@@ -78,18 +78,23 @@ fn slot<T>(view: &mut Visible, key: u64, bounds: Bounds<Pixels>, mut clip: Bound
     view.request(key, bounds, clip).map(draw)
 }
 
+/// Inline alternative text and block images share the same clip, margin and lifetime.
+pub(crate) fn visit(key: u64, bounds: Bounds<Pixels>, window: &gpui::Window) -> Option<Visit> {
+    let clip = window
+        .content_mask()
+        .bounds
+        .intersect(&Bounds::new(Default::default(), window.viewport_size()));
+    let id = window.window_handle().window_id();
+    let height = window.viewport_size().height;
+    WINDOWS.with_borrow_mut(|all| {
+        slot(all.entry(id).or_default(), key, bounds, clip, height, |visit| visit)
+    })
+}
+
 pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut gpui::Window, &mut App) -> AnyElement + 'static) -> impl IntoElement + Styled {
     canvas(
         move |bounds, window, cx| {
-            let clip = window
-                .content_mask()
-                .bounds
-                .intersect(&Bounds::new(Default::default(), window.viewport_size()));
-            let id = window.window_handle().window_id();
-            let height = window.viewport_size().height;
-            let ticket = WINDOWS.with_borrow_mut(|all| {
-                slot(all.entry(id).or_default(), key, bounds, clip, height, |visit| visit)
-            })?;
+            let ticket = visit(key, bounds, window)?;
             let mut child = draw(ticket, window, cx);
             child.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
             Some(child)
@@ -102,7 +107,7 @@ pub fn visible(key: u64, draw: impl FnOnce(Visit, &mut gpui::Window, &mut App) -
     )
 }
 
-type PixelsReady = Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>>;
+pub(crate) type PixelsReady = Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>>;
 type Load = fn(&gpui::Resource, &mut gpui::Window, &mut App) -> PixelsReady;
 static LOAD: std::sync::OnceLock<Load> = std::sync::OnceLock::new();
 pub fn set_loader(loader: Load) {

@@ -651,7 +651,7 @@ impl Paragraph {
         let children = &self.children;
 
         let mut child_nodes: Vec<AnyElement> = vec![];
-        let mut missing = Vec::new();
+        let mut probes = Vec::new();
 
         let mut text = String::new();
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
@@ -685,38 +685,31 @@ impl Paragraph {
                     local = path.starts_with('/').then(|| std::path::PathBuf::from(path));
                     local.clone().map(Into::into)
                 };
-                // Keep the text inline until the local picture is actually available.
-                // An invisible prepaint probe uses the same visibility gate as a loaded image.
-                let unavailable = local.as_ref().is_some_and(|path| {
-                    let key = (_window.window_handle().window_id(), path.clone());
-                    let available = pending.is_none() && LOCAL_STATUS.with_borrow(|entries| {
-                        entries.get(&key).is_some_and(|(_, ok)| *ok)
-                    });
-                    if !available {
-                        let path = path.clone();
-                        missing.push(crate::thumbnail::visible(picture_key(&url), move |visit, window, cx| {
-                            if let Some(ask) = pending {
-                                ask(cx);
-                            } else {
-                                check_local(&path, visit, window, cx);
-                            }
-                            div().into_any_element()
-                        }).absolute().inset_0().size_full().into_any_element());
-                    }
-                    !available
-                });
-                let web_key = (_window.window_handle().window_id(), picture_key(&url));
-                let web_failed = local.is_none() && FAILED_WEB.with_borrow(|failed| {
-                    failed.get(&web_key).is_some_and(|ticket| ticket.current())
-                });
-                if web_failed {
-                    // Keep the failed visit alive while its inline alternative is visible.
-                    missing.push(crate::thumbnail::visible(web_key.1, |_, _, _| div().into_any_element())
-                        .absolute().inset_0().size_full().into_any_element());
-                }
-                if unavailable || web_failed || source.is_none() {
-                    // (its alt text in the line's own text, in italics: the paragraph not broken for it)
+                let key = picture_key(&url);
+                let visit_key = (_window.window_handle().window_id(), key);
+                let known = PICTURE_STATUS.with_borrow(|all| all.get(&visit_key).map(|(_, ok)| *ok));
+                // Keep unknown local paths inline until their off-thread check succeeds.
+                let inline = pending.is_some() || source.is_none() || known == Some(false)
+                    || (local.is_some() && known.is_none());
+                #[cfg(test)]
+                picture_tests::PRESENTATIONS.with_borrow_mut(|log| log.push((key, inline)));
+                if inline {
                     let alt = image.alt.clone().unwrap_or_default();
+                    if let Some(source) = source {
+                        probes.push(super::inline::PictureProbe {
+                            range: text.len()..text.len() + alt.len(), key,
+                            show: Box::new(move |visit, window, cx| {
+                                if let Some(ask) = pending {
+                                    ask(cx);
+                                } else {
+                                    // Recheck behind the inline text, never replacing it
+                                    // with a block unless the decode actually succeeds.
+                                    let _ = resolve_picture(key, source, local, visit, window, cx);
+                                }
+                            }),
+                        });
+                    }
+                    // (its alt text in the line's own text, in italics: the paragraph not broken for it)
                     let start = text.len();
                     text.push_str(&alt);
                     if !alt.is_empty() {
@@ -746,10 +739,11 @@ impl Paragraph {
                             links.clone(),
                             highlights.clone(),
                         )
-                        .table_cell(in_table).mono(monos.clone())
+                        .probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos.clone())
                         .into_any_element(),
                     );
                 }
+                flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
                 child_nodes.push(
@@ -761,26 +755,14 @@ impl Paragraph {
                         .when_some(image.width, |this, width| this.w(width))
                         .child(
                             crate::thumbnail::visible(picture_key(&src), move |visit, window, cx| {
-                                if let Some(path) = local.as_ref() {
-                                    check_local(path, visit.clone(), window, cx);
-                                }
                                 let Some(source) = source else { return div().into_any_element() };
-                                match crate::thumbnail::resolve(source, window, cx) {
-                                    None => crate::thumbnail::loading(cx)(),
-                                    Some(Err(_)) => {
-                                        if let Some(path) = local {
-                                            local_status(path, visit, false, window, cx);
-                                            div().into_any_element()
-                                        } else {
-                                            FAILED_WEB.with_borrow_mut(|failed| {
-                                                failed.retain(|_, ticket| ticket.current());
-                                                failed.insert(web_key, visit);
-                                            });
-                                            let view = window.current_view();
-                                            cx.defer(move |cx| cx.notify(view));
-                                            div().into_any_element()
-                                        }
-                                    }
+                                match resolve_picture(key, source, local, visit, window, cx) {
+                                    None => {
+                                        #[cfg(test)]
+                                        picture_tests::LOADING.with_borrow_mut(|n| *n += 1);
+                                        crate::thumbnail::loading(cx)()
+                                    },
+                                    Some(Err(_)) => div().into_any_element(),
                                     Some(Ok(data)) => {
                                         let mut probe = gpui::img(data.clone()).into_any_element();
                                         let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MaxContent,gpui::AvailableSpace::MaxContent),window,cx);
@@ -898,14 +880,28 @@ impl Paragraph {
         if text.len() > 0 {
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).table_cell(in_table).mono(monos).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
         }
 
-        div().id(span.unwrap_or_default())
-            // Even ![](path) needs a non-empty hit area for its invisible probe.
-            .when(child_nodes.is_empty() && !missing.is_empty(), |d| d.min_h(px(1.)).min_w(px(1.)))
-            .children(child_nodes).children(missing)
+        let empty = child_nodes.is_empty() && !probes.is_empty();
+        flush_empty_probes(&mut child_nodes, &mut probes);
+        div().id(span.unwrap_or_default()).when(empty, |d| d.min_h(px(1.)).min_w(px(1.))).children(child_nodes)
     }
+}
+
+// Empty alternatives have no glyph. Keep their place before the next block,
+// with a single zero-height measuring element regardless of their count.
+fn flush_empty_probes(children: &mut Vec<AnyElement>, probes: &mut Vec<super::inline::PictureProbe>) {
+    if probes.is_empty() { return; }
+    let pending = std::mem::take(probes);
+    children.push(gpui::canvas(move |bounds, window, cx| {
+        let area = gpui::Bounds::new(bounds.origin, gpui::size(px(1.), px(1.)));
+        for probe in pending {
+            if let Some(ticket) = crate::thumbnail::visit(probe.key, area, window) {
+                (probe.show)(ticket, window, cx);
+            }
+        }
+    }, |_, _, _, _| {}).w_full().h(px(0.)).into_any_element());
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1603,36 +1599,47 @@ fn markdown_badges_keep_their_own_intrinsic_size_on_revisit() {
     assert_eq!(remembered_size("badge-74"), Some(gpui::size(px(74.), px(20.))));
 }
 
-// Keep the last presentation on re-entry. Recheck existence off-thread once
-// per visit, including successful visits, so deletion doesn't leave a broken block.
-thread_local!(static FAILED_WEB: std::cell::RefCell<HashMap<(gpui::WindowId, u64), crate::thumbnail::Visit>> = Default::default());
-type LocalKey = (gpui::WindowId, std::path::PathBuf);
-thread_local!(static LOCAL_STATUS: std::cell::RefCell<HashMap<LocalKey, (crate::thumbnail::Visit, bool)>> = Default::default());
+// Remember a failed presentation across visits. Revalidate it only while visible.
+// Successful local files also need a fresh permission/existence check on re-entry.
+type PictureKey = (gpui::WindowId, u64);
+thread_local!(static PICTURE_STATUS: std::cell::RefCell<HashMap<PictureKey, (crate::thumbnail::Visit, bool)>> = Default::default());
 
-fn check_local(path: &std::path::PathBuf, visit: crate::thumbnail::Visit, window: &mut Window, cx: &mut App) {
-    let key = (window.window_handle().window_id(), path.clone());
-    if LOCAL_STATUS.with_borrow(|entries| entries.get(&key).is_some_and(|(last, _)| last.same(&visit))) {
-        return;
+fn resolve_picture(key: u64, source: gpui::ImageSource, local: Option<std::path::PathBuf>,
+    visit: crate::thumbnail::Visit, window: &mut Window, cx: &mut App) -> crate::thumbnail::PixelsReady {
+    let key = (window.window_handle().window_id(), key);
+    let known = PICTURE_STATUS.with_borrow(|all| all.get(&key).map(|(ticket, ok)| (ticket.same(&visit), *ok)));
+    if known == Some((true, false)) {
+        return None;
     }
-    if let Some(ok) = window.use_asset::<AllowedPicture>(path, cx) {
-        local_status(path.clone(), visit, ok, window, cx);
-    }
-}
-
-fn local_status(path: std::path::PathBuf, visit: crate::thumbnail::Visit, ok: bool, window: &mut Window, cx: &mut App) {
-    let key = (window.window_handle().window_id(), path.clone());
-    let changed = LOCAL_STATUS.with_borrow_mut(|entries| {
-        if entries.len() >= 4096 { entries.retain(|_, (ticket, _)| ticket.current()); }
-        entries.insert(key, (visit, ok)).is_some_and(|(_, last)| last) != ok
-    });
-    let view = window.current_view();
-    cx.defer(move |cx| {
-        cx.remove_asset::<AllowedPicture>(&path);
-        if !ok {
-            cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(path.into()));
+    let fresh = !known.is_some_and(|(same, _)| same);
+    let allowed = if fresh && let Some(path) = &local {
+        match window.use_asset::<AllowedPicture>(path, cx) {
+            Some(ok) => ok,
+            // A recheck must not hide a decoded picture or mark the new visit checked.
+            None if known == Some((false, true)) => return crate::thumbnail::resolve(source, window, cx),
+            None => return None,
         }
-        if changed { cx.notify(view); }
-    });
+    } else { true };
+    let first_local = known.is_none() && local.is_some();
+    let result = if allowed && !first_local {
+        Some(crate::thumbnail::resolve(source, window, cx)?)
+    } else { None };
+    let ok = allowed && (first_local || result.as_ref().is_some_and(Result::is_ok));
+    if fresh || !ok {
+        PICTURE_STATUS.with_borrow_mut(|all| {
+            if all.len() >= 4096 { all.retain(|_, (ticket, _)| ticket.current()); }
+            all.insert(key, (visit, ok));
+        });
+        let view = window.current_view();
+        cx.defer(move |cx| {
+            if let Some(path) = local {
+                cx.remove_asset::<AllowedPicture>(&path);
+                if !ok { cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(path.into())); }
+            }
+            if known.map_or(!first_local, |(_, old)| old) != ok { cx.notify(view); }
+        });
+    }
+    result
 }
 
 struct AllowedPicture;
@@ -1659,4 +1666,168 @@ pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) + 'stati
     cx.defer(move |_| {
         PENDING.with_borrow_mut(|all| all.remove(&path));
     });
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext};
+    use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
+    thread_local!(pub(super) static LOADING: RefCell<usize> = RefCell::new(0));
+    thread_local!(pub(super) static PRESENTATIONS: RefCell<Vec<(u64,bool)>> = RefCell::default());
+
+    #[gpui::test]
+    fn failed_web_and_corrupt_local_images_stay_inline_when_revisited(cx: &mut TestAppContext) {
+        // TestAppContext supplies GPUI's fake HTTP client with a 404 response.
+        cx.update(crate::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.png");
+        std::fs::write(&path, b"not a PNG").unwrap();
+        let url = "https://example.invalid/map.png";
+        let keys = [picture_key(url), picture_key(path.to_str().unwrap())];
+        let text = format!("Before ![web]({url}) and ![local]({}) after", path.display());
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text, pending: vec![], calls: Default::default(), visible: true, scroll: Default::default(),
+        });
+        cx.run_until_parked();
+        let states = |key| PRESENTATIONS.with_borrow(|log| log.iter()
+            .filter_map(|&(id, inline)| (key == id).then_some(inline)).collect::<Vec<_>>());
+        for key in keys {
+            let seen = states(key);
+            assert_eq!(seen.first(), Some(&(key == keys[1])), "only the web image starts as a block");
+            assert_eq!(seen.last(), Some(&true), "failed image must settle inline");
+        }
+        PRESENTATIONS.with_borrow_mut(Vec::clear);
+        for visible in [false, true] {
+            body.update(cx, |body, cx| { body.visible = visible; cx.notify(); });
+            cx.run_until_parked();
+        }
+        for key in keys {
+            let seen = states(key);
+            assert!(!seen.is_empty() && seen.iter().all(|inline| *inline), "{seen:?}");
+        }
+    }
+
+    struct Body {
+        text: String,
+        pending: Vec<std::path::PathBuf>,
+        calls: Rc<RefCell<BTreeSet<usize>>>,
+        visible: bool,
+        scroll: gpui::ScrollHandle,
+    }
+
+    impl Render for Body {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let id = window.window_handle().window_id();
+            crate::thumbnail::frame(id, &[id], cx);
+            for (i, path) in self.pending.iter().enumerate() {
+                let calls = self.calls.clone();
+                pending_picture(path.clone(), move |_| { calls.borrow_mut().insert(i); }, cx);
+            }
+            div().flex().flex_col().id("test-scroll").w(px(380.)).h(px(100.)).overflow_y_scroll().track_scroll(&self.scroll).when(self.visible, |el| {
+                el.child(div().w_full().flex_shrink_0().child(crate::text::TextView::markdown("body", self.text.clone(), window, cx)))
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn picture_lines_only_ask_for_nearby_attachments(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let calls = Rc::new(RefCell::new(BTreeSet::new()));
+        let pending: Vec<_> = (0..60).map(|i| std::path::PathBuf::from(format!("/fixture/{i}.png"))).collect();
+        let text = pending.iter().map(|p| format!("![Station map of the north trail after the storm, with footbridges and water levels marked. ]({})", p.display())).collect::<Vec<_>>().join("  \n");
+        let scroll = gpui::ScrollHandle::new();
+        let (body, cx) = cx.add_window_view(|_, _| Body { text, pending, calls: calls.clone(), visible: true, scroll: scroll.clone() });
+        cx.run_until_parked();
+        let first = calls.take();
+        assert!(first.contains(&0) && first.len() <= 12 && !first.contains(&59), "{first:?}");
+        scroll.set_offset(gpui::point(px(0.), px(-450.)));
+        body.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let next = calls.take();
+        assert!(!next.is_empty() && next.is_disjoint(&first) && !next.contains(&59), "{next:?}");
+    }
+
+    #[gpui::test]
+    fn wrapped_alternative_is_requested_when_only_its_last_lines_show(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let calls = Rc::new(RefCell::new(BTreeSet::new()));
+        let scroll = gpui::ScrollHandle::new();
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text: format!("![{}](/fixture/wrapped.png)", "Station map ".repeat(120)),
+            pending: vec!["/fixture/wrapped.png".into()],
+            calls: calls.clone(), visible: true, scroll: scroll.clone(),
+        });
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+        assert!(scroll.max_offset().y > px(200.));
+        scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+        body.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+    }
+
+    #[gpui::test]
+    fn empty_alternatives_do_not_stack_or_move_past_a_block(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let calls = Rc::new(RefCell::new(BTreeSet::new()));
+        let scroll = gpui::ScrollHandle::new();
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text: "![](/fixture/empty.png)".repeat(160),
+            pending: vec!["/fixture/empty.png".into()],
+            calls: calls.clone(), visible: true, scroll: scroll.clone(),
+        });
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+        assert_eq!(scroll.max_offset().y, px(0.));
+        // Reserve a tall block so any probe wrongly attached to the following
+        // text would be outside the viewport.
+        let url = "https://example.invalid/tall.png";
+        remember_size(url.to_owned(), gpui::size(px(300.), px(900.)));
+        body.update(cx, |b, cx| {
+            b.text = format!("![](/fixture/empty.png)![tall]({url}) words");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(calls.take().contains(&0));
+    }
+
+    #[gpui::test]
+    fn missing_created_and_deleted_picture_rechecks_on_visit(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let key = picture_key(path.to_str().unwrap());
+        let text = format!("Before ![Station map of the north trail after the storm, with footbridges and water levels marked. ]({}) after", path.display());
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text, pending: vec![], calls: Default::default(), visible: true, scroll: Default::default(),
+        });
+        let id = cx.update(|w, _| w.window_handle().window_id());
+        let status = || PICTURE_STATUS.with_borrow(|all| all.get(&(id, key)).cloned().unwrap());
+        let visit = |visible, cx: &mut gpui::VisualTestContext| {
+            body.update(cx, |body, cx| {
+                body.visible = visible;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        cx.run_until_parked();
+        assert!(!status().1);
+        PRESENTATIONS.with_borrow(|log| assert!(log.iter().filter(|(k,_)| *k == key).all(|(_,inline)| *inline)));
+        visit(false, cx);
+        assert!(!status().0.current());
+        std::fs::write(&path, [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96, 0, 0, 0, 4, 0, 1, 246, 23, 56, 85, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]).unwrap();
+        visit(true, cx);
+        assert!(status().1);
+        visit(false, cx);
+        LOADING.with_borrow_mut(|n| *n = 0);
+        visit(true, cx);
+        assert!(status().1);
+        assert_eq!(LOADING.with_borrow(|n| *n), 0, "a decoded local picture flashed a loading slot");
+        visit(false, cx);
+        std::fs::remove_file(&path).unwrap();
+        visit(true, cx);
+        assert!(!status().1);
+    }
 }

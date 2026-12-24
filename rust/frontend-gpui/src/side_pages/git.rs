@@ -683,7 +683,7 @@ fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Co
         })
     });
     let list = column().p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows);
-    Some(popover(Some(at), point(px(0.), px(12.)), gpui::Anchor::TopRight, list, window, cx))
+    Some(popover(Some(at), point(px(-12.), px(12.)), gpui::Anchor::TopLeft, list, window, cx))
 }
 
 fn faces_wide(co: usize, size_px: f32) -> f32 {

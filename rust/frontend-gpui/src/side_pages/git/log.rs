@@ -25,7 +25,7 @@ use crate::{
 
 /// A commit's marks drawn before its title, at most (its tooltip has them all).
 const MARKS: usize = 4;
-/// The least a title's left beside its marks: with less they go over it.
+/// The least a title longer than that is left beside its marks: with less they go over it.
 const TITLE: f32 = 220.;
 
 pub fn log(page: &mut GitPage, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
@@ -94,9 +94,10 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
     let marks: Vec<AnyElement> = r.refs.iter().take(MARKS).enumerate().map(|(i, m)| mark(m, n * 16 + i, look, cx)).collect();
     // (a commit whose marks would squeeze its title has them over it, and the title the row's width to itself)
     let fits = || {
-        let end = look.metrics.caption * 2.6 + look.line + 90.;
+        let end = look.metrics.caption * 2.6 + faces_wide(log.beside, look.line) + 90.;
         let taken: f32 = r.refs.iter().take(MARKS).map(|m| mark_wide(m, look, window) + 5.).sum();
-        across(page, look) - lanes::width(log.cols) - end - taken >= TITLE
+        across(page, look) - lanes::width(log.cols) - end - taken
+            >= TITLE.min(wide(r.number.as_deref().unwrap_or_default(), look.metrics.body, window) + wide(&r.title, look.metrics.body, window) + 12.)
     };
     let (over, before) = if marks.is_empty() || look.wide && fits() { (None, marks) } else { (Some(marks), Vec::new()) };
     let dim = |el: gpui::Div| el.when(r.dim, |el| el.opacity(0.6));

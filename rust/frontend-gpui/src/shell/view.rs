@@ -1093,25 +1093,21 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         } else {
             title
         };
-        let model_value = self.model_value();
+        let options = self.header_options();
+        let model_value = &options.model;
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
         let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
-            .or(model_value.clone())
+            .or_else(|| model_value.clone())
             .unwrap_or_default();
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
             .unwrap_or_else(|| "baude/baude-claude-symbolic.svg".into());
-        let effort = selected.and_then(|m| m.shown_effort(self.header_options().effort.as_deref()));
-        let modes = chat::permission_modes(model_value.as_deref());
-        let mode = self.chat_mode();
-        let mode_label = modes
-            .iter()
-            .find(|(v, _)| *v == mode)
-            .map(|(_, l)| l.clone())
+        let effort = selected.and_then(|m| m.shown_effort(options.effort.as_deref()));
+        let mode_label = chat::permission_mode_label(model_value.as_deref(), &options.mode_or_default())
             .unwrap_or_else(|| say("report.mode", &[]));
         let fast = self
             .current()

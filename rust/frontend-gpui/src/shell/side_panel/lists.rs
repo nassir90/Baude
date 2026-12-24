@@ -53,6 +53,19 @@ pub struct ChatWork {
     pub inputs: HashMap<u64, Entity<InputState>>,
 }
 
+impl ChatWork {
+    /// What's read again as its pages are next shown, let go of: its transcript was, this chat left a while ago. What
+    /// you did there stays (its side questions and drafts, what's open, when what finished did). Not while its
+    /// subagents are being asked for: what comes is only what's new since those held.
+    fn let_go(&mut self) {
+        if !self.fetching {
+            self.work = Work::default();
+            self.subagents = Subagents::default();
+            self.outputs = HashMap::new();
+        }
+    }
+}
+
 /// A row opening into its page, or its page closing back into it (panels.ExpandStack): which page, from which row
 /// (its place in the list), when it started, and which way.
 #[derive(Clone, Copy)]
@@ -134,11 +147,15 @@ pub fn with<R>(
     let shown = chat.agent_shown.as_deref();
     let task = shown.and_then(|id| chat.work.agent(id)).map(|t| t.task_id.as_str());
     chat.subagents.show(shown.map(|id| (id, task)));
-    for (other, chat) in &mut shell.side.lists.chats {
-        if *other != item {
+    network.read(|app| {
+        for (other, chat) in shell.side.lists.chats.iter_mut().filter(|(other, _)| **other != item) {
             chat.subagents.show(None);
+            let transcript = app.hosts.remotes.get(&other.host).and_then(|r| r.transcripts.get(&other.id));
+            if transcript.is_none_or(|t| t.held().is_none()) {
+                chat.let_go();
+            }
         }
-    }
+    });
     fetch_subagents(shell, &item, listing.as_ref(), cx);
     let chat = shell.side.lists.chats.get_mut(&item)?;
     Some(f(chat, listing.as_ref(), &item))
@@ -583,4 +600,39 @@ pub fn moving(
                 .child(header),
         );
     layer.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worked() -> ChatWork {
+        let mut chat = ChatWork::default();
+        chat.work.take(
+            &serde_json::json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "description": "Build"}),
+            true,
+        );
+        chat.outputs.insert("b1".into(), "Compiling".into());
+        chat.questions.draft = "and what about".into();
+        chat.procs_open.insert("b1".into());
+        assert_eq!(chat.work.tasks.len(), 1);
+        chat
+    }
+
+    #[test]
+    fn a_chat_let_go_of_keeps_what_you_did_there() {
+        let mut chat = worked();
+        chat.let_go();
+        assert!(chat.work.tasks.is_empty() && chat.outputs.is_empty());
+        assert_eq!(chat.questions.draft, "and what about");
+        assert!(chat.procs_open.contains("b1"));
+    }
+
+    #[test]
+    fn a_chat_whose_subagents_are_being_asked_for_isnt_let_go_of() {
+        let mut chat = worked();
+        chat.fetching = true;
+        chat.let_go();
+        assert_eq!(chat.work.tasks.len(), 1);
+    }
 }

@@ -1,4 +1,4 @@
-//! A message box's Markdown styled as it's typed (shell::markdown_input's styler, and a page's line written in: page_lines):
+//! A message box's Markdown styled as it's typed (shell::markdown_input's styler; a page's looks are page_looks'):
 //! client_core::markdown_box reads the text, as GTK's boxes do; here its looks are the input's highlight styles. A
 //! style here can't change a stretch's size or font, so headings are bold at the text's size and code is shaded;
 //! markup is faint rather than hidden (an input's text can't be). A style's colour goes over the text's (gpui blends

@@ -7,6 +7,7 @@ members = [
     "nouns",
     "testkit",
     "pipe",
+    "plaintext",
     "baude-daemon",
     "baude-server",
     "baude-wire",
@@ -46,6 +47,7 @@ baude-wire = { path = "baude-wire" }
 baude-toolnames = { path = "toolnames" }
 baude-nouns = { path = "nouns" }
 baude-clears = { path = "clears" }
+baude-plaintext = { path = "plaintext" }
 baude-sitefeed = { path = "sitefeed" }
 baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }

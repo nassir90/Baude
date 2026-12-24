@@ -3805,7 +3805,7 @@ impl Record {
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
                 let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
-                let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), move |to, window, cx| {
+                let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), true, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();

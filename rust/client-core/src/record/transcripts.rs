@@ -561,7 +561,7 @@ pub fn session_facts_named(path: &Path, bot: Option<&str>) -> (String, String, O
         .and_then(|f| {
             f.lines()
                 .next()
-                .map(|l| l.chars().take(90).collect::<String>())
+                .map(baude_plaintext::title)
         })
         .filter(|l| !l.is_empty());
     let title = bot

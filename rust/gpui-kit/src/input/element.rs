@@ -240,6 +240,11 @@ impl TextElement {
         if let Some(deferred_scroll_offset) = state.deferred_scroll_offset {
             scroll_offset = deferred_scroll_offset;
         }
+        // (one that grows in a page is scrolled by the page, never in itself: as tall as its text, at the next frame
+        // if not at this one)
+        if state.outer_scroll.is_some() && state.mode.is_auto_grow() {
+            scroll_offset = Default::default();
+        }
 
         bounds.origin = bounds.origin + scroll_offset;
 
@@ -1525,7 +1530,7 @@ impl Element for TextElement {
                 continue;
             }
             let mark = marks.get(row).copied().unwrap_or_default();
-            let high = line.size(line_height).height;
+            let high = line.words_height(line_height);
             match mark {
                 super::LineMark::None => {}
                 super::LineMark::Quote(deep) => {

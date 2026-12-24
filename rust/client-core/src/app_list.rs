@@ -102,7 +102,7 @@ const BINS: [(&str, Runs); 6] = [
     ("baude-mcp", Runs::Daemon("mcp")),
 ];
 
-/// The first line of a command Baude wrote (Python's wrote "#!/bin/sh\nroot=" ones: also Baude's, rewritten).
+/// The first line of a command Baude wrote.
 const MARK: &str = "#!/bin/sh\n# baude:";
 
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
@@ -537,24 +537,9 @@ fn built_in_checkout(program: &Path) -> bool {
     })
 }
 
-// The previous Python launchers (baudelib/bins.py) had no marker. A
-// root= line alone is common in unrelated shell scripts.
+/// Whether a command's text is one Baude wrote for name.
 fn our_command(name: &str, script: &str) -> bool {
-    if script.starts_with(&format!("{MARK} {name}\n")) {
-        return true;
-    }
-    let Some(rest) = script.strip_prefix("#!/bin/sh\nroot=") else { return false };
-    let Some((_, line)) = rest.split_once('\n') else { return false };
-    let line = line.trim_end();
-    if !line.starts_with("exec ") || line.contains('\n') {
-        return false;
-    }
-    if name == "baude" {
-        line.ends_with(r#"import baude; sys.exit(baude.main())' "$root" "$@""#)
-    } else {
-        let module = name.replace('-', "_");
-        line.ends_with(&format!(r#" "$root/{module}.py" "$@""#))
-    }
+    script.starts_with(&format!("{MARK} {name}\n"))
 }
 
 fn command_available(path: &Path, name: &str) -> io::Result<bool> {
@@ -1010,15 +995,14 @@ mod tests {
         let entry = format!("[Desktop Entry]\nIcon={}\nStartupWMClass={}\nExec=", app.id, app.id);
         assert!(our_desktop(app, &format!("{entry}{}", desktop_exec(&launcher_command(app)))));
         assert!(!our_desktop(app, &format!("{entry}/another/record")));
-        let script = "#!/bin/sh\nroot=/opt/mine\nexec python \"$root/my-tool.py\" \"$@\"\n";
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("record");
-        fs::write(&path, script).unwrap();
+        fs::write(&path, "#!/bin/sh\nexec /opt/mine/record \"$@\"\n").unwrap();
         assert!(!command_available(&path, "record").unwrap());
-        let old = script.replace("my-tool", "record");
-        assert!(our_command("record", &old));
-        assert!(!our_command("emission", &old));
-        assert!(our_command("baude", "#!/bin/sh\nroot=/x\nexec python -c 'import baude; sys.exit(baude.main())' \"$root\" \"$@\"\n"));
+        let ours = format!("{MARK} record\nexec /opt/baude/record \"$@\"\n");
+        fs::write(&path, &ours).unwrap();
+        assert!(command_available(&path, "record").unwrap());
+        assert!(!our_command("emission", &ours));
     }
 
     fn program(path: &Path) {

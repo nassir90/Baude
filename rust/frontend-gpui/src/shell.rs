@@ -50,6 +50,7 @@ mod composer_corner;
 mod chat_select;
 mod revert;
 mod desktop_tell;
+mod desktop_toast;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -221,6 +222,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
+            if cfg!(windows) {
+                desktop_toast::identify(cx);
+            }
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
@@ -1445,6 +1449,8 @@ impl Shell {
                 shell.scene_escape_media(Some(path), window, cx);
             } else if scene == "voice:click-media" {
                 shell.scene_click_media(window, cx);
+            } else if scene == "voice:attached" {
+                shell.scene_attached(window, cx);
             } else if scene == "voice:web-picture" {
                 shell.scene_web_picture(window, cx);
             } else if scene == "voice:click-media:frame" {

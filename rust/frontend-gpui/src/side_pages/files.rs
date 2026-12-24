@@ -59,7 +59,7 @@ struct State {
     shapes: HashMap<String, f32>,
     gallery_scroll: gpui::ScrollHandle,
     gallery_layout: (String, Vec<(String, f32)>),
-    tree_shapes: HashMap<String, (u32, u32)>,
+    folder_height: Rc<std::cell::Cell<f32>>,
     gallery_entries: Option<(String, Vec<Entry>, Vec<(Entry, f32, bool)>)>,
     reading: Option<String>,
     /// A row's menu open: its path, where it was asked for.
@@ -224,9 +224,13 @@ impl State {
     }
 }
 
-// A gallery file keeps one resolution while neighbouring cells change
-// shape. The native cache adds the file's modification time and length.
-const GALLERY_PX: u32 = core::ROW as u32 * 4;
+// Group requests by resolution, independently of exact row layout.
+fn gallery_px(w: f32, h: f32, scale: f32) -> u32 {
+    let need = (w.max(h) * scale).ceil() as u32;
+    let mut bucket = 480u32;
+    while bucket < need { bucket = bucket.saturating_mul(2); }
+    bucket
+}
 
 fn failed_tile(path: &str, gallery: bool) -> Option<&str> {
     (gallery && thumbs::mime_of(path).starts_with("image/")).then(|| path.rsplit(['/', '\\']).next().unwrap_or(path))
@@ -267,26 +271,41 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
                 });
             });
         }
-        match hit {
-            Some((_, Some(bytes))) if bytes.is_empty() => {
+        if hit.is_none() {
+            let (page, key) = (page.clone(), key.clone());
+            cx.defer(move |cx| {
+                let _ = page.update(cx, |this, cx| start_thumbnail(this, key, visit, cx));
+            });
+        }
+        let bytes = hit.and_then(|(_, data)| data).or_else(|| {
+            // While a row settles across a bucket boundary, continue
+            // drawing a smaller preview of the same file if available.
+            if !gallery { return None; }
+            let entity = page.upgrade()?;
+            let thumbs = &entity.read(cx).state.thumbs;
+            let mut bucket = size / 2;
+            while bucket >= 480 {
+                if let Some((_, Some(data))) = thumbs.get(&(key.0.clone(), bucket)) && !data.is_empty() {
+                    return Some(data.clone());
+                }
+                bucket /= 2;
+            }
+            None
+        });
+        match bytes {
+            Some(bytes) if bytes.is_empty() => {
                 if let Some(label) = failed_tile(&key.0, gallery) {
                     gpui_kit::thumbnail::unavailable(label, cx)
                 } else {
-                    icon(icon_asset(core::file_icon(&key.0)))
-                        .size(px(if gallery { 32. } else { core::THUMB as f32 }))
-                        .text_color(cx.theme().muted_foreground).into_any_element()
+                    div().size_full().flex().items_center().justify_center()
+                        .child(icon(icon_asset(core::file_icon(&key.0)))
+                            .text_color(cx.theme().foreground)).into_any_element()
                 }
             }
-            Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &core::base(&key.0),
-                if gallery { gpui::ObjectFit::Cover } else { gpui::ObjectFit::ScaleDown },
+            Some(bytes) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &core::base(&key.0),
+                if gallery { gpui::ObjectFit::Cover } else { gpui::ObjectFit::Contain },
                 px(if gallery { 6. } else if size == core::THUMB * 2 { 3. } else { 0. }), window, cx),
-            Some((_, None)) => crate::picture::loading(cx)(),
-            None => {
-                cx.defer(move |cx| {
-                    let _ = page.update(cx, |this, cx| start_thumbnail(this, key, visit, cx));
-                });
-                crate::picture::loading(cx)()
-            }
+            None => crate::picture::loading(cx)(),
         }
     })
     .w(px(w))
@@ -334,11 +353,11 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
             });
         }
         let active = visit.clone();
-        let image: Option<(Arc<[u8]>, Option<(u32,u32)>)> = match remote {
+        let image: Option<Arc<[u8]>> = match remote {
             None if shape == Some(None) => None,
             Some(Some(fetch)) => match fetch.await {
                 Ok(here) if visit.current() => {
-                    cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture.map(|bytes| (bytes,None)) })
+                    cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture })
                         .await
                 }
                 _ => None,
@@ -358,7 +377,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                         },
                         Some(Box::new(move || active.current())),
                     );
-                    rx.await.ok().flatten().map(|t| (Arc::from(t.png.as_slice()), Some((t.width,t.height))))
+                    rx.await.ok().flatten().map(|t| Arc::from(t.png.as_slice()))
                 })
                 .await
             }
@@ -368,10 +387,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                 && ticket.same(&visit)
                 && visit.current()
             {
-                if let Some((_, Some(dim))) = image.as_ref() {
-                    this.state.tree_shapes.insert(key.0.clone(), *dim);
-                }
-                *data = Some(image.map(|(bytes,_)| bytes).unwrap_or_default());
+                *data = Some(image.unwrap_or_default());
                 cx.notify();
             }
         });
@@ -647,7 +663,7 @@ fn render(
         state.wanted.clear();
         state.ignored.clear();
         state.asked_ignored.clear();
-        state.tree_shapes.clear();
+        state.folder_height.set(0.);
         state.thumbs.clear();
         state.shapes.clear();
         state.items.clear();
@@ -775,7 +791,7 @@ fn render(
                 .on_click(cx.listener(|this, _, _, cx| {
                     let state = &mut this.state;
                     state.fresh.clear();
-                    state.tree_shapes.clear();
+                    state.folder_height.set(0.);
                     state.thumbs.clear();
                     state.shapes.clear();
                     state.ignored.clear();
@@ -885,13 +901,8 @@ fn tree_view(
         let dimmed = page.state.ignored.contains(&path);
         let picked = selected.as_deref() == Some(path.as_str());
         let tip = client_core::desktop::pretty_path(&path, home.as_deref());
-        let big = page.state.thumbs.get(&(path.clone(), core::THUMB * 2))
-            .and_then(|(_, data)| data.as_ref()).filter(|data| !data.is_empty())
-            .and_then(|_| page.state.tree_shapes.get(&path))
-            .map(|&(w,h)| {
-                let scale = core::PREVIEW as f32 / w.max(h).max(1) as f32;
-                (cx.entity().downgrade(), path.clone(), w as f32 * scale, h as f32 * scale)
-            });
+        let big = (!r.entry.is_dir && thumbs::wanted(&path))
+            .then(|| (cx.entity().downgrade(), path.clone()));
         let (p1, p2, is_dir) = (path.clone(), path.clone(), r.entry.is_dir);
         list = list.child(tree::wrap(
             div()
@@ -916,11 +927,19 @@ fn tree_view(
                 .tooltip(move |window, cx| {
                     let tip = tip.clone();
                     let big = big.clone();
-                    Tooltip::element(move |_, _| {
+                    Tooltip::element(move |_, cx| {
                         column()
                             .gap(px(6.))
-                            .when_some(big.clone(), |el, (page, path, w, h)| {
-                                el.child(thumbnail(page, path, core::PREVIEW, w, h, false))
+                            .when_some(big.clone(), |el, (page, path)| {
+                                let key = (path.clone(), core::PREVIEW);
+                                let ready = page.upgrade().and_then(|entity|
+                                    entity.read(cx).state.thumbs.get(&key).and_then(|(_, data)| data.clone()));
+                                match ready {
+                                    Some(data) if data.is_empty() => el,
+                                    Some(data) => el.child(gpui::img(crate::picture::source(&data))
+                                        .max_w(px(core::PREVIEW as f32)).max_h(px(core::PREVIEW as f32))),
+                                    None => el.child(thumbnail(page, path, core::PREVIEW, 20., 20., false)),
+                                }
                             })
                             .child(tip.clone())
                     })
@@ -965,10 +984,11 @@ fn tree_view(
 
 // Record every tile, since the first tile in a row can become the
 // second or third when an earlier row learns its dimensions.
-fn gallery_positions(rows: &[GalleryRow]) -> Vec<(String, f32)> {
+fn gallery_positions(rows: &[GalleryRow], folder_height: f32) -> Vec<(String, f32)> {
     let mut y = 6.;
     let mut positions = Vec::new();
     for row in rows {
+        if matches!(row, GalleryRow::Folders(_)) { y += folder_height; }
         if let GalleryRow::Tiles(tiles) = row {
             positions.extend(tiles.iter().map(|t| (t.entry.path.clone(), y)));
             if let Some(first) = tiles.first() {
@@ -993,11 +1013,67 @@ fn regrouping_keeps_the_first_visible_file() {
     assert_eq!(anchor_delta(&old, &new, 0.), 0.);
 }
 
+impl State {
+    fn layout_gallery(&mut self, folder: &str, folders: &[Entry], mut files: Vec<(Entry, f32, bool)>, width: f32) -> Vec<GalleryRow> {
+        for (entry, shape, _) in &mut files {
+            if let Some(known) = self.shapes.get(&entry.path) { *shape = *known; }
+        }
+        let rows = core::justify(folders, &files, width.max(120.));
+        let scroll = &self.gallery_scroll;
+        let (previous, layout) = &mut self.gallery_layout;
+        // Folder buttons wrap. Measure their actual extent including the gap.
+        let height = self.folder_height.clone();
+        if previous != folder { height.set(0.); }
+        let next = gallery_positions(&rows, height.get());
+        // Layout was captured before prepaint measured the buttons. Rebase
+        // both layouts to the same folder height before comparing rows.
+        if let (Some((_, was)), Some((_, now))) = (layout.first(), next.first()) {
+            let shift = now - was;
+            for (_, y) in layout.iter_mut() { *y += shift; }
+        }
+        if previous == folder {
+            let mut offset = scroll.offset();
+            let delta = anchor_delta(layout, &next, -f32::from(offset.y));
+            if delta != 0. {
+                offset.y -= px(delta);
+                scroll.set_offset(offset);
+            }
+        } else {
+            *previous = folder.to_owned();
+            scroll.set_offset(gpui::point(px(0.),px(0.)));
+        }
+        *layout = next;
+        rows
+    }
+}
+
+#[test]
+fn gallery_reflows_around_the_visible_row_below_wrapped_folder_buttons() {
+    let entry = |path: &str, is_dir| Entry { path: path.into(), name: path.into(), is_dir };
+    let folders = [entry("subfolder", true)];
+    let files = ["a","b","c","d","e","f","g","h"].map(|p| (entry(p, false), 1., true));
+    let mut state = State::default();
+    state.layout_gallery("root", &folders, files.to_vec(), 240.);
+    state.folder_height.set(80.);
+    state.gallery_scroll.set_offset(gpui::point(px(0.), px(-282.)));
+    state.shapes.insert("a".into(), 4.);
+    let rows = state.layout_gallery("root", &folders, files.to_vec(), 240.);
+    let GalleryRow::Tiles(first) = &rows[1] else { panic!("no tiles") };
+    assert_eq!(first[0].width, 240.);
+    let pos = |name| state.gallery_layout.1.iter().find(|(path, _)| path == name).unwrap().1;
+    assert_eq!(pos("a"), 86.);
+    // The first visible tile was c. Its row shared the same offset as d.
+    let before = 86. + (240. - core::GAP) / 2. + core::GAP;
+    assert_eq!(pos("c") + f32::from(state.gallery_scroll.offset().y), before - 282.);
+    assert_eq!(gallery_px(551., 100., 2.), 1920);
+    assert_eq!(gallery_px(144., 110., 2.), gallery_px(190., 120., 2.));
+}
+
 fn gallery_view(
     page: &mut FilesPage,
     folder: &str,
     metrics: Metrics,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -1007,13 +1083,10 @@ fn gallery_view(
         .as_ref()
         .filter(|(f, _, _)| f == folder)
         .map(|(_, d, f)| (d.clone(), f.clone()));
-    let Some((folders, mut files)) = read else {
+    let Some((folders, files)) = read else {
         read_gallery(page, folder, cx);
         return div().flex_1().into_any_element();
     };
-    for (entry, shape, _) in &mut files {
-        if let Some(known) = page.state.shapes.get(&entry.path) { *shape = *known; }
-    }
     let width = page.width - 16. - 16. - 16.;
     let mut grid = column().gap(px(core::GAP)).px(px(8.)).py(px(6.));
     if folders.is_empty() && files.is_empty() {
@@ -1026,22 +1099,15 @@ fn gallery_view(
                 .child(Copy::empty_folder()),
         );
     }
-    let rows = core::justify(&folders, &files, width.max(120.));
-    let scroll = &page.state.gallery_scroll;
-    let (previous, layout) = &mut page.state.gallery_layout;
-    let next = gallery_positions(&rows);
-    if previous == folder {
-        let mut offset = scroll.offset();
-        let delta = anchor_delta(layout, &next, -f32::from(offset.y));
-        if delta != 0. {
-            offset.y -= px(delta);
-            scroll.set_offset(offset);
-        }
-    } else {
-        *previous = folder.to_owned();
-        scroll.set_offset(gpui::point(px(0.),px(0.)));
+    let rows = page.state.layout_gallery(folder, &folders, files, width);
+    let height = page.state.folder_height.clone();
+    if !folders.is_empty() {
+        grid = grid.on_children_prepainted(move |bounds, _, _| {
+            if let [buttons, tiles, ..] = bounds.as_slice() {
+                height.set(f32::from(tiles.origin.y - buttons.origin.y));
+            }
+        });
     }
-    *layout = next;
     for (r, line) in rows
         .into_iter()
         .enumerate()
@@ -1080,7 +1146,7 @@ fn gallery_view(
                 let mut line = row().gap(px(core::GAP)).items_start();
                 for (i, tile) in tiles.into_iter().enumerate() {
                     let path = tile.entry.path.clone();
-                    let px_want = GALLERY_PX;
+                    let px_want = gallery_px(tile.width, tile.height, window.scale_factor());
                     let file_icon = icon(icon_asset(core::file_icon(&tile.entry.name)))
                         .size(px(32.))
                         .text_color(theme.muted_foreground);

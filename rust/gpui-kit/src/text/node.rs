@@ -651,6 +651,7 @@ impl Paragraph {
         let children = &self.children;
 
         let mut child_nodes: Vec<AnyElement> = vec![];
+        let mut missing = Vec::new();
 
         let mut text = String::new();
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
@@ -684,7 +685,20 @@ impl Paragraph {
                     local = path.starts_with('/').then(|| std::path::PathBuf::from(path));
                     local.clone().map(Into::into)
                 };
-                if source.is_none() && pending.is_none() {
+                let unavailable = pending.is_none() && local.as_ref().is_some_and(|path| {
+                    let key = (_window.window_handle().window_id(), path.clone());
+                    let failed = MISSING.with_borrow_mut(|entries| {
+                        entries.retain(|_, visit| visit.current());
+                        entries.contains_key(&key)
+                    });
+                    if failed {
+                        // Keep the visit alive with the paragraph, without adding a block to the text.
+                        missing.push(crate::thumbnail::visible(picture_key(&url), |_, _, _| div().into_any_element())
+                            .absolute().inset_0().size_full());
+                    }
+                    failed
+                });
+                if unavailable || source.is_none() && pending.is_none() {
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
                     let alt = image.alt.clone().unwrap_or_default();
                     let start = text.len();
@@ -740,7 +754,14 @@ impl Paragraph {
                                     match window.use_asset::<AllowedPicture>(&path, cx) {
                                         None => return crate::thumbnail::loading(cx)(),
                                         Some(false) => {
-                                            retry_missing(path, visit, window.current_view(), cx);
+                                            MISSING.with_borrow_mut(|entries| {
+                                                entries.insert((window.window_handle().window_id(), path.clone()), visit);
+                                            });
+                                            let view = window.current_view();
+                                            cx.defer(move |cx| {
+                                                cx.remove_asset::<AllowedPicture>(&path);
+                                                cx.notify(view);
+                                            });
                                             return crate::thumbnail::unavailable(&label, cx);
                                         }
                                         Some(true) => {}
@@ -870,7 +891,7 @@ impl Paragraph {
                 .push(Inline::new(ix, self.state.clone(), links, highlights).table_cell(in_table).mono(monos).into_any_element());
         }
 
-        div().id(span.unwrap_or_default()).children(child_nodes)
+        div().id(span.unwrap_or_default()).children(child_nodes).children(missing)
     }
 }
 
@@ -1569,36 +1590,8 @@ fn markdown_badges_keep_their_own_intrinsic_size_on_revisit() {
     assert_eq!(remembered_size("badge-74"), Some(gpui::size(px(74.), px(20.))));
 }
 
-// Only a visible slot can start a check. Retire a negative result on
-// timeout, or immediately if the previous visit has already ended.
-fn retry_missing(path: std::path::PathBuf, visit: crate::thumbnail::Visit, view: gpui::EntityId, cx: &mut App) {
-    thread_local!(static RETRY: std::cell::RefCell<HashMap<std::path::PathBuf, crate::thumbnail::Visit>> = Default::default());
-    let previous = RETRY.with_borrow_mut(|pending| pending.insert(path.clone(), visit.clone()));
-    if let Some(old) = previous {
-        if old.current() {
-            RETRY.with_borrow_mut(|pending| pending.insert(path, old));
-        } else {
-            RETRY.with_borrow_mut(|pending| pending.remove(&path));
-            cx.remove_asset::<AllowedPicture>(&path);
-            cx.defer(move |cx| cx.notify(view));
-        }
-        return;
-    }
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-        let due = RETRY.with_borrow_mut(|pending| {
-            if !pending.get(&path).is_some_and(|ticket| ticket.same(&visit)) { return false; }
-            pending.remove(&path);
-            true
-        });
-        if due {
-            cx.update(|cx| {
-                cx.remove_asset::<AllowedPicture>(&path);
-                if visit.current() { cx.notify(view); }
-            });
-        }
-    }).detach();
-}
+// A negative result lasts only for this visit. A new visit starts a fresh off-thread check.
+thread_local!(static MISSING: std::cell::RefCell<HashMap<(gpui::WindowId, std::path::PathBuf), crate::thumbnail::Visit>> = Default::default());
 
 struct AllowedPicture;
 impl gpui::Asset for AllowedPicture {

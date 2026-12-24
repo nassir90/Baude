@@ -3,7 +3,7 @@
 
 Run 'python3 verify-previews.py BASE HEAD' with two filename prefixes.
 Requires ffmpeg. See preview-stripes.py for the linked pictures. Use the same
-two small badges, mixed gallery, audio, PDF, video and tree scenes on both builds.
+two small badges, missing local image, mixed gallery and tree scenes on both builds.
 """
 import subprocess
 import sys
@@ -49,10 +49,15 @@ def check(prefix):
         yield bounds(pixels(prefix, name, *rect), rect[2], colour)
     # The second row's broken PNG must leave an actual icon (not a blank square).
     icon = pixels(prefix, 'tree3', 1614, 374, 40, 40)
-    assert sum(r > 80 for r, _, _ in icon) > 40, 'missing tree icon'
+    ink = sum(r > 80 for r, _, _ in icon)
+    assert ink > 40, 'missing tree icon'
+    assert max(r for r, _, _ in icon) >= 230, 'tree icon lost foreground ink'
+    yield bounds(icon, 40, lambda r, g, b: r > 80)
 
 
 base, head = sys.argv[1:]
+# The absent file is separate from the deliberately corrupt PNG fixture.
+assert pixels(base, 'missing', 560, 132, 520, 190) == pixels(head, 'missing', 560, 132, 520, 190), 'inline alt changed'
 before, after = list(check(base)), list(check(head))
 print('badge and justified row bounds', before, after)
 for a, b in zip(before, after):

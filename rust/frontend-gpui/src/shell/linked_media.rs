@@ -908,8 +908,17 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
                 Some(file) => {
                     let (file, shell) = (file.clone(), shell.clone());
                     visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
-                        let p = preview(&file, visit, &shell, cx);
-                        slot(&file, p.as_deref(), side * 1.5, window, cx)
+                        if file.kind == Kind::Video
+                            && let Some(p) = preview(&file, visit, &shell, cx)
+                            && p.picture.is_some()
+                        {
+                            return div().relative().size_full().flex().items_center().justify_center()
+                                .child(slot(&file, Some(&p), side * 1.5, window, cx))
+                                .child(play_badge(18.)).into_any_element();
+                        }
+                        div().size_full().flex().items_center().justify_center()
+                            .child(icon(media::icon(file.kind)).text_color(cx.theme().foreground.opacity(0.7)))
+                            .into_any_element()
                     })
                     .size_full()
                     .into_any_element()
@@ -917,9 +926,6 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
                 None => frontend_gpui::picture::rounded_thumbnail(&item.data, side * 1.5, gpui::ObjectFit::Cover, radius)
                     .size_full()
                     .into_any_element(),
-            })
-            .when(item.media.as_ref().is_some_and(|f| f.kind == Kind::Video), |el| {
-                el.child(play_badge(18.))
             });
         line = line.child(lightbox::interactive_among(
             el,

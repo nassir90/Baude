@@ -685,20 +685,36 @@ impl Paragraph {
                     local = path.starts_with('/').then(|| std::path::PathBuf::from(path));
                     local.clone().map(Into::into)
                 };
-                let unavailable = pending.is_none() && local.as_ref().is_some_and(|path| {
+                // Keep the text inline until the local picture is actually available.
+                // An invisible prepaint probe uses the same visibility gate as a loaded image.
+                let unavailable = local.as_ref().is_some_and(|path| {
                     let key = (_window.window_handle().window_id(), path.clone());
-                    let failed = MISSING.with_borrow_mut(|entries| {
-                        entries.retain(|_, visit| visit.current());
-                        entries.contains_key(&key)
+                    let available = pending.is_none() && LOCAL_STATUS.with_borrow(|entries| {
+                        entries.get(&key).is_some_and(|(_, ok)| *ok)
                     });
-                    if failed {
-                        // Keep the visit alive with the paragraph, without adding a block to the text.
-                        missing.push(crate::thumbnail::visible(picture_key(&url), |_, _, _| div().into_any_element())
-                            .absolute().inset_0().size_full());
+                    if !available {
+                        let path = path.clone();
+                        missing.push(crate::thumbnail::visible(picture_key(&url), move |visit, window, cx| {
+                            if let Some(ask) = pending {
+                                ask(cx);
+                            } else {
+                                check_local(&path, visit, window, cx);
+                            }
+                            div().into_any_element()
+                        }).absolute().inset_0().size_full().into_any_element());
                     }
-                    failed
+                    !available
                 });
-                if unavailable || source.is_none() && pending.is_none() {
+                let web_key = (_window.window_handle().window_id(), picture_key(&url));
+                let web_failed = local.is_none() && FAILED_WEB.with_borrow(|failed| {
+                    failed.get(&web_key).is_some_and(|ticket| ticket.current())
+                });
+                if web_failed {
+                    // Keep the failed visit alive while its inline alternative is visible.
+                    missing.push(crate::thumbnail::visible(web_key.1, |_, _, _| div().into_any_element())
+                        .absolute().inset_0().size_full().into_any_element());
+                }
+                if unavailable || web_failed || source.is_none() {
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
                     let alt = image.alt.clone().unwrap_or_default();
                     let start = text.len();
@@ -734,7 +750,6 @@ impl Paragraph {
                         .into_any_element(),
                     );
                 }
-                let label = image.alt.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string().into());
                 let src = url.clone();
                 let known = remembered_size(&src);
                 child_nodes.push(
@@ -746,31 +761,26 @@ impl Paragraph {
                         .when_some(image.width, |this, width| this.w(width))
                         .child(
                             crate::thumbnail::visible(picture_key(&src), move |visit, window, cx| {
-                                if let Some(ask) = pending {
-                                    if ask(cx) { return crate::thumbnail::unavailable(&label, cx); }
-                                    return crate::thumbnail::loading(cx)();
+                                if let Some(path) = local.as_ref() {
+                                    check_local(path, visit.clone(), window, cx);
                                 }
-                                if let Some(path) = local {
-                                    match window.use_asset::<AllowedPicture>(&path, cx) {
-                                        None => return crate::thumbnail::loading(cx)(),
-                                        Some(false) => {
-                                            MISSING.with_borrow_mut(|entries| {
-                                                entries.insert((window.window_handle().window_id(), path.clone()), visit);
-                                            });
-                                            let view = window.current_view();
-                                            cx.defer(move |cx| {
-                                                cx.remove_asset::<AllowedPicture>(&path);
-                                                cx.notify(view);
-                                            });
-                                            return crate::thumbnail::unavailable(&label, cx);
-                                        }
-                                        Some(true) => {}
-                                    }
-                                }
-                                let Some(source) = source else { return crate::thumbnail::unavailable(&label, cx) };
+                                let Some(source) = source else { return div().into_any_element() };
                                 match crate::thumbnail::resolve(source, window, cx) {
                                     None => crate::thumbnail::loading(cx)(),
-                                    Some(Err(_)) => crate::thumbnail::unavailable(&label, cx),
+                                    Some(Err(_)) => {
+                                        if let Some(path) = local {
+                                            local_status(path, visit, false, window, cx);
+                                            div().into_any_element()
+                                        } else {
+                                            FAILED_WEB.with_borrow_mut(|failed| {
+                                                failed.retain(|_, ticket| ticket.current());
+                                                failed.insert(web_key, visit);
+                                            });
+                                            let view = window.current_view();
+                                            cx.defer(move |cx| cx.notify(view));
+                                            div().into_any_element()
+                                        }
+                                    }
                                     Some(Ok(data)) => {
                                         let mut probe = gpui::img(data.clone()).into_any_element();
                                         let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MaxContent,gpui::AvailableSpace::MaxContent),window,cx);
@@ -891,7 +901,10 @@ impl Paragraph {
                 .push(Inline::new(ix, self.state.clone(), links, highlights).table_cell(in_table).mono(monos).into_any_element());
         }
 
-        div().id(span.unwrap_or_default()).children(child_nodes).children(missing)
+        div().id(span.unwrap_or_default())
+            // Even ![](path) needs a non-empty hit area for its invisible probe.
+            .when(child_nodes.is_empty() && !missing.is_empty(), |d| d.min_h(px(1.)).min_w(px(1.)))
+            .children(child_nodes).children(missing)
     }
 }
 
@@ -1590,8 +1603,37 @@ fn markdown_badges_keep_their_own_intrinsic_size_on_revisit() {
     assert_eq!(remembered_size("badge-74"), Some(gpui::size(px(74.), px(20.))));
 }
 
-// A negative result lasts only for this visit. A new visit starts a fresh off-thread check.
-thread_local!(static MISSING: std::cell::RefCell<HashMap<(gpui::WindowId, std::path::PathBuf), crate::thumbnail::Visit>> = Default::default());
+// Keep the last presentation on re-entry. Recheck existence off-thread once
+// per visit, including successful visits, so deletion doesn't leave a broken block.
+thread_local!(static FAILED_WEB: std::cell::RefCell<HashMap<(gpui::WindowId, u64), crate::thumbnail::Visit>> = Default::default());
+type LocalKey = (gpui::WindowId, std::path::PathBuf);
+thread_local!(static LOCAL_STATUS: std::cell::RefCell<HashMap<LocalKey, (crate::thumbnail::Visit, bool)>> = Default::default());
+
+fn check_local(path: &std::path::PathBuf, visit: crate::thumbnail::Visit, window: &mut Window, cx: &mut App) {
+    let key = (window.window_handle().window_id(), path.clone());
+    if LOCAL_STATUS.with_borrow(|entries| entries.get(&key).is_some_and(|(last, _)| last.same(&visit))) {
+        return;
+    }
+    if let Some(ok) = window.use_asset::<AllowedPicture>(path, cx) {
+        local_status(path.clone(), visit, ok, window, cx);
+    }
+}
+
+fn local_status(path: std::path::PathBuf, visit: crate::thumbnail::Visit, ok: bool, window: &mut Window, cx: &mut App) {
+    let key = (window.window_handle().window_id(), path.clone());
+    let changed = LOCAL_STATUS.with_borrow_mut(|entries| {
+        if entries.len() >= 4096 { entries.retain(|_, (ticket, _)| ticket.current()); }
+        entries.insert(key, (visit, ok)).is_some_and(|(_, last)| last) != ok
+    });
+    let view = window.current_view();
+    cx.defer(move |cx| {
+        cx.remove_asset::<AllowedPicture>(&path);
+        if !ok {
+            cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(path.into()));
+        }
+        if changed { cx.notify(view); }
+    });
+}
 
 struct AllowedPicture;
 impl gpui::Asset for AllowedPicture {
@@ -1608,11 +1650,11 @@ pub fn set_local_image_filter(ok: fn(&std::path::Path) -> bool) {
     let _ = LOCAL_IMAGE_OK.set(ok);
 }
 
-type Pending = std::rc::Rc<dyn Fn(&mut App) -> bool>;
+type Pending = std::rc::Rc<dyn Fn(&mut App)>;
 thread_local!(static PENDING:std::cell::RefCell<HashMap<std::path::PathBuf,Pending>>=Default::default());
 /// A listed Inbox attachment that is not local yet. Only the visible slot
 /// requests it. This never grants access to the eventual local file.
-pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) -> bool + 'static, cx: &mut App) {
+pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) + 'static, cx: &mut App) {
     PENDING.with_borrow_mut(|all| all.insert(path.clone(), std::rc::Rc::new(ask)));
     cx.defer(move |_| {
         PENDING.with_borrow_mut(|all| all.remove(&path));

@@ -866,17 +866,34 @@ impl Shell {
         let tasting = !previews.is_empty() && !self.inbox_inputs.shown_whole.contains(&cut_key);
         let text = inboxask::body(ask, &version, cutting);
         let text = if tasting { inboxask::without_pictures(&text, &version) } else { text };
-        // (a video kept: made into its looping GIF, drawn once that's there (looping_video))
-        for p in &version.pictures {
-            self.drawn_picture(inboxask::kept_picture(&host, &id, number, &p.name), cx);
-        }
-        let (body, missing) = inboxask::with_kept_pictures(&text, &version, |name| {
-            let path = inboxask::kept_picture(&host, &id, number, name);
-            if path.is_file() { frontend_gpui::looping_video::shown(&path) } else { None }
+        let weak=cx.entity().downgrade();
+        let (body,_) = inboxask::with_kept_pictures(&text,&version,|name|{
+            let path=inboxask::kept_picture(&host,&id,number,name);
+            if path.is_file() {
+                if let Some(shown) = frontend_gpui::looping_video::shown(&path) {
+                    return Some(shown);
+                }
+            }
+            let (weak, host, id, name) = (weak.clone(), host.clone(), id.clone(), name.to_owned());
+            let file = path.clone();
+            gpui_kit::text::pending_picture(
+                path.clone(),
+                move |cx| {
+                    let (weak, host, id, name, file) = (weak.clone(), host.clone(), id.clone(), name.clone(), file.clone());
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if file.is_file() {
+                                this.drawn_picture(file, cx);
+                            } else {
+                                this.fetch_ask_picture(&host, &id, number, name, cx);
+                            }
+                        });
+                    });
+                },
+                cx,
+            );
+            Some(path)
         });
-        for name in missing {
-            self.fetch_ask_picture(&host, &id, number, name, cx);
-        }
         // (its pictures here, in its order: one clicked opens large, ← → through them)
         let kept: Vec<String> = version
             .pictures
@@ -2419,6 +2436,33 @@ impl Shell {
 
     /// A cut ask's pictures, a taste of them (inboxview.Previews): PREVIEWS at most (PREVIEWS_PORTRAIT if those are all
     /// portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where
+    /// The listing itself is not a request for every attachment. A missing
+    /// preview (including a remote one) is asked for only inside its clip.
+    fn ask_thumbnail(ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, cx: &mut Context<Self>) -> AnyElement {
+        let (host, id) = (ask.host.clone(), ask.ask.id.clone());
+        let weak = cx.entity().downgrade();
+        gpui_kit::thumbnail::visible(frontend_gpui::ui::hash((&host, &id, number, &name)), move |visit, cx| {
+            if let Some(path) = path {
+                return gpui::StyledImage::object_fit(gpui::img(path).size_full(), gpui::ObjectFit::Cover).into_any_element();
+            }
+            cx.defer(move |cx| {
+                if visit.current() {
+                    let _ = weak.update(cx, |this, cx| {
+                        let file = inboxask::kept_picture(&host, &id, number, &name);
+                        if file.is_file() {
+                            this.drawn_picture(file, cx);
+                        } else {
+                            this.fetch_ask_picture(&host, &id, number, name, cx);
+                        }
+                    });
+                }
+            });
+            frontend_gpui::picture::loading(cx)()
+        })
+        .size_full()
+        .into_any_element()
+    }
+
     /// there are more, a picture button's number in its corner; a click on one opens it large among the ask's. Its
     /// Show more goes after them.
     fn ask_previews(&mut self, ask: &AskRef, previews: &[inboxask::Preview], number: usize, cx: &mut Context<Self>) -> gpui::Div {
@@ -2426,21 +2470,13 @@ impl Shell {
         let portrait = previews.len() >= PREVIEWS_PORTRAIT
             && previews[..PREVIEWS_PORTRAIT].iter().all(|p| p.height.unwrap_or(0) > p.width.unwrap_or(0));
         let shown = &previews[..previews.len().min(if portrait { PREVIEWS_PORTRAIT } else { PREVIEWS })];
-        // (every one of them fetched, those behind "+n" too: the large view steps through all the ask's)
-        for p in &previews[shown.len()..] {
-            if !inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name).is_file() {
-                self.fetch_ask_picture(&ask.host, &ask.ask.id, number, p.name.clone(), cx);
-            }
-        }
         let mut row = div().flex().items_center().gap(px(8.)).w_full().min_w_0();
         for (k, p) in shown.iter().enumerate() {
             let (w, h) = (p.width.unwrap_or(4).max(1) as f32, p.height.unwrap_or(3).max(1) as f32);
             let width = (PREVIEW_TALL * (w / h).clamp(PREVIEW_SHAPES.0, PREVIEW_SHAPES.1)).round();
             let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &p.name);
-            if !path.is_file() {
-                self.fetch_ask_picture(&ask.host, &ask.ask.id, number, p.name.clone(), cx);
-            }
-            let drawn = self.drawn_picture(path, cx);
+            let drawn = path.is_file().then(|| frontend_gpui::looping_video::shown(&path)).flatten();
+            let thumb = Self::ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), cx);
             let here = drawn.is_some();
             let path = drawn.unwrap_or_default();
             let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
@@ -2449,13 +2485,28 @@ impl Shell {
                 div().id(gpui::SharedString::from(format!("preview-{}-{k}", ask.ask.id))).relative().flex_shrink(1.)
                     .w(px(width)).min_w(px(24.)).h(px(PREVIEW_TALL)).rounded(px(8.)).overflow_hidden()
                     .bg(theme.foreground.opacity(0.06))
-                    .when(here, |d| d.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_ask_picture(&opens, window, cx))))
-                    .when_some(p.number, |d, n| d.child(div().absolute().top(px(5.)).left(px(5.)).child(number_badge(n, &theme))))
-                    .when_some(more, |d, more| d.child(
-                        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::black().opacity(0.45))
-                            .text_color(gpui::white()).font_weight(FontWeight::BOLD).child(say("git.added", &[("n", (more as i64).into())])),
-                    )),
+                    .child(thumb)
+                    .when(here, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_ask_picture(&opens, window, cx)))
+                    })
+                    .when_some(p.number, |d, n| {
+                        d.child(div().absolute().top(px(5.)).left(px(5.)).child(number_badge(n, &theme)))
+                    })
+                    .when_some(more, |d, more| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(gpui::black().opacity(0.45))
+                                .text_color(gpui::white())
+                                .font_weight(FontWeight::BOLD)
+                                .child(say("git.added", &[("n", (more as i64).into())])),
+                        )
+                    }),
             );
         }
         row
@@ -2465,7 +2516,17 @@ impl Shell {
     /// with its label, which presses it; its picture as wide as its unit and as tall as its shape has it, PICTURE_TALL
     /// times its width at most.
     #[allow(clippy::too_many_arguments)]
-    fn picture_unit(&mut self, ask: &AskRef, version: &client_core::wire::types::InboxVersion, number: usize, name: &str, label: &str, width: f32, press: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    fn picture_unit(
+        &mut self,
+        ask: &AskRef,
+        version: &client_core::wire::types::InboxVersion,
+        number: usize,
+        name: &str,
+        _label: &str,
+        width: f32,
+        press: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let listed = inboxask::picture(version, name);
         let (w, h) = listed
@@ -2473,10 +2534,8 @@ impl Shell {
             .unwrap_or((4., 3.));
         let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
         let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
-        if !path.is_file() {
-            self.fetch_ask_picture(&ask.host, &ask.ask.id, number, name.to_owned(), cx);
-        }
-        let drawn = self.drawn_picture(path, cx);
+        let drawn = path.is_file().then(|| frontend_gpui::looping_video::shown(&path)).flatten();
+        let thumb = Self::ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), cx);
         let here = drawn.is_some();
         let path = drawn.unwrap_or_default();
         let opens = path.to_string_lossy().into_owned();
@@ -2485,9 +2544,9 @@ impl Shell {
                 div().id(gpui::SharedString::from(format!("picture-{}-{name}", ask.ask.id))).w_full().h(px(tall)).rounded(px(10.)).overflow_hidden()
                     .border_1().border_color(theme.border).bg(theme.foreground.opacity(0.06))
                     .flex().items_center().justify_center()
-                    .when(here, |d| d.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
+                    .child(thumb).when(here, |d| d.cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| this.open_ask_picture(&opens, window, cx))))
-                    .when(!here, |d| d.text_size(px(12.)).text_color(theme.muted_foreground).child(label.to_owned())),
+                    ,
             )
             .child(press)
             .into_any_element()
@@ -2584,10 +2643,8 @@ impl Shell {
                 for (i, (ask, preview)) in chunk.iter().enumerate() {
                     let number = ask.ask.versions.len().max(1);
                     let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, &preview.name);
-                    if !path.is_file() {
-                        self.fetch_ask_picture(&ask.host, &ask.ask.id, number, preview.name.clone(), cx);
-                    }
-                    let drawn = self.drawn_picture(path, cx);
+                    let drawn = path.is_file().then(|| frontend_gpui::looping_video::shown(&path)).flatten();
+                    let thumb = Self::ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), cx);
                     let here = drawn.is_some();
                     let path = drawn.unwrap_or_default();
                     if here {
@@ -2599,7 +2656,7 @@ impl Shell {
                     let pic = div().id(gpui::SharedString::from(format!("{id}-pic"))).w(px(tile_w)).h(px(tile_w * 10. / 16.)).mb(px(4.))
                         .rounded(px(8.)).overflow_hidden().bg(theme.foreground.opacity(0.06))
                         .flex().items_center().justify_center()
-                        .when(here, |e| e.cursor_pointer().child(gpui::StyledImage::object_fit(gpui::img(path.clone()).size_full(), gpui::ObjectFit::Cover))
+                        .child(thumb).when(here, |e| e.cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let paths = this.inbox_inputs.gallery_paths.clone();
                                 let items = super::lightbox::files(&paths);

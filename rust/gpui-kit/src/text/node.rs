@@ -668,6 +668,7 @@ impl Paragraph {
                 // (Baude: a source fetched only if it's the web's; a local file read from disk; anything else, a
                 // relative path or a name, drawn as its alt text, not asked of the web as an address)
                 let url = image.url.to_string();
+                let mut pending = None;
                 let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
                     // (only what the app allows asked of the web: set_web_image_filter)
                     WEB_IMAGE_OK.get().is_none_or(|ok| ok(&url)).then(|| image.url.clone().into())
@@ -678,12 +679,14 @@ impl Paragraph {
                     });
                     // (one that isn't there drawn as its alt text, not logged as a failed load)
                     // (and only one the app allows read: set_local_image_filter)
-                    (path.starts_with('/')
+                    pending = PENDING.with_borrow(|all| all.get(std::path::Path::new(&path)).cloned());
+                    (pending.is_none()
+                        && path.starts_with('/')
                         && std::path::Path::new(&path).is_file()
                         && local_image_ok(std::path::Path::new(&path)))
                     .then(|| std::path::PathBuf::from(path).into())
                 };
-                let Some(source) = source else {
+                if source.is_none() && pending.is_none() {
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
                     let alt = image.alt.clone().unwrap_or_default();
                     let start = text.len();
@@ -720,11 +723,31 @@ impl Paragraph {
                     );
                 }
                 child_nodes.push(
-                    img(source)
+                    div()
                         .id(ix)
-                        .object_fit(ObjectFit::Contain)
+                        .w_full()
+                        .h(px(240.))
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
+                        .child(
+                            crate::thumbnail::visible(ix as u64, move |_, cx| match source {
+                                Some(source) => img(source).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                                None => {
+                                    if let Some(ask) = pending {
+                                        ask(cx);
+                                    }
+                                    div()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("…")
+                                        .into_any_element()
+                                }
+                            })
+                            .size_full(),
+                        )
                         // (not a link: one the app opens itself, large (set_picture_opener), clickable)
                         .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
                             let url = url.clone();
@@ -1519,4 +1542,15 @@ fn local_image_ok(path: &std::path::Path) -> bool {
 /// names it: client_core::inboxask::is_kept_picture). Unset: any.
 pub fn set_local_image_filter(ok: fn(&std::path::Path) -> bool) {
     let _ = LOCAL_IMAGE_OK.set(ok);
+}
+
+type Pending = std::rc::Rc<dyn Fn(&mut App)>;
+thread_local!(static PENDING:std::cell::RefCell<HashMap<std::path::PathBuf,Pending>>=Default::default());
+/// A listed Inbox attachment that is not local yet. Only the visible slot
+/// requests it. This never grants access to the eventual local file.
+pub fn pending_picture(path: std::path::PathBuf, ask: impl Fn(&mut App) + 'static, cx: &mut App) {
+    PENDING.with_borrow_mut(|all| all.insert(path.clone(), std::rc::Rc::new(ask)));
+    cx.defer(move |_| {
+        PENDING.with_borrow_mut(|all| all.remove(&path));
+    });
 }

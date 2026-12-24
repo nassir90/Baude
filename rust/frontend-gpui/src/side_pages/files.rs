@@ -24,7 +24,6 @@ use gpui::{
 };
 use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
 
-use gpui_kit::thumbnail::{Visit, visible};
 use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};
 
@@ -223,60 +222,98 @@ impl State {
 
 /// The tooltip asks only while it is actually on screen. The page holds
 /// compressed bytes only for current visits. The shared worker cache handles revisits.
-fn thumbnail(page:gpui::WeakEntity<FilesPage>,path:String,size:u32,w:f32,h:f32) -> AnyElement {
-    let key=crate::ui::hash((&path,size));
-    visible(key,move |visit,cx|{
-        let key=(path,size);
-        let hit=page.upgrade().and_then(|entity|entity.read(cx).state.thumbs.get(&key)
-            .filter(|(ticket,_)|ticket.current()).cloned());
+fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32, h: f32) -> AnyElement {
+    let key = crate::ui::hash((&path, size));
+    visible(key, move |visit, cx| {
+        let key = (path, size);
+        let hit = page.upgrade().and_then(|entity| {
+            entity
+                .read(cx)
+                .state
+                .thumbs
+                .get(&key)
+                .filter(|(ticket, _)| ticket.current())
+                .cloned()
+        });
         match hit {
-            Some((_,Some(bytes))) if bytes.is_empty()=>icon(icon_asset(core::file_icon(&key.0))).into_any_element(),
-            Some((_,Some(bytes)))=>img(crate::picture::source(&bytes)).size_full()
-                .object_fit(gpui::ObjectFit::Contain).into_any_element(),
-            Some((_,None))=>crate::picture::loading(cx)(),
-            None=>{
-                cx.defer(move |cx|{let _=page.update(cx,|this,cx|start_thumbnail(this,key,visit,cx));});
+            Some((_, Some(bytes))) if bytes.is_empty() => icon(icon_asset(core::file_icon(&key.0))).into_any_element(),
+            Some((_, Some(bytes))) => img(crate::picture::source(&bytes))
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
+            Some((_, None)) => crate::picture::loading(cx)(),
+            None => {
+                cx.defer(move |cx| {
+                    let _ = page.update(cx, |this, cx| start_thumbnail(this, key, visit, cx));
+                });
                 crate::picture::loading(cx)()
             }
         }
-    }).w(px(w)).h(px(h)).into_any_element()
+    })
+    .w(px(w))
+    .h(px(h))
+    .into_any_element()
 }
 
-fn start_thumbnail(page:&mut FilesPage,key:(String,u32),visit:Visit,cx:&mut Context<FilesPage>){
-    page.state.thumbs.retain(|_,(ticket,_)|ticket.current());
-    if !visit.current() || page.state.thumbs.contains_key(&key){return;}
-    let (path,size)=key.clone();
-    page.state.thumbs.insert(key.clone(),(visit.clone(),None));
-    let remote=page.elsewhere.as_ref().map(|there|{
-        page.state.items.get(&path).filter(|i|size>core::THUMB*2 && Kind::of(&path)==Some(Kind::Image)
-            && i.size.is_some_and(|n|n as f32<=token("fetch-most")*1024.*1024.))
-            .map(|item|(there.fetch)(&path,item,cx))
+fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &mut Context<FilesPage>) {
+    page.state.thumbs.retain(|_, (ticket, _)| ticket.current());
+    if !visit.current() || page.state.thumbs.contains_key(&key) {
+        return;
+    }
+    let (path, size) = key.clone();
+    page.state.thumbs.insert(key.clone(), (visit.clone(), None));
+    let remote = page.elsewhere.as_ref().map(|there| {
+        page.state
+            .items
+            .get(&path)
+            .filter(|i| {
+                size > core::THUMB * 2
+                    && Kind::of(&path) == Some(Kind::Image)
+                    && i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.)
+            })
+            .map(|item| (there.fetch)(&path, item, cx))
     });
-    cx.spawn(async move |weak,cx|{
-        let active=visit.clone();
-        let image:Option<Arc<[u8]>>=match remote {
-            Some(Some(fetch))=>match fetch.await {
-                Ok(here) if visit.current()=>cx.background_spawn(async move {
-                    crate::media::preview(&here,Kind::Image,size).ok()?.picture
-                }).await,
-                _=>None,
+    cx.spawn(async move |weak, cx| {
+        let active = visit.clone();
+        let image: Option<Arc<[u8]>> = match remote {
+            Some(Some(fetch)) => match fetch.await {
+                Ok(here) if visit.current() => {
+                    cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture })
+                        .await
+                }
+                _ => None,
             },
-            Some(None)=>None,
-            None=>cx.background_spawn(async move {
-                if !active.current(){return None;}
-                let (tx,rx)=futures::channel::oneshot::channel();
-                thumbs::thumbnail(&path,size,move |t|{let _=tx.send(t);},Some(Box::new(move || active.current())));
-                rx.await.ok().flatten().map(|t|Arc::from(t.png.as_slice()))
-            }).await,
+            Some(None) => None,
+            None => {
+                cx.background_spawn(async move {
+                    if !active.current() {
+                        return None;
+                    }
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    thumbs::thumbnail(
+                        &path,
+                        size,
+                        move |t| {
+                            let _ = tx.send(t);
+                        },
+                        Some(Box::new(move || active.current())),
+                    );
+                    rx.await.ok().flatten().map(|t| Arc::from(t.png.as_slice()))
+                })
+                .await
+            }
         };
-        let _=weak.update(cx,|this,cx|{
-            if let Some((ticket,data))=this.state.thumbs.get_mut(&key)
-                && ticket.same(&visit) && visit.current(){
-                *data=Some(image.unwrap_or_default());
+        let _ = weak.update(cx, |this, cx| {
+            if let Some((ticket, data)) = this.state.thumbs.get_mut(&key)
+                && ticket.same(&visit)
+                && visit.current()
+            {
+                *data = Some(image.unwrap_or_default());
                 cx.notify();
             }
         });
-    }).detach();
+    })
+    .detach();
 }
 
 /// The folders drawn that want reading read off the main loop, the page drawn again as each comes.
@@ -763,8 +800,14 @@ fn tree_view(
             icon(icon_asset(core::folder_icon(r.open)))
                 .text_color(theme.foreground)
                 .into_any_element()
-         } else if thumbs::wanted(&path) && page.elsewhere.is_none() {
-            thumbnail(cx.entity().downgrade(),path.clone(),core::THUMB*2,core::THUMB as f32,core::THUMB as f32)
+        } else if thumbs::wanted(&path) && page.elsewhere.is_none() {
+            thumbnail(
+                cx.entity().downgrade(),
+                path.clone(),
+                core::THUMB * 2,
+                core::THUMB as f32,
+                core::THUMB as f32,
+            )
         } else {
             icon(icon_asset(core::file_icon(&name)))
                 .text_color(theme.foreground)
@@ -773,7 +816,7 @@ fn tree_view(
         let dimmed = page.state.ignored.contains(&path);
         let picked = selected.as_deref() == Some(path.as_str());
         let tip = client_core::desktop::pretty_path(&path, home.as_deref());
-        let big=(!r.entry.is_dir && thumbs::wanted(&path)).then(||(cx.entity().downgrade(),path.clone()));
+        let big = (!r.entry.is_dir && thumbs::wanted(&path)).then(|| (cx.entity().downgrade(), path.clone()));
         let (p1, p2, is_dir) = (path.clone(), path.clone(), r.entry.is_dir);
         list = list.child(tree::wrap(
             div()
@@ -801,8 +844,8 @@ fn tree_view(
                     Tooltip::element(move |_, _| {
                         column()
                             .gap(px(6.))
-                            .when_some(big.clone(), |el,(page,path)| {
-                                el.child(thumbnail(page,path,core::PREVIEW,core::PREVIEW as f32,core::PREVIEW as f32))
+                            .when_some(big.clone(), |el, (page, path)| {
+                                el.child(thumbnail(page, path, core::PREVIEW, core::PREVIEW as f32, core::PREVIEW as f32))
                             })
                             .child(tip.clone())
                     })
@@ -918,7 +961,7 @@ fn gallery_view(
                         .size(px(32.))
                         .text_color(theme.muted_foreground);
                     let face: AnyElement = match tile.thumbnailed {
-                        true => thumbnail(cx.entity().downgrade(),path.clone(),px_want,tile.width,tile.height),
+                        true => thumbnail(cx.entity().downgrade(), path.clone(), px_want, tile.width, tile.height),
                         false => column()
                             .items_center()
                             .gap(px(4.))

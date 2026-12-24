@@ -13,7 +13,6 @@ mod spare_surfaces;
 mod styled;
 mod title_bar;
 mod virtual_list;
-pub mod thumbnail;
 mod window_border;
 
 pub(crate) mod actions;

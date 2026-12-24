@@ -142,21 +142,6 @@ pub struct Lightbox {
     stage: Option<Stage>,
 }
 
-impl Lightbox {
-    /// The picture shown read from its file if it wasn't yet (Files' pictures: a folder's not read all at once).
-    fn read_shown(&mut self) {
-        let Some(shown) = self.items.get_mut(self.at) else { return };
-        if !shown.data.is_empty() || shown.media.is_some() {
-            return;
-        }
-        let Some(bytes) = shown.path.as_ref().and_then(|p| std::fs::read(p).ok()) else { return };
-        shown.data = Arc::from(bytes);
-        if let Some(size) = self.sizes.get_mut(self.at) {
-            *size = dims(&shown.data);
-        }
-    }
-}
-
 /// A folder's pictures, videos, sounds and PDFs (paths) as the large view goes through them, each read as it's shown.
 pub(super) fn files(paths: &[String]) -> Vec<Shown> {
     paths
@@ -442,7 +427,7 @@ impl Shell {
             (_, Some(at)) => Some(Bounds { origin: Point { x: at.x - px(24.), y: at.y - px(24.) }, size: gpui::size(px(48.), px(48.)) }),
             (drawn, None) => drawn,
         };
-        let mut lightbox = Lightbox {
+        let lightbox = Lightbox {
             from,
             sizes: items.iter().map(Shown::size).collect(),
             before,
@@ -459,7 +444,6 @@ impl Shell {
             focus,
             stage: None,
         };
-        lightbox.read_shown();
         self.lightbox = Some(lightbox);
         self.lightbox_enter(cx);
         cx.notify();
@@ -471,7 +455,30 @@ impl Shell {
         play::hush(cx);
         let Some(l) = self.lightbox.as_mut() else { return };
         l.stage = None;
-        let Some(file) = l.items.get(l.at).and_then(|s| s.media.clone()) else { return };
+        let Some(shown) = l.items.get(l.at) else { return };
+        let Some(file) = shown.media.clone() else {
+            if !shown.data.is_empty() {
+                return;
+            }
+            let Some(path) = shown.path.clone() else { return };
+            let at = l.at;
+            let focus = l.focus.clone();
+            cx.spawn(async move |weak, cx| {
+                let Ok(bytes) = cx.background_spawn(async move { std::fs::read(path) }).await else {
+                    return;
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    let Some(l) = this.lightbox.as_mut().filter(|l| l.at == at && l.focus == focus) else {
+                        return;
+                    };
+                    l.items[at].data = Arc::from(bytes);
+                    l.sizes[at] = dims(&l.items[at].data);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        };
         let (generation, at) = (l.generation, l.at);
         let got = Arc::new(AtomicU64::new(0));
         let brought = self.bring(&file, Arc::clone(&got), cx);
@@ -571,7 +578,6 @@ impl Shell {
             let n = l.items.len() as i64;
             if n > 0 {
                 l.at = (l.at as i64 + step).rem_euclid(n) as usize;
-                l.read_shown();
                 l.zoom = 1.;
                 l.pan = Point::default();
                 self.lightbox_enter(cx);

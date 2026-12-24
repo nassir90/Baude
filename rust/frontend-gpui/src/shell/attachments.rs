@@ -9,7 +9,7 @@ use std::{path::PathBuf, sync::Arc};
 use client_core::{attach::Picked, copy::say, inboxask::Attachment, state::HostItem};
 use gpui::{
     AnyElement, ClipboardEntry, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, img, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_kit::ActiveTheme;
 

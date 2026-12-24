@@ -24,7 +24,10 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, StyledImage as _,
     Task, WeakEntity, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
 };
-use gpui_kit::{ActiveTheme as _, thumbnail::{Visit, visible}};
+use gpui_kit::{
+    ActiveTheme as _,
+    thumbnail::{Visit, visible},
+};
 
 use super::{
     Shell,
@@ -111,7 +114,7 @@ struct Held {
     plans: HashMap<Key, Plan>,
     /// Each file's preview (None: being made), and when it was last asked for.
     previews: HashMap<String, (Option<Rc<Preview>>, u64)>,
-    pending: HashMap<String,Visit>,
+    pending: HashMap<String, Visit>,
     sounds: HashMap<String, (Entity<Playing>, u64)>,
     asks: u64,
     wanted: Vec<Want>,
@@ -235,12 +238,12 @@ pub(super) fn peaks(file: &File) -> Vec<f32> {
 }
 
 /// A file's preview, made if it hasn't been.
-fn preview(file: &File, visit:Visit, shell: &WeakEntity<Shell>, cx: &mut App) -> Option<Rc<Preview>> {
+fn preview(file: &File, visit: Visit, shell: &WeakEntity<Shell>, cx: &mut App) -> Option<Rc<Preview>> {
     let (found, make) = HELD.with_borrow_mut(|h| {
         h.asks += 1;
         let asked = h.asks;
-        let key=file.key();
-        if h.pending.get(&key).is_some_and(|ticket|!ticket.current()) {
+        let key = file.key();
+        if h.pending.get(&key).is_some_and(|ticket| !ticket.current()) {
             h.pending.remove(&key);
             h.previews.remove(&key);
         }
@@ -250,7 +253,7 @@ fn preview(file: &File, visit:Visit, shell: &WeakEntity<Shell>, cx: &mut App) ->
                 (made.clone(), false)
             }
             None => {
-                h.pending.insert(key.clone(),visit.clone());
+                h.pending.insert(key.clone(), visit.clone());
                 h.previews.insert(key, (None, asked));
                 trim(&mut h.previews, PREVIEWS, |(_, asked)| *asked);
                 (None, true)
@@ -258,7 +261,7 @@ fn preview(file: &File, visit:Visit, shell: &WeakEntity<Shell>, cx: &mut App) ->
         }
     });
     if make {
-        want(Want::Preview(file.clone(),visit), shell, cx);
+        want(Want::Preview(file.clone(), visit), shell, cx);
     }
     found
 }
@@ -401,14 +404,21 @@ impl Shell {
         for want in HELD.with_borrow_mut(|h| std::mem::take(&mut h.wanted)) {
             match want {
                 Want::Look(key) => self.look(key, cx),
-                Want::Preview(file,visit) => {
-                    if !visit.current() {forget(&file,&visit);continue;}
+                Want::Preview(file, visit) => {
+                    if !visit.current() {
+                        forget(&file, &visit);
+                        continue;
+                    }
                     let room = HELD.with_borrow_mut(|h| {
                         let room = h.making < MAKING;
                         h.making += usize::from(room);
                         room
                     });
-                    if room { self.make_preview(file,visit,cx) } else { later.push(Want::Preview(file,visit)) }
+                    if room {
+                        self.make_preview(file, visit, cx)
+                    } else {
+                        later.push(Want::Preview(file, visit))
+                    }
                 }
             }
         }
@@ -454,11 +464,16 @@ impl Shell {
         .detach();
     }
 
-    fn make_preview(&mut self, file: File, visit:Visit, cx: &mut Context<Self>) {
-        let here = if file.light() || file.local().is_some() { Some(self.bring(&file, Arc::default(), cx)) } else { None };
+    fn make_preview(&mut self, file: File, visit: Visit, cx: &mut Context<Self>) {
+        let here = if file.light() || file.local().is_some() {
+            Some(self.bring(&file, Arc::default(), cx))
+        } else {
+            None
+        };
         cx.spawn(async move |weak, cx| {
             let made = match here {
                 Some(here) => match here.await {
+                    Ok(_) if !visit.current() => Ok(Preview::default()),
                     Ok(path) => {
                         let kind = file.kind;
                         cx.background_spawn(async move { media::preview(&path, kind, TALL) }).await
@@ -474,10 +489,15 @@ impl Shell {
             });
             HELD.with_borrow_mut(|h| {
                 h.making -= 1;
-                let key=file.key();
-                if !h.pending.get(&key).is_some_and(|v|v.same(&visit)){return;}
+                let key = file.key();
+                if !h.pending.get(&key).is_some_and(|v| v.same(&visit)) {
+                    return;
+                }
                 h.pending.remove(&key);
-                if !visit.current(){h.previews.remove(&key);return;}
+                if !visit.current() {
+                    h.previews.remove(&key);
+                    return;
+                }
                 if let Some((kept, _)) = h.previews.get_mut(&key) {
                     *kept = Some(Rc::new(made));
                 }
@@ -647,39 +667,70 @@ pub(super) fn pages_said(n: usize) -> String {
 
 /// A picture, a video's first frame (▶ and how long it is on it) or a PDF's first page: a click opens it large, a right
 /// click its menu. named: its name on it (where which is which isn't plain).
-fn forget(file:&File,visit:&Visit){
-    let key=file.key();
-    HELD.with_borrow_mut(|h|{
-        if h.pending.get(&key).is_some_and(|v|v.same(visit)){
+fn forget(file: &File, visit: &Visit) {
+    let key = file.key();
+    HELD.with_borrow_mut(|h| {
+        if h.pending.get(&key).is_some_and(|v| v.same(visit)) {
             h.pending.remove(&key);
             h.previews.remove(&key);
         }
     });
 }
 
-fn slot(file:File,shell:WeakEntity<Shell>,tall:gpui::Pixels)->impl IntoElement + Styled {
-    visible(frontend_gpui::ui::hash(file.key()),move |visit,cx|{
-        match preview(&file,visit,&shell,cx){
-            Some(p)=>match &p.picture{
-                Some(data)=>img(frontend_gpui::picture::source_in(data,tall)).size_full()
-                    .object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                None=>div().size_full().flex().items_center().justify_center()
-                    .child(icon(media::icon(file.kind)).text_color(cx.theme().muted_foreground)).into_any_element(),
-            },
-            None=>frontend_gpui::picture::loading(cx)(),
-        }
-    })
+fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, cx: &mut App) -> AnyElement {
+    match made {
+        Some(p) => match &p.picture {
+            Some(data) => img(frontend_gpui::picture::source_in(data, tall))
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(media::icon(file.kind)).text_color(cx.theme().muted_foreground))
+                .into_any_element(),
+        },
+        None => frontend_gpui::picture::loading(cx)(),
+    }
 }
 
-fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<Shell>, cx: &mut App) -> AnyElement {
-    let made = known(file);
-    let theme = cx.theme().clone();
-    let picture = made.as_ref().and_then(|p| p.picture.clone());
+fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
     let shape = match file.kind {
         Kind::Video => 16. / 9.,
         Kind::Pdf => 0.77,
         _ => 4. / 3.,
     };
+    let (file, shell) = (file.clone(), shell.clone());
+    div()
+        .flex_shrink(1.)
+        .min_w_0()
+        .w(px((tall * shape).round()))
+        .child(div().w_full().aspect_ratio(shape))
+        .child(
+            visible(frontend_gpui::ui::hash(file.key()), move |visit, cx| {
+                let made = preview(&file, visit, &shell, cx);
+                visible_tile(&file, tall, named, key, &shell, made, cx)
+            })
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+fn visible_tile(
+    file: &File,
+    tall: f32,
+    named: bool,
+    key: String,
+    shell: &WeakEntity<Shell>,
+    made: Option<Rc<Preview>>,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let picture = made.as_ref().and_then(|p| p.picture.clone());
     let more = match made.as_deref() {
         Some(p) if file.kind == Kind::Video && !p.length.is_zero() => Some(clock(p.length.as_millis() as u64)),
         Some(p) if p.pages > 0 => Some(pages_said(p.pages)),
@@ -690,18 +741,16 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
     let radius = px(token("radius"));
     let el = div()
         .id(SharedString::from(key.clone()))
-        // (shrunk where there's less width than that, its height with it: the child that holds its shape)
-        .flex_shrink(1.)
-        .min_w_0()
-        .w(px((tall * shape).round()))
-        .child(div().w_full().aspect_ratio(shape))
+        .size_full()
         .rounded(radius)
         .overflow_hidden()
         .bg(theme.foreground.opacity(0.06))
         .border_1()
         .border_color(theme.foreground.opacity(0.1))
-        .child(slot(file.clone(),shell.clone(),px(tall)).absolute().inset_0().size_full())
-        .when(file.kind == Kind::Video, |el| el.child(play_badge(if tall >= token("one") { 48. } else { 36. })))
+        .child(slot(file, made.as_deref(), px(tall), cx))
+        .when(file.kind == Kind::Video, |el| {
+            el.child(play_badge(if tall >= token("one") { 48. } else { 36. }))
+        })
         .when(name.is_some() || more.is_some(), |el| {
             el.child(
                 row()
@@ -818,11 +867,31 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
     let mut line = row().flex_none().gap(px(token("run-gap")));
     for (i, item) in items.iter().take(most).enumerate() {
         let key = format!("run:{key}:{i}");
-        let el=square(key.clone()).child(match &item.media {
-            Some(file)=>slot(file.clone(),shell.clone(),side*1.5).size_full().into_any_element(),
-            None=>frontend_gpui::picture::thumbnail(&item.data,side*1.5).size_full().into_any_element(),
-        }).when(item.media.as_ref().is_some_and(|f| f.kind==Kind::Video),|el|el.child(play_badge(18.)));
-        line = line.child(lightbox::interactive_among(el, key, item.clone(), Some(items.clone()), shell.clone()));
+        let el = square(key.clone())
+            .child(match &item.media {
+                Some(file) => {
+                    let (file, shell) = (file.clone(), shell.clone());
+                    visible(frontend_gpui::ui::hash(file.key()), move |visit, cx| {
+                        let p = preview(&file, visit, &shell, cx);
+                        slot(&file, p.as_deref(), side * 1.5, cx)
+                    })
+                    .size_full()
+                    .into_any_element()
+                }
+                None => frontend_gpui::picture::thumbnail(&item.data, side * 1.5)
+                    .size_full()
+                    .into_any_element(),
+            })
+            .when(item.media.as_ref().is_some_and(|f| f.kind == Kind::Video), |el| {
+                el.child(play_badge(18.))
+            });
+        line = line.child(lightbox::interactive_among(
+            el,
+            key,
+            item.clone(),
+            Some(items.clone()),
+            shell.clone(),
+        ));
     }
     if items.len() > most {
         let n = (items.len() - most).to_string();

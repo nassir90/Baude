@@ -111,7 +111,6 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
     let draft = DRAFT.with(|d| d.borrow().clone());
     let mut strip = kit::row().gap(px(8.));
     for (n, cap) in draft.captures.iter().enumerate() {
-        let png = cap.marked_png(accent(look));
         let scale = 160. / cap.width.max(cap.height).max(1) as f32;
         strip = strip.child(
             div()
@@ -119,7 +118,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
                 .relative()
                 .cursor_pointer()
                 .child(
-                    img(crate::picture::source_in(&Arc::from(png), px(160.)))
+                    crate::picture::capture(cap.clone(), accent(look))
                         .w(px(cap.width as f32 * scale))
                         .h(px(cap.height as f32 * scale)),
                 )

@@ -55,8 +55,9 @@ sealed interface Block {
     data class Table(val rows: List<List<String>>) : Block
 }
 
-private val FENCE = Regex("""^\s*```\s*(\S*)""")
+private val FENCE = Regex("""^\s*```+\s*([^\s`]*)[^`]*$""") // (```code``` in a line isn't one)
 private val TABLE_RULE = Regex(""":?-{2,}:?""")
+private val TABLE_RULE_SHORT = Regex(""":?-+:?""") // (a dash a column: a rule only under the first row, else cells)
 private val HEADING = Regex("""^(#{1,6})\s+(.*)""")
 private val RULE = Regex("""\s*([-*_])(\s*\1){2,}\s*""")
 private val ITEM = Regex("""^(\s*)([-*+•◦]|\d+[.)])\s+(.*)$""")
@@ -116,6 +117,7 @@ fun markdownBlocks(md: String, ended: ((at: Int, blocks: Int) -> Unit)? = null):
     val blocks = ArrayList<Block>()
     val para = ArrayList<String>()
     val table = ArrayList<List<String>>()
+    var ruled = false // (the table's rule, under its first row, read)
     var code: ArrayList<String>? = null
     var lang = ""
     fun flush() {
@@ -126,6 +128,7 @@ fun markdownBlocks(md: String, ended: ((at: Int, blocks: Int) -> Unit)? = null):
         if (table.isNotEmpty()) {
             blocks.add(Block.Table(table.toList()))
             table.clear()
+            ruled = false
         }
     }
     var next = 0 // (where the line after this one starts: past md's end, after its last)
@@ -149,7 +152,8 @@ fun markdownBlocks(md: String, ended: ((at: Int, blocks: Int) -> Unit)? = null):
         if (stripped.startsWith("|") && stripped.endsWith("|") && stripped.length > 1) {
             if (para.isNotEmpty()) flush()
             val cells = stripped.substring(1, stripped.length - 1).split("|").map { it.trim() }
-            if (!cells.all { TABLE_RULE.matches(it) }) table.add(cells)
+            val rule = if (table.size == 1 && !ruled) TABLE_RULE_SHORT else TABLE_RULE
+            if (cells.all { rule.matches(it) }) ruled = true else table.add(cells)
             continue
         }
         if (table.isNotEmpty()) flush()
@@ -203,13 +207,17 @@ fun markdownBlocks(md: String, ended: ((at: Int, blocks: Int) -> Unit)? = null):
 // ------------------------------------------------------------------------------------------------ the inline --
 
 private const val W = "\\p{L}\\p{N}_"
-private val CODE_SPAN = Regex("`([^`\\n]+)`")
-private val MD_LINK = Regex("""\[([^\]]+)]\((?:<([^>\n]+)>|([^)\s]+))\)""")
+private val CODE_SPAN = Regex("(?<!`)(`+)(?!`)([^\\n]+?)(?<!`)\\1(?!`)")
+private val MD_LINK = Regex("""!?\[([^\]]+)]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"\n]*")?\)""")
+private val ESCAPED = Regex("""\\([!-/:-@\[-`{-~])""")
 private val BARE_URL = Regex("(?<![$W/])((?:https?|file)://[^\\s<>()\\[\\]`*\\u0000]+[^\\s<>()\\[\\]`*.,;:!?'\"\\u0000])")
 private val BOLD_ITALIC = Regex("\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*", RegexOption.DOT_MATCHES_ALL)
 private val BOLD = Regex("\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*", RegexOption.DOT_MATCHES_ALL)
 private val STAR_ITALIC = Regex("(?<![$W*])\\*(?![\\s*])(.+?)(?<![\\s*])\\*(?![$W*])")
-private val UNDERSCORE_ITALIC = Regex("(?<![$W])_(?!\\s)(.+?)(?<!\\s)_(?![$W])")
+private val UNDERSCORE_BOTH = Regex("(?<![$W/.])___(?![\\s_])(.+?)(?<![\\s_])___(?![$W(/]|\\.[$W])")
+// (a name's underscores aren't marks: __init__.py, obj.__dict__)
+private val UNDERSCORE_BOLD = Regex("(?<![$W/.])__(?![\\s_])(.+?)(?<![\\s_])__(?![$W(/]|\\.[$W])")
+private val UNDERSCORE_ITALIC = Regex("(?<![$W])_(?![\\s_])(.+?)(?<![\\s_])_(?![$W])")
 private val STRIKE = Regex("~~(.+?)~~")
 private val KEPT = Regex("\\u0000(\\d+)\\u0000")
 private val EM_DASH = Regex("(?<=\\s)--(?=\\s)")
@@ -275,22 +283,42 @@ private fun linkMarkup(place: ChatPlace?, url: String, text: String?, markup: St
     return "<a kind=\"url\" href=\"${escAttr(url)}\">$inner</a>"
 }
 
+/** Whether a pair of stars (marks: one or two each) is a glob's, a sum's or a call's, not emphasis: two paths ending
+ * *.rs, x**2 + y**2 (client-core's notify_text.rs has the same). */
+private fun literalStars(marks: Int, text: String, found: MatchResult): Boolean {
+    fun word(c: Char?) = c != null && (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9')
+    val inner = found.groupValues[1]
+    val before = text.getOrNull(found.range.first - 1)
+    val after = text.getOrNull(found.range.last + 1)
+    val extension = after == '.' && text.getOrNull(found.range.last + 2)?.isLetterOrDigit() == true
+    return (if (marks == 1) word(before) || word(after) else word(before) && word(after)) || inner[0] in "),;" ||
+        before == '/' && (inner[0] in "./" || inner.endsWith("/")) || inner.startsWith("/*") ||
+        inner.endsWith("/") && (inner[0] == '.' || after == '/' || extension)
+}
+
 /** markdownview._emphasis: bold, italic and strike-through in escaped text, CommonMark's way (2 * 3 * 4 isn't
  * italic). */
 private fun emphasis(text: String): String {
     var s = text
     if ('*' in s) {
         s = BOLD_ITALIC.replace(s, "<b><i>$1</i></b>")
-        s = BOLD.replace(s, "<b>$1</b>")
-        s = STAR_ITALIC.replace(s, "<i>$1</i>")
+        s = BOLD.replace(s) { m -> if (literalStars(2, s, m)) m.value else "<b>${m.groupValues[1]}</b>" }
+        s = STAR_ITALIC.replace(s) { m -> if (literalStars(1, s, m)) m.value else "<i>${m.groupValues[1]}</i>" }
     }
-    if ('_' in s) s = UNDERSCORE_ITALIC.replace(s, "<i>$1</i>")
+    if ('_' in s) {
+        // (from one name's to another's, __init__.py and obj.__dict__: not emphasis)
+        fun marked(m: MatchResult, whole: String) = if ("__" in m.groupValues[1]) m.value else whole
+        s = UNDERSCORE_BOTH.replace(s) { marked(it, "<b><i>${it.groupValues[1]}</i></b>") }
+        s = UNDERSCORE_BOLD.replace(s) { marked(it, "<b>${it.groupValues[1]}</b>") }
+        s = UNDERSCORE_ITALIC.replace(s, "<i>$1</i>")
+    }
     return if ("~~" in s) STRIKE.replace(s, "<s>$1</s>") else s
 }
 
 /** markdownview._inline_markup: a line's inline markdown as markup (<b> <i> <s> <code> <a kind href line>). Code spans
- * and links are set aside first, as placeholders, so emphasis goes round them: **`name`** is bold code. */
-internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = false): String {
+ * and links are set aside first, as placeholders, so emphasis goes round them: **`name`** is bold code. dashes: a --
+ * between words drawn as a dash. */
+internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = false, dashes: Boolean = true): String {
     val marks = ArrayList<String>()
     val bare = ArrayList<String>()
     fun keep(markup: String, plain: String? = null): String {
@@ -300,9 +328,11 @@ internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = fals
     }
     var p = text
     if ('`' in p) p = CODE_SPAN.replace(p) { m ->
-        val markup = "<code>" + esc(m.groupValues[1]) + "</code>"
-        val hit = place?.let { resolvePath(it, m.groupValues[1]) }
-        keep(if (hit != null) fileLink(hit, markup) else refLink(m.groupValues[1], markup, true, place) ?: markup, markup)
+        // (a space each side is what keeps a backtick inside off the marks: `` `a` ``)
+        val code = m.groupValues[2].let { if ('`' in it && it.length > 2 && it.startsWith(" ") && it.endsWith(" ")) it.substring(1, it.length - 1) else it }
+        val markup = "<code>" + esc(code) + "</code>"
+        val hit = place?.let { resolvePath(it, code) }
+        keep(if (hit != null) fileLink(hit, markup) else refLink(code, markup, true, place) ?: markup, markup)
     }
     if ("](" in p) p = MD_LINK.replace(p) { m ->
         val inner = KEPT.replace(emphasis(esc(m.groupValues[1]))) { bare[it.groupValues[1].toInt()] }
@@ -310,12 +340,13 @@ internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = fals
         keep(linkMarkup(place, target, m.groupValues[1], inner, pills))
     }
     if ("://" in p) p = BARE_URL.replace(p) { keep(linkMarkup(place, it.groupValues[1], null, null, pills)) }
+    if ('\\' in p) p = ESCAPED.replace(p) { keep(esc(it.groupValues[1])) }
     if (pills && place != null && '#' in p) p = BARE_PR.replace(p) { m ->
         val pr = PullStates.bare(place, m.groupValues[1].toInt())
         if (pr == null) m.value else keep("<pill state=\"${pr.state ?: "unknown"}\" href=\"${escAttr(pr.url.orEmpty())}\">${m.groupValues[1]}</pill>")
     }
     if (place != null) p = REF_PLAIN.replace(p) { m -> refLink(m.value, esc(m.value), false, place)?.let { keep(it) } ?: m.value }
-    if ("--" in p) p = EM_DASH.replace(p, "—")
+    if (dashes && "--" in p) p = EM_DASH.replace(p, "—")
     val s = emphasis(linkPaths(esc(p), place)).let { t -> // (a change's marks, diffMarkdown's: put in, taken out)
         if (t.any { it in DIFF_MARKS }) t.replace(INS_OPEN, "<ins>").replace(INS_CLOSE, "</ins>")
             .replace(DEL_OPEN, "<del>").replace(DEL_CLOSE, "</del>") else t

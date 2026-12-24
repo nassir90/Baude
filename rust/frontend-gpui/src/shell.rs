@@ -1812,6 +1812,10 @@ impl Shell {
             };
             frame
         });
+        if let (Some(chat), Some(listed)) = (self.view.selected_chat.as_ref(), frame.current.as_ref()) {
+            self.mode_changes.listed(chat, listed.mode.as_ref().and_then(Option::as_deref).unwrap_or("default"),
+                listed.next_permission_mode.as_deref());
+        }
         self.frame = frame;
         self.check_sidebar_dirs(cx);
         // (a subscription's exhaustion resetting: looked at again then, at most an hour on)

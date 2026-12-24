@@ -217,7 +217,8 @@ jobs:
 
   prune-caches:
     needs: build
-    # One build cache per app and target: older ones (from an earlier Cargo.lock or toolchain) go once a newer is saved.
+    # One build cache per app and target, and one for web-check.yml's "apps" job: older ones (from an earlier
+    # Cargo.lock or toolchain) go once a newer is saved.
     if: always() && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
@@ -228,7 +229,7 @@ jobs:
       - run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=v0-rust-&per_page=100" \
             --jq '.actions_caches[] | "\(.created_at) \(.id) \(.key)"' | sort -r \
-            | awk '{ build = $3; sub(/-build-.*/, "", build); if (seen[build]++) print $2, $3 }' \
+            | awk '{ build = $3; sub(/-(build|apps)-.*/, "", build); if (seen[build]++) print $2, $3 }' \
             | while read -r id key; do
                 echo "Deleting $key"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
               done

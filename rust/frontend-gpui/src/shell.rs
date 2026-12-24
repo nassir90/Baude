@@ -1808,6 +1808,12 @@ impl Shell {
         })
     }
 
+    /// The open chat's host and folder: whose pull requests a bare #12 is one of, and who's asked where one stands.
+    fn pull_place(&self) -> Option<(String, String)> {
+        let chat = self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty())?;
+        Some((chat.host.clone(), self.current()?.cwd.clone().flatten()?))
+    }
+
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "snapshot")]

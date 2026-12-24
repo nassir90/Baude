@@ -410,7 +410,8 @@ struct StoreFileWrite<'a> {
     records: &'a [Notebook],
     notes: &'static str,
     full_width: bool,
-    zoom: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom: Option<f64>,
     reading: &'a Option<OpenChat>,
     chats: &'a [OpenChat],
     pages_folded: bool,
@@ -441,7 +442,7 @@ pub struct Store {
     pub open: Option<String>,
     pub full_width: bool,
     pub markup: String,
-    pub zoom: f64,
+    zoom: Option<f64>,
     pub chats: Vec<OpenChat>,
     pub reading: Option<OpenChat>,
     pub pages_folded: bool,
@@ -459,6 +460,18 @@ pub struct Store {
 }
 
 impl Store {
+    /// Record follows Global Scale unless the reader has chosen a separate size.
+    pub fn reading_zoom(&self, global: f64) -> f64 {
+        self.zoom.unwrap_or(global)
+    }
+
+    pub fn zoom_by(&mut self, step: Option<f64>, global: f64) {
+        if let Some((_, kept)) = crate::prefs::zoom_step(self.reading_zoom(global), global, step) {
+            self.zoom = kept;
+        }
+    }
+
+
     /// An absent Bots tab is temporary while the selected host answers.
     pub fn showing_bots(&self, has_bots: bool) -> bool {
         has_bots && self.books_tab == "bots"
@@ -546,7 +559,7 @@ impl Store {
             } else {
                 raw.full_width.unwrap_or(false)
             },
-            zoom: raw.zoom.filter(|z| *z > 0.0).unwrap_or(1.0),
+            zoom: raw.zoom.filter(|z| *z > 0.0).map(|z| crate::prefs::scale_value(crate::prefs::Scale::Zoom, z)),
             pages_folded: raw.pages_folded,
             books_folded: raw.books_folded,
             books_width: raw.books_width,
@@ -761,6 +774,22 @@ pub fn write_whole(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reading_zoom_survives_relaunch_and_reset_follows_global_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::at(path.clone());
+        assert_eq!(store.reading_zoom(1.2), 1.2);
+        store.zoom_by(Some(crate::prefs::ZOOM_STEP), 1.2);
+        store.save().unwrap();
+        let mut store = Store::at(path.clone());
+        assert_eq!(store.reading_zoom(1.1), 1.3);
+        store.zoom_by(None, 1.1);
+        store.save().unwrap();
+        assert_eq!(Store::at(path).reading_zoom(1.4), 1.4);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

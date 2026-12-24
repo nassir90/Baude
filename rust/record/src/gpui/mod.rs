@@ -2900,6 +2900,39 @@ impl Record {
         });
     }
 
+    fn reading_zoom(&self) -> f32 {
+        self.store.reading_zoom(self.res_settings.zoom_default()) as f32
+    }
+
+    fn zoom_reading(&mut self, step: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.zoom_by(step, self.res_settings.zoom_default());
+        self.save_soon(cx);
+        // Keep a byte inside the first visible line in place across rewrapping.
+        if let Some(Tab::Note(note)) = self.tabs.get(self.selected) {
+            let scroll = self.note_scroll.clone();
+            let input = note.text.clone();
+            let top = scroll.bounds().top();
+            let text = input.read(cx);
+            let at = text.index_for_mouse_position(gpui::point(scroll.bounds().left(), top + px(1.)));
+            if scroll.offset().y < px(0.) && let Some(before) = text.bounds_for_offset(at) {
+                let weak = cx.entity().downgrade();
+                window.on_next_frame(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if matches!(this.tabs.get(this.selected), Some(Tab::Note(n)) if n.text == input)
+                            && let Some(after) = input.read(cx).bounds_for_offset(at)
+                        {
+                            let mut offset = scroll.offset();
+                            offset.y += before.top() - after.top();
+                            scroll.set_offset(offset);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        }
+        cx.notify();
+    }
+
     /// Recompute from the original base on both local and external writes.
     fn apply_sizes(&mut self) {
         use client_core::prefs::Scale;
@@ -3679,7 +3712,7 @@ impl Record {
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
                 let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
-                let body = page_editor::view("note-text", &text, self.body * self.res_settings.zoom_default() as f32, move |to, window, cx| {
+                let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
                 let hover = text.clone();
@@ -3790,7 +3823,7 @@ impl Record {
                 .child(frontend_gpui::fixes_ui::view(self, window, cx))
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
-                let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
+                let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
@@ -4337,6 +4370,15 @@ impl Render for Record {
                     return;
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
+                    ("=" | "+" | "-" | "_" | "0", _) if !matches!(this.tabs.get(this.selected), Some(Tab::Code(_)))
+                        && !gpui_kit::WindowExt::has_active_dialog(window, cx) => {
+                        let step = match ev.keystroke.key.as_str() {
+                            "0" => None,
+                            "-" | "_" => Some(-client_core::prefs::ZOOM_STEP),
+                            _ => Some(client_core::prefs::ZOOM_STEP),
+                        };
+                        this.zoom_reading(step, window, cx);
+                    }
                     ("n", false) => this.new_notebook(window, cx),
                     // (⌘K: every name, the notes' too, opened where it is (recordhosts.open_palette))
                     ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),

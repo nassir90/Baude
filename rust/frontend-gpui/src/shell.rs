@@ -143,9 +143,8 @@ struct Launch {
     open: Option<String>,
     /// A view moved out of another window (Move out): its kind (docker, kubernetes) and host, over this one.
     view_out: Option<(resources::ResourceWindow, String)>,
-    /// A restart's chat wells, split in again once their chats are listed, and the one that was active.
-    wells: Vec<client_core::wells::WellState>,
-    active: client_core::wells::WellId,
+    /// A restart's panes, opened again once their chats are listed.
+    layout: Option<client_core::panes::LayoutSpec>,
     /// A restart's Inbox: its page shown, its asks' tabs put back (inbox.rs put_inbox).
     inbox: Option<client_core::restart::InboxState>,
 }
@@ -274,8 +273,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let first_kept = first.clone();
             let mut launch = launch;
             if let Some(first) = first {
-                launch.wells = first.wells;
-                launch.active = first.active;
+                launch.layout = first.layout();
                 launch.inbox = first.inbox;
             }
             let theme_path = launch.theme.clone();
@@ -298,8 +296,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     chat: other.session.clone(),
                     cwd: Some(other.cwd.clone()).filter(|c| !c.is_empty()),
                     panel: other.panel,
-                    wells: other.wells.clone(),
-                    active: other.active,
+                    layout: other.layout(),
                     inbox: other.inbox.clone(),
                     ..Launch::default()
                 };
@@ -642,6 +639,8 @@ struct Shell {
     quad_scene:Option<String>,
     /// split-main:VIEW:SIDE[:CHAT]: the window split as Meta's frame tool splits it, once there's a host (and the chat).
     split_scene:Option<String>,
+    /// meta-tool:TOOL:ARGS, as many as given: Meta's own tools run in turn as its calls are, once the chats are listed.
+    tool_scenes: Vec<(String, serde_json::Value)>,
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
@@ -712,12 +711,10 @@ struct Shell {
     /// swapped in (focus-only work skipped).
     wells: Vec<wells::Well>,
     well_ids: client_core::wells::Wells,
-    /// The active well's place (what it was split beside, the side), traded with the wells' as they're activated.
-    active_of: client_core::wells::WellId,
-    active_side: String,
-    /// A restart's chat wells still to split in again (its active one, since when), and their ids then → now.
-    restoring: Option<(Vec<client_core::wells::WellState>, client_core::wells::WellId, std::time::Instant)>,
-    restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
+    /// A restart's panes still to open again.
+    restoring: Option<frames::Restoring>,
+    /// The browser and terminal panes opened so far: the last one's number.
+    panes_made: u32,
     active_frame: Option<u64>,
     drawing_inactive: bool,
     /// A message of yours being taken back, not sent yet (revert.rs).
@@ -1185,6 +1182,10 @@ impl Shell {
             pick_frame:false,
             quad:None,
             split_scene:launch.scene.iter().find_map(|s|s.strip_prefix("split-main:")).map(str::to_owned),
+            tool_scenes: launch.scene.iter().filter_map(|s| {
+                let (tool, args) = s.strip_prefix("meta-tool:")?.split_once(':')?;
+                Some((tool.to_owned(), serde_json::from_str(args).inspect_err(|e| eprintln!("meta-tool: {e}")).ok()?))
+            }).collect(),
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
@@ -1256,10 +1257,11 @@ impl Shell {
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
-            active_of: wells::MAIN,
-            active_side: String::new(),
-            restoring: (!launch.wells.is_empty()).then(|| (launch.wells.clone(), launch.active, std::time::Instant::now())),
-            restored_ids: BTreeMap::new(),
+            // (restore-layout:LAYOUT: a scene's, as a restart kept it)
+            restoring: launch.layout.clone()
+                .or_else(|| launch.scene.iter().find_map(|s| serde_json::from_str(s.strip_prefix("restore-layout:")?).ok()))
+                .map(frames::Restoring::new),
+            panes_made: 0,
             active_frame: None,
             drawing_inactive: false,
             reverting: None,
@@ -1641,6 +1643,22 @@ impl Shell {
         // (Asks · Pictures as it was left; inbox-pictures: Pictures)
         shell.view.inbox_pictures = shell.area.settings.inbox_view.as_deref() == Some("pictures")
             || launch.scene.iter().any(|s| s == "inbox-pictures");
+        // (a restart's panes: looked for as the window's drawn, so it's drawn each second till they're all back)
+        if shell.restoring.is_some() {
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let waiting = weak.update(cx, |this: &mut Shell, cx| {
+                        cx.notify();
+                        this.restoring.is_some()
+                    });
+                    if !waiting.is_ok_and(|w| w) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         // (a restart's Inbox: its page shown again at once; its asks' tabs once its hosts have said them, looked for
         // every second till RESTORE_WAIT's up (inbox.rs put_inbox))
         if let Some(state) = launch.inbox.clone() {

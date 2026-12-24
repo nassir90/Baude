@@ -64,7 +64,7 @@ impl gpui::Render for SidebarDragGhost {
 
 impl Shell {
     /// Where the chat's room starts from the window's left: past the left bar, or, the bar shut, its 8 px gutter (as
-    /// the right edge's with the panel shut: BaudeInternal#702); none in the quad.
+    /// the right edge's with the panel shut: BaudeInternal#702); none with panes open.
     pub(super) fn left_edge(&self) -> f32 {
         if self.sidebar {
             self.sidebar_width
@@ -488,9 +488,9 @@ impl Render for Shell {
                 eprintln!("Quad: {e}");
             }
         }
-        // (a restart's chat wells split in again, as their chats come)
+        // (a restart's panes opened again, as their chats and hosts come)
         if self.restoring.is_some() {
-            self.restore_wells(window, cx);
+            self.restore_panes(window, cx);
         }
         // (split-main:VIEW:SIDE, a chat pane's chat after: split-main:chat:right:CHAT; waits for the chat to be listed)
         if let Some(spec) = self.split_scene.clone().filter(|_| self.frame.local.is_some()) {
@@ -499,13 +499,17 @@ impl Render for Shell {
             let chat = (view == "chat").then(|| self.chat_named(named).ok()).flatten();
             if view != "chat" || chat.is_some() {
                 self.split_scene = None;
-                if let Err(e) = self.split_pane("chat", view, side, chat, window, cx) {
+                if let Err(e) = self.split_pane("chat", view, side, chat, true, window, cx) {
                     eprintln!("split-main: {e}");
                 }
             }
         }
+        if !self.tool_scenes.is_empty() && self.frame.local.is_some() && self.network.read(|app| app.hosts.remotes.values().any(|r| !r.chats.is_empty())) {
+            let calls = std::mem::take(&mut self.tool_scenes);
+            self.meta_tools_run(calls, cx);
+        }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
-        let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
+        let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
@@ -538,7 +542,7 @@ impl Render for Shell {
         }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width) - self.left_edge() - 8.;
-        let panel = if self.quad.is_some(){None}else{self.side_panel_column(split, &skin, metrics, window, cx)};
+        let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
         // (the databases scene's ask, once its cards are in)
@@ -581,11 +585,11 @@ impl Render for Shell {
         // (a sidebar the window's whole height (the skin's): beside the bar and what's under it, not under the bar)
         let full = self.sidebar_full(&skin);
         let (sidebar, beside) = if full { (None, sidebar) } else { (sidebar, None) };
-        let workspace=if self.quad.is_some(){
-            self.quad_view(chat.into_any_element(),window,cx)
-        }else{
-            div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(chat).children(panel).into_any_element()
+        let main = match self.quad {
+            Some(_) => self.quad_view(chat.into_any_element(), window, cx),
+            None => chat.into_any_element(),
         };
+        let workspace = div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(main).children(panel);
         Self::panel_frame_listeners(div(), cx)
             // (the root tracked: what has the focus is under it, or it's given back (focus_drawn))
             .track_focus(&self.root_focus)
@@ -1119,9 +1123,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
-    /// "sidebar": {"height": "full"}, while the sidebar's shown (not in the quad).
+    /// "sidebar": {"height": "full"}, while the sidebar's shown.
     pub(super) fn sidebar_full(&self, skin: &Skin) -> bool {
-        skin.look.sidebar_full && self.sidebar && self.quad.is_none()
+        skin.look.sidebar_full && self.sidebar
     }
 
     fn header(
@@ -2774,7 +2778,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             w if w > 0. => w,
             _ => 8.,
         };
-        let room = self.quad.as_ref().map(|q|q.chat_width(window)).unwrap_or_else(||f32::from(window.viewport_size().width) - left - right - 2.);
+        let room = self.quad.as_ref().map(|q| q.chat_width(self.drawing_well, window)).unwrap_or_else(||f32::from(window.viewport_size().width) - left - right - 2.);
         // (Settings → Full-width text: the chat's column as wide as the window, not at most gap.chat-max)
         metrics.chat_max = if self.area.settings.full_width() {
             room.max(200.)

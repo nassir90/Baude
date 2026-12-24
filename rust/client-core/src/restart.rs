@@ -17,6 +17,7 @@ use crate::{
     connection::Client,
     copy::say,
     host_ask,
+    panes::{LayoutSpec, Node, PaneId, PaneSpec, Side},
     state::HostItem,
 };
 
@@ -312,8 +313,12 @@ pub struct WindowState {
     pub session: Option<String>,
     pub size: Option<(i32, i32)>,
     pub panel: bool,
-    /// Its other chat wells, each split beside another (crate::wells), and which well was active (0: its first).
-    #[serde(default)]
+    /// Its panes (None: its chat alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutSpec>,
+    /// Its other chat wells as a version before layout kept them, each split beside another, and which was active (0:
+    /// its first): read (layout()), never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wells: Vec<crate::wells::WellState>,
     #[serde(default)]
     pub active: crate::wells::WellId,
@@ -327,6 +332,26 @@ pub struct WindowState {
     /// Its Inbox (None: neither shown nor with an ask open in a tab).
     #[serde(default)]
     pub inbox: Option<InboxState>,
+}
+
+impl WindowState {
+    /// Its panes: as kept, or as the wells an older version kept say.
+    pub fn layout(&self) -> Option<LayoutSpec> {
+        if self.layout.is_some() || self.wells.is_empty() {
+            return self.layout.clone();
+        }
+        let node = self.wells.iter().fold(Node::Pane(PaneId::MAIN), |node, w| {
+            let of = if node.has(PaneId::Chat(w.of)) { PaneId::Chat(w.of) } else { PaneId::MAIN };
+            node.beside(of, PaneId::Chat(w.id), Side::parse(&w.side).unwrap_or(Side::Right))
+        });
+        Some(node.spec(&|id| PaneSpec {
+            pane: (id == PaneId::MAIN).then_some(id),
+            kind: Some(id.kind()),
+            chat: self.wells.iter().find(|w| PaneId::Chat(w.id) == id).and_then(|w| w.session.clone()),
+            focused: id == PaneId::Chat(self.active),
+            ..PaneSpec::default()
+        }))
+    }
 }
 
 /// The Inbox as a restart found it (BaudeInternal#372, P626-1): whether its page was shown,
@@ -788,6 +813,33 @@ fn placed_on_a_display_only() {
     // (not kept, as GTK on Wayland; a size that's no size)
     assert_eq!(placed(&at(None), &[main]), None);
     assert_eq!(placed(&WindowState { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::wells::WellState;
+
+    #[test]
+    fn the_wells_an_older_version_kept_come_back_as_panes() {
+        let well = |id, of, side: &str| WellState { id, session: Some(format!("chat {id}")), of, side: side.into() };
+        // (beside one that's gone: beside the window's own)
+        let old = WindowState { wells: vec![well(2, 0, "right"), well(5, 2, "below"), well(7, 4, "left")], active: 5, ..Default::default() };
+        let layout = old.layout().unwrap();
+        let said: Vec<_> = layout.panes().iter().map(|p| (p.pane, p.chat.clone(), p.focused)).collect();
+        assert_eq!(said, [
+            (None, Some("chat 7".into()), false),
+            (Some(PaneId::MAIN), None, false),
+            (None, Some("chat 2".into()), false),
+            (None, Some("chat 5".into()), true),
+        ]);
+        assert_eq!(WindowState::default().layout(), None);
+        // (written as a layout only, and read back the same)
+        let new = WindowState { layout: Some(layout.clone()), ..Default::default() };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(!json.contains("wells"), "{json}");
+        assert_eq!(serde_json::from_str::<WindowState>(&json).unwrap().layout(), Some(layout));
+    }
 }
 
 #[test]

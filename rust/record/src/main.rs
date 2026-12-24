@@ -17,6 +17,7 @@ pub use client_core::record::APP_ID;
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
     launcher: Option<LauncherCommand>,
+    previous_build: Option<String>,
     /// The notebook to open, by name (else the one open last).
     pub notebook: Option<String>,
     pub host: Option<String>,
@@ -76,14 +77,20 @@ impl Launch {
     }
 }
 
+const PREVIOUS_BUILD: &str = "BAUDE_RECORD_PREVIOUS_BUILD";
+
 fn main() -> ExitCode {
-    let launch = match Launch::parse() {
+    let previous_build = std::env::var(PREVIOUS_BUILD).ok();
+    // SAFETY: startup is still single threaded. Children must not inherit a restart.
+    unsafe { std::env::remove_var(PREVIOUS_BUILD) };
+    let mut launch = match Launch::parse() {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::from(2);
         }
     };
+    launch.previous_build = previous_build;
     if let Some(command) = launch.launcher {
         return command.exit_code("record");
     }

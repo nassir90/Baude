@@ -216,6 +216,10 @@ fn ask_button(
 pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
     let _ = shell.update(cx, |this, cx| {
         let opening = !this.disclosed.remove(&key);
+        // (its growth isn't new text, to be followed)
+        if let Some(held) = &mut this.collapse_room {
+            held.settled = false;
+        }
         if opening {
             this.disclosed.insert(key);
         }
@@ -237,14 +241,40 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
                 let needed = f32::from(bounds.size.height);
                 if offset > 0. && needed > 0. {
                     list.pause_following_tail();
-                    let previous = this.collapse_room.map_or(0., |(room, _)| room);
-                    this.collapse_room = Some((previous + needed, offset));
+                    let previous = this.collapse_room.map_or(0., |held| held.room);
+                    this.collapse_room = Some(super::wells::CollapseRoom { room: previous + needed, anchor: offset, settled: false });
                 }
             }
             list.remeasure_items(index..index + 1);
         }
         cx.notify();
     });
+}
+
+/// The header of anything folded in the chat: its arrow (› closed, ⌄ open), then its words, a click opening or closing
+/// it. The one piece open and closed alike: only the arrow's picture differs, so it can't move as it's pressed.
+pub(super) fn disclosure_head(
+    id: String,
+    key: &str,
+    open: bool,
+    arrow: gpui::Hsla,
+    words: gpui::Div,
+    shell: &gpui::WeakEntity<Shell>,
+    index: usize,
+) -> gpui::Stateful<gpui::Div> {
+    let (shell, toggle_key) = (shell.clone(), (key.to_owned(), false));
+    let head = row();
+    #[cfg(any(test, feature = "snapshot"))]
+    let head = {
+        let key = key.to_owned();
+        head.on_children_prepainted(move |parts, _, _| super::disclosure_probe::laid_out(&key, parts))
+    };
+    head.id(SharedString::from(id))
+        .gap(px(6.))
+        .cursor_pointer()
+        .child(icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).text_color(arrow))
+        .child(words)
+        .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
 }
 
 /// A run of calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it while one
@@ -255,33 +285,23 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
     // (opened by itself when a call in it asks the person, and left open after: Shell::open_asked_runs)
     let open = c.disclosed.contains(&(key.clone(), false));
     let running = run.calls().any(ToolCall::running);
-    let (shell, index) = (c.shell.clone(), c.index);
-    let toggle_key = (key.clone(), false);
+    // (what it read, small at the line's end: opened, its calls' cards show them, the line as tall as with them and its
+    // words on one line either way, so the arrow stays under the pointer)
+    let thumbs = super::linked_media::run_thumbs(run, &key, &c.shell, cx);
     let line = row()
         .w_full()
+        .when(thumbs.is_some(), |el| el.min_h(super::linked_media::run_side()))
         .child(
-            row()
-                .map(|el| {
-                    #[cfg(any(test, feature = "snapshot"))]
-                    let el = { let key = key.clone(); el.on_children_prepainted(move |parts, _, _| super::disclosure_probe::laid_out(&key, parts)) };
-                    el
-                })
-                .id(SharedString::from(format!("run-line:{key}")))
-                .gap(px(6.))
-                .pl(px(4.))
-                .pr(px(6.))
-                .py(px(2.))
-                .cursor_pointer()
-                .child(
-                    icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
-                        .text_color(theme.foreground.opacity(0.6)),
-                )
-                .child(div().opacity(0.8).child(history::run_line(run)))
-                .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx)),
+            disclosure_head(
+                format!("run-line:{key}"), &key, open, theme.foreground.opacity(0.6),
+                div().min_w_0().truncate().opacity(0.8).child(history::run_line(run)), c.shell, c.index,
+            )
+            .pl(px(4.))
+            .pr(px(6.))
+            .py(px(2.)),
         )
         .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)))
-        // (what it read, small at the line's end: opened, its calls' cards show them)
-        .when(!open, |el| el.child(div().flex_1()).children(super::linked_media::run_thumbs(run, &key, &c.shell, cx)));
+        .when(!open, |el| el.child(div().flex_1()).children(thumbs));
     column()
         .w_full()
         .py(px(2.))

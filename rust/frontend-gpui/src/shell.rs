@@ -561,7 +561,7 @@ struct Shell {
     window: gpui::AnyWindowHandle,
     list: ListState,
     /// Temporary bottom padding and the scroll offset before a card closed.
-    collapse_room: Option<(f32, f32)>,
+    collapse_room: Option<wells::CollapseRoom>,
     aside: Option<Aside>,
     /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
     /// what had the keys; closing Meta with it goes back there.

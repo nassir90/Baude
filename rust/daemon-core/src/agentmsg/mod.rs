@@ -190,6 +190,8 @@ pub(crate) struct ControlResponse {
     pub request_id: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub subtype: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub error: Option<String>,
     /// What it gave (Claude Code's own: its init, its context's usage, an interrupt's state), any JSON.
     pub response: Option<Value>,
 }

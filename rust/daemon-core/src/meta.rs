@@ -34,6 +34,10 @@ pub(crate) struct SessionMeta {
     /// Its permission mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Claude refused this live switch because it requires a fresh launch.
+    /// Keep it separate from the mode in force for the current process.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypass_on_restart: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

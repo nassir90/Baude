@@ -118,12 +118,11 @@ pub(crate) fn settle(dir: &Path, sessions: &mut BTreeMap<String, Session>) {
 }
 
 /// Its agent between turns let go of, as a new one starts with its next message.
-pub(crate) fn let_go(session: &mut Session) {
+pub(crate) fn let_go(server: &Server, session: &mut Session) {
     if let Some(mut proc) = session.process.take() {
         proc.stop(false, false);
         session.track.forget();
-        session.routes.clear();
-        session.pending_modes.clear();
+        crate::sessions::cancel_routes(session, |conn, reply| server.send(conn, reply));
     }
 }
 
@@ -231,7 +230,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
         undo(&server.dir, &sid, &tid);
         return Err(e);
     }
-    let_go(session);
+    let_go(server, session);
     thread.meta.rotating = Default::default();
     if let Err(e) = thread.save(&server.dir) {
         eprintln!("baude-server: rotating {sid}: {tid} not marked done yet: {e}");
@@ -310,6 +309,7 @@ pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String
     let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
     session.meta.model = Some(name.to_owned());
     session.meta.mode = Some(mode);
+    session.meta.bypass_on_restart = false;
     session.meta.effort = effort;
     // A speed choice for one provider must not opt in to another provider's paid tier.
     if now_on != was {
@@ -368,7 +368,7 @@ pub(crate) fn move_fresh(server: &mut Server, session: &mut Session, model: &str
     session
         .save(&server.dir)
         .map_err(|e| crate::state::os_text(&e, Some(&session_file(&server.dir, session.session_id()))))?;
-    let_go(session);
+    let_go(server, session);
     eprintln!("baude-server: moved {} onto {model}", session.session_id());
     Ok(())
 }
@@ -404,7 +404,7 @@ fn rotate_onto(
     session
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, session.session_id())))?;
-    let_go(session);
+    let_go(server, session);
     eprintln!("baude-server: moved {} onto {name}", session.session_id());
     Ok(thread)
 }

@@ -333,6 +333,12 @@ impl Web for WryWeb {
         Box::pin(async { Err("this browser can't take a picture of its page".to_string()) })
     }
 
+    #[cfg(target_os = "linux")]
+    fn pdf_text(&self, cap: i64) -> Option<String> {
+        use wry::WebViewExtUnix;
+        super::pdf::showing(&self.view()?.webview()).then(|| super::pdf::text_script(cap))
+    }
+
     fn pdf(&self, path: PathBuf) -> Fut<Result<(), String>> {
         #[cfg(target_os = "macos")]
         if let Some(v) = self.view() {

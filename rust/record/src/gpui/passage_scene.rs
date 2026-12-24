@@ -186,7 +186,7 @@ impl Record {
             }).detach();
             return;
         }
-        if mode == "after" || mode == "paragraph" {
+        if matches!(mode.as_str(), "after" | "trailing" | "restore") {
             let at = raw.find("| Station |").unwrap();
             let (table, _) = input.read(cx).table_layout_at(at).unwrap();
             let position = gpui::point(table.left()+px(60.),table.bottom()+px(32.));
@@ -203,36 +203,27 @@ impl Record {
                 weak.update(cx,|this,c| {
                     let i=input.read(c);
                     assert_eq!(i.cursor(),raw.len());
-                    assert!(i.table_preview_at(at));
+                    assert!(!i.table_preview_at(at));
+                    assert_eq!(raw.ends_with('\n'),mode=="trailing");
                     assert_eq!(i.value(),raw);
                     assert_eq!(this.notebook().unwrap().pages["Home"],raw.as_ref());
                     assert!(!this.saving);
                 }).unwrap();
-                if mode=="paragraph" {
-                    let words="Next visit Friday";
-                    input.update_in(cx,|i,w,c|i.replace_range(raw.len()..raw.len(),words,w,c)).unwrap();
-                    frame(cx).await;
-                    let check=|cx:&mut gpui::AsyncWindowContext| {
-                        cx.update(|_,c| {
-                            let i=input.read(c);
-                            assert_eq!(i.value().as_ref(),format!("{raw}\n\n{words}"));
-                            assert!(i.table_preview_at(at) && !i.table_preview_at(raw.len()+2));
-                        }).unwrap();
-                    };
-                    check(cx);
-                    let keystroke=gpui::Keystroke{key:"z".into(),modifiers:gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()},..Default::default()};
-                    cx.update(|w,c|w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
-                    frame(cx).await;
+                if mode=="restore" {
+                    let position=cx.update(|_,c| input.read(c).bounds_for_offset(4).unwrap().center()).unwrap();
+                    for event in [
+                        E::MouseMove(gpui::MouseMoveEvent{position,..Default::default()}),
+                        E::MouseDown(gpui::MouseDownEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                        E::MouseUp(gpui::MouseUpEvent{position,button:B::Left,click_count:1,..Default::default()}),
+                    ] {
+                        cx.update(|w,c|w.dispatch_event(event,c)).unwrap();
+                        frame(cx).await;
+                    }
                     weak.update(cx,|this,c| {
+                        assert!(input.read(c).table_preview_at(at));
                         assert_eq!(input.read(c).value(),raw);
-                        assert_eq!(this.notebook().unwrap().pages["Home"],raw.as_ref());
+                        assert!(!this.saving);
                     }).unwrap();
-                    eprintln!("one undo restored {} bytes",raw.len());
-                    // Redo the same insertion for the screenshot.
-                    let keystroke=gpui::Keystroke{key:"z".into(),modifiers:gpui::Modifiers{shift:true,platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()},..Default::default()};
-                    cx.update(|w,c|w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
-                    frame(cx).await;
-                    check(cx);
                 }
                 eprintln!("Page check passed {mode}");
             }).detach();
@@ -240,7 +231,7 @@ impl Record {
         }
         if mode == "typing" {
             let at = raw.len();
-            assert!(input.read(cx).ends_in_table());
+            assert!(input.read(cx).table_preview_at(at-1));
             input.update(cx, |i,c| { i.set_cursor(at,window,c); i.focus(window,c); });
             cx.spawn_in(window, async move |_,cx| {
                 for part in ["", " |", "\n| ", "Lake", " | 4 |"] {
@@ -327,13 +318,13 @@ impl Record {
             let gap=cx.update(|_, c| input.read(c).bounds_for_offset(below).unwrap().top()).unwrap()-table.bottom();
             eprintln!("table {table:?} gap {gap:?} line {:?}",at.size.height);
             assert!(table.size.height > px(60.) && gap>=px(-1.) && gap<=at.size.height*1.6);
-            if matches!(mode.as_str(), "web" | "mail" | "rightlink") {
+            if matches!(mode.as_str(), "web" | "mail" | "tel" | "rightlink") {
                 let position=table.origin+gpui::point(px(26.),px(47.));
                 let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
                 let calls=std::rc::Rc::new(std::cell::Cell::new(0));
                 let count=calls.clone();
                 let button=if mode=="rightlink" { B::Right } else { B::Left };
-                let expected=if mode=="mail" { "mailto:route@example.org" } else { "https://example.org/map" };
+                let expected=if mode=="tel" { "tel:+15550100" } else if mode=="mail" { "mailto:route@example.org" } else { "https://example.org/map" };
                 gpui_kit::text::set_link_opener(move |url,_,_| {
                     assert_eq!(url,expected);
                     count.set(count.get()+1);

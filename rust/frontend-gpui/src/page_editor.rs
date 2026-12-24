@@ -307,8 +307,8 @@ pub fn view(
             let (text, at) = {
                 let s = click_input.read(cx);
                 let Some(at) = s.page_hit(e.position) else { return };
-                // The cell's TextView owns web links on mouse-up.
-                if s.table_preview_at(at) && matches!(link_at(&s.value(), at), Some(LinkTo::Uri(url)) if url.contains("://") || url.starts_with("mailto:")) {
+                // The cell's own link hit test decides whether it handles mouse-up.
+                if s.cell_follows_link(e.position) {
                     return;
                 }
                 (s.value().to_string(), at)

@@ -45,7 +45,6 @@ impl InputState {
         direction: Option<MoveDirection>,
         cx: &mut Context<Self>,
     ) {
-        self.after_table = false;
         let offset = offset.clamp(0, self.text.len());
         self.selected_range = (offset..offset).into();
         self.scroll_to(offset, direction, cx);

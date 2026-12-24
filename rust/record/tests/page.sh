@@ -33,7 +33,7 @@ p.write_text(json.dumps(dict(records=[dict(id="log",name="Field notes",pages={"H
 PY
 
 cp "$RECORD_DATA/records.json" "$sandbox/baseline.json"
-for mode in ${PAGE_CASES:-view selection dark long links menu web mail rightlink after paragraph routing typing reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
+for mode in ${PAGE_CASES:-view selection dark long links menu web mail tel rightlink after trailing restore routing typing reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
     action=${mode%[123]}
     steps=${mode#"$action"}
     theme=light
@@ -48,7 +48,7 @@ data['records'][0]['pages']['Home'] += ''.join(f'\nStation {i} — Water levels 
 p.write_text(json.dumps(data))
 LONG
     fi
-    case "$mode" in long|links|web|mail|rightlink|after|paragraph|typing|wrap)
+    case "$mode" in long|links|web|mail|tel|rightlink|after|trailing|restore|typing|wrap)
         MODE=$mode python3 - <<'URL'
 import os,json,pathlib
 p=pathlib.Path(os.environ["RECORD_DATA"])/'records.json'
@@ -57,12 +57,15 @@ pages=data['records'][0]['pages']
 if os.environ['MODE']=='links':
     pages['Maps']='North trail map'
     pages['Home']=pages['Home'].replace('| North |','| **Trail:** [[Maps]] |').replace('| Valley |','| @Rain |')
+elif os.environ['MODE']=='tel':
+    pages['Home']=pages['Home'].replace('| North |','| [North](tel:+15550100) |')
 elif os.environ['MODE']=='mail':
     pages['Home']=pages['Home'].replace('| North |','| [North](mailto:route@example.org) |')
 elif os.environ['MODE'] in ('web','rightlink'):
     pages['Home']=pages['Home'].replace('| North |','| [North](https://example.org/map) |')
-elif os.environ['MODE'] in ('typing','after','paragraph'):
+elif os.environ['MODE'] in ('typing','after','trailing','restore'):
     pages['Home']=pages['Home'].split('\n\nVisit')[0]
+    if os.environ['MODE']=='trailing': pages['Home']+='\n'
 elif os.environ['MODE']=='wrap':
     pages['Home']=pages['Home'].replace('| Valley |', '| Lower valley, past the old stone bridge and along the river on the east side of the northern trail |')
 else:

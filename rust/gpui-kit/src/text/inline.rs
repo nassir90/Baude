@@ -74,6 +74,20 @@ impl InlineState {
     }
 }
 
+pub(crate) struct TableCell {
+    pub range: Range<usize>,
+    pub text: gpui::SharedString,
+    pub layout: TextLayout,
+    links: Rc<Vec<(Range<usize>, LinkMark)>>,
+}
+
+impl TableCell {
+    pub(crate) fn follows(&self, position: Point<Pixels>) -> bool {
+        self.layout.bounds().contains(&position)
+            && Inline::link_for_position(&self.layout, &self.links, position).is_some()
+    }
+}
+
 impl Inline {
     pub(super) fn new(
         id: impl Into<ElementId>,
@@ -462,7 +476,10 @@ impl Element for Inline {
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
 
         if let Some((range, cells)) = &self.cell {
-            cells.borrow_mut().push((range.clone(), self.text.clone(), self.styled_text.layout().clone()));
+            cells.borrow_mut().push(TableCell {
+                range: range.clone(), text: self.text.clone(),
+                layout: self.styled_text.layout().clone(), links: self.links.clone(),
+            });
         }
         // A paragraph can contain dozens of separate picture lines. Test
         // the shaped position of each alternative, including soft wraps.

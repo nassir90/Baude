@@ -142,7 +142,8 @@ impl InputState {
                 .cells
                 .borrow()
                 .iter()
-                .find_map(|(range, text, layout)| {
+                .find_map(|cell| {
+                    let (range, text, layout) = (&cell.range, &cell.text, &cell.layout);
                     if !layout.bounds().contains(&point) {
                         return None;
                     }
@@ -171,8 +172,9 @@ impl InputState {
                         .cells
                         .borrow()
                         .iter()
-                        .flat_map(|(range, _, layout)| {
-                            let b = layout.bounds();
+                        .flat_map(|cell| {
+                            let range = &cell.range;
+                            let b = cell.layout.bounds();
                             let y = point.y.clamp(b.top(), b.bottom());
                             [(b.left(), range.start), (b.right(), range.end)].map(|(x, byte)| {
                                 let delta = gpui::point(x, y) - point;
@@ -185,24 +187,12 @@ impl InputState {
         )
     }
 
-    pub fn place_at_page_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_cursor(self.text.len(), window, cx);
-        self.after_table = self.ends_in_table();
-        self.focus(window, cx);
-    }
-
-    pub(super) fn after_table_caret(&self) -> bool {
-        self.after_table
-            && self.cursor() == self.text.len()
-            && self.ends_in_table()
-            && self.text_wrapper.tables.last().is_some_and(|t| t.shown)
-    }
-
-    pub fn ends_in_table(&self) -> bool {
-        self.text_wrapper
-            .tables
-            .last()
-            .is_some_and(|t| t.bytes.end == self.text.len())
+    /// The rendered cell gets first refusal on its own Markdown links.
+    pub fn cell_follows_link(&self, point: gpui::Point<gpui::Pixels>) -> bool {
+        self.text_wrapper.tables.iter().any(|table| {
+            table.shown && table.bounds.get().is_some_and(|b| b.contains(&point))
+                && table.cells.borrow().iter().any(|cell| cell.follows(point))
+        })
     }
 
     /// Last painted preview bounds and wrap mode.
@@ -257,9 +247,11 @@ impl InputState {
                 false
             } else if selection.is_empty() {
                 !focused
-                    || self.after_table
                     || selection.start < table.bytes.start
-                    || selection.start > table.bytes.end
+                    || (selection.start > table.bytes.end
+                        && !(selection.start == self.text.len()
+                            && selection.start == table.bytes.end + 1
+                            && self.text.char_at(table.bytes.end) == Some('\n')))
             } else {
                 selection.end <= table.bytes.start || selection.start >= table.bytes.end
             };
@@ -285,6 +277,7 @@ impl InputState {
             let formatted = TextView::markdown(key.clone(), table.raw.clone(), window, cx)
                 .selectable(true)
                 .edit_table(crate::text::TableClick {
+                    hovered: table.bounds.get().is_some_and(|b| b.contains(&window.mouse_position())),
                     cells: table.cells.clone(),
                     wrapped: table.wrapped.clone(),
                     edit: std::rc::Rc::new(move |row, window, cx| {

@@ -2105,7 +2105,7 @@ impl Record {
     fn follow(&mut self, to: client_core::markdown_page::LinkTo, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::markdown_page::LinkTo;
         #[cfg(feature="snapshot")]
-        if matches!(std::env::var("RECORD_ACT").as_deref(),Ok("page-check-web" | "page-check-mail" | "page-check-rightlink")) && matches!(&to,LinkTo::Uri(_)) {
+        if matches!(std::env::var("RECORD_ACT").as_deref(),Ok("page-check-web" | "page-check-mail" | "page-check-tel" | "page-check-rightlink")) && matches!(&to,LinkTo::Uri(_)) {
             panic!("table URL reached the editor as well as the cell");
         }
         let page = match to {
@@ -3811,7 +3811,8 @@ impl Record {
                                     let text = text.clone();
                                     move |_, window, cx| {
                                         text.update(cx, |t, cx| {
-                                            t.place_at_page_end(window, cx);
+                                            t.set_cursor(t.text().len(), window, cx);
+                                            t.focus(window, cx);
                                         })
                                     }
                                 }),

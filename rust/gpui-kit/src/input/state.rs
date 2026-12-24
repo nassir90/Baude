@@ -342,8 +342,6 @@ pub struct InputState {
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) styler: Option<Styler>,
-    /// Virtual insertion point below a final table. No bytes until the first insertion.
-    pub(super) after_table: bool,
     pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
@@ -452,7 +450,6 @@ impl InputState {
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
             styler: None,
-            after_table: false,
             page_changes: None,
             format_paste: None,
         }
@@ -672,7 +669,6 @@ impl InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.after_table = false;
         self.history.ignore = true;
         let was_disabled = self.disabled;
         self.disabled = false;
@@ -745,7 +741,6 @@ impl InputState {
 
     /// The cursor put at byte `offset` (a char boundary; past the end, the end), nothing selected.
     pub fn set_cursor(&mut self, offset: usize, _: &mut Window, cx: &mut Context<Self>) {
-        self.after_table = false;
         // (a char's boundary: callers give one; past the end, the end)
         let offset = offset.min(self.text.len());
         self.selected_range = (offset..offset).into();
@@ -756,7 +751,6 @@ impl InputState {
 
     /// Restore a byte selection after a programmatic edit, keeping its active end.
     pub fn restore_selection(&mut self, range: Range<usize>, reversed: bool, cx: &mut Context<Self>) {
-        self.after_table = false;
         if range.start > range.end || range.end > self.text.len() {
             return;
         }
@@ -1684,7 +1678,6 @@ impl InputState {
     }
 
     pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_table = false;
         self.history.ignore = true;
         if let Some(changes) = self.history.undo() {
             for change in changes {
@@ -1696,7 +1689,6 @@ impl InputState {
     }
 
     pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_table = false;
         self.history.ignore = true;
         if let Some(changes) = self.history.redo() {
             for change in changes {
@@ -1827,7 +1819,6 @@ impl InputState {
     ///
     /// Ensure the offset use self.next_boundary or self.previous_boundary to get the correct offset.
     pub(crate) fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.after_table = false;
         self.clear_inline_completion(cx);
 
         let offset = offset.clamp(0, self.text.len());
@@ -1921,7 +1912,6 @@ impl InputState {
     }
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_table = false;
         if self.is_context_menu_open(cx) {
             return;
         }
@@ -2192,18 +2182,6 @@ impl EntityInputHandler for InputState {
                 self.range_from_utf16(&range)
             }))
             .unwrap_or(self.selected_range.into());
-
-        let paragraph;
-        let new_text = if std::mem::take(&mut self.after_table)
-            && range.end == self.text.len() && !new_text.is_empty()
-            && (range.is_empty() || self.ime_marked_range.is_some())
-        {
-            self.history.break_group();
-            paragraph = format!("\n\n{new_text}");
-            paragraph.as_str()
-        } else {
-            new_text
-        };
 
         let old_text = self.text.clone();
         self.text.replace(range.clone(), new_text);

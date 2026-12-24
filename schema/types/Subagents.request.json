@@ -23,6 +23,10 @@
       "type": "string",
       "description": "Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one subagent. None: all of them. A host that doesn't know it sends all of them."
     },
+    "metas": {
+      "type": "boolean",
+      "description": "Only the files that say what each subagent is (agent-….meta.json), and of them only those that have changed, for a page listing them. A host that doesn't know it sends all of them."
+    },
     "have": {
       "type": "object",
       "additionalProperties": {

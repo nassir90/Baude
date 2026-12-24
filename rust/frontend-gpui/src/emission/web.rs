@@ -389,7 +389,7 @@ impl Web for WryWeb {
 #[cfg(target_os = "macos")]
 fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
     use block2::RcBlock;
-    use objc2_app_kit::{NSBitmapImageRep, NSImage};
+    use objc2_app_kit::NSImage;
     use objc2_foundation::NSError;
     use wry::WebViewExtMacOS;
     let (tx, rx) = oneshot::channel();
@@ -402,27 +402,13 @@ fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
                 unsafe { (*error).localizedDescription().to_string() }
             })
         } else {
-            let image = unsafe { &*image };
-            image
-                .TIFFRepresentation()
-                .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
-                .and_then(|rep| {
-                    let png = unsafe {
-                        rep.representationUsingType_properties(
-                            objc2_app_kit::NSBitmapImageFileType::PNG,
-                            &objc2_foundation::NSDictionary::new(),
-                        )
-                    }?;
-                    image::load_from_memory(&png.to_vec()).ok()
-                })
-                .map(|img| {
-                    let rgba = img.to_rgba8();
-                    Picture {
-                        width: rgba.width(),
-                        height: rgba.height(),
-                        rgba: rgba.into_raw(),
-                    }
-                })
+            // (what it's read through let go of now: this thread's own pool isn't emptied till the app's next event,
+            // which a window no one's at may not get for seconds, a picture's copies kept for each frame till then)
+            objc2::rc::autoreleasepool(|_| {
+                let image = unsafe { (*image).CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+                let rgba = crate::mac_picture::rgba(&image)?;
+                Some(Picture { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+            })
                 .ok_or_else(|| "the picture couldn't be read".to_string())
         };
         if let Some(tx) = tx.borrow_mut().take() {

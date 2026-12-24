@@ -86,6 +86,8 @@ pub mod host_pages;
 pub mod palette;
 /// What a picture's bytes are, for gpui to read.
 pub mod picture;
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+pub mod mac_picture;
 #[cfg(feature = "gpui")]
 pub mod looping_video;
 #[cfg(feature = "gpui")]

@@ -7,7 +7,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_PICTURES_CASE:-}"; then
-    test $# -gt 0 || set -- light dark fitted zoomed zoomed-dark narrow record record-dark
+    test $# -gt 0 || set -- light dark menu fitted zoomed zoomed-dark narrow record record-dark
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_PICTURES_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -92,8 +92,9 @@ id=$("$seed" "$socket" "$sandbox/fixture.json" | sed -E 's/.*"gauges":"([^"]+)".
 set -- --session "$id" --snapshot "$sandbox/check.png" --scene pictures
 case $case in *dark) set -- "$@" --dark ;; *) set -- "$@" --light ;; esac
 case $case in
+    menu) set -- "$@" --scene linked-picture-menu:https://trail.invalid/spring.png ;;
     fitted) set -- "$@" --scene lightbox:1 ;;
     zoomed*) set -- "$@" --scene lightbox:4 ;;
 esac
-case $case in narrow) set -- "$@" --size 620x1200 ;; fitted | zoomed*) set -- "$@" --size 1100x800 ;; *) set -- "$@" --size 1100x1500 ;; esac
+case $case in menu) set -- "$@" --size 1100x1200 ;; narrow) set -- "$@" --size 620x1200 ;; fitted | zoomed*) set -- "$@" --size 1100x800 ;; *) set -- "$@" --size 1100x1500 ;; esac
 draw "$bin/frontend-gpui" "$@" --scene wait:5000

@@ -276,6 +276,22 @@ mod tests {
     }
 
     #[test]
+    fn settings_pages_restore_independent_host_filters() {
+        let hosts = hosts();
+        let mut settings = Settings::default();
+        for (page, key) in [(HostsKey::Access, "a"), (HostsKey::Deps, "b"), (HostsKey::Subscriptions, "local")] {
+            page.set(&mut settings, click(&hosts, &Picked::All, key, false));
+        }
+        let access = picked(&settings, HostsKey::Access, "local", false);
+        HostsKey::Access.set(&mut settings, click(&hosts, &access, "b", true));
+        let saved: Settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        let visible = |page| shown(&hosts, &picked(&saved, page, "local", false));
+        assert_eq!(visible(HostsKey::Access), hosts[1..]);
+        assert_eq!(visible(HostsKey::Deps), hosts[2..]);
+        assert_eq!(visible(HostsKey::Subscriptions), hosts[..1]);
+    }
+
+    #[test]
     fn clicks_pick_as_branches_do() {
         let hosts = hosts();
         let one = Picked::Keys(vec!["local".into()]);

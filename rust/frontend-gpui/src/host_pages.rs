@@ -1884,14 +1884,7 @@ pub trait HostPagesOps: HostPagesHost {
                 },
             );
         }
-        if let Some(first) = shown.first() {
-            self.res_call_host::<_, DecidersReply>(
-                &first.remote,
-                deps_page::deciders_msg(),
-                cx,
-                |this, reply, _| this.hp_mut().deciders = Some(reply),
-            );
-        }
+        self.decider_ask(deps_page::deciders_msg(), cx);
     }
 
     /// The decider in the Name and URL boxes added.
@@ -1906,7 +1899,18 @@ pub trait HostPagesOps: HostPagesHost {
         let Some(first) = self.hp_mut().deps.first().map(|d| d.host.clone()) else {
             return;
         };
-        self.res_call_host::<_, DecidersReply>(&first.remote, msg, cx, |this, reply, cx| {
+        let listing = msg.what.is_none();
+        let destination = first.remote.clone();
+        self.res_call_host::<_, DecidersReply>(&destination, msg, cx, move |this, reply, cx| {
+            // The first selected host owns Deciders. A delayed response from
+            // the previous selection cannot replace its list or finish a form.
+            if this.hp().deps.first().map(|d| &d.host) != Some(&first) {
+                return;
+            }
+            if listing {
+                this.hp_mut().deciders = Some(reply);
+                return;
+            }
             let loaded = this.hp_mut().deciders.as_ref().is_some_and(Result::is_ok);
             if let Err(e) = &reply
                 && loaded

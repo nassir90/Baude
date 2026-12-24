@@ -69,7 +69,7 @@ impl Record {
                     .edits
                     .iter()
                     .filter(|e| Some(&e.notebook) == open.as_ref() && e.page == n.page && !e.old.is_empty() && e.gone != Some(true))
-                    .map(|e| e.old.trim().to_owned())
+                    .map(|e| (e.old.clone(), record_meta::proposal_offset(e)))
                     .collect();
             }
         }

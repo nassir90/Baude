@@ -450,7 +450,7 @@ pub struct PageEdits {
 pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
     let mut out = PageEdits { tracked: crate::markdown_page::Tracked { kept: text.to_owned(), proposals: Vec::new() }, ..Default::default() };
     for e in edits.iter().filter(|e| e.page == page && e.status == wire::EditStatus::Pending) {
-        let near = e.start.as_ref().and_then(baude_wire::Integer::as_i64).and_then(|n| usize::try_from(n).ok());
+        let near = proposal_offset(e);
         match place_near(text, &e.old, near) {
             Some((start, old)) => {
                 let id = out.ids.len() as u64;
@@ -461,6 +461,10 @@ pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
         }
     }
     out
+}
+
+pub fn proposal_offset(edit: &wire::Edit) -> Option<usize> {
+    edit.start.as_ref().and_then(baude_wire::Integer::as_i64).and_then(|n| usize::try_from(n).ok())
 }
 
 /// A button may outlive its proposal when a revision arrives between press and release.
@@ -483,7 +487,7 @@ pub fn accepted_text(notebook: &Notebook, edit: &wire::Edit) -> Option<String> {
 /// Where an edit's old text is on the page here, as place finds it (as given, else with its spaces either side left
 /// out; empty: the page's end); found more than once, the one nearest near (where the host had it, in characters).
 /// None: it isn't on the page at all.
-fn place_near(text: &str, old: &str, near: Option<usize>) -> Option<(usize, String)> {
+pub fn place_near(text: &str, old: &str, near: Option<usize>) -> Option<(usize, String)> {
     if let Ok(placed) = place(text, old) {
         return Some(placed);
     }

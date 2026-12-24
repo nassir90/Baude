@@ -140,28 +140,47 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
     );
     // (pictures clicked: the Inbox's large among theirs, the web's fetched and shown large)
     super::inbox::install_picture_opener();
-    // (each window's own shell: a link clicked opens through the window it's in, ⌘N's windows each theirs)
-    SHELLS.with_borrow_mut(|all| {
-        all.retain(|(_, s)| s.upgrade().is_some());
-        all.push((window, shell));
-    });
+    opens_links(window, shell);
     gpui_kit::text::set_link_opener(|url, window: &mut Window, cx: &mut App| {
         let here = window.window_handle().window_id();
-        let shell = SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == here).map(|(_, s)| s.clone()));
-        shell.is_some_and(|shell| open_file(&shell, url, Some(window), cx))
+        shell_of(here).is_some_and(|shell| {
+            pressed_chat(&shell, cx);
+            open_file(&shell, url, Some(window), cx)
+        })
     });
     // (a file's link right-clicked: Copy Path, Open in Your Browser, Open in Internal Browser)
     gpui_kit::text::set_link_menu(|url, at, window: &mut Window, cx: &mut App| {
+        let here = window.window_handle();
+        let Some(shell) = shell_of(here.window_id()) else { return false };
+        pressed_chat(&shell, cx);
         let Some(linked) = Linked::of(url) else { return false };
-        let here = window.window_handle().window_id();
-        let Some(shell) = shell_of(here) else { return false };
         shell
             .update(cx, |this, cx| {
-                this.link_menu = Some((linked, at));
+                this.link_menu = Some((linked, at, here));
                 cx.notify();
             })
             .is_ok()
     });
+}
+
+/// A window whose links open through shell, over it: each Baude window's its own (⌘N's too), a frame's the one it's of.
+pub(super) fn opens_links(window: gpui::WindowId, shell: gpui::WeakEntity<super::Shell>) {
+    SHELLS.with_borrow_mut(|all| {
+        all.retain(|(w, s)| *w != window && s.upgrade().is_some());
+        all.push((window, shell));
+    });
+}
+
+/// A frame's window closed.
+pub(super) fn window_gone(window: gpui::WindowId) {
+    SHELLS.with_borrow_mut(|all| all.retain(|(w, _)| *w != window));
+}
+
+/// What a link's path is against: the chat it was pressed in (the active one, by that press), not the last drawn.
+fn pressed_chat(shell: &gpui::WeakEntity<super::Shell>, cx: &App) {
+    if let Some(shell) = shell.upgrade() {
+        set_base(shell.read(cx).link_base());
+    }
 }
 
 thread_local! {
@@ -398,6 +417,8 @@ pub(super) fn open(shell: &gpui::WeakEntity<super::Shell>, url: &str, cx: &mut A
 /// a Markdown link to a file of the open chat's folder ([text](src/a.rs:12)) is one; a file here only opened if it's
 /// there. An HTML page here opens in the person's browser; a host's, served through it, in Emission.
 fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&mut Window>, cx: &mut App) -> bool {
+    // (where it was clicked: opened over that window, or in the Baude window brought in front of it)
+    let from = window.as_ref().map(|w| w.window_handle());
     let target = match Linked::of(url) {
         Some(Linked::Here { path, line }) => Some((path, line)),
         Some(remote @ Linked::Remote { .. }) if client_core::html_links::is_html(remote.path()) => {
@@ -405,7 +426,7 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
             return true;
         }
         Some(Linked::Remote { host, session, path }) => {
-            let _ = shell.update(cx, |this, cx| this.open_there((host, session), path, Vec::new(), cx));
+            let _ = shell.update(cx, |this, cx| this.open_there((host, session), path, Vec::new(), from.unwrap_or(this.window), cx));
             return true;
         }
         // (one a reply wrote itself: not opened, nor sent on as an address)
@@ -415,7 +436,10 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
         return url.starts_with("baude-file:");
     };
     if path.is_dir() {
-        let _ = shell.update(cx, |this, cx| this.open_in_files(&path, true, cx));
+        let _ = shell.update(cx, |this, cx| {
+            this.open_in_files(&path, true, cx);
+            this.main_in_front(from, cx);
+        });
         return true;
     }
     if line.is_none() && client_core::html_links::is_html(&path) {
@@ -443,7 +467,12 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
     // (in a code tab beside the chat, as markdownview.open_code: unless code_viewer's false, or it isn't one to read
     // there (it opens in the editor then))
     let line_at = line.and_then(|l| usize::try_from(l).ok());
-    if shell.update(cx, |this, cx| this.want_code(&path_text, line_at, cx)).unwrap_or(false) {
+    let shown = shell.update(cx, |this, cx| {
+        let shown = this.want_code(&path_text, line_at, cx);
+        if shown { this.main_in_front(from, cx); }
+        shown
+    });
+    if shown.unwrap_or(false) {
         return true;
     }
     frontend_gpui::markdown_file::open_in_editor(template.as_deref(), &path_text, line, cx);
@@ -451,14 +480,22 @@ fn open_file(shell: &gpui::WeakEntity<super::Shell>, url: &str, window: Option<&
 }
 
 impl super::Shell {
+    /// The Baude window brought in front, what was asked for in another window (from) being shown in it: Files, a code tab.
+    pub(super) fn main_in_front(&self, from: Option<gpui::AnyWindowHandle>, cx: &mut gpui::Context<Self>) {
+        let main = self.window;
+        if from.is_some_and(|w| w != main) && !frontend_gpui::snapshot::hidden(true) {
+            cx.defer(move |cx| { let _ = main.update(cx, |_, window, _| window.activate_window()); });
+        }
+    }
+
     /// A file link's right-click menu (GTK's html_links popup): what it is opened (a folder in Files, or the file
     /// manager; a picture, a video, a sound or a PDF large, or in its own app; any other file as a page, in the person's
     /// browser or Emission, a host's served through it), Open in Files, Copy Path. Taken on the press, gone on a press
     /// anywhere else.
-    pub(super) fn link_menu_view(&self, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn link_menu_view(&self, window: &Window, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
         use client_core::linked_media::Kind;
         use frontend_gpui::ui::{press_item, press_menu};
-        let (linked, at) = self.link_menu.clone()?;
+        let (linked, at, from) = self.link_menu.clone().filter(|(.., over)| *over == window.window_handle())?;
         let path = linked.path().clone();
         let folder = match &linked {
             Linked::Here { path, .. } => path.is_dir(),
@@ -471,11 +508,11 @@ impl super::Shell {
             let (l1, l2) = (linked.clone(), linked.clone());
             items.push(press_item("link-view", word, cx, move |this, _, cx| {
                 this.link_menu = None;
-                this.open_media(l1.clone(), false, cx);
+                this.open_media(l1.clone(), false, from, cx);
             }));
             items.push(press_item("link-outside", say("images.open_with_default_app", &[]), cx, move |this, _, cx| {
                 this.link_menu = None;
-                this.open_media(l2.clone(), true, cx);
+                this.open_media(l2.clone(), true, from, cx);
             }));
         } else if !folder {
             for (id, word, how) in [
@@ -493,6 +530,7 @@ impl super::Shell {
         items.push(press_item("link-files", say("linked_media.open_in_files", &[]), cx, move |this, _, cx| {
             this.link_menu = None;
             this.open_in_files(&p, folder, cx);
+            this.main_in_front(Some(from), cx);
         }));
         if folder && here {
             items.push(press_item("link-manager", say("linked_media.open_folder_outside", &[]), cx, move |this, _, cx| {

@@ -226,6 +226,8 @@ impl Render for Frame {
             }
             Some(owner.update(cx, |shell, cx| shell.meta_drawer(window, cx)))
         });
+        // (a link's or a passage's menu, right-clicked here)
+        let menus = self.owner.upgrade().map(|owner| owner.update(cx, |shell, cx| [shell.link_menu_view(window, cx), shell.sel_menu_view(window, cx)]));
         // (a picture of a chat here, opened large)
         let (viewer, viewer_over) = self.owner.upgrade().map_or((None, None), |owner| owner.update(cx, |shell, cx| (shell.lightbox_view(false, window, cx), shell.lightbox_view(true, window, cx))));
         let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
@@ -401,8 +403,12 @@ impl Render for Frame {
                 if key.key != "escape" || event.is_held { return; }
                 let frame = Some(window.window_handle().window_id().as_u64());
                 let done = this.owner.update(cx, |shell, cx| {
-                    shell.active_frame == frame && !shell.dialog_up(window, cx) && !shell.lightbox_over(window)
-                        && shell.escape_chat(key.modifiers, window, cx)
+                    let here = window.window_handle();
+                    if shell.dialog_up(window, cx) { return false; }
+                    if shell.link_menu.take_if(|(.., over)| *over == here).is_some() || shell.sel_menu.take_if(|(_, over)| *over == here).is_some() {
+                        return true;
+                    }
+                    shell.active_frame == frame && !shell.lightbox_over(window) && shell.escape_chat(key.modifiers, window, cx)
                 });
                 if done.unwrap_or(false) {
                     cx.stop_propagation();
@@ -492,6 +498,7 @@ impl Render for Frame {
             )
             .children(drawer)
             .children(viewer)
+            .children(menus.into_iter().flatten().flatten())
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
             .children(viewer_over)
     }
@@ -550,6 +557,8 @@ impl Shell {
                             frame.focus.focus(w, cx);
                             let _ = frame.add(&kind, w, cx);
                             let handle = w.window_handle();
+                            // (its chats' links open here, as the Baude window's do there)
+                            super::md_links::opens_links(handle.window_id(), frame.owner.clone());
                             if let Some(shell) = frame.owner.upgrade() {
                                 cx.observe(&shell, move |this, shell, cx| {
                                     // (its chat panes drawn from the Baude window's state: drawn again as it changes)
@@ -563,6 +572,7 @@ impl Shell {
                                 .detach();
                             }
                             cx.on_release(move |frame, cx| {
+                                super::md_links::window_gone(handle.window_id());
                                 let owner = frame.owner.clone();
                                 cx.defer(move |cx| {
                                     let _ = owner.update(cx, |shell, cx| {

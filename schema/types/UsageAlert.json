@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.",
+  "description": "A subscription in use on a host at 95% or more of one of its whole windows: every head lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.",
   "properties": {
     "key": {"type": "string", "description": "The subscription's usage key (accounts.usage_key: an account's id, \"\" for Claude's CLI sign-in)."},
     "provider": {"type": "string", "description": "Whose subscription it is (claude, codex)."},

@@ -297,16 +297,6 @@ private fun countTitle(c: Msg.TelemetryCount): String {
     return name
 }
 
-/** What picked a function for line profiling (telemetryview.picked_said): its own time, in the stretch its counts were
- * from where its pick says it. */
-private fun pickedSaid(k: Msg.TelemetryPick): String {
-    val secs = String.format(Locale.ROOT, "%.1f", k.seconds?.toDouble() ?: 0.0)
-    val from = k.from?.toDouble()
-    val to = k.to?.toDouble()
-    return if (from != null && to != null) Wording.Telemetry.pickedWindow(seconds = secs, span = span(to - from), ago = ago(to.toLong()))
-    else Wording.Telemetry.pickedBy(seconds = secs)
-}
-
 /** A count (telemetryview.count_row): its process's logo, its name, how many times (and a screen's time in front;
  * slow: its time each). */
 @Composable
@@ -562,7 +552,6 @@ fun TelemetryPage() {
     var links by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
     var snaps by remember(hostId) { mutableStateOf<List<Msg.TelemetryMemory>>(emptyList()) } // (memory snapshots over
     // the last MEMORY_HISTORY_S, read on from the latest every 30 seconds)
-    var deps by remember(hostId) { mutableStateOf<Msg.Dep?>(null) }
     var local by remember(hostId) { mutableStateOf<List<Msg.TelemetryLocalModel>?>(null) } // (the local models loaded
     // there now: none from a host that doesn't say, an older one)
     fun read(from: Double, what: String, limit: Int?, then: (JSONObject) -> Unit) =
@@ -617,10 +606,6 @@ fun TelemetryPage() {
             delay(30_000)
             read(System.currentTimeMillis() / 1000.0 - 3600, "profiles", 500) { profiles = it }
         }
-    }
-    LaunchedEffect(hostId, state?.lineProfiler) {
-        if (state != null && state.lineProfiler == false && hostId != "phone")
-            Mesh.ask(hostId, Msg.Deps().json()) { r -> deps = Msg.DepsReply.from(r).deps?.firstOrNull { it.dep == "line_profiler" } }
     }
     Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState())) {
         BoxedList(listOf<@Composable () -> Unit>(
@@ -736,23 +721,17 @@ fun TelemetryPage() {
                 BoxedList(rows, "") { LinkRow(it) }
             }
         }
-        if (hostId != "phone" && state != null) Profiling(state, profiles, deps, { asked++ }) { set(it) }
+        if (hostId != "phone" && state != null) Profiling(state, profiles) { set(it) }
     }
 }
 
 /** Line profiling of a computer's processes (telemetryview.Page.show_profiling): on or off (what each profiles is
  * Baude's own pick, or what telemetry_set named for it), each process's error, every process's top lines in the last
- * hour, each with its app's logo; line_profiler missing there, what installs it. */
+ * hour, each with its app's logo. */
 @Composable
-private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, dep: Msg.Dep?, again: () -> Unit,
-                      set: (Msg.TelemetrySet) -> Unit) {
+private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, set: (Msg.TelemetrySet) -> Unit) {
     val c = LocalBaude.current
-    if (state.lineProfiler != true) {
-        if (dep != null && dep.present != true) Box(Modifier.fillMaxWidth().height(280.dp)) { // (as every feature without
-            MissingDep(dep, Wording.Telemetry.lineProfiling) { again() }                // what it needs shows it)
-        }
-        return
-    }
+    if (state.lineProfiler != true) return
     fun logo(app: String?): @Composable () -> Unit =
         { Icon(APP_LOGOS[app] ?: Adwaita.AppBaude, null, tint = c.fg, modifier = Modifier.size(16.dp.icon)) }
     BoxedList(listOf<@Composable () -> Unit>(
@@ -761,12 +740,7 @@ private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, dep: Msg
     ) + state.profiling.orEmpty().filter { it.app in PROFILED && !it.error.isNullOrEmpty() }.map { p ->
         { ActionRow(p.error.orEmpty(), null, prefix = logo(p.app)) } }, "") { it() }
     val lines = HashMap<Triple<String, String, Long>, Triple<Msg.TelemetryLine, Long, Double>>()
-    val picks = HashMap<Triple<String, String, String>, Msg.TelemetryPick>()
     profiles?.let { Msg.TelemetryReadReply.from(it).profiles }.orEmpty().filter { it.app in PROFILED }.forEach { p ->
-        for (k in p.picked.orEmpty()) { // (by its function's file and Class.method, as line_profiler says it)
-            val fn = k.function.orEmpty()
-            picks[Triple(p.app.orEmpty(), fn.substringBefore(":").replace('.', '/') + ".py", fn.substringAfter(":", ""))] = k
-        }
         for (x in p.lines.orEmpty()) {
             val k = Triple(p.app.orEmpty(), x.file.orEmpty(), x.line?.toLong() ?: 0)
             val got = lines[k]
@@ -784,8 +758,6 @@ private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, dep: Msg
             Column(Modifier.weight(1f)) {
                 Text("${x.file.orEmpty().substringAfterLast('/')}:${x.line}  ${x.code ?: x.function.orEmpty()}", style = Type.mono,
                     color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                picks[Triple(k.first, x.file.orEmpty(), x.function.orEmpty())]?.let { // (aimed at by its counts: the
-                    Text(pickedSaid(it), style = Type.caption, color = c.dim, maxLines = 2) } // desktop's tooltip)
             }
             Text(Wording.Time.seconds(seconds = String.format(Locale.ROOT, "%.3f", seconds)), style = Type.body,
                 color = c.dim, maxLines = 1) // (a phone's width: its time alone, the hits left to the desktop's)

@@ -7,37 +7,6 @@
     "a desktop notification for a reply or question while Meta is out of sight: clicking it brings the window up with Meta shown",
     "Baude: Meta is the first page of the side panel; it stays when a Bot chat adds Memory, Browser and Tasks pages, and the panel falls back to Meta when a chat that is not a Bot is opened while one of those is shown"
   ],
-  "code": [
-    "metachat.py:MetaChat",
-    "metachat.py:MetaChat.__init__",
-    "metachat.py:MetaChat._bubble",
-    "metacards.py:MetaCards.call_widget",
-    "metacards.py:MetaCards.tool_card",
-    "metacards.py:MetaCards.change_box",
-    "metacards.py:MetaCards.setting_box",
-    "metacards.py:MetaCards.shown_widget",
-    "metachat.py:MetaChat.form_card",
-    "windowremote.py:WindowRemote.spawn_form",
-    "metacards.py:MetaCards._ask_card",
-    "metatools.py:MetaTools._changes_bar",
-    "metacards.py:MetaCards.submit",
-    "metachat.py:MetaChat.model_changed",
-    "metaagent.py:Agent",
-    "metalook.py:Form",
-    "metalook.py:RefCompleter",
-    "metalook.py:rows_group",
-    "baudemeta.py:BaudeMeta",
-    "sidepanel.py:SidePanel.__init__",
-    "windowdrafts.py:WindowDrafts.show_meta",
-    "windowdrafts.py:WindowDrafts.toggle_meta",
-    "recordchat.py:RecordChat",
-    "recordhosts.py:RecordHosts.show_meta",
-    "composerview.py:Composer",
-    "chatparts.py:ContextUsage",
-    "chatparts.py:Exhausted",
-    "chatparts.py:UserTurn",
-    "widgets.py:WorkingDots"
-  ],
   "copy": ["meta", "meta_actions", "meta_asks", "meta_app", "meta_chats", "meta_settings", "context_usage", "composer", "compaction", "common", "model_providers", "agent_proxy"],
   "parts": [
     {
@@ -226,7 +195,7 @@
     },
     {
       "name": "what Meta can open and do",
-      "shows": "Not drawn on its own; this is what its replies can bring up. Tools shared by both apps: app_index (opens a part of the app's index: settings, runtime, changelog, buttons, forms, plus the app's own parts), set_setting, show (a setting's row, chats, pages, the changelog, or a button), read_chat, rename_chat, undo, redo, open_form, fill_form; model setup tools: local_models, check_models (loads Ollama models one at a time), prune_models (asks first), add_mlx_model, add_endpoint (asks first), model_files, fetch_model (asks first), build_apple_adapter (asks first); theme tools, on this machine's host (themelook; Later, as the model-setup tools are, and separate in code mode as they are): create_theme (a theme's CSS and colours, made or replaced), install_theme (from a folder or .css file here), preview_theme (an installed theme drawn in this app's windows for a look, Settings left as it is; its Theme row shown under the reply), each undone as Meta's other actions are. The mesh's tools, always (code mode too; not on Apple's on-device models), never asked about: hosts, subscriptions, chats, read_chat, search_chats, message_chat, start_session (on desktop; the phone's Meta session on its host asks Do Here or New Session for a session the person didn't ask for, as every chat with a person there does: BaudeInternal#453) (baudelib.meshtools, as a Bot has them; on the phone, Meta's session on its host has them from that host). Claude Code's own: Read, Grep, Glob always; Bash, Edit, Write, WebFetch, WebSearch only on Claude's models with Run commands on (in Claude Code's Auto mode; anything it holds back is asked as a permission card). Code mode replaces the app's tools with one run_python tool (up to 10 lines of Python calling the app's tools; the model-setup and theme tools stay separate). Baude's own tools: highlight_chats, move_chats, make_group, rename_group, delete_group, show_groups (which groups the left bar lists), archive_chats, unarchive_chats, delete_chats (this machine's chats only, to Baude's trash, not the open chat nor ones used in the last 10 minutes; a host's session or a Claude Desktop chat gets a Move to Trash button instead). Record's own: propose_edit, list_edits, revise_edit, withdraw_edit, add_page, delete_page, move_pages, add_notebook, edit_page, highlight_pages. Baude settings it can change: group_by (folder, created or updated) plus the shared ones; Record's: markup visibility and backup_all plus the shared ones. The shared settings Meta can read and change: accent colour, theme, code font (takes effect from the next start), text scale, icon scale, global scale, full-width text, auto update, Meta's model (Intelligence), Effort. Run commands and Code mode are only shown, never changed by Meta (the user's to turn on or off).",
+      "shows": "Not drawn on its own; this is what its replies can bring up. Tools shared by both apps: app_index (opens a part of the app's index: settings, runtime, changelog, buttons, forms, plus the app's own parts), set_setting, show (a setting's row, chats, pages, the changelog, or a button), read_chat, rename_chat, undo, redo, open_form, fill_form; model setup tools: local_models, check_models (loads Ollama models one at a time), prune_models (asks first), add_mlx_model, add_endpoint (asks first), model_files, fetch_model (asks first), build_apple_adapter (asks first); theme tools, on this machine's host (themelook; Later, as the model-setup tools are, and separate in code mode as they are): create_theme (a theme's CSS and colours, made or replaced), install_theme (from a folder or .css file here), preview_theme (an installed theme drawn in this app's windows for a look, Settings left as it is; its Theme row shown under the reply), each undone as Meta's other actions are. The mesh's tools, always (code mode too; not on Apple's on-device models), never asked about: hosts, subscriptions, chats, read_chat, search_chats, message_chat, start_session (on desktop; the phone's Meta session on its host asks Do Here or New Session for a session the person didn't ask for, as every chat with a person there does: BaudeInternal#453) (as a Bot has them; on the phone, Meta's session on its host has them from that host). Claude Code's own: Read, Grep, Glob always; Bash, Edit, Write, WebFetch, WebSearch only on Claude's models with Run commands on (in Claude Code's Auto mode; anything it holds back is asked as a permission card). Code mode replaces the app's tools with one run_python tool (up to 10 lines of Python calling the app's tools; the model-setup and theme tools stay separate). Baude's own tools: highlight_chats, move_chats, make_group, rename_group, delete_group, show_groups (which groups the left bar lists), archive_chats, unarchive_chats, delete_chats (this machine's chats only, to Baude's trash, not the open chat nor ones used in the last 10 minutes; a host's session or a Claude Desktop chat gets a Move to Trash button instead). Record's own: propose_edit, list_edits, revise_edit, withdraw_edit, add_page, delete_page, move_pages, add_notebook, edit_page, highlight_pages. Baude settings it can change: group_by (folder, created or updated) plus the shared ones; Record's: markup visibility and backup_all plus the shared ones. The shared settings Meta can read and change: accent colour, theme, code font (takes effect from the next start), text scale, icon scale, global scale, full-width text, auto update, Meta's model (Intelligence), Effort. Run commands and Code mode are only shown, never changed by Meta (the user's to turn on or off).",
       "copy": ["meta_settings"],
       "decisions": [{"said": "Baude needs a way to get models from one machine of the mesh onto another; Meta should have tools to download them and say where model files are so a model can copy them over", "rule": "In every app Meta has model setup tools that fetch a model onto a host (fetch_model, asking first) and say where a model's files are (model_files), so it can be copied between machines by hand.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#106"}]}]
     },
@@ -270,6 +239,5 @@
     {"name": "reverting", "shows": "The reverted message and everything after it are hidden; its text is in the box; Esc brings them back."},
     {"name": "form pinned", "shows": "An open form hovering over the top of the conversation."}
   ],
-  "removed": [{"name": "Meta's Add a host form: its ssh blurb and the 'Done: looking for Baude on <host>' line", "apps": ["baude", "phone"], "why": "The owner called the 'reached over ssh with your keys, never a password, linked both ways' copy and the 'Done: looking for Baude on …' line under the submitted form useless and asked for both to go.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#69"}]}],
-  "scenes": ["55u-network-meta-host-button"]
+  "removed": [{"name": "Meta's Add a host form: its ssh blurb and the 'Done: looking for Baude on <host>' line", "apps": ["baude", "phone"], "why": "The owner called the 'reached over ssh with your keys, never a password, linked both ways' copy and the 'Done: looking for Baude on …' line under the submitted form useless and asked for both to go.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#69"}]}]
 }

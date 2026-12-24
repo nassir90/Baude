@@ -458,7 +458,7 @@ androidComponents {
     onVariants { variant -> variant.sources.java?.addGeneratedSourceDirectory(baudeTokens, BaudeTokens::outputDir) }
 }
 
-/** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as baudelib/wording.py reads
+/** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as rust/client-core/src/copy.rs reads
  * them), as Kotlin made as the app's built (dev.baude.android.Wording, in build/generated: never kept): an object
  * for each group (hosts.json: Wording.Hosts) and in it each message (a const val, or a fun of what it's given, by name:
  * Wording.Hosts.looking(host = name)). A {$n :number}'s a Number, said with its thousands grouped; a .match's variants
@@ -702,7 +702,7 @@ abstract class BaudeCopy : DefaultTask() {
             }
             out.append("    }\n")
         }
-        out.append("\n    /** Each message given nothing, by its key (\"group.key\", as baudelib/wording.py's say takes it). */\n")
+        out.append("\n    /** Each message given nothing, by its key (\"group.key\", as client-core's say takes it). */\n")
         out.append("    val byKey: Map<String, String> by lazy {\n        mapOf(\n")
         for ((k, name) in plain) out.append("            \"$k\" to $name,\n")
         out.append("        )\n    }\n")

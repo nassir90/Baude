@@ -9,21 +9,6 @@
     "A session active elsewhere (tailed live)",
     "A network session opened"
   ],
-  "code": [
-    "windowview.py:WindowView.load_history",
-    "windowview.py:WindowView.render_history",
-    "windowview.py:WindowView.update_earlier_btn",
-    "windowview.py:WindowView.show_earlier",
-    "windowview.py:WindowView.place_earlier_spin",
-    "windowview.py:WindowView.earlier_spin_at",
-    "windowview.py:WindowView.settle_tasks",
-    "baudelib/transcripts.py:history_item",
-    "baudelib/transcripts.py:history_items",
-    "windowview.py:WindowView.chat_place",
-    "windowview.py:WindowView.remember_place",
-    "windowview.py:WindowView.open_at",
-    "livefeed.py:FollowEnd"
-  ],
   "copy": [
     "compaction",
     "transcript_notes",
@@ -92,14 +77,5 @@
       "name": "cut short by a restart",
       "shows": "The CutShort line at the end."
     }
-  ],
-  "scenes": [
-    "51-resumed-session",
-    "51b-resumed-after-writing",
-    "52-resumed-image-read",
-    "53d-live-tail",
-    "54-task-notifications",
-    "76-tail-background-tasks",
-    "83-artifact-history"
   ]
 }

@@ -624,6 +624,8 @@ impl Shell {
     pub(super) fn lightbox_left(&mut self, frame: Option<u64>) {
         let id = frame.unwrap_or(self.window.window_id().as_u64());
         self.lightbox.take_if(|l| l.window.window_id().as_u64() == id);
+        self.link_menu.take_if(|(.., over)| over.window_id().as_u64() == id);
+        self.sel_menu.take_if(|(_, over)| over.window_id().as_u64() == id);
     }
 
     /// A press begins in window: what has its focus, before what's pressed takes it (focus_before).
@@ -740,7 +742,7 @@ impl Shell {
         {
             let from = (chat.host, chat.id);
             let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
-            self.open_there(from, path.into(), beside, cx);
+            self.open_there(from, path.into(), beside, window.window_handle(), cx);
         }
         let l = self.lightbox.as_ref().filter(|l| l.window == window.window_handle() && l.over_dialog == over_dialog)?;
         let shown = l.items.get(l.at)?.clone();

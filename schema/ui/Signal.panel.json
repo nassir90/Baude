@@ -6,7 +6,6 @@
     "A name's popover Open button (an icon in the popover) opens this page at that name's card",
     "Header link button (icon with a dropdown, for this chat's two Signal switches) is the header's, not this page's"
   ],
-  "code": ["sidepanel.py:SignalPage", "sidepanel.py:SignalPage.show_ref", "sidepanel.py:SignalPage.facts", "sidepanel.py:SignalPage.tool_card", "sidepanel.py:SignalPage.show_reader", "windowsignal.py:WindowSignal.show_ref", "lookup.py:REF_KINDS"],
   "copy": ["signal", "lookup", "references", "databases", "meta"],
   "parts": [
     {
@@ -117,6 +116,5 @@
     {"name": "reader stopped", "shows": "Grey stop mark on the reader row"},
     {"name": "page not shown", "shows": "The list is rebuilt when next shown, not on every change"}
   ],
-  "decisions": [{"said": "Linking names like Cloudflare, Vercel, Supabase, Shopify is next to useless link-noise", "rule": "Every app's Signal leaves well-known services and their products (Cloudflare, Vercel, Supabase, Shopify…) as plain words, not links.", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#134"}]}],
-  "scenes": ["37-signal", "37b-signal-link-kinds", "38-signal-popover", "38d-tool-card"]
+  "decisions": [{"said": "Linking names like Cloudflare, Vercel, Supabase, Shopify is next to useless link-noise", "rule": "Every app's Signal leaves well-known services and their products (Cloudflare, Vercel, Supabase, Shopify…) as plain words, not links.", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#134"}]}]
 }

@@ -1419,10 +1419,10 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
         return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
     let host = crate::tasks::host_of(server)?;
-    let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+    let checkout = server.checkout.clone();
     tokio::spawn(async move {
         let got =
-            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout, &python))
+            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
         let answer: baude_wire::Outgoing = match got {

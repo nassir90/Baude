@@ -1310,6 +1310,7 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
+            self.meta.passages = Default::default();
         }
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
         if self.here() && id.is_some_and(|id| !self.hosted.has(id)) {
@@ -3075,6 +3076,27 @@ impl Record {
         self.keep_open(cx);
     }
 
+    fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.right_open || self.right_page != 0 { return; }
+        let picked = match self.tabs.get(self.selected) {
+            Some(Tab::Note(note)) => {
+                let input = note.text.read(cx);
+                if !input.has_selection() { return; }
+                input.value().get(input.selection_range()).map(|text| format!("{} · {}", short_page(&note.page), text))
+            }
+            Some(Tab::Chat(chat)) => gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
+                .and_then(|(view, text)| (0..chat.records.items.len()).any(|i| {
+                    let key = said_id(&chat.chat.path, i).to_string();
+                    view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+                }).then_some(text)),
+            _ => None,
+        };
+        if let Some(text) = picked {
+            self.meta.passages.pick(&text, ev.modifiers.control || ev.modifiers.platform);
+            cx.notify();
+        }
+    }
+
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         // (Signal for the chat shown, as Baude's chat's: its names linked in its replies once known (B-48); signal-on, a
         // scene's: its switches on, for a shot of them)
@@ -3217,6 +3239,7 @@ impl Record {
                     cx.stop_propagation();
                 })).child(body);
                 let body = frontend_gpui::ref_list::keys(div().id("note-at-keys").child(body), &text, cx)
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     // (the pointer over an @name: its card (B-52))
                     .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
                     .children(at_pop)
@@ -3376,6 +3399,7 @@ impl Record {
                 }
                 div()
                     .id("chat")
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
                     .size_full()
                     .overflow_y_scroll()

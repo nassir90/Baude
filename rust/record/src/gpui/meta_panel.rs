@@ -51,6 +51,7 @@ impl Done {
 pub(super) struct MetaPanel {
     link: Rc<Link>,
     input: Entity<InputState>,
+    pub(super) passages: record_meta::Passages,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
@@ -95,6 +96,7 @@ impl MetaPanel {
         Self {
             link: Rc::new(Link::of_tools(record_meta::tools(), "Record")),
             input,
+            passages: Default::default(),
             blocks: Vec::new(),
             drawn: u64::MAX,
             first_said: None,
@@ -414,16 +416,17 @@ impl Record {
     /// What's typed sent to Meta: its chat started with it (and what's open) the first time, else said to it.
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.meta.input.read(cx).value().trim().to_owned();
-        if text.is_empty() || self.meta.starting {
+        if (text.is_empty() && self.meta.passages.label().is_none()) || self.meta.starting {
             return;
         }
         let input = self.meta.input.clone();
-        input.update(cx, |i, cx| i.set_value("", window, cx));
         // ("clear": a new conversation, never sent)
         if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
             if let Some(chat) = self.meta.chat() {
                 self.network.read(|app| client_core::meta::remember_limit(app, &chat));
             }
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+            self.meta.passages = Default::default();
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
             self.meta.drawn = u64::MAX;
@@ -446,6 +449,8 @@ impl Record {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             return cx.notify();
         };
+        let question = text;
+        let text = self.meta.passages.message(&question);
         let start = if chat.is_none() {
             let (told, brief) = self.meta_told();
             let settings = &self.res_settings;
@@ -465,6 +470,9 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
+        let passages = std::mem::take(&mut self.meta.passages);
+        let source = self.current.clone();
+        input.update(cx, |i, cx| i.set_value("", window, cx));
         let previous = std::mem::take(&mut self.meta.turn);
         let was_undone = std::mem::take(&mut self.meta.undone);
         self.meta.starting = true;
@@ -491,11 +499,15 @@ impl Record {
         }
         let network = self.network.clone();
         let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, outgoing));
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let done = task.await;
-            let _ = weak.update(cx, |this, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
+                    if source == this.current && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
+                        this.meta.passages = passages;
+                        input.update(cx, |i, cx| i.set_value(question, window, cx));
+                    }
                     this.meta.notebook = previous_notebook;
                 }
                 if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
@@ -632,19 +644,15 @@ impl Record {
         for (i, block) in shown.iter().enumerate() {
             let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
             let el = match block {
-                ChatBlock::User(text) => div()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        div()
-                            .max_w(px(280.))
-                            .px_3()
-                            .py_2()
-                            .rounded(px(14.))
-                            .bg(theme.foreground.opacity(0.06))
-                            .child(TextView::markdown(id, text.clone(), window, cx).selectable(true)),
-                    )
-                    .into_any_element(),
+                ChatBlock::User(text) => {
+                    let (quote, body) = record_meta::split_quote(text);
+                    div().flex().justify_end().child(
+                        div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
+                            .flex().flex_col().gap(px(6.)).bg(theme.foreground.opacity(0.06))
+                            .children(quote.map(|q| passage(&theme, q)))
+                            .child(TextView::markdown(id, body.to_owned(), window, cx).selectable(true)),
+                    ).into_any_element()
+                }
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
                 }
@@ -735,9 +743,29 @@ impl Record {
             .child(conversation)
             .children(changes)
             .children(note)
-            .child(div().p(px(10.)).child(Input::new(&self.meta.input)))
+            .child(div().p(px(10.)).child(match self.meta.passages.label() {
+                None => Input::new(&self.meta.input).into_any_element(),
+                Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
+                    .rounded(px(8.)).bg(theme.background)
+                    .child(div().p(px(8.)).flex().gap(px(6.)).items_start()
+                        .child(div().flex_1().min_w_0().child(passage(&theme, label)))
+                        .child(div().id("remove-meta-passage").size(px(22.)).flex_none()
+                            .flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
+                            .hover(|style| style.bg(theme.foreground.opacity(0.1))).child("×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.meta.passages = Default::default();
+                                cx.notify();
+                            }))))
+                    .child(Input::new(&self.meta.input).appearance(false))
+                    .into_any_element(),
+            }))
             .into_any_element()
     }
+}
+
+fn passage(theme: &gpui_kit::Theme, text: String) -> gpui::AnyElement {
+    div().border_l_2().border_color(theme.primary).pl(px(8.)).text_sm()
+        .text_color(theme.muted_foreground).line_clamp(3).child(text).into_any_element()
 }
 
 /// A quiet line of the conversation (a tool call, its thinking).

@@ -106,6 +106,64 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
     (std::iter::once(none.clone()).chain(books).collect::<Vec<_>>().join("\n"), none)
 }
 
+/// Selected passages, in the order picked. Keep the same character limit as Record's reader.
+#[derive(Default, Clone)]
+pub struct Passages(Vec<String>);
+
+impl Passages {
+    pub fn pick(&mut self, text: &str, add: bool) {
+        let text = text.trim();
+        if text.is_empty() { return; }
+        if !add { self.0.clear(); }
+        let left = 6000usize.saturating_sub(self.0.iter().map(|s| s.chars().count()).sum());
+        if left > 0 {
+            self.0.push(text.chars().take(left).collect());
+        }
+    }
+
+    pub fn label(&self) -> Option<String> {
+        match self.0.as_slice() {
+            [] => None,
+            [only] => Some(only.clone()),
+            many => Some(many.iter().enumerate().map(|(i, s)| format!("[{}] {s}", i + 1))
+                .collect::<Vec<_>>().join("\n\n")),
+        }
+    }
+
+    pub fn message(&self, question: &str) -> String {
+        let Some(label) = self.label() else { return question.to_owned() };
+        let question = if question.is_empty() { "What does this mean?" } else { question };
+        let quote = label.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+        format!("{quote}\n\n{question}")
+    }
+}
+
+/// Plain Markdown carries the quote through the transcript and a reopened conversation.
+pub fn split_quote(message: &str) -> (Option<String>, &str) {
+    if let Some((head, body)) = message.split_once("\n\n")
+        && let Some(lines) = head.lines().map(|line| line.strip_prefix("> ")).collect::<Option<Vec<_>>>()
+        && !lines.is_empty()
+    {
+        return (Some(lines.join("\n")), body);
+    }
+    (None, message)
+}
+
+#[test]
+fn selected_passages_round_trip_as_one_quote() {
+    let mut picks = Passages::default();
+    assert_eq!(picks.message("Hello"), "Hello");
+    picks.pick(" first ", false);
+    assert_eq!(split_quote(&picks.message("")), (Some("first".into()), "What does this mean?"));
+    picks.pick("second\nline", true);
+    let shown = "[1] first\n\n[2] second\nline";
+    assert_eq!(picks.label().as_deref(), Some(shown));
+    assert_eq!(split_quote(&picks.message("Explain")), (Some(shown.into()), "Explain"));
+    picks.pick(&"é".repeat(6100), false);
+    assert_eq!(picks.label().unwrap().chars().count(), 6000);
+    assert_eq!(split_quote("ordinary\n\ntext"), (None, "ordinary\n\ntext"));
+}
+
 /// A window keeps one Meta conversation. Implicit page targets are only valid
 /// while the notebook from the most recent message is still open.
 #[derive(Clone, Default)]

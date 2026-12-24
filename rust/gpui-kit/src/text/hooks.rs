@@ -329,3 +329,25 @@ pub const PICTURE_CURSOR: gpui::CursorStyle = if cfg!(target_os = "macos") {
 } else {
     gpui::CursorStyle::PointingHand
 };
+
+// Earlier selections in a multi-pick reader. They are painted without contributing
+// to the text of the current drag.
+thread_local! {
+    static SAVED: RefCell<std::collections::HashMap<WindowId, std::rc::Rc<[SharedSelection]>>> = RefCell::default();
+}
+
+pub fn set_saved_selections(window: WindowId, spans: &[(Point<Pixels>, Point<Pixels>)]) {
+    SAVED.with_borrow_mut(|saved| {
+        if spans.is_empty() {
+            saved.remove(&window);
+        } else {
+            saved.insert(window, spans.iter().map(|&(anchor, head)| SharedSelection {
+                anchor, head, include_margin_line: false,
+            }).collect());
+        }
+    });
+}
+
+pub(super) fn saved_selections(window: WindowId) -> Option<std::rc::Rc<[SharedSelection]>> {
+    SAVED.with_borrow(|saved| saved.get(&window).cloned())
+}

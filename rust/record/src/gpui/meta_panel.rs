@@ -52,6 +52,8 @@ pub(super) struct MetaPanel {
     link: Rc<Link>,
     input: Entity<InputState>,
     pub(super) passages: record_meta::Passages,
+    pub(super) selection: super::ReadSelection,
+    failed: Vec<(Option<String>, record_meta::Passages, String)>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
@@ -97,6 +99,8 @@ impl MetaPanel {
             link: Rc::new(Link::of_tools(record_meta::tools(), "Record")),
             input,
             passages: Default::default(),
+            selection: Default::default(),
+            failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
             first_said: None,
@@ -450,7 +454,19 @@ impl Record {
             return cx.notify();
         };
         let question = text;
-        let text = self.meta.passages.message(&question);
+        let page = self.meta.passages.page.clone();
+        let file = match (page.as_deref(), self.current.clone()) {
+            (Some(p), Some(id)) if self.here() && !self.hosted.has(&id) =>
+                self.store.page_file(&id, p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let current = page.as_ref().and_then(|p| self.notebook()?.pages.get(p))
+            .is_some_and(|body| self.meta.passages.picks.first().is_some_and(|s| body.contains(s)));
+        let names = if page.is_none() && !self.meta.passages.picks.is_empty() {
+            self.panel_probe.as_ref().and_then(|p| p.2.as_deref())
+                .map(|folder| client_core::ref_search::name_items(folder, &self.store.host)).unwrap_or_default()
+        } else { Vec::new() };
+        let text = self.meta.passages.message(&question, &file, current, &names);
         let start = if chat.is_none() {
             let (told, brief) = self.meta_told();
             let settings = &self.res_settings;
@@ -470,6 +486,7 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
+        self.meta.selection.clear();
         let passages = std::mem::take(&mut self.meta.passages);
         let source = self.current.clone();
         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -478,10 +495,10 @@ impl Record {
         self.meta.starting = true;
         if start.is_some() {
             self.meta.about = Some(self.store.host.clone());
-            self.meta.first_said = Some(text.clone());
+            self.meta.first_said = Some(record_meta::said_of(&text));
             self.meta.drawn = u64::MAX;
         } else {
-            self.meta.blocks.push(ChatBlock::User(text.clone()));
+            self.meta.blocks.push(ChatBlock::User(record_meta::said_of(&text)));
         }
         let previous_notebook = self.meta.notebook.clone();
         let same_host = self.meta.about.as_ref() == Some(&self.store.host);
@@ -504,9 +521,11 @@ impl Record {
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
-                    if source == this.current && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
+                    if (passages.page.is_none() || source == this.current) && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| i.set_value(question, window, cx));
+                    } else {
+                        this.meta.failed.push((source, passages, question));
                     }
                     this.meta.notebook = previous_notebook;
                 }
@@ -644,15 +663,11 @@ impl Record {
         for (i, block) in shown.iter().enumerate() {
             let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
             let el = match block {
-                ChatBlock::User(text) => {
-                    let (quote, body) = record_meta::split_quote(text);
-                    div().flex().justify_end().child(
-                        div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
-                            .flex().flex_col().gap(px(6.)).bg(theme.foreground.opacity(0.06))
-                            .children(quote.map(|q| passage(&theme, q)))
-                            .child(TextView::markdown(id, body.to_owned(), window, cx).selectable(true)),
-                    ).into_any_element()
-                }
+                ChatBlock::User(text) => div().flex().justify_end().child(
+                    div().max_w(px(280.)).px_3().py_2().rounded(px(14.))
+                        .bg(theme.foreground.opacity(0.06))
+                        .child(TextView::markdown(id, text.clone(), window, cx).selectable(true)),
+                ).into_any_element(),
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
                 }
@@ -743,17 +758,38 @@ impl Record {
             .child(conversation)
             .children(changes)
             .children(note)
-            .child(div().p(px(10.)).child(match self.meta.passages.label() {
+            .when_some(self.meta.failed.iter().rposition(|(id, p, _)| p.page.is_none() || *id == self.current), |el, ix| {
+                el.child(Button::new("recover-question").ghost().small()
+                    .label(say("record_meta.restore_question", &[]))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if ix >= this.meta.failed.len() { return; }
+                        let (_, passages, question) = this.meta.failed.remove(ix);
+                        let input = this.meta.input.clone();
+                        let draft = input.read(cx).value().to_string();
+                        if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
+                            this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft));
+                        }
+                        this.meta.selection.clear();
+                        this.meta.passages = passages;
+                        input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
+                        cx.notify();
+                    })))
+            })
+            .when(self.meta.passages.limited, |el| el.child(quiet(&theme, say("record_meta.quote_limit", &[]))))
+            .child(div().flex_none().p(px(10.)).child(match self.meta.passages.label() {
                 None => Input::new(&self.meta.input).into_any_element(),
                 Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
                     .rounded(px(8.)).bg(theme.background)
-                    .child(div().p(px(8.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().child(passage(&theme, label)))
-                        .child(div().id("remove-meta-passage").size(px(22.)).flex_none()
-                            .flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
-                            .hover(|style| style.bg(theme.foreground.opacity(0.1))).child("×")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                    .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
+                        .child(div().flex_1().min_w_0().border_l_2().border_color(theme.primary)
+                            .pl(px(8.)).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
+                        .child(Button::new("remove-meta-passage").ghost().small()
+                            .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
+                            .tooltip(say("record_meta.drop_quote", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.meta.passages = Default::default();
+                                this.meta.selection.clear();
+                                this.meta.input.update(cx, |i, cx| i.focus(window, cx));
                                 cx.notify();
                             }))))
                     .child(Input::new(&self.meta.input).appearance(false))
@@ -761,11 +797,6 @@ impl Record {
             }))
             .into_any_element()
     }
-}
-
-fn passage(theme: &gpui_kit::Theme, text: String) -> gpui::AnyElement {
-    div().flex_none().border_l_2().border_color(theme.primary).pl(px(8.)).text_sm()
-        .text_color(theme.muted_foreground).line_clamp(3).child(text).into_any_element()
 }
 
 /// A quiet line of the conversation (a tool call, its thinking).

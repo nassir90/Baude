@@ -134,6 +134,28 @@ pub fn run(launch: Launch) -> ExitCode {
 /// The left bar's width (the pages and the notebooks).
 const SIDE_WIDTH: f32 = 200.;
 
+type Pos = gpui::Point<gpui::Pixels>;
+
+#[derive(Default)]
+struct ReadSelection {
+    path: String,
+    drag: Option<(Pos, Pos, bool)>,
+    spans: Vec<(Pos, Pos)>,
+}
+
+impl ReadSelection {
+    fn clear(&mut self) { *self = Self::default(); }
+}
+
+fn overlaps(a: (Pos, Pos), b: (Pos, Pos)) -> bool {
+    let order = |(a, b): (Pos, Pos)| {
+        let key = |p: Pos| (p.y, p.x);
+        (key(a).min(key(b)), key(a).max(key(b)))
+    };
+    let ((a, b), (c, d)) = (order(a), order(b));
+    c <= b && a <= d
+}
+
 /// A page of notes in a tab: its title, and its text in one box formatted as it's typed (frontend_gpui::page_editor,
 /// as Baude's message boxes and the side panel's Memory page).
 struct Note {
@@ -1310,7 +1332,9 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
-            self.meta.passages = Default::default();
+            if self.meta.passages.page.is_some() {
+                self.meta.passages = Default::default();
+            }
         }
         // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
         if self.here() && id.is_some_and(|id| !self.hosted.has(id)) {
@@ -1654,6 +1678,25 @@ impl Record {
             }
         });
         self._subscriptions.push(typed);
+        let mut last = None;
+        let observed = cx.observe_in(&body, window, move |this, input, _, cx| {
+            if !this.right_open || this.right_page != 0 { return; }
+            let Some(Tab::Note(note)) = this.tabs.get(this.selected) else { return };
+            if note.text != input { return; }
+            let state = input.read(cx);
+            let range = state.selection_range();
+            if range.is_empty() { last = None; return; }
+            if last.as_ref() == Some(&range) { return; }
+            last = Some(range.clone());
+            if let Some(selected) = state.value().get(range)
+                && let Some(passage) = client_core::record::meta::Passages::note(&note.page, selected)
+            {
+                this.meta.selection.clear();
+                this.meta.passages = passage;
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(observed);
         let renamed = cx.subscribe_in(
             &title,
             window,
@@ -3076,25 +3119,56 @@ impl Record {
         self.keep_open(cx);
     }
 
-    fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn quote_down(&mut self, ev: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.right_open || self.right_page != 0 { return; }
-        let picked = match self.tabs.get(self.selected) {
-            Some(Tab::Note(note)) => {
-                let input = note.text.read(cx);
-                if !input.has_selection() { return; }
-                input.value().get(input.selection_range()).map(|text| format!("{} · {}", short_page(&note.page), text))
-            }
-            Some(Tab::Chat(chat)) => gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
-                .and_then(|(view, text)| (0..chat.records.items.len()).any(|i| {
-                    let key = said_id(&chat.chat.path, i).to_string();
-                    view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
-                }).then_some(text)),
-            _ => None,
-        };
-        if let Some(text) = picked {
-            self.meta.passages.pick(&text, ev.modifiers.control || ev.modifiers.platform);
-            cx.notify();
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
+        let selection = &mut self.meta.selection;
+        if selection.path != c.chat.path {
+            selection.clear();
+            selection.path = c.chat.path.clone();
         }
+        let at = ev.position - self.chat_scroll.offset();
+        selection.drag = Some((at, at, ev.modifiers.control || ev.modifiers.platform));
+        cx.notify();
+    }
+
+    fn quote_up(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, end, add)) = self.meta.selection.drag.as_mut() else { return };
+        *end = ev.position - self.chat_scroll.offset();
+        let (start, end, add) = (*start, *end, *add);
+        cx.notify();
+        // The text views publish their pieces during paint, after this event.
+        cx.on_next_frame(window, move |this, window, cx| {
+            cx.on_next_frame(window, move |this, window, cx| {
+                if this.meta.selection.drag != Some((start, end, add)) { return; }
+                this.meta.selection.drag = None;
+                let mut pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
+                pieces.sort_by_key(|p| p.0);
+                let text = pieces.into_iter().map(|p| p.1).collect::<Vec<_>>().join("\n\n");
+                let picks = &mut this.meta.passages;
+                let spans = &mut this.meta.selection.spans;
+                if !add && text.trim().chars().count() > 2 || picks.page.is_some() && !text.trim().is_empty() {
+                    spans.clear();
+                    *picks = Default::default();
+                }
+                if add {
+                    for i in (0..spans.len()).rev() {
+                        if overlaps(spans[i], (start, end)) {
+                            spans.remove(i);
+                            picks.picks.remove(i);
+                            picks.limited = false;
+                        }
+                    }
+                }
+                if text.trim().chars().count() > 2 {
+                    let before = picks.picks.len();
+                    picks.pick(&text, true);
+                    if picks.picks.len() > before { spans.push((start, end)); }
+                }
+                cx.notify();
+            });
+            cx.notify();
+        });
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3239,7 +3313,6 @@ impl Record {
                     cx.stop_propagation();
                 })).child(body);
                 let body = frontend_gpui::ref_list::keys(div().id("note-at-keys").child(body), &text, cx)
-                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     // (the pointer over an @name: its card (B-52))
                     .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
                     .children(at_pop)
@@ -3315,6 +3388,15 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
+                let selection = &self.meta.selection;
+                let active = selection.path == c.chat.path;
+                let offset = self.chat_scroll.offset();
+                let saved: Vec<_> = selection.spans.iter().filter(|_| active).map(|&(a, b)| (a + offset, b + offset)).collect();
+                let drag = selection.drag.filter(|_| active).map(|(a, b, _)| (a + offset, b + offset));
+                let sharing = drag.is_some() || !saved.is_empty();
+                let id = window.window_handle().window_id();
+                gpui_kit::text::set_saved_selections(id, &saved);
+                gpui_kit::text::set_shared_selection(id, drag);
                 let items: Vec<gpui::AnyElement> = c
                     .records
                     .items
@@ -3333,7 +3415,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                            .selectable(true),
+                                            .selectable(true).shared_selection(sharing),
                                     ),
                             )
                             .into_any_element(),
@@ -3343,11 +3425,11 @@ impl Record {
                             let path = c.chat.path.clone();
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
-                                    .selectable(true)
+                                    .selectable(true).shared_selection(sharing)
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).into_any_element()
+                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).shared_selection(sharing).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3356,7 +3438,7 @@ impl Record {
                             .py_1()
                             .child(
                                 TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                    .selectable(true),
+                                    .selectable(true).shared_selection(sharing),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -3399,7 +3481,15 @@ impl Record {
                 }
                 div()
                     .id("chat")
-                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::quote_down))
+                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                        if let Some((_, end, _)) = &mut this.meta.selection.drag {
+                            *end = ev.position - this.chat_scroll.offset();
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_up))
+                    .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_up))
                     .text_size(px(metrics.body))
                     .size_full()
                     .overflow_y_scroll()
@@ -3410,7 +3500,19 @@ impl Record {
                     .pt(px(16.))
                     .pb(px(32.))
                     .gap(px(14.))
-                    .children(items.into_iter().map(|item| width(div(), 760.).px(px(20.)).child(item)))
+                    .children(items.into_iter().enumerate().map(|(i, item)| {
+                        let mut row = width(div(), 760.).relative().px(px(20.)).child(item);
+                        if saved.len() > 1 && let Some(bounds) = self.chat_scroll.bounds_for_item(i) {
+                            for (n, &(a, b)) in saved.iter().enumerate() {
+                                let y = a.y.min(b.y);
+                                if y >= bounds.top() && y < bounds.bottom() {
+                                    row = row.child(div().absolute().left_0().top(y - bounds.top())
+                                        .text_xs().text_color(theme.primary).child(format!("{}", n + 1)));
+                                }
+                            }
+                        }
+                        row
+                    }))
                     .into_any_element()
             }
             None => div()

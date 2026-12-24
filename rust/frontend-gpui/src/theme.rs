@@ -172,21 +172,25 @@ pub fn asked_mode(cx: &App) -> ThemeMode {
 /// fonts or artwork again when the system switches between light and dark.
 pub fn follow_appearance(window: &Window) {
     window.observe_window_appearance(|window, cx| {
-        let asked = ThemeMode::from(window.appearance());
-        let mode = match cx.has_global::<Tokens>() {
-            true => {
-                let tokens = cx.global_mut::<Tokens>();
-                tokens.asked = asked;
-                tokens.shown[usize::from(asked.is_dark())]
-            }
-            false => asked,
-        };
-        if Theme::global(cx).mode != mode {
-            gpui_kit::text::forget_parses();
-            Theme::change(mode, Some(window), cx);
-            crate::accent::theme_loaded(cx);
-        }
+        appearance_changed(window.appearance(), window, cx);
     }).detach();
+}
+
+fn appearance_changed(appearance: gpui::WindowAppearance, window: &mut Window, cx: &mut App) {
+    let asked = ThemeMode::from(appearance);
+    let mode = match cx.has_global::<Tokens>() {
+        true => {
+            let tokens = cx.global_mut::<Tokens>();
+            tokens.asked = asked;
+            tokens.shown[usize::from(asked.is_dark())]
+        }
+        false => asked,
+    };
+    if Theme::global(cx).mode != mode {
+        gpui_kit::text::forget_parses();
+        Theme::change(mode, Some(window), cx);
+        crate::accent::theme_loaded(cx);
+    }
 }
 
 /// The desktop's own font on Linux, as libadwaita's windows draw in: GNOME's font-name where there's a session to
@@ -378,6 +382,43 @@ fn add_each<F>(fonts: Vec<F>, mut add: impl FnMut(F) -> Result<(), String>) -> V
 #[cfg(test)]
 mod tests {
     use super::add_each;
+
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn appearance_changes_survive_a_light_only_theme(cx: &mut gpui::TestAppContext) {
+        use super::{Theme, ThemeMode, appearance_changed, apply, asked_mode, load};
+        use gpui::WindowAppearance;
+
+        let root = tempfile::tempdir().unwrap();
+        let package = |name| {
+            let path = baude_bundled_themes::package(root.path(), name).unwrap();
+            load(Some(&path)).unwrap()
+        };
+        let xp = package("XP");
+        let ice = package("IceWM");
+        cx.update(|cx| {
+            gpui_kit::theme::init(cx);
+            apply(&xp, ThemeMode::Light, None, cx).unwrap();
+        });
+        let handle = cx.add_window(|_, _| gpui::EmptyView);
+        handle.update(cx, |_, window, cx| {
+            appearance_changed(WindowAppearance::Dark, window, cx);
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+            assert_eq!(asked_mode(cx), ThemeMode::Dark);
+            // Settings uses the requested mode even when XP could only show light.
+            apply(&ice, asked_mode(cx), Some(window), cx).unwrap();
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+
+            // Baude and standalone Emission use the same appearance handler.
+            let dark = Theme::global(cx).background;
+            appearance_changed(WindowAppearance::Light, window, cx);
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+            assert_ne!(Theme::global(cx).background, dark);
+            appearance_changed(WindowAppearance::Dark, window, cx);
+            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+            assert_eq!(Theme::global(cx).background, dark);
+        }).unwrap();
+    }
 
     #[test]
     fn a_length_is_read_from_the_tokens() {

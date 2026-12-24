@@ -175,6 +175,12 @@ fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx
         })
 }
 
+/// Keep the same action order in a call and in a standalone prompt, wrapping
+/// whole buttons first and shortening a label only when it cannot fit alone.
+fn ask_actions() -> gpui::Div {
+    row().w_full().flex_wrap().gap(px(6.))
+}
+
 /// A permission ask's button: look Some(true) the one suggested, Some(false) the one that refuses, None a plain one;
 /// faint and still once the ask's answered.
 fn ask_button(
@@ -192,7 +198,7 @@ fn ask_button(
         .px(px(12.))
         .flex()
         .items_center()
-        .flex_shrink_0()
+        .min_w_0()
         .max_w(px(320.))
         .rounded(px(6.))
         .map(|el| match look {
@@ -479,8 +485,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
     };
     // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
     // card's header names the tool, so no line asks it again: windowremote.permission_card)
-    row()
-        .gap(px(6.))
+    ask_actions()
         .pt(px(8.))
         .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, Some(true)))
         // (allowed now, and whenever this chat's agent asks for it again)
@@ -1584,8 +1589,7 @@ impl Shell {
                                 el.child(div().text_color(theme.muted_foreground).line_clamp(6).child(what))
                             })
                             .child(
-                                row()
-                                    .gap(px(6.))
+                                ask_actions()
                                     .child(button("allow", say("common.allow", &[]), AskHow::Allow, Some(true)))
                                     // (no tool named: nothing to allow always)
                                     .when(!tool.is_empty(), |el| el.child(button("always", always, AskHow::Always(tool.clone()), None)))

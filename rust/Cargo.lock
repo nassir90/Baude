@@ -3782,6 +3782,7 @@ dependencies = [
  "alacritty_terminal",
  "allsorts",
  "anyhow",
+ "baude-bundled-themes",
  "baude-scene",
  "baude-theme",
  "baude-voice",

@@ -9,7 +9,7 @@
 use frontend_gpui::code_view::{CodeEvent, CodeView};
 use frontend_gpui::tab_strip::{TabActions, TabLook};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement,
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::ActiveTheme as _;
@@ -398,69 +398,20 @@ impl Shell {
         }
     }
 
-    /// A code tab's page (codeview.CodePage): its bar (the folder it's in; Find, Wrap, Show in Files, Open in your
-    /// editor) over its code.
+    /// A code tab's page (code_view::page).
     fn code_page(&mut self, path: String, view: Entity<CodeView>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let folder = std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let folder = client_core::desktop::pretty_path(&folder, self.home.as_deref());
-        let wrap = self.area.settings.code_wrap.unwrap_or(false);
-        let button = |id: &'static str, icon: &'static str, tip: String, on: bool| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(on, |el| el.bg(theme.foreground.opacity(0.12)))
-                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path(icon).size(px(16.)))
-        };
-        let (find_v, editor_path, files_path) = (view.clone(), path.clone(), path.clone());
-        // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
-        let bar = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(px(10.))
-            .py(px(4.))
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder))
-            .child(button("code-find", "adwaita/system-search-symbolic.svg", say("code_view.find_tip", &[]), false).on_click(move |_, window, cx| {
-                find_v.update(cx, |v, cx| v.open_find(window, cx));
-            }))
-            .child(button("code-wrap", "baude/baude-wrap-symbolic.svg", say("code_view.wrap", &[]), wrap).on_click(cx.listener(move |this, _, _, cx| {
-                this.save_setting(|s| s.code_wrap = Some(!wrap));
+        let actions = frontend_gpui::code_view::PageActions {
+            wrap: |this: &mut Self, on, cx| {
+                this.save_setting(|s| s.code_wrap = Some(on));
                 this.code_tabs_follow(cx);
-                cx.notify();
-            })))
-            .child(button("code-files", "adwaita/folder-symbolic.svg", say("code_view.show_in_files", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                this.side.files.update(cx, |files, _| files.reveal(&files_path));
+            },
+            reveal: |this, path, cx| {
+                this.side.files.update(cx, |files, _| files.reveal(path));
                 this.show_page(client_core::side_panel::Page::Files, cx);
-            })))
-            .child(button("code-editor", "adwaita/document-edit-symbolic.svg", say("code_view.open_in_editor", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                let line = this.main_tabs.tabs.iter().find_map(|t| match t {
-                    MainTab::Code(c) if c.path == editor_path => c.view.read(cx).marked_line(),
-                    _ => None,
-                });
-                let editor = this.area.settings.editor.clone();
-                frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &editor_path, line.and_then(|l| u32::try_from(l).ok()), cx);
-            })));
-        div()
-            .id("code-page")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(bar)
-            .child(div().flex_1().min_h_0().child(view))
-            .into_any_element()
+            },
+            editor: |this| this.area.settings.editor.clone(),
+        };
+        frontend_gpui::code_view::page(path, view, self.home.as_deref(), actions, cx).flex_1().min_h_0().min_w_0().into_any_element()
     }
 }
 

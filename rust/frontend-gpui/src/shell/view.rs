@@ -31,7 +31,6 @@ use gpui_kit::{
 use super::{
     Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
-    tool_cards::fxhash,
 };
 use baude_theme::stylesheet::Node;
 
@@ -3731,7 +3730,7 @@ pub(super) fn transcript_item_beside(
             .style(style.code_block(refinement))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
-                let id = SharedString::from(format!("copy:{:x}", fxhash(&code)));
+                let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
                 row()
                     .gap(px(6.))
                     .text_size(px(11.))
@@ -3881,7 +3880,7 @@ pub(super) fn transcript_item_beside(
                 )
                 .child(rule());
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
-            let key = format!("compaction:{:x}", fxhash(summary.as_deref().unwrap_or("")));
+            let key = format!("compaction:{:x}", frontend_gpui::ui::hash(summary.as_deref().unwrap_or("")));
             column().child(column()
                 .id(("compact", index))
                 .w_full()
@@ -3978,7 +3977,7 @@ pub(super) fn transcript_item_beside(
             title.clone(),
             None,
             true,
-            format!("fold:{:x}", fxhash(&format!("{title}\n{text}"))),
+            format!("fold:{:x}", frontend_gpui::ui::hash(&format!("{title}\n{text}"))),
             text,
             disclosed,
             shell,
@@ -4050,7 +4049,7 @@ pub(super) fn transcript_item_beside(
                             say("inbox_reply.the_ask", &[]),
                             None,
                             false,
-                            format!("the-ask:{:x}", fxhash(&ask)),
+                            format!("the-ask:{:x}", frontend_gpui::ui::hash(&ask)),
                             &ask,
                             disclosed,
                             shell,

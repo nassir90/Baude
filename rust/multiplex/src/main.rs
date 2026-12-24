@@ -4,7 +4,7 @@
 //!
 //!     multiplex [--cwd DIR] [--title TITLE] [--empty] [-- COMMAND ...]
 
-use client_core::app_list::LauncherCommand;
+use client_core::{app_list::LauncherCommand, startup::{VirtualDisplay, window_size}};
 use std::{path::PathBuf, process::ExitCode};
 
 #[cfg(feature = "gpui")]
@@ -52,16 +52,7 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
-                "--size" => {
-                    let size = value()?;
-                    launch.size = size
-                        .split_once('x')
-                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                        .filter(|(w, h): &(i32, i32)| *w > 0 && *h > 0);
-                    if launch.size.is_none() {
-                        return Err("Use --size WIDTHxHEIGHT".into());
-                    }
-                }
+                "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();
                 }
@@ -90,30 +81,6 @@ impl Launch {
     }
 }
 
-/// On Linux with no display, this run again under a virtual one of its own (xvfb-run), or why it can't be.
-#[cfg(target_os = "linux")]
-fn with_display() -> Option<String> {
-    use std::os::unix::process::CommandExt;
-    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    if set("MULTIPLEX_VIRTUAL_DISPLAY") || set("DISPLAY") || set("WAYLAND_DISPLAY") {
-        return None;
-    }
-    let Ok(me) = std::env::current_exe() else { return Some("Multiplex: no display".into()) };
-    let error = std::process::Command::new("xvfb-run")
-        .args(["--auto-servernum", "--server-args=-screen 0 1280x800x24"])
-        .arg(me)
-        .args(std::env::args_os().skip(1))
-        .env("MULTIPLEX_VIRTUAL_DISPLAY", "1")
-        .env("GDK_BACKEND", "x11")
-        .exec();
-    Some(format!("Multiplex needs a display, or xvfb-run to make one: {error}"))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn with_display() -> Option<String> {
-    None
-}
-
 fn main() -> ExitCode {
     let launch = match Launch::parse() {
         Ok(launch) => launch,
@@ -125,7 +92,8 @@ fn main() -> ExitCode {
     if let Some(command) = launch.launcher {
         return command.exit_code("multiplex");
     }
-    if let Some(why) = with_display() {
+    let display = VirtualDisplay { app: "Multiplex", mark: "MULTIPLEX_VIRTUAL_DISPLAY", screen: (1280, 800), always: false };
+    if let Some(why) = display.start() {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }

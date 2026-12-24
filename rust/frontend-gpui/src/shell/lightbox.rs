@@ -165,12 +165,7 @@ fn file_of(shown: &Shown) -> Option<std::path::PathBuf> {
         gpui::ImageFormat::Webp => "webp",
         _ => "png",
     };
-    let digest = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        shown.data.hash(&mut h);
-        h.finish()
-    };
+    let digest = frontend_gpui::ui::hash(&shown.data);
     let dir = std::env::temp_dir().join("baude-images");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{digest:016x}.{ext}"));

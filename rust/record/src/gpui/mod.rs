@@ -41,12 +41,12 @@ use frontend_gpui::{
     ui::Metrics,
 };
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
-    Subscription, Window, WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*,
-    px, size,
+    App, AppContext, ClickEvent, Context, Entity, Hsla, Render, SharedString,
+    Subscription, Window, WindowOptions, div, prelude::*,
+    px,
 };
 use gpui_kit::{
-    ActiveTheme, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, Root, Selectable, Sizable, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
@@ -86,32 +86,14 @@ pub fn run(launch: Launch) -> ExitCode {
                 eprintln!("record: the theme {}: {error}", package.name);
             }
             let dress = frontend_gpui::scene::dress(&package, theme_path.as_deref(), cx);
-            let (w, h) = launch
-                .size
-                .map(|(w, h)| (w as f32, h as f32))
-                .unwrap_or((1320., 860.));
-            let bounds = match launch.size {
-                Some(_) => Bounds {
-                    origin: point(px(0.), px(0.)),
-                    size: size(px(w), px(h)),
-                },
-                None => Bounds::centered(None, size(px(w), px(h)), cx),
-            };
+            let bounds = frontend_gpui::app_window::place(launch.size, (1320., 860.), cx);
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
             let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(TitleBar::title_bar_options()),
-                        window_decorations: Some(WindowDecorations::Client),
-                        app_id: Some(crate::APP_ID.into()),
-                        show: !hidden,
-                        focus: !hidden,
-                        ..Default::default()
-                    },
+                    WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         window.set_window_title("Record");
                         if !launch.dark {
@@ -2238,67 +2220,27 @@ impl Record {
         true
     }
 
-    /// A code tab's page (viewers.CodePage): its bar (the folder it's in; Find, Wrap, Show in Files, Open in your
-    /// editor) over its code.
+    /// A code tab's page (code_view::page, Baude's own).
     fn code_page(&mut self, path: String, view: Entity<frontend_gpui::code_view::CodeView>, cx: &mut Context<Self>) -> gpui::AnyElement {
         use frontend_gpui::resources::ResourcesHost as _;
         use frontend_gpui::signal_ui::SignalHost as _;
-        let theme = cx.theme().clone();
-        let folder = std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let folder = std::env::var("HOME").ok().filter(|h| !h.is_empty() && folder.starts_with(h.as_str())).map_or(folder.clone(), |h| format!("~{}", &folder[h.len()..]));
-        let wrap = self.res_settings().code_wrap.unwrap_or(false);
-        let button = |id: &'static str, icon: &'static str, tip: String, on: bool| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(on, |el| el.bg(theme.foreground.opacity(0.12)))
-                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path(icon).size(gpui_kit::icon_pixels(16.).min(px(24.))))
-        };
-        let (find_v, wrap_v, editor_path, files_path) = (view.clone(), view.clone(), path.clone(), path.clone());
-        // (on the window bars' grey, a rule under it, as codeview's code-bar (P137-1))
-        let bar = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(px(10.))
-            .py(px(4.))
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder))
-            .child(button("code-find", "adwaita/system-search-symbolic.svg", say("code_view.find_tip", &[]), false).on_click(move |_, window, cx| {
-                find_v.update(cx, |v, cx| v.open_find(window, cx));
-            }))
-            .child(button("code-wrap", "baude/baude-wrap-symbolic.svg", say("code_view.wrap", &[]), wrap).on_click(cx.listener(move |this, _, _, cx| {
-                this.res_save_setting(|s| s.code_wrap = Some(!wrap));
+        let actions = frontend_gpui::code_view::PageActions {
+            wrap: |this: &mut Self, on, cx| {
+                this.res_save_setting(|s| s.code_wrap = Some(on));
                 for tab in &this.tabs {
                     if let Tab::Code(c) = tab {
-                        c.view.update(cx, |v, cx| v.set_wrap(!wrap, cx));
+                        c.view.update(cx, |v, cx| v.set_wrap(on, cx));
                     }
                 }
-                let _ = &wrap_v;
-                cx.notify();
-            })))
-            .child(button("code-files", "adwaita/folder-symbolic.svg", say("code_view.show_in_files", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                this.files.update(cx, |files, _| files.reveal(&files_path));
+            },
+            reveal: |this, path, cx| {
+                this.files.update(cx, |files, _| files.reveal(path));
                 this.signal_show_page(client_core::side_panel::Page::Files, cx);
-            })))
-            .child(button("code-editor", "adwaita/document-edit-symbolic.svg", say("code_view.open_in_editor", &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                let line = this.tabs.iter().find_map(|t| match t {
-                    Tab::Code(c) if c.path == editor_path => c.view.read(cx).marked_line(),
-                    _ => None,
-                });
-                let editor = this.res_settings().editor.clone();
-                frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &editor_path, line.and_then(|l| u32::try_from(l).ok()), cx);
-            })));
-        div().id("code-page").size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(view)).into_any_element()
+            },
+            editor: |this| this.res_settings().editor.clone(),
+        };
+        let home = std::env::var("HOME").ok();
+        frontend_gpui::code_view::page(path, view, home.as_deref(), actions, cx).size_full().into_any_element()
     }
 
     fn close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -3910,13 +3852,7 @@ impl Render for Record {
             // (Baude's window's font at its size: frontend_gpui::theme::body_size)
             .font_family(theme.font_family.clone())
             .text_size(px(self.body))
-            .children(self.frame.clone().map(|f| {
-                gpui::img(gpui::ImageSource::Render(f))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Fill)
-            }))
+            .children(self.frame.clone().map(frontend_gpui::scene::behind))
             .child(bar)
             .child(
                 div()
@@ -4688,13 +4624,7 @@ impl frontend_gpui::resources::ResourcesHost for Record {
     }
 
     fn res_list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = placeholder.to_owned();
-        self.host_search.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.set_placeholder(placeholder, window, cx);
-        });
-        let focus = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
-        window.focus(&focus, cx);
+        frontend_gpui::host_list::opened(&self.host_search, placeholder, window, cx);
     }
 
     fn res_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -19,13 +19,7 @@ impl Shell {
 
     /// The list opened for something else than hosts (a column's values, Docker's contexts): its search's words.
     pub(super) fn list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = placeholder.to_owned();
-        self.host_search.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.set_placeholder(placeholder, window, cx);
-        });
-        let focus = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
-        window.focus(&focus, cx);
+        frontend_gpui::host_list::opened(&self.host_search, placeholder, window, cx);
     }
 
     /// A host list closed: what's typed goes back to the box, not to the search no longer shown.

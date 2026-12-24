@@ -10,10 +10,10 @@ use client_core::copy::say;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, EventEmitter, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, prelude::FluentBuilder, px, size,
+    WindowHandle, div, prelude::FluentBuilder, px, size,
 };
 use gpui_kit::{
-    ActiveTheme, Root, TitleBar,
+    ActiveTheme, Root,
     button::{Button, ButtonVariants},
 };
 
@@ -139,13 +139,7 @@ impl TermView {
             let view_pane = pane.clone();
             let opened = cx
                 .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(TitleBar::title_bar_options()),
-                        window_decorations: Some(WindowDecorations::Client),
-                        app_id: Some(app_id.into()),
-                        ..Default::default()
-                    },
+                    crate::app_window::options(bounds, Some(app_id)),
                     move |window, cx| {
                         window.set_window_title(&say("multiplex.terminal_menu", &[]));
                         let mine = window.window_handle();

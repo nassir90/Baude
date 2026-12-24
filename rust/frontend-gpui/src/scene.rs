@@ -110,6 +110,12 @@ fn run(
     }
 }
 
+/// A frame drawn behind all a window shows.
+pub fn behind(frame: Arc<RenderImage>) -> gpui::Img {
+    use gpui::{Styled as _, StyledImage as _};
+    gpui::img(gpui::ImageSource::Render(frame)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)
+}
+
 /// A frame (RGBA) as GPUI's image (BGRA).
 pub fn render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.pixels_mut() {

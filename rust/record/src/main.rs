@@ -4,7 +4,7 @@
 //!
 //!     record [--host HOST] [--notebook NAME_OR_ID] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark]
 
-use client_core::app_list::LauncherCommand;
+use client_core::{app_list::LauncherCommand, startup::window_size};
 use std::{path::PathBuf, process::ExitCode};
 
 mod version;
@@ -54,15 +54,7 @@ impl Launch {
                 "--scene" => launch.scene.push(value()?),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
-                "--size" => {
-                    launch.size = value()?
-                        .split_once('x')
-                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                        .filter(|(w, h): &(i32, i32)| *w > 0 && *h > 0);
-                    if launch.size.is_none() {
-                        return Err("Use --size WIDTHxHEIGHT".into());
-                    }
-                }
+                "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();
                 }

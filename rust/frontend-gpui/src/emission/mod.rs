@@ -39,13 +39,13 @@ use client_core::{
     lines::{self, Asked},
 };
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    App, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point,
-    prelude::FluentBuilder, px, size,
+    WindowHandle, WindowOptions, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_kit::{
-    ActiveTheme, Disableable, Root, ThemeMode, TitleBar,
+    ActiveTheme, Disableable, Root, ThemeMode,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
@@ -72,14 +72,7 @@ struct DragTab {
 
 impl Render for DragTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().foreground)
-            .text_size(cx.theme().font_size)
-            .child(SharedString::from(self.label.clone()))
+        crate::tab_strip::dragged(self.label.clone(), cx).text_size(cx.theme().font_size)
     }
 }
 
@@ -228,28 +221,14 @@ pub fn run(launch: Launch) -> ExitCode {
             let pid = profile_id(&launch.profile).unwrap_or_else(|| add_profile(&launch.profile));
             let model = Model::new(launch.profile.clone(), pid.clone(), launch.agent, false, cx);
             let control = Control::new(Rc::clone(&model));
-            let (w, h) = launch
-                .size
-                .map(|(w, h)| (w as f32, h as f32))
-                .unwrap_or((1280., 900.));
-            let bounds = match launch.size {
-                Some(_) => Bounds {
-                    origin: point(px(0.), px(0.)),
-                    size: size(px(w), px(h)),
-                },
-                None => Bounds::centered(None, size(px(w), px(h)), cx),
-            };
+            let bounds = crate::app_window::place(launch.size, (1280., 900.), cx);
             let m = Rc::clone(&model);
             let c = Rc::clone(&control);
             let follow = (!launch.dark).then(|| Rc::new(package));
             let opening = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitleBar::title_bar_options()),
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some(APP_ID.into()),
                     show: !launch.agent && !crate::snapshot::hidden(launch.snapshot.is_some()),
-                    ..Default::default()
+                    ..crate::app_window::options(bounds, Some(APP_ID))
                 },
                 move |window, cx| {
                     window.set_window_title("Emission");
@@ -1645,29 +1624,7 @@ impl Render for EmissionView {
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
                         .when(picked, |el| {
-                            el.child(
-                                div()
-                                    .id(("close", i))
-                                    .absolute()
-                                    .right(px(6.))
-                                    .size(px(20.))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|el| el.bg(ink.opacity(0.1)))
-                                    .child(
-                                        gpui_kit::Icon::empty()
-                                            .path("adwaita/window-close-symbolic.svg")
-                                            .size(px(14.))
-                                            .text_color(ink),
-                                    )
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        m2.close_tab(&id2);
-                                    }),
-                            )
+                            el.child(crate::tab_strip::close_button(("close", i), ink, move |_| m2.close_tab(&id2)))
                         })
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
@@ -1854,13 +1811,7 @@ impl Render for EmissionView {
             })
             .when(self.frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
-            .children(self.frame.clone().map(|f| {
-                gpui::img(gpui::ImageSource::Render(f))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Fill)
-            }))
+            .children(self.frame.clone().map(crate::scene::behind))
             .child(bar)
             // (the page in front loading: how far, a thin bar under the bar, as GTK's ProgressBar)
             .children(self.model.current().filter(|t| t.last.borrow().loading).map(|t| {

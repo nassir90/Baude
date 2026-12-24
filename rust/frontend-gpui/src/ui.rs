@@ -1,7 +1,7 @@
 //! The small pieces every GPUI page is drawn with, Baude's and Record's alike: the sizes read from the theme's tokens
 //! (Metrics), a column, a row, an icon, a flat button.
 
-use gpui::{Div, Hsla, IntoElement, ParentElement, Styled, div, px, svg};
+use gpui::{Div, Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg};
 use gpui_kit::{Sizable, button::{Button, ButtonVariants}};
 
 /// Sizes from schema/tokens, read once per frame from the theme.
@@ -99,6 +99,99 @@ pub(crate) const BROWSER_BUTTON: f32 = 34.;
 pub fn browser_button(id: &'static str, path: &'static str) -> Button {
     Button::new(id).ghost().size(px(BROWSER_BUTTON)).px_0()
         .child(gpui_kit::Icon::empty().path(path).size(px(18.)))
+}
+
+/// A flat 28 px square button over a page's bar (a resources view's, a code tab's): its icon in the theme's ink, its tip
+/// what it does (none: no tip).
+pub fn bar_button(id: impl Into<gpui::ElementId>, path: &'static str, tip: String, theme: &gpui_kit::Theme) -> gpui::Stateful<Div> {
+    let shade = theme.foreground.opacity(0.08);
+    div()
+        .id(id)
+        .size(px(28.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(shade))
+        .when(!tip.is_empty(), |el| el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+        .child(svg().path(path).size(gpui_kit::icon_pixels(16.).min(px(24.))).text_color(theme.foreground))
+}
+
+/// A number for what's given, the same through a run of the program (element ids, a picture's file, whether something
+/// changed).
+pub fn hash(what: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    what.hash(&mut h);
+    h.finish()
+}
+
+/// A right-click menu's item (press_menu's), doing act as it's pressed.
+pub fn press_item<H: 'static>(
+    id: &'static str,
+    label: String,
+    cx: &gpui::Context<H>,
+    act: impl Fn(&mut H, &mut gpui::Window, &mut gpui::Context<H>) + 'static,
+) -> gpui::Stateful<Div> {
+    let shade = gpui_kit::ActiveTheme::theme(&**cx).foreground.opacity(0.08);
+    div()
+        .id(id)
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(shade))
+        .child(label)
+        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| act(this, window, cx)))
+}
+
+/// A right-click menu at the pointer, over everything: its items (press_item) taken on the press, and shut (close) by a
+/// press anywhere else.
+pub fn press_menu<H: 'static>(
+    at: gpui::Point<gpui::Pixels>,
+    width: f32,
+    close: fn(&mut H),
+    items: Vec<gpui::Stateful<Div>>,
+    cx: &gpui::Context<H>,
+) -> gpui::AnyElement {
+    let theme = gpui_kit::ActiveTheme::theme(&**cx);
+    let menu = div()
+        .min_w(px(width))
+        .p(px(4.))
+        .rounded(px(8.))
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .shadow_md()
+        .occlude()
+        .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+            close(this);
+            cx.notify();
+        }))
+        .children(items);
+    gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(4).into_any_element()
+}
+
+/// A list at the box's caret (@'s names, /'s commands), its foot saying how many matched: over the words it's for.
+pub fn caret_list(
+    id: &'static str,
+    width: f32,
+    caret: gpui::Point<gpui::Pixels>,
+    list: impl IntoElement,
+    foot: String,
+    dress: impl FnOnce(gpui::Stateful<Div>) -> gpui::Stateful<Div>,
+    cx: &gpui::App,
+) -> gpui::AnyElement {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    let pop = column().id(id).w(px(width)).p(px(4.)).gap(px(4.)).rounded(px(10.)).bg(theme.popover).shadow_lg();
+    let foot = div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(foot);
+    let at = gpui::point(caret.x - px(10.), caret.y - px(6.));
+    gpui::deferred(
+        gpui::anchored().position(at).anchor(gpui::Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(dress(pop).child(list).child(foot)),
+    )
+    .with_priority(2)
+    .into_any_element()
 }
 
 /// A compact 28 px header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).

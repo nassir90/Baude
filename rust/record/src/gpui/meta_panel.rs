@@ -473,24 +473,7 @@ impl Record {
             self.meta.blocks.push(ChatBlock::User(text.clone()));
         }
         let network = self.network.clone();
-        let task = bots_runtime().spawn(async move {
-            match (start, chat) {
-                (Some(start), _) => client
-                    .call::<_, client_core::wire::types::Started>(&start)
-                    .await
-                    .map(|started| started.session.map(|s| s.id))
-                    .map_err(|e| e.to_string()),
-                (None, Some(chat)) => client
-                    .send_chat(&chat.id, &text)
-                    .await
-                    .map(|uuid| {
-                        network.said(&chat.host, &chat.id, &uuid, &text);
-                        None
-                    })
-                    .map_err(|e| e.to_string()),
-                (None, None) => Ok(None),
-            }
-        });
+        let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {

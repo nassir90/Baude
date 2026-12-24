@@ -11,7 +11,7 @@ use client_core::{
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
     ScrollStrategy, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px,
     uniform_list,
 };
 use gpui_kit::{
@@ -19,7 +19,7 @@ use gpui_kit::{
     input::{Enter, Escape, IndentInline, MoveDown, MovePageDown, MovePageUp, MoveUp},
 };
 
-use super::{Shell, area::Overlay, prefs_kit as kit};
+use super::{Shell, area::Overlay};
 pub(super) use frontend_gpui::palette::Palette;
 use frontend_gpui::palette::{PaletteHost, PaletteOps as _};
 
@@ -368,7 +368,6 @@ impl Shell {
     pub(super) fn slash_list_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let l = self.slash_list.as_ref().filter(|l| !l.shown.is_empty())?;
         let spot = self.composer.read(cx).bounds_for_offset(l.at)?;
-        let theme = cx.theme().clone();
         let (shown, pick) = (l.shown.clone(), l.pick);
         let shell = cx.entity().downgrade();
         let height = (shown.len() as f32 * ROW_H).min(AT_HEIGHT);
@@ -405,26 +404,6 @@ impl Shell {
         .track_scroll(&l.scroll)
         .h(px(height));
         let count = say("glossary.count", &[("matched", (l.shown.len() as i64).into()), ("total", (l.total as i64).into())]);
-        let pop = kit::column()
-            .id("slash-pop")
-            .w(px(AT_WIDTH))
-            .p(px(4.))
-            .gap(px(4.))
-            .rounded(px(10.))
-            .bg(theme.popover)
-            .shadow_lg()
-            .child(list)
-            .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));
-        Some(
-            deferred(
-                anchored()
-                    .position(point(spot.origin.x - px(10.), spot.origin.y - px(6.)))
-                    .anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(pop),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        Some(frontend_gpui::ui::caret_list("slash-pop", AT_WIDTH, spot.origin, list, count, |pop| pop, cx))
     }
 }

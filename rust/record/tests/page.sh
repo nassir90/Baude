@@ -113,7 +113,8 @@ heading,body,blank,first,last=bands
 assert heading[1]-heading[0]>body[1]-body[0] and heading[2]==body[2]
 assert blank[3]-blank[2]<10 and blank[2]==body[2]
 assert first[2]==last[2] and 12<=first[2]-body[2]<=14
-assert 95<last[3]-last[2]<120 and last[3]<first[3]<body[3]
+# ("Take the bridge" beside the whole of "The upper path is clear.")
+assert .55<(last[3]-last[2])/(first[3]-first[2])<.72 and last[3]<first[3]<body[3]
 for top,bottom,left,right in (first,last):
     ink=min(x for y in range(top,bottom+1) for x in range(left,right)
             if data[(1100*y+x)*3]<130)

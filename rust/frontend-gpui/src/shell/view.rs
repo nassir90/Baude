@@ -289,12 +289,19 @@ impl Render for Shell {
             }
             self.area_ready(path, window, cx);
         }
-        // (the lightbox scene: the newest picture opened large, as a click on it would)
-        if self.scene_lightbox
-            && let Some(last) = self.pictures().pop()
-        {
-            self.scene_lightbox = false;
-            self.open_picture(&last, None, window, cx);
+        // (the lightbox scene: the newest picture opened large, as a click on it would; lightbox:ZOOM, the oldest, zoomed
+        // so far once it's open)
+        if self.scene_lightbox.is_some() && !self.shown.is_empty() {
+            let mut all = self.pictures();
+            let zoom = self.scene_lightbox.filter(|z| *z > 0.);
+            if !all.is_empty() {
+                self.scene_lightbox = None;
+                let me = if zoom.is_some() { all.swap_remove(0) } else { all.swap_remove(all.len() - 1) };
+                self.open_picture(&me, None, window, cx);
+                if let Some(zoom) = zoom {
+                    self.lightbox_zoom(zoom, None, window, cx);
+                }
+            }
         }
         #[cfg(feature = "snapshot")]
         self.scene_linked(window, cx);

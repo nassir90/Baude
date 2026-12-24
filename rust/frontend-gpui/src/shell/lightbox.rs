@@ -718,7 +718,7 @@ impl Shell {
     }
 
     /// Zoomed to z about the point at (in window coordinates), as much of the picture under it kept there.
-    fn lightbox_zoom(&mut self, z: f32, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn lightbox_zoom(&mut self, z: f32, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
         let stage = stage(window);
         if !self.lightbox_zooms() {
             return;

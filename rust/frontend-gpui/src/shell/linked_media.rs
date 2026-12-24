@@ -1058,6 +1058,20 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
     if scene.iter().any(|s| s.starts_with("select-edge")) {
         return Some((1..=60).flat_map(|n| [user(&format!("What's in bed {n}?")), reply(&format!("Bed {n} has carrots at the front and marigolds along the path."))]).collect());
     }
+    // (`pictures`: a picture a tool read, sent smaller than its file (stations-sent.png, for charts/stations.png), and
+    // a reply that shows two in its text, one here and one on the web)
+    if scene.iter().any(|s| s == "pictures") {
+        let folder = std::env::current_dir().unwrap_or_default();
+        let sent = std::fs::read(folder.join("charts/stations-sent.png")).unwrap_or_default();
+        let ChatBlock::Tool(mut read) = Arc::unwrap_or_clone(call("p0", "Read", &folder.join("charts/stations.png").to_string_lossy())) else { return None };
+        read.description = client_core::history::summarize_tool(&read.name, &read.input);
+        read.images = vec![ToolImage { media_type: "image/png".into(), data: Arc::from(sent) }];
+        return Some(vec![
+            user("Which stations still need a gauge?"),
+            Arc::new(ChatBlock::Tool(read)),
+            reply("Three of them, in red here:\n\n![Stations by the river](charts/river.png)\n\nLast spring there were five, as the project's page has it:\n\n![Last spring](https://trail.invalid/spring.png)\n\nI'd start with the one by the weir."),
+        ]);
+    }
     if scene.iter().any(|s| s == "linked-web") {
         return Some(vec![
             user("Where did we get to with the beds?"),

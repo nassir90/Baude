@@ -592,7 +592,7 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
             .unwrap_or_else(|e| Err(e.to_string()));
             let (more, shared, conflict) = wrote?;
             if let Some(page) = conflict {
-                reply.error = Some(crate::copy::say("hosts.page_conflict", &[("page", page.as_str().into())]));
+                reply.error = Some(crate::wording::say_with("hosts.page_conflict", &[("page", page.as_str().into())]));
                 reply.conflict = Some(page);
             }
             if shared {

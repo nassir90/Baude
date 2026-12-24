@@ -458,6 +458,11 @@ fn args_of(name: &str) -> Result<Vec<String>, String> {
 
 /// Why Docker can't be reached, from what docker said.
 fn diagnose(said: &str, context: &str) -> wire::DockerFault {
+    diagnose_on(cfg!(target_os = "macos"), said, context)
+}
+
+/// (mac: what starts Docker there)
+fn diagnose_on(mac: bool, said: &str, context: &str) -> wire::DockerFault {
     let low = said.to_lowercase();
     let lines: Vec<&str> = crate::text::splitlines(said)
         .into_iter()
@@ -470,7 +475,6 @@ fn diagnose(said: &str, context: &str) -> wire::DockerFault {
         .or(lines.last())
         .copied()
         .unwrap_or("");
-    let mac = cfg!(target_os = "macos");
     let fault = |title: &str, fix: Option<String>| wire::DockerFault {
         title: wording::say(title, &[]),
         why: Some(why.to_owned()),
@@ -1560,7 +1564,7 @@ mod pinned {
             ("", "default"),
         ]
         .iter()
-        .map(|(said, context)| json!(diagnose(said, context)))
+        .map(|(said, context)| json!(diagnose_on(true, said, context)))
         .collect();
         let inspected = json!([{"Id": "x", "Config": {"Env": ["A=1", "B: 2"], "Labels": {}, "Cmd": null, "Tty": false,
             "Port": 8080, "Empty": [], "Word": "yes", "Num": "1.5e3", "Nested": [{"a": [1, {"b": "c d"}]}, []]}}]);
@@ -1604,6 +1608,15 @@ mod pinned {
         }
         assert_eq!(rows[0].shell.as_ref().unwrap()[0], "/test/bin/docker");
         assert!(rows[1].shell.as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn linux_starts_docker_its_own_way() {
+        let fix = |said: &str, context: &str| diagnose_on(false, said, context).fix.flatten();
+        assert_eq!(fix("Is the docker daemon running?", "default").as_deref(), Some("sudo systemctl start docker"));
+        assert_eq!(fix("connection refused", "podman").as_deref(), Some("systemctl --user start podman.socket"));
+        assert_eq!(fix("connection refused", "colima").as_deref(), Some("colima start"));
+        assert_eq!(fix("permission denied", "default").as_deref(), Some("sudo usermod -aG docker $USER"));
     }
 
     #[test]

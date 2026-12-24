@@ -1022,10 +1022,16 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .border_1()
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
-        .h(px(h * scale))
-        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
+        .max_w_full()
+        .child(shaped(image, w / h));
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
+}
+
+/// A picture as wide as what it's in, and as tall as its shape makes that (a narrow chat's smaller, never cut off).
+fn shaped(image: &ToolImage, shape: f32) -> impl IntoElement + use<> {
+    div().relative().w_full().child(div().w_full().aspect_ratio(shape))
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).absolute().inset_0().size_full())
 }
 
 /// The pictures sent with a message: each as a tool's picture is drawn (at most PICTURE_MAX_H tall, the chat's width),
@@ -1051,8 +1057,8 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
                     .border_1()
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
-                    .h(px(h * scale))
-                    .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
+                    .max_w_full()
+                    .child(shaped(image, w / h));
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()

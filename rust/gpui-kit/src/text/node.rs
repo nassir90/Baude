@@ -804,6 +804,7 @@ impl Paragraph {
                 let known = remembered_size(&src);
                 let line = (lines && image.link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
                 let menu = node_cx.picture_lines && image.link.is_none();
+                let corner = if node_cx.picture_lines { 6. } else { 0. };
                 // (such a view's pictures are at most this on their longer side)
                 const LONGEST: f32 = 480.;
                 let shrink = |size: gpui::Size<gpui::Pixels>| {
@@ -834,7 +835,7 @@ impl Paragraph {
                                             let view = window.current_view();
                                             cx.defer(move |cx| cx.notify(view));
                                         }
-                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).into_any_element()
+                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).rounded(px(corner)).into_any_element()
                                     }
                                 }
                             }).size_full(),
@@ -868,8 +869,7 @@ impl Paragraph {
                             })
                         });
                 child_nodes.push(match line {
-                    Some(line) => div().flex().flex_col().items_start().max_w_full().gap(px(4.))
-                        .child(div().max_w_full().child(line)).child(picture).into_any_element(),
+                    Some(line) => div().child(div().flex().w_full().pb(px(4.)).child(line)).child(picture).into_any_element(),
                     None => picture.into_any_element(),
                 });
 

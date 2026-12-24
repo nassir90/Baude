@@ -35,6 +35,19 @@ pub struct ChildOf {
 }
 
 impl ChildOf {
+    /// The new session uses the parent's model and its matching subscription.
+    /// Other drafts in the window can be on a different provider.
+    pub fn inherit_options(&mut self, options: &mut ChatOptions) {
+        if let Some(model) = &self.model {
+            options.model = Some(model.clone());
+        } else if options.model.as_deref().and_then(crate::account_picker::program_of).is_some() {
+            self.account = None;
+        }
+        if let Some(effort) = &self.effort {
+            options.effort = Some(effort.clone());
+        }
+    }
+
     /// Of the chat parent, as its host lists it (None: it doesn't).
     pub fn of(app: &crate::state::AppState, parent: &crate::state::HostItem) -> Option<Self> {
         let remote = app.hosts.remotes.get(&parent.host)?;
@@ -105,9 +118,22 @@ impl ChildDrafts {
         self.0.iter().find(|(_, d)| &d.chat == chat).map(|(p, _)| p.clone())
     }
 
+    pub fn account_selected(&mut self, chat: &HostItem, id: &str) {
+        if let Some(saved) = self.0.values_mut().find(|d| &d.chat == chat) {
+            saved.child.account = Some(id.to_owned());
+        }
+    }
+
     pub fn setting(&mut self, chat: &HostItem, setting: ChatSetting) {
         if let Some(saved) = self.0.values_mut().find(|d| &d.chat == chat) {
-            if matches!(setting, ChatSetting::Model(_)) { saved.child.account = None; }
+            if let ChatSetting::Model(model) = &setting {
+                if saved.options.model.as_deref().and_then(crate::account_picker::program_of)
+                    != crate::account_picker::program_of(model)
+                {
+                    saved.child.account = None;
+                }
+                saved.child.model = Some(model.clone());
+            }
             saved.options.apply(setting);
         }
     }
@@ -1400,6 +1426,23 @@ mod child_draft_tests {
             options: ChatOptions { model: Some("opus".into()), fast: true, ..Default::default() },
         });
         (saved, parent, chat)
+    }
+
+    #[test]
+    fn child_uses_its_own_model_and_latest_successful_subscription() {
+        let (mut saved, parent, chat) = setup();
+        let mut child = saved.resume(&parent).unwrap().child.clone();
+        let mut options = ChatOptions { model: Some("codex/gpt".into()), ..Default::default() };
+        child.inherit_options(&mut options);
+        assert_eq!(options.model.as_deref(), Some("opus"));
+        assert_eq!(child.account.as_deref(), Some("local"));
+        saved.account_selected(&chat, "work");
+        saved.setting(&chat, ChatSetting::Model("sonnet".into()));
+        assert_eq!(saved.resume(&parent).unwrap().child.account.as_deref(), Some("work"));
+        saved.account_selected(&chat, "");
+        assert_eq!(saved.resume(&parent).unwrap().child.account.as_deref(), Some(""));
+        saved.setting(&chat, ChatSetting::Model("codex/gpt".into()));
+        assert!(saved.resume(&parent).unwrap().child.account.is_none());
     }
 
     #[test]

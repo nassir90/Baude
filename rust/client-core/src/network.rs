@@ -273,17 +273,24 @@ impl Network {
         }
     }
 
-    /// Seed a local chat's transcript bytes read directly from disk so switching doesn't re-stream megabytes over base64.
-    pub fn seed_transcript(&self, host: &str, session: &str, offset: u64, size: u64, bytes: Vec<u8>) {
+    /// Revalidate and install under one lock so incoming host bytes win.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn seed_transcript(
+        &self,
+        item: &crate::state::HostItem,
+        wanted: &crate::mirror::Source,
+        lifetime: &std::sync::Weak<()>,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> bool {
         let mut inner = self.shared.lock();
-        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
-            let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            let before = entry.held();
-            entry.seed_bytes(offset, size, bytes);
-            if entry.held() != before {
-                self.shared.changed(&mut inner);
-            }
+        if lifetime.upgrade().is_none() || crate::mirror::source(&inner.state, item).as_ref() != Some(wanted) {
+            return false;
         }
+        let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) else { return false };
+        remote.transcripts.entry(item.id.clone()).or_default().seed_bytes(offset, wanted.size, bytes);
+        self.shared.changed(&mut inner);
+        true
     }
 
     /// The chat at item left, no window showing it any more: its end kept for its next opening (mirror), and its

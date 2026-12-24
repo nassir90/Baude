@@ -89,6 +89,12 @@ pub mod links;
 /// through it and opened in Emission (BaudeInternal#695).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod html_links;
+/// The pictures, videos, sounds and PDFs a reply links, shown with it.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod linked_media;
+/// Another host's files looked for, and brought here to be shown.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host_files;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;

@@ -82,14 +82,25 @@ fn exists(path: &Path) -> bool {
     ok
 }
 
+/// This machine's home folder.
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
 /// raw (as written: ~/x, ./x, x/y.rs) as an absolute path, against base (the chat's folder).
 fn absolute(raw: &str, base: &Path) -> PathBuf {
-    let path = match raw.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest),
-        None if raw == "~" => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
-        None => PathBuf::from(raw),
+    absolute_on(raw, Some(base), Some(&home())).unwrap_or_default()
+}
+
+/// raw as an absolute path on a host, against base (the chat's folder there) and that host's home; None where it needs
+/// one that isn't known.
+pub fn absolute_on(raw: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let joined = match raw.strip_prefix("~/") {
+        Some(rest) => home?.join(rest),
+        None if raw == "~" => home?.to_path_buf(),
+        None if Path::new(raw).is_absolute() => PathBuf::from(raw),
+        None => base?.join(raw),
     };
-    let joined = if path.is_absolute() { path } else { base.join(path) };
     // (. and .. taken out, as os.path.normpath)
     let mut out = PathBuf::new();
     for part in joined.components() {
@@ -101,7 +112,7 @@ fn absolute(raw: &str, base: &Path) -> PathBuf {
             other => out.push(other),
         }
     }
-    out
+    Some(out)
 }
 
 /// The web addresses in text, in order.

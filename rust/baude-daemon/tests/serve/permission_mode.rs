@@ -157,10 +157,8 @@ done
     assert!(listing.get("next_permission_mode").is_none());
 }
 
-#[test]
-fn permission_mode_exit_and_shell_gate_on_pending_input() {
+fn restricted_writer() -> (tempfile::TempDir, &'static str) {
     let home = tempfile::tempdir_in("/tmp").unwrap();
-    let socket = home.path().join("run/host.sock");
     let state = home.path().join("state");
     let caller = "11111111-1111-4111-8111-111111111111";
     fs::create_dir_all(state.join("sessions")).unwrap();
@@ -178,7 +176,6 @@ fn permission_mode_exit_and_shell_gate_on_pending_input() {
     )
     .unwrap();
     // Exit only after the other connection has tried to send in the pending window.
-    let release = home.path().join("release");
     let cli = home.path().join("claude");
     fs::write(&cli, r#"#!/bin/sh
 while IFS= read -r line; do
@@ -190,6 +187,62 @@ while IFS= read -r line; do
 done
 "#).unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    (home, caller)
+}
+
+#[test]
+fn held_send_checks_the_destination_and_keeps_denied_messages() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let release = home.path().join("release");
+    let elevated = "33333333-3333-4333-8333-333333333333";
+    let saved = "44444444-4444-4444-8444-444444444444";
+    let manual = "55555555-5555-4555-8555-555555555555";
+    for id in [elevated, saved, manual] {
+        let mut session = json!({
+            "id":id, "cwd":home.path(), "mode":if id == elevated {"bypassPermissions"} else {"default"},
+            "held":[{"id":"note","text":"synthetic answer"},{"id":"later","text":"second answer"}]
+        });
+        if id == saved {
+            session["next_permission_mode"] = json!("bypassPermissions");
+        }
+        fs::write(
+            home.path().join(format!("state/sessions/{id}.json")),
+            session.to_string(),
+        )
+        .unwrap();
+    }
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let mut restricted = Head::new(&socket, Some(caller));
+    let mut held = |session: &str, id: &str, send: bool| {
+        restricted.ask(json!({"op":"held","session":session,"id":id,"send":send}))
+    };
+    for sid in [elevated, saved] {
+        let denied = held(sid, "note", true);
+        assert_eq!(denied["denied"], "shell", "{denied}");
+        // Only the explicit discard may consume the held message.
+        assert_eq!(held(sid, "note", false)["op"], "held");
+        assert_eq!(held(sid, "note", false)["op"], "error");
+    }
+    owner.listing(manual);
+    let sent = held(manual, "note", true);
+    assert_eq!(sent["op"], "held", "{sent}");
+    owner.until(|e| e["msg"]["type"] == "result");
+    assert_eq!(held(manual, "note", false)["op"], "error");
+    owner.choose(manual, "bypassPermissions");
+    owner.until(|e| e["op"] == "accepted" && e["req"] == 43);
+    let denied = held(manual, "later", true);
+    fs::write(release, "").unwrap();
+    assert_eq!(denied["denied"], "shell", "{denied}");
+    assert_eq!(held(manual, "later", false)["op"], "held");
+}
+
+#[test]
+fn permission_mode_exit_and_shell_gate_on_pending_input() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let release = home.path().join("release");
     let _daemon = serve(home, &socket);
     let mut owner = Head::new(&socket, None);
     let mut restricted = Head::new(&socket, Some(caller));

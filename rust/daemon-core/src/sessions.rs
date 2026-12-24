@@ -1014,16 +1014,11 @@ fn session_request(
             let command_mode = said.is("control_request")
                 && said.request.subtype.as_deref() == Some("set_permission_mode")
                 && !safe_mode(said.request.mode.as_deref());
-            if (command_perm || command_mode || going && unsafe_session(session))
-                && !server.allowed(conn, "shell", Some(session))
-            {
+            if (command_perm || command_mode) && !server.allowed(conn, "shell", Some(session)) {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
             }
-            if going
-                && session.meta.bot.is_some()
-                && !server.allowed(conn, "browser_write", Some(session))
-            {
-                return Ok(Some(Outgoing::from(denied(req_of(msg), "browser_write"))));
+            if going {
+                authorize_send(server, conn, session, &req)?;
             }
             if going && queue_paused(&server.dir, session) {
                 // (its subscription disabled, or used up till it resets: kept in its queue, pictures and all, sent
@@ -1412,16 +1407,10 @@ fn session_request(
         Request::QueueOp(asked) => {
             let sending = asked.add.clone().flatten().is_some_and(|q| !q.is_empty())
                 || asked.upto.clone().flatten().is_some();
-            if sending && unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
-                return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
+            if sending {
+                authorize_send(server, conn, session, &req)?;
+                desktop_ready(server, session)?;
             }
-            if sending
-                && session.meta.bot.is_some()
-                && !server.allowed(conn, "browser_write", Some(session))
-            {
-                return Ok(Some(Outgoing::from(denied(req_of(msg), "browser_write"))));
-            }
-            if sending { desktop_ready(server, session)?; }
             return queue_change(server, conn, asked, msg, session).map(Some);
         }
         Request::HeldOp(held) => {
@@ -1429,6 +1418,7 @@ fn session_request(
                 return bad("no such message held for it");
             };
             if held.send == Some(true) {
+                authorize_send(server, conn, session, &req)?;
                 input(
                     server,
                     conn,
@@ -3529,6 +3519,17 @@ fn took(meta: &mut crate::meta::SessionMeta, id: &str) {
 fn shell_tool(tool: &Value) -> bool {
     tool.as_str()
         .is_some_and(|t| matches!(t.split('(').next(), Some("Bash" | "PowerShell")))
+}
+
+/// Check the destination at send time, including messages held across a restart.
+fn authorize_send(server: &Server, conn: u64, session: &Session, req: &crate::server::Req) -> Result<(), Failure> {
+    if unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
+        return Err(Failure::Reply(Outgoing::from(denied(req.clone(), "shell"))));
+    }
+    if session.meta.bot.is_some() && !server.allowed(conn, "browser_write", Some(session)) {
+        return Err(Failure::Reply(Outgoing::from(denied(req.clone(), "browser_write"))));
+    }
+    Ok(())
 }
 
 fn safe_mode(mode: Option<&str>) -> bool {

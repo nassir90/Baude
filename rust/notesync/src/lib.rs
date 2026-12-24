@@ -53,7 +53,14 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> String {
     if mine == base {
         return theirs.to_owned();
     }
-    merge(base, mine, theirs, true).unwrap_or_default()
+    merge(base, mine, theirs, true, false).unwrap_or_default()
+}
+
+/// As merge3, but never combine competing replacements into a live document.
+pub fn clean_merge(base: &str, mine: &str, theirs: &str) -> Option<String> {
+    if mine == theirs || theirs == base { return Some(mine.into()); }
+    if mine == base { return Some(theirs.into()); }
+    merge(base, mine, theirs, true, true)
 }
 
 type Hunk = (usize, usize, Vec<String>, u8);
@@ -109,7 +116,7 @@ fn both(mine: &str, theirs: &str, lines: bool) -> Option<String> {
     Some(format!("{mine}{gap}{theirs}"))
 }
 
-fn merge(base: &str, mine: &str, theirs: &str, lines: bool) -> Option<String> {
+fn merge(base: &str, mine: &str, theirs: &str, lines: bool, strict: bool) -> Option<String> {
     let split = |t: &str| -> Vec<String> {
         if lines {
             splitlines_keep(t)
@@ -165,12 +172,15 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool) -> Option<String> {
             let (mine_c, theirs_c) = (side(c, 0), side(c, 1));
             if mine_c == theirs_c {
                 out += &mine_c;
+            } else if strict && (!lines || c.start == c.end) {
+                return None;
             } else if !lines {
                 out += &both(&mine_c, &theirs_c, false)?;
             } else if c.start == c.end {
                 out += &both(&mine_c, &theirs_c, true).unwrap_or_default();
             } else {
-                let by_char = merge(&b[c.start..c.end].concat(), &mine_c, &theirs_c, false);
+                let by_char = merge(&b[c.start..c.end].concat(), &mine_c, &theirs_c, false, strict);
+                if strict && by_char.is_none() { return None; }
                 out += &by_char
                     .or_else(|| both(&mine_c, &theirs_c, true))
                     .unwrap_or_default();

@@ -490,7 +490,7 @@ fn read_bot_notebooks(books: BotBooks) -> Vec<wire::Notebook> {
 fn write_bot_notebooks(
     dir: &std::path::Path,
     changes: &[(Change, crate::meta::SessionMeta)],
-) -> Result<(Vec<String>, bool), String> {
+) -> Result<(Vec<String>, bool, Option<String>), String> {
     let mut done = Vec::new();
     let mut shared = false;
     for (c, meta) in changes {
@@ -498,13 +498,34 @@ fn write_bot_notebooks(
         if meta.bot.is_none() {
             continue;
         }
+        let folder = crate::state::bot_dir(dir, meta);
+        let docs = crate::docs::docs_folder(&folder)?;
+        let was = c.was.as_ref().and_then(Option::as_ref);
+        // Preflight the entire notebook under the docs lock. A conflict on
+        // the final page must not leave the preceding pages half applied.
+        let mut writes = Vec::new();
         for (page, text) in c.pages.clone().flatten().unwrap_or_default() {
             let path = format!("{}.md", page.replace(':', "/"));
+            let target = crate::docs::doc_path(&docs, Some(&path))?;
+            let current = crate::docs::text_at(&target)?;
+            if text == current { continue; }
+            let base = was.and_then(|pages| pages.get(&page));
+            let next = if current.as_ref() == base {
+                text
+            } else if let (Some(base), Some(here), Some(edit)) = (base, current.as_ref(), text.as_ref()) {
+                let Some(merged) = baude_notesync::clean_merge(base, here, edit) else {
+                    return Ok((done, shared, Some(page)));
+                };
+                Some(merged)
+            } else {
+                return Ok((done, shared, Some(page)));
+            };
+            if next.is_none() && page == "Home" { return Ok((done, shared, Some(page))); }
+            writes.push((page, path, target, next));
+        }
+        for (page, path, target, text) in writes {
             match text {
                 None => {
-                    let folder = crate::state::bot_dir(dir, meta);
-                    let docs = crate::docs::docs_folder(&folder)?;
-                    let target = docs.join(&path);
                     if target.symlink_metadata().is_ok_and(|m| m.is_file()) && page != "Home" {
                         fs::remove_file(&target).map_err(|e| crate::state::os_text(&e, Some(&target)))?;
                         crate::docs::version(&folder)?;
@@ -525,7 +546,7 @@ fn write_bot_notebooks(
         shared |= sid == crate::shared::SESSION;
         done.push(c.id.clone());
     }
-    Ok((done, shared))
+    Ok((done, shared, None))
 }
 
 /// notes: written (Record's notebooks here, and Bots' docs), or listed.
@@ -569,7 +590,11 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-            let (more, shared) = wrote?;
+            let (more, shared, conflict) = wrote?;
+            if let Some(page) = conflict {
+                reply.error = Some(crate::copy::say("hosts.page_conflict", &[("page", page.as_str().into())]));
+                reply.conflict = Some(page);
+            }
             if shared {
                 host.lock().unwrap().shared.poke();
             }
@@ -639,4 +664,36 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
         });
     }
     let _ = server.notes.queue.as_ref().unwrap().send((conn, request.clone(), req));
+}
+
+#[cfg(test)]
+mod hosted_tests {
+    use super::*;
+
+    #[test]
+    fn stale_document_edits_merge_or_leave_the_whole_notebook_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let meta = crate::shared::owner();
+        let docs = crate::docs::docs_folder(&crate::state::bot_dir(dir, &meta)).unwrap();
+        let path = docs.join("Plan.md");
+        let change = |text: &str| Change {
+            id: format!("{BOT_BOOK}{}", crate::shared::SESSION),
+            was: Some(Some(BTreeMap::from([("Plan".into(), "one\ntwo\nthree".into())]))),
+            pages: Some(Some(BTreeMap::from([
+                ("Extra".into(), Some("new".into())), ("Plan".into(), Some(text.into()))
+            ]))),
+            name: None, new: None, drop: None,
+        };
+        fs::write(&path, "ONE\ntwo\nthree").unwrap();
+        let result = write_bot_notebooks(dir, &[(change("other\ntwo\nthree"), meta.clone())]).unwrap();
+        assert_eq!(result.2.as_deref(), Some("Plan"));
+        assert!(result.0.is_empty());
+        assert!(!docs.join("Extra.md").exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ONE\ntwo\nthree");
+        let result = write_bot_notebooks(dir, &[(change("one\ntwo\nTHREE"), meta)]).unwrap();
+        assert_eq!(result.2, None);
+        assert_eq!(result.0.len(), 1);
+        assert_eq!(fs::read_to_string(path).unwrap(), "ONE\ntwo\nTHREE");
+    }
 }

@@ -32,6 +32,10 @@
       },
       "description": "The changes made."
     },
+    "conflict": {
+      "type": "string",
+      "description": "A page whose host and submitted edits overlap. The notebook was not acknowledged."
+    },
     "by": {
       "type": "string",
       "description": "record: the Record running there made them."

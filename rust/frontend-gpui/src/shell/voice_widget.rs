@@ -11,6 +11,7 @@ use gpui_kit::{ActiveTheme, Root, input::{InputEvent, InputState}};
 use std::{rc::Rc, sync::Arc};
 
 pub(super) const WIDTH: f32 = 248.;
+// Initial bounds allow room for captions when placing the panel near a screen edge.
 pub(super) const HEIGHT: f32 = 116.;
 
 /// The card and its picker stay above whatever application is in front. A panel on macOS and a topmost tool window on
@@ -81,6 +82,7 @@ pub(super) struct Look {
     pub face: String,
     pub picture: Option<Arc<gpui::RenderImage>>,
     pub paused: bool,
+    pub can_send: bool,
     pub caption: String,
     pub radius: f32,
 }
@@ -89,17 +91,19 @@ pub(super) trait Act: 'static {
     fn pause(&self, cx: &mut App);
     fn choose(&self, window: &mut Window, cx: &mut App);
     fn end(&self, cx: &mut App);
+    fn send(&self, cx: &mut App);
 }
 
 pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>>) -> gpui::Div {
     let ink = theme.popover_foreground;
-    let button = |id: &'static str, tip: &'static str, color: gpui::Hsla| {
+    let button = |id: &'static str, tip: &'static str, color: gpui::Hsla, hover: gpui::Hsla| {
         view::row().id(id).size(px(28.)).justify_center().rounded(px(7.))
-            .cursor_pointer().text_color(color).bg(color.opacity(0.1))
-            .hover(move |el| el.bg(color.opacity(0.2)))
+            .cursor_pointer().bg(color)
+            .hover(move |el| el.bg(hover))
             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
     };
-    let pause = button("voice-pause", if look.paused { "Resume transcription" } else { "Pause transcription" }, theme.primary)
+    let pause = button("voice-pause", if look.paused { "Resume transcription" } else { "Pause transcription" },
+        theme.primary.opacity(0.1), theme.primary.opacity(0.2))
         .map(|el| if look.paused {
             el.child(prefs_kit::icon("adwaita/media-playback-start-symbolic.svg", 16.).text_color(theme.primary))
         } else {
@@ -108,19 +112,30 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             })))
         })
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.pause(cx)));
-    let end = button("voice-cancel", "Cancel transcription", theme.danger)
+    let end = button("voice-cancel", "Cancel transcription", theme.danger.opacity(0.1), theme.danger.opacity(0.2))
         .child(prefs_kit::icon("adwaita/window-close-symbolic.svg", 16.).text_color(theme.danger))
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.end(cx)));
+    let controls = view::row().w_full().gap(px(6.)).child(pause).child(end)
+        .when(look.can_send, |row| {
+            let send = button("voice-send", "Finish dictation and send", theme.primary, theme.primary_hover)
+                .w_auto().px(px(8.)).gap(px(4.)).text_color(theme.primary_foreground)
+                .child(say("common.send", &[]))
+                .child(prefs_kit::icon("baude/baude-return-symbolic.svg", 16.).text_color(theme.primary_foreground))
+                .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.send(cx)));
+            row.child(div().flex_1()).child(send)
+        });
     let switch = |id: &'static str| {
         view::row().id(id).w_full().cursor_pointer()
             .hover(|el| el.text_color(theme.primary))
             .when_some(acts.clone(), |el, a| el.on_click(move |_, window, cx| a.choose(window, cx)))
     };
     let title = switch("voice-title")
-        .gap(px(4.)).text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
+        .gap(px(4.)).font_weight(gpui::FontWeight::SEMIBOLD)
         .child(div().min_w_0().flex_1().truncate().child(look.name.clone()))
         .child(prefs_kit::icon("adwaita/go-down-symbolic.svg", 12.).text_color(theme.muted_foreground));
-    view::column().w(px(WIDTH)).p(px(10.)).gap(px(7.))
+    let line = theme.font_size * 1.25;
+    view::column().flex_none().font_family(theme.font_family.clone()).text_base().line_height(line)
+        .w(px(WIDTH)).p(px(10.)).gap(px(7.))
         .rounded(px(look.radius)).bg(theme.popover).text_color(ink)
         .border_1().border_color(theme.border).shadow_md()
         .child(view::row().gap(px(10.))
@@ -128,10 +143,10 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
                 .child(bot_face(&look.face, look.picture, 44.)))
             .child(view::column().flex_1().gap(px(4.)).child(title)
-                .child(view::row().gap(px(6.)).child(pause).child(end))))
+                .child(controls)))
         .when(!look.caption.is_empty(), |el| {
-            el.child(switch("voice-caption").text_sm().line_height(px(17.))
-                .child(caption_tail(look.caption, px(34.))))
+            el.child(switch("voice-caption")
+                .child(caption_tail(look.caption, line * 2.)))
         })
 }
 
@@ -286,7 +301,12 @@ pub(super) fn scene_card(which: &str, shell: &Shell, cx: &App) -> AnyElement {
     let look = Look {
         name: "Backstudy Optimisation".into(), face: "Backstudy Optimisation".into(), picture: None, radius,
         paused: which == "muted",
-        caption: if which == "dictating" { "Please mark the pause and keep the last sentence.".into() } else { String::new() },
+        can_send: which != "call",
+        caption: match which {
+            "dictating" => "Please mark the pause and keep the last sentence.".into(),
+            "short" => "Keep the last sentence.".into(),
+            _ => String::new(),
+        },
     };
     anchor.child(card(look, theme, None)).into_any_element()
 }

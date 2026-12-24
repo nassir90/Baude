@@ -156,9 +156,40 @@ impl ChildDrafts {
     }
 }
 
+/// Nonempty composer copies in last-written order. Host drafts are independent
+/// of this window cache and can still be fetched after eviction.
+#[derive(Default)]
+pub struct DraftCache<T>(std::collections::VecDeque<(HostItem, T)>);
+
+impl<T: AsRef<str>> DraftCache<T> {
+    pub fn get(&self, chat: &HostItem) -> Option<&T> {
+        self.0.iter().rev().find(|(key, _)| key == chat).map(|(_, text)| text)
+    }
+
+    pub fn remove(&mut self, chat: &HostItem) {
+        if let Some(i) = self.0.iter().rposition(|(key, _)| key == chat) {
+            self.0.remove(i);
+        }
+    }
+
+    pub fn insert(&mut self, chat: HostItem, text: T) {
+        self.remove(&chat);
+        if !text.as_ref().is_empty() {
+            if self.0.len() == 200 {
+                self.0.pop_front();
+            }
+            self.0.push_back((chat, text));
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(HostItem, T)> {
+        self.0.iter()
+    }
+}
+
 /// Move only the replaced session's unsent contents after a host switch.
-pub fn transfer_draft<T, A>(
-    drafts: &mut BTreeMap<HostItem, T>,
+pub fn transfer_draft<T: AsRef<str>, A>(
+    drafts: &mut DraftCache<T>,
     attachments: &mut BTreeMap<Option<HostItem>, Vec<A>>,
     old: &HostItem,
     new: &HostItem,
@@ -1464,6 +1495,24 @@ mod child_draft_tests {
     }
 
     #[test]
+    fn draft_cache_keeps_the_last_200_nonempty_chats_by_host() {
+        let mut drafts = DraftCache::default();
+        for n in 0..200 {
+            drafts.insert(item("here", &n.to_string()), "draft");
+        }
+        drafts.insert(item("here", "0"), "edited");
+        drafts.insert(item("far", "0"), "remote");
+        drafts.insert(item("far", "1"), "");
+        assert_eq!(drafts.iter().count(), 200);
+        assert!(drafts.get(&item("here", "1")).is_none());
+        assert_eq!(drafts.get(&item("here", "0")), Some(&"edited"));
+        assert_eq!(drafts.get(&item("far", "0")), Some(&"remote"));
+        drafts.insert(item("here", "0"), "");
+        assert_eq!(drafts.iter().count(), 199);
+        assert!(drafts.get(&item("here", "0")).is_none());
+    }
+
+    #[test]
     fn remote_move_is_transactional_and_carries_files() {
         let (mut saved, parent, old) = setup();
         let (key, mut next) = saved.replacement(&old, "codex/gpt".into()).unwrap();
@@ -1479,12 +1528,13 @@ mod child_draft_tests {
         let new = item("there", "draft2");
         next.chat = new.clone();
         saved.remember(key, next);
-        let mut text = BTreeMap::from([(old.clone(), "prior")]);
+        let mut text = DraftCache::default();
+        text.insert(old.clone(), "prior");
         let mut files = BTreeMap::from([(Some(old.clone()), vec!["file"])]);
         transfer_draft(&mut text, &mut files, &old, &new, "latest");
-        assert_eq!(text[&new], "latest");
+        assert_eq!(text.get(&new), Some(&"latest"));
         assert_eq!(files[&Some(new.clone())], vec!["file"]);
-        assert!(!text.contains_key(&old));
+        assert!(text.get(&old).is_none());
         saved.sent(&old);
         assert_eq!(saved.parent(&new), Some(parent));
     }

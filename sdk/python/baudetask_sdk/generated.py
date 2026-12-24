@@ -782,6 +782,8 @@ class Info(Obj):
         version (integer): The wire version it speaks.
         traces (boolean): true: it takes a request's trace (Trace), and keeps who sent the requests it answers
             with an error; one that doesn't say would refuse a request with one.
+        lists_changes (boolean): true: it takes a subscribe's changes; one that doesn't say would refuse a
+            subscribe with it.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -5516,13 +5518,16 @@ class Ops(Area):
         """
         return self._call("subagents", {"session": session, "name": name, "metas": metas, "have": have, "limit": limit}, host, SubagentsReply)
 
-    def subscribe(self, *, archived=None, host=None):
+    def subscribe(self, *, archived=None, changes=None, host=None):
         """subscribe (Subscribe): The host's sessions, now and on every change, and ping; turn_ended as each of its
         sessions' turns ends.
 
             archived (boolean): Those archived listed too, and their turns' ends (default: not).
+            changes (boolean): After the answer, only what's changed since what it was last told: Sessions' changed
+                and gone, and server as that changes (default: every session again as any of them does). Sent only
+                to a host whose hello says it takes it (Info's lists_changes).
         """
-        return self._call("subscribe", {"archived": archived}, host, Obj)
+        return self._call("subscribe", {"archived": archived, "changes": changes}, host, Obj)
 
     def task(self, *, session=None, id=None, script=None, host=None):
         """task (TaskGet): One of a Bot's tasks, its script and latest runs.

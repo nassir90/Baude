@@ -528,7 +528,7 @@ open class Connection(
                         cameUp()
                         set("up")
                         if (subscribes) // (archived ones too: the home screen lists them, folded)
-                            send(Msg.Subscribe(archived = true).json())
+                            send(Msg.Subscribe(archived = true, changes = true.takeIf { server?.listsChanges == true }).json())
                         flush() // (what was asked while it was being made)
                     }
                 }
@@ -602,9 +602,9 @@ open class Connection(
     /** A line heard: its request's answer, or what the host says. (One of its own: what's made of a line isn't held
      * while the next is waited for.) */
     private fun took(lines: Lines, listing: Listing) {
-        val msg = (if (!WireStrict.on && lines.op() == Op.SESSIONS) listing.read(lines) else null)
+        val msg = (if (lines.op() == Op.SESSIONS) listing.read(lines) else null)
             ?: lines.json() ?: return // (not a line of the host process's: a shell's greeting, say)
-        WireStrict.check("read", msg)
+        if (WireStrict.on) WireStrict.check("read", if (msg is Listed) lines.json() ?: msg else msg)
         val req = (msg.opt("req") as? Number)?.toInt() ?: -1 // (any line's: every op's may have one)
         val call = if (req >= 0) calls.remove(req) else null
         if (call != null) call(msg) else heard(this, msg)

@@ -23,6 +23,10 @@
       "type": "boolean",
       "description": "true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one."
     },
+    "lists_changes": {
+      "type": "boolean",
+      "description": "true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it."
+    },
     "models": {
       "type": "array",
       "items": {

@@ -870,6 +870,7 @@ impl HostBook {
                     group: member.group.clone(),
                     version: None,
                     traces: None,
+                    lists_changes: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,

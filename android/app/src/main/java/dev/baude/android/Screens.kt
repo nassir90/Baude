@@ -350,51 +350,14 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     Column(Modifier.fillMaxSize().inside(c)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        LazyColumn(Modifier.fillMaxSize().then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader)
-            .selectionAutoScroll(list) { follow = it }.onSizeChanged {
-            CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
-        }, state = list,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
-            verticalArrangement = Arrangement.spacedBy(Gap.messageGap)) {
-            val taken = reverting?.let { r -> chat.lines.indexOfFirst { it.kind == "you" && it.uuid == r.uuid }.takeIf { it >= 0 } }
-            val shown = if (taken != null) chat.lines.take(taken) else chat.lines
-            if (earlierRows(chat) > 0) item(key = "earlier") { // (what's before its lines, read as it's scrolled up to)
-                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(16.dp), contentAlignment = Alignment.Center) {
-                    if (chat.readingEarlier) Spinner() // (only while it's asked for, or asked again soon)
+        Conversation(chat, name, session, working, list, side, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
+            follow = { follow = it }, revealed = revealed, reveal = { revealed = it }, revert = if (!canRevert) null else { line ->
+                revealed = null
+                if (chat.reverting?.asked != true) {
+                    chat.reverting = Reverting(line.uuid.orEmpty(), chat.reverting?.draft ?: text)
+                    text = line.text
                 }
-            }
-            val offered = alwaysOffered(session?.let { it.model.orEmpty() }, at)
-            val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
-            drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
-                answer = { AskButtons(chat, it, offered, askName) }, view = { chat.showAgent.value = it.id },
-                background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
-                val uuid = line.uuid
-                androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
-                Said(line, uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" },
-                    waits = uuid != null && session?.taskAsks.orEmpty().contains(uuid), revert = if (canRevert && line.kind == "you" && uuid != null) RevertOffer(revealed == uuid, { on -> revealed = if (on) uuid else null }) {
-                        revealed = null
-                        if (reverting?.asked == true) return@RevertOffer
-                        reverting = Reverting(uuid, reverting?.draft ?: text)
-                        text = line.text
-                    } else null, unacked = uuid != null && chat.unacked[uuid] == true)
-                }
-            }
-            if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
-                Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
-            }
-            if (taken == null) items(chat.stream.parts.filter { it.shown }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
-                if (part.kind == "text") SelectionContainer { Prose(part.text) }
-                else SelectionContainer { Thinking(part.text) }
-            }
-            items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
-                Asked(chat, ask, offered, askName) // (one with no card of its own: this phone's own agents', as claude's)
-            }
-            val held = session?.held.orEmpty().filter { it.id.orEmpty() !in chat.holding }
-            items(held, key = { "held:" + it.id.orEmpty() }) { h -> Held(chat, h, working) }
-            items(chat.queued.toList(), key = { "queued:" + System.identityHashCode(it) }) { QueuedRow(chat, it) }
-            if (session?.cut != null && chat.sender == null) item(key = "cut-short") { CutShortLine(chat) }
-            if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
-        }
+            })
         SummaryPin(list, Gap.chatH + side, Modifier.align(Alignment.TopStart))
         // (an empty chat, under a skin with a greeting (skin.json's welcome): the hour's, in the middle of where its
         // lines go; read to its end first, unless it has no transcript at all (a new chat, never read: never loaded))
@@ -646,6 +609,56 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         VoiceStatus(chat)
         foot?.invoke()
     }
+    }
+}
+
+/** A chat's conversation: its lines, what's being said, what's asked and what's queued. On its own, so that a key pressed
+ * in the box, which the page is composed again for, isn't a reason to compose this. revert: a message of yours taken
+ * back, if it can be; revealed: the one whose button for it is shown. */
+@Composable
+private fun Conversation(chat: Chat, name: String, session: Msg.Session?, working: Boolean, list: androidx.compose.foundation.lazy.LazyListState,
+                         side: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
+                         reveal: (String?) -> Unit, revert: ((Line) -> Unit)?) {
+    val density = LocalDensity.current
+    LazyColumn(modifier.fillMaxSize().selectionAutoScroll(list, follow).onSizeChanged {
+        CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
+    }, state = list,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
+        verticalArrangement = Arrangement.spacedBy(Gap.messageGap)) {
+        val taken = chat.reverting?.let { r -> chat.lines.indexOfFirst { it.kind == "you" && it.uuid == r.uuid }.takeIf { it >= 0 } }
+        val shown = if (taken != null) chat.lines.take(taken) else chat.lines
+        if (earlierRows(chat) > 0) item(key = "earlier") { // (what's before its lines, read as it's scrolled up to)
+            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(16.dp), contentAlignment = Alignment.Center) {
+                if (chat.readingEarlier) Spinner() // (only while it's asked for, or asked again soon)
+            }
+        }
+        val offered = alwaysOffered(session?.let { it.model.orEmpty() }, chat.hostId)
+        val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
+        drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
+            answer = { AskButtons(chat, it, offered, askName) }, view = { chat.showAgent.value = it.id },
+            background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
+            val uuid = line.uuid
+            androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
+            Said(line, uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" },
+                waits = uuid != null && session?.taskAsks.orEmpty().contains(uuid), revert = if (revert != null && line.kind == "you" && uuid != null)
+                    RevertOffer(revealed == uuid, { on -> reveal(if (on) uuid else null) }) { revert(line) } else null, unacked = uuid != null && chat.unacked[uuid] == true)
+            }
+        }
+        if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
+            Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
+        }
+        if (taken == null) items(chat.stream.parts.filter { it.shown }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
+            if (part.kind == "text") SelectionContainer { Prose(part.text) }
+            else SelectionContainer { Thinking(part.text) }
+        }
+        items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
+            Asked(chat, ask, offered, askName) // (one with no card of its own: this phone's own agents', as claude's)
+        }
+        val held = session?.held.orEmpty().filter { it.id.orEmpty() !in chat.holding }
+        items(held, key = { "held:" + it.id.orEmpty() }) { h -> Held(chat, h, working) }
+        items(chat.queued.toList(), key = { "queued:" + System.identityHashCode(it) }) { QueuedRow(chat, it) }
+        if (session?.cut != null && chat.sender == null) item(key = "cut-short") { CutShortLine(chat) }
+        if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
     }
 }
 

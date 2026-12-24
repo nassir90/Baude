@@ -18,6 +18,10 @@
     "archived": {
       "type": "boolean",
       "description": "Those archived listed too, and their turns' ends (default: not)."
+    },
+    "changes": {
+      "type": "boolean",
+      "description": "After the answer, only what's changed since what it was last told: Sessions' changed and gone, and server as that changes (default: every session again as any of them does). Sent only to a host whose hello says it takes it (Info's lists_changes)."
     }
   },
   "required": ["op"],

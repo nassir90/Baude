@@ -46,6 +46,7 @@
     "stop_detail": "{$name} · {$host}",
     "discard_retry": "Discard draft",
     "review_again": "The notebook changed or is still saving. Review it again before discarding.",
+    "notebook_picker": "The host whose notebooks are listed",
     "notebook_missing": "This notebook is no longer on that host.",
     "page_conflict": "Someone else changed {$page}. The edits overlap.",
     "not_saved": "{$host} didn't save the change: {$why}"

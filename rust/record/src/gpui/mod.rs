@@ -320,7 +320,7 @@ pub struct Record {
     wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
     wrote_rx: std::sync::mpsc::Receiver<hosted::Progress>,
     /// The Bots as Baude's left bar has them: each under the Bot that started it.
-    bot_rows: Vec<hosted::BotRow>,
+    drawer: hosted::Drawer<std::sync::Arc<gpui::RenderImage>>,
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
     /// the dropdown's hosts, each one's notebooks and Bots' docs through it.
     network: client_core::network::Network,
@@ -332,8 +332,6 @@ pub struct Record {
     open_first: bool,
     pending_notebook: Option<String>,
     want_first: bool,
-    /// Their pictures, by (session, stamp).
-    bot_faces: std::collections::HashMap<(String, String), std::sync::Arc<gpui::RenderImage>>,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
     /// The hosts whose last write failed, said once (recordhosts: a toast while nothing failed before it), not again
@@ -525,7 +523,7 @@ impl Record {
             wake_writer,
             wrote_tx,
             wrote_rx,
-            bot_rows: Vec::new(),
+            drawer: Default::default(),
             network: {
                 let _inside = bots_runtime().enter();
                 client_core::network::Network::start(client_core::network::NetworkOptions {
@@ -540,7 +538,6 @@ impl Record {
             open_first: false,
             pending_notebook: None,
             want_first: false,
-            bot_faces: Default::default(),
             hosted_error: None,
             save_failed: Default::default(),
             scene: launch.scene.clone(),
@@ -596,12 +593,12 @@ impl Record {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
                 let name = me.host_name(&b.key);
                 let mut marked = false;
-                let bots = me.store.books_tab == "bots" && b.books.iter().any(|n| n.id != hosted::SHARED_BOOK);
+                let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.drawer.rows).is_empty());
                 let hidden = b.pending_ids().find_map(|id| {
                     let why = b.book_refusal(id, &[])?;
-                    let row = if bots { me.bot_rows.iter().any(|r| r.book == *id) }
+                    let row = if bots { me.drawer.rows.iter().any(|r| r.book == *id) }
                         else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
-                    if me.side && me.hosted.key == b.key && row {
+                    if me.side && me.store.drawer_mark_visible(me.read_once, bots) && me.hosted.key == b.key && row {
                         marked = true;
                         None
                     } else { Some(why) }
@@ -864,6 +861,8 @@ impl Record {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
                     #[cfg(feature = "snapshot")]
+                    "late-host" => this.late_host_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
@@ -1103,7 +1102,7 @@ impl Record {
         }
         self.want_first = false;
         self.store.host = key;
-        self.bot_rows.clear();
+        self.drawer.switch_host();
         self.read_once = false;
         self.hosted_error = None;
         self.open_first = true;
@@ -1123,7 +1122,7 @@ impl Record {
             cx.notify();
             return;
         };
-        let had: std::collections::BTreeSet<(String, String)> = self.bot_faces.keys().cloned().collect();
+        let (generation, had) = self.drawer.request();
         let picked = self.store.host.clone();
         let stamp = self.hosted.stamp();
         self.reading = true;
@@ -1137,19 +1136,27 @@ impl Record {
         cx.spawn(async move |this, cx| {
             let listed = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.reading = false;
-                // (another host picked meanwhile: this one's list isn't the one shown)
-                if this.store.host != picked {
-                    return;
-                }
-                match listed {
-                    Ok(listing) => this.took_host(listing, stamp),
-                    Err(why) => this.hosted_error = Some(why),
-                }
-                cx.notify();
+                this.host_listed(&picked, generation, stamp, listed, cx);
             });
         })
         .detach();
+    }
+
+    fn host_listed(
+        &mut self, picked: &str, generation: u64, stamp: u64,
+        listed: Result<hosted::Listing, String>, cx: &mut Context<Self>,
+    ) {
+        self.reading = false;
+        // Switching away and back also invalidates the advertised picture stamps.
+        if self.store.host != picked || !self.drawer.accepts(generation) {
+            self.read_host(cx);
+            return;
+        }
+        match listed {
+            Ok(listing) => self.took_host(listing, stamp),
+            Err(why) => self.hosted_error = Some(why),
+        }
+        cx.notify();
     }
 
     /// The host's notebooks taken in (this machine's: only its Bots'). One with changes here its host hasn't taken
@@ -1160,10 +1167,10 @@ impl Record {
         self.read_once = true;
         for (session, stamp, png) in listing.pictures {
             if let Some(face) = frontend_gpui::skin::decode(&png) {
-                self.bot_faces.insert((session, stamp), face);
+                self.drawer.faces.insert((session, stamp), face);
             }
         }
-        self.bot_rows = listing.rows;
+        self.drawer.rows = listing.rows;
         let here = self.here();
         let listed: Vec<Notebook> = listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)).collect();
         let keep = self.current.clone();
@@ -1173,7 +1180,7 @@ impl Record {
             return;
         }
         // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
-        for r in &self.bot_rows {
+        for r in &self.drawer.rows {
             let mut n = Notebook::new(&format!("{} (Bot)", r.name));
             n.id = r.book.clone();
             n.fresh = false;
@@ -1600,6 +1607,8 @@ impl Record {
     }
 
     fn new_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.select_books_tab(false);
+        self.save_soon(cx);
         if !self.here() {
             // (another host's: made here, sent to it with its first save)
             // (one made and not yet named reused, as this machine's blank one is: nothing's sent till it's named)
@@ -3123,14 +3132,14 @@ impl Record {
         };
         let ink = theme.foreground;
         // (a group's heading, as Baude's: its name small, bold and faint; its + at the end)
-        let heading = |label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
+        let heading = |inset: f32, label: gpui::AnyElement, plus: Option<gpui::AnyElement>| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(2.))
                 .mt(px(tree::HEADER_TOP + tree::SPACE))
-                .mx(px(tree::MARGIN))
-                .pl(px(tree::PAD_H + tree::HEADER_START))
+                .mr(px(tree::MARGIN))
+                .pl(px(inset))
                 .pr(px(tree::PAD_H))
                 .min_h(px(tree::ROW))
                 .child(label)
@@ -3150,6 +3159,10 @@ impl Record {
         let plus = |id: &'static str, on_click: Box<dyn Fn(&mut Window, &mut App)>| {
             div()
                 .id(id)
+                .when(id == "new-book", |el| el.tooltip(|window, cx| {
+                    let shortcut = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" };
+                    gpui_kit::tooltip::Tooltip::new(format!("New {} ({shortcut})", book(false))).build(window, cx)
+                }))
                 .size(px(24.))
                 .flex()
                 .items_center()
@@ -3184,6 +3197,7 @@ impl Record {
         use frontend_gpui::sidebar_tree::wrap;
         let m = me.clone();
         let pages_head = heading(
+            tree::MARGIN + tree::FOLD_SIZE + 2.,
             title("Pages".into(), true).into_any_element(),
             Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
         );
@@ -3217,8 +3231,10 @@ impl Record {
         }
         // (the foot's drawer: Notebooks, and Bots beside it while this machine has any (each Bot's docs, a notebook
         // of its own, as recordwindow's books tabs); the Shared notebook among the notebooks)
-        let has_bots = self.hosted.books.iter().any(|b| b.id != hosted::SHARED_BOOK);
-        let on_bots = has_bots && self.store.books_tab == "bots";
+        let listed = hosted::drawer_bots(&self.hosted.books, &self.drawer.rows);
+        let has_bots = !listed.is_empty();
+        let on_bots = self.store.showing_bots(has_bots);
+        let folded = self.store.books_folded;
         let tab = |id: &'static str, label: String, on: bool| {
             let me = me.clone();
             div()
@@ -3227,7 +3243,11 @@ impl Record {
                 .child(title(label, on))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
-                        this.store.books_tab = if id == "bots-tab" { "bots" } else { "notebooks" }.into();
+                        if has_bots {
+                            this.store.select_books_tab(id == "bots-tab");
+                        } else {
+                            this.store.toggle_books();
+                        }
                         if id == "bots-tab" {
                             this.read_host(cx);
                         }
@@ -3237,23 +3257,70 @@ impl Record {
                 })
         };
         let m = me.clone();
+        let toggle = me.clone();
+        let arrow = tree::fold_button("fold-books", folded, ink)
+            .opacity(0.65)
+            .on_click(move |_, _, cx| toggle.update(cx, |this, cx| {
+                this.store.toggle_books();
+                this.save_soon(cx);
+                cx.notify();
+            }));
         let books_head = heading(
+            tree::MARGIN,
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(tab("books-tab", book(true), !on_bots))
+                .child(div().flex().items_center().gap(px(2.)).child(arrow).child(tab("books-tab", book(true), !on_bots)))
                 .when(has_bots, |el| el.child(tab("bots-tab", say("common.bots", &[]), on_bots)))
                 .into_any_element(),
             (!on_bots).then(|| plus("new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))))),
         );
+        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
+        // (recordhosts.show_host_state: P211-3))
+        let note = self.host_note().map(|said| {
+            div()
+                .mx(px(tree::MARGIN))
+                .mt(px(tree::SPACE))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(theme.warning.opacity(0.15))
+                .text_size(px(body * 0.85))
+                .child(said)
+        });
+        let sidebar = div()
+            .w(px(SIDE_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(note)
+            .child(pages_head)
+            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head));
+        if folded {
+            return sidebar.into_any_element();
+        }
+        // Match the taller list so the header stays put when switching tabs.
+        let bots_height: f32 = listed.iter().map(|r| {
+            tree::SPACE + if r.depth == 0 { tree::BOT_ROW } else { tree::ROW }
+        }).sum();
+        let mut books: Vec<(String, String)> = if self.here() {
+            self.store.notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect()
+        } else {
+            self.hosted.books.iter().filter(|n| !hosted::is_bot_book(&n.id))
+                .map(|n| (n.id.clone(), n.full_name())).collect()
+        };
+        if let Some(shared) = self.hosted.books.iter().find(|b| b.id == hosted::SHARED_BOOK) {
+            books.push((shared.id.clone(), hosted::bot_name(shared)));
+        }
+        let books_height = books.len() as f32 * (tree::ROW + tree::SPACE);
+        let drawer_height = (bots_height.max(books_height) + 6.).min(240.);
         let current = self.current.clone();
         let mut list: Vec<gpui::AnyElement> = Vec::new();
         if on_bots {
             // (each Bot as Baude's left bar draws it: its picture shaded into the page, a sub-Bot's smaller under the
             // Bot that started it, the tree's lines joining them)
-            let listed: Vec<&hosted::BotRow> =
-                self.bot_rows.iter().filter(|r| self.hosted.books.iter().any(|b| b.id == r.book)).collect();
             let depths: Vec<usize> = listed.iter().map(|r| r.depth).collect();
             let anchor = |i: usize| {
                 tree::MARGIN
@@ -3265,7 +3332,7 @@ impl Record {
                 let top = r.depth == 0;
                 let height = if top { tree::BOT_ROW } else { tree::ROW };
                 let face =
-                    r.picture.as_ref().and_then(|stamp| self.bot_faces.get(&(r.session.clone(), stamp.clone())).cloned());
+                    r.picture.as_ref().and_then(|stamp| self.drawer.faces.get(&(r.session.clone(), stamp.clone())).cloned());
                 let picked = current.as_deref() == Some(r.book.as_str());
                 let geometry = tree::Geometry::of_depths(&depths, i, anchor, half);
                 let (id, m) = (r.book.clone(), me.clone());
@@ -3304,20 +3371,6 @@ impl Record {
                 list.push(wrap(inner.into_any_element(), geometry.segments(height, ink.opacity(0.35))));
             }
         } else {
-            // (this machine's: records.json's; another host's: its own, as it lists them)
-            let mut books: Vec<(String, String)> = if self.here() {
-                self.store.notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect()
-            } else {
-                self.hosted
-                    .books
-                    .iter()
-                    .filter(|n| !hosted::is_bot_book(&n.id))
-                    .map(|n| (n.id.clone(), n.full_name()))
-                    .collect()
-            };
-            if let Some(shared) = self.hosted.books.iter().find(|b| b.id == hosted::SHARED_BOOK) {
-                books.push((shared.id.clone(), hosted::bot_name(shared)));
-            }
             let flat = vec![0usize; books.len()];
             for (i, (id, name)) in books.into_iter().enumerate() {
                 let picked = current.as_deref() == Some(id.as_str());
@@ -3338,29 +3391,8 @@ impl Record {
                 list.push(wrap(inner, segments));
             }
         }
-        // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
-        // (recordhosts.show_host_state: P211-3))
-        let note = self.host_note().map(|said| {
-            div()
-                .mx(px(tree::MARGIN))
-                .mt(px(tree::SPACE))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(theme.warning.opacity(0.15))
-                .text_size(px(body * 0.85))
-                .child(said)
-        });
-        div()
-            .w(px(SIDE_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .children(note)
-            .child(pages_head)
-            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
-            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
-            .child(div().id("books").pb(px(6.)).max_h(px(320.)).overflow_y_scroll().children(list))
+        sidebar.child(div().id(if on_bots { "bot-list" } else { "books" })
+                .pb(px(6.)).h(px(drawer_height)).overflow_y_scroll().children(list))
             .into_any_element()
     }
 
@@ -4167,6 +4199,7 @@ impl Render for Record {
         let host_me = me.clone();
         let host = Button::new("host")
             .ghost()
+            .tooltip(say("hosts.notebook_picker", &[]))
             // (its name, then the arrow, as the gtk-rs window's dropdown)
             .child(
                 div()

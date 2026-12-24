@@ -1590,25 +1590,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         } else {
             (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
         };
-        let arrow = div()
-            .id(SharedString::from(format!("fold:{}", group.key)))
-            .size(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .cursor_pointer()
+        let arrow = tree::fold_button(
+            SharedString::from(format!("fold:{}", group.key)), folded, folder_ink.unwrap_or(theme.foreground),
+        )
             .opacity(if folded { 0.75 } else { 0. })
             .group_hover(hover_group.clone(), |s| s.opacity(0.75))
-            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-            .child(tinted(
-                if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" },
-                folder_ink.unwrap_or(theme.foreground),
-            ))
-            .tooltip(move |window, cx| {
-                gpui_kit::tooltip::Tooltip::new(say(if folded { "common.expand" } else { "common.collapse" }, &[]))
-                    .build(window, cx)
-            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.view.folded_groups.remove(&key) {
                     this.view.folded_groups.insert(key.clone());

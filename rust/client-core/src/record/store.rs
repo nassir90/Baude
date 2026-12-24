@@ -459,6 +459,26 @@ pub struct Store {
 }
 
 impl Store {
+    /// An absent Bots tab is temporary while the selected host answers.
+    pub fn showing_bots(&self, has_bots: bool) -> bool {
+        has_bots && self.books_tab == "bots"
+    }
+
+    /// Before the first listing the temporary Notebooks view can still
+    /// be replaced by Bots. Do not rely on a mark that may disappear.
+    pub fn drawer_mark_visible(&self, listed: bool, bot: bool) -> bool {
+        !self.books_folded && (listed || self.books_tab != "bots") && (self.books_tab == "bots") == bot
+    }
+
+    pub fn select_books_tab(&mut self, bots: bool) {
+        self.books_tab = if bots { "bots" } else { "notebooks" }.into();
+        self.books_folded = false;
+    }
+
+    pub fn toggle_books(&mut self) {
+        self.books_folded = !self.books_folded;
+    }
+
     /// records.json in Record's folder (data_dir).
     pub fn open() -> Self {
         Self::at(data_dir().join("records.json"))
@@ -741,6 +761,40 @@ pub fn write_whole(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn startup_does_not_hide_a_refusal_behind_the_temporary_notebooks_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::at(dir.path().join("records.json"));
+        store.select_books_tab(true);
+        assert!(!store.drawer_mark_visible(false, false));
+        assert!(!store.drawer_mark_visible(false, true));
+        assert!(!store.drawer_mark_visible(true, false));
+        assert!(store.drawer_mark_visible(true, true));
+        store.select_books_tab(false);
+        assert!(store.drawer_mark_visible(false, false));
+        store.toggle_books();
+        assert!(!store.drawer_mark_visible(true, false));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn drawer_remembers_the_tab_and_fold_across_hosts_and_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::at(path.clone());
+        store.select_books_tab(true);
+        store.toggle_books();
+        store.save().unwrap();
+        let mut restored = Store::at(path);
+        assert!(restored.books_folded);
+        assert!(!restored.showing_bots(false));
+        assert!(restored.showing_bots(true));
+        restored.select_books_tab(false);
+        assert!(!restored.books_folded);
+        assert!(!restored.showing_bots(true));
+    }
 
     #[test]
     fn incomplete_handover_keeps_the_original_notebook() {

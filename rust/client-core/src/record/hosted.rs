@@ -79,6 +79,83 @@ pub struct BotSession {
     pub parent: Option<String>,
 }
 
+/// A listing may omit pictures advertised at the start of that read.
+/// Clearing them invalidates the reply even after switching back to that host.
+pub struct Drawer<P> {
+    generation: u64,
+    pub faces: std::collections::HashMap<(String, String), P>,
+    pub rows: Vec<BotRow>,
+}
+
+impl<P> Default for Drawer<P> {
+    fn default() -> Self {
+        Self { generation: 0, faces: Default::default(), rows: Vec::new() }
+    }
+}
+
+impl<P> Drawer<P> {
+    pub fn switch_host(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.faces.clear();
+        self.rows.clear();
+    }
+
+    pub fn request(&self) -> (u64, BTreeSet<(String, String)>) {
+        (self.generation, self.faces.keys().cloned().collect())
+    }
+
+    pub fn accepts(&self, generation: u64) -> bool {
+        generation == self.generation
+    }
+}
+
+#[test]
+fn cleared_pictures_require_a_fresh_listing_after_switching_back() {
+    let mut drawer = Drawer::default();
+    let picture = ("forecast".to_owned(), "v1".to_owned());
+    drawer.faces.insert(picture.clone(), 42);
+    drawer.rows = tree(&[], &[BotSession {
+        id: "forecast".into(), name: "Forecast".into(), picture: Some("v1".into()), parent: None,
+    }]);
+    let (a, had) = drawer.request();
+    assert!(drawer.accepts(a) && had.contains(&picture));
+    drawer.switch_host();
+    assert!(!drawer.accepts(a));
+    assert!(drawer.rows.is_empty() && drawer.faces.is_empty());
+    let (b, _) = drawer.request();
+    drawer.switch_host();
+    assert!(!drawer.accepts(a) && !drawer.accepts(b));
+    let (again, had) = drawer.request();
+    assert!(drawer.accepts(again) && had.is_empty());
+}
+
+/// Only show rows the selected host can open, including its new empty Bot books.
+pub fn drawer_bots<'a>(books: &[Notebook], rows: &'a [BotRow]) -> Vec<&'a BotRow> {
+    if rows.is_empty() { return Vec::new(); }
+    let ids: BTreeSet<_> = books.iter().map(|b| b.id.as_str()).collect();
+    rows.iter().filter(|row| ids.contains(row.book.as_str())).collect()
+}
+
+#[test]
+fn drawer_uses_only_the_selected_hosts_bot_books_and_pictures() {
+    let sessions = [BotSession {
+        id: "rain".into(), name: "Rain".into(), picture: Some("12".into()), parent: None,
+    }];
+    let rows = tree(&[], &sessions);
+    let mut books = vec![Notebook::new("Studio")];
+    let mut shared = Notebook::new("Shared");
+    shared.id = SHARED_BOOK.into();
+    books.push(shared);
+    assert!(drawer_bots(&books, &rows).is_empty());
+    let mut bot = Notebook::new("Rain");
+    bot.id = rows[0].book.clone();
+    books.push(bot);
+    let shown = drawer_bots(&books, &rows);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].picture.as_deref(), Some("12"));
+    assert!(drawer_bots(&books, &[]).is_empty());
+}
+
 /// Every Bot in tree order: each under the Bot that started it (spawned_by), at its depth; one whose starter isn't a
 /// Bot here at the top. Those with docs in the order their books came, then those with none yet (a sub-Bot that
 /// hasn't written any: its notebook empty till something's written in it).

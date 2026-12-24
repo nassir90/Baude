@@ -66,6 +66,9 @@ pub(super) struct MetaPanel {
     drawn: u64,
     /// What was said first, shown till the transcript has it.
     pub(super) first_said: Option<String>,
+    /// Its transcript's been asked for since: read once its first turn's over, for that first message's own record (the
+    /// host says nothing of it), so it can be gone back to like the rest.
+    pub(super) read_back: bool,
     /// Why the last start or send failed.
     note: Option<String>,
     starting: bool,
@@ -131,6 +134,7 @@ impl MetaPanel {
             blocks: Vec::new(),
             drawn: u64::MAX,
             first_said: None,
+            read_back: false,
             note: None,
             starting: false,
             actions: 0,
@@ -567,6 +571,7 @@ impl Record {
         if start.is_some() {
             self.meta.about = Some(self.store.host.clone());
             self.meta.first_said = Some(record_meta::said_of(&text));
+            self.meta.read_back = false;
             self.meta.drawn = u64::MAX;
         } else {
             self.meta.blocks.push(ChatBlock::User(record_meta::said_of(&text)));
@@ -758,6 +763,7 @@ impl Record {
         };
         self.meta.drawn = size;
         let uuids = history.user_uuids();
+        let ended = history.ended > 0;
         let mut blocks: Vec<ChatBlock> = history
             .blocks
             .into_iter()
@@ -767,11 +773,16 @@ impl Record {
             })
             .collect();
         if let Some(first) = self.meta.first_said.clone() {
-            if blocks.iter().any(|b| matches!(b, ChatBlock::User(_))) {
+            // (that one itself: the next may be there before it)
+            if blocks.iter().any(|b| matches!(b, ChatBlock::User(t) if t.trim_start().starts_with(first.trim()))) {
                 self.meta.first_said = None;
             } else {
                 blocks.insert(0, ChatBlock::User(first));
             }
+        }
+        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) && let Some(client) = self.network.client(&chat.host) {
+            let id = chat.id.clone();
+            drop(bots_runtime().spawn(async move { client.attach_app_tools(&id).await }));
         }
         let mut own = match self.meta.first_said {
             None => client_core::history::revert_targets(&uuids, &blocks),

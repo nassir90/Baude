@@ -88,6 +88,9 @@ pub(super) struct MetaPage {
     /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
     /// start's prompt to the window that started it, as it doesn't a send's: network.said).
     first_said: Option<String>,
+    /// Its transcript's been asked for since: read once its first turn's over, for that first message's own record (the
+    /// host says nothing of it), so it can be gone back to like the rest.
+    read_back: bool,
     pub(super) pending: meta::PendingPrompt,
     shown_hint: String,
     /// Its find bar, while it's open.
@@ -171,6 +174,7 @@ impl MetaPage {
             gone: None,
             untold: false,
             first_said: None,
+            read_back: false,
         }
     }
 
@@ -584,6 +588,7 @@ impl Shell {
         self.meta.starting = start.is_some();
         if start.is_some() {
             self.meta.first_said = Some(text.clone());
+            self.meta.read_back = false;
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
@@ -722,6 +727,7 @@ impl Shell {
         self.meta.spent = history.cost;
         self.meta.call_running = history.has_unanswered_call();
         let uuids = history.user_uuids();
+        let ended = history.ended > 0;
         // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
         let blocks: Vec<Arc<ChatBlock>> = history
             .blocks
@@ -741,6 +747,10 @@ impl Shell {
             } else {
                 blocks.insert(0, Arc::new(ChatBlock::User(first)));
             }
+        }
+        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) && let Some(client) = self.network.client(&chat.host) {
+            let id = chat.id.clone();
+            drop(self.runtime.spawn(async move { client.attach_app_tools(&id).await }));
         }
         let old = Rc::clone(&self.meta.blocks);
         let mut grouped = client_core::history::grouped(&blocks, &old);

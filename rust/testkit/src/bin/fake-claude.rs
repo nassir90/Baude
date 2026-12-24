@@ -116,7 +116,11 @@ impl Fake {
         }
     }
 
-    fn out(&mut self, obj: Value) {
+    fn out(&mut self, mut obj: Value) {
+        // (a message is told by the uuid its transcript keeps it by)
+        if matches!(obj["type"].as_str(), Some("assistant" | "user")) && obj["uuid"].is_null() {
+            obj["uuid"] = json!(uuid::Uuid::new_v4().to_string());
+        }
         let mut stdout = std::io::stdout().lock();
         if obj["type"] == "result" {
             let _ = writeln!(stdout, "{}", self.rate_limit_event());
@@ -134,7 +138,7 @@ impl Fake {
             }
             Some(kind @ ("assistant" | "user")) => {
                 let kind = kind.to_owned();
-                self.keep(&kind, &obj["message"], &[]);
+                self.keep(&kind, &obj["message"], &[("uuid", obj["uuid"].clone())]);
             }
             Some("result") if !self.said_text.is_empty() => {
                 self.keep(

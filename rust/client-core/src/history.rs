@@ -907,6 +907,13 @@ pub struct ChatHistory {
     /// its record's uuid (user_marks), so it can be reverted as one taken in from the transcript can (BaudeInternal#698:
     /// a message sent in this window had no ⟳ till the chat was read again).
     said_at: std::collections::HashMap<String, usize>,
+    /// Those said before the turn going on began (`answering`): it takes them in, so its end commits them (the host
+    /// tells an attached window nothing of the transcript's copy of a message: only a reading of it does). One said
+    /// while it goes on waits for the next's.
+    in_turn: Vec<String>,
+    answering: bool,
+    /// How many turns have ended since the window was attached.
+    pub ended: usize,
     /// The texts of the messages said here with no uuid their host knows (a Send now's run of several, `_local`) that
     /// the transcript hasn't yet: its copy of one, and its host's word of it, are left out by their text.
     local_said: Vec<(String, Option<usize>)>,
@@ -1544,6 +1551,9 @@ impl ChatHistory {
                 return;
             }
             self.said.push(uuid.clone());
+            if !self.answering {
+                self.in_turn.push(uuid.clone());
+            }
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
             // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
@@ -1559,6 +1569,9 @@ impl ChatHistory {
                 self.blocks.push(ChatBlock::User(text));
             }
             return;
+        }
+        if live && row.parent_tool_use_id.is_none() && matches!(row.kind.as_str(), "stream_event" | "assistant") {
+            self.answering = true;
         }
         if row.kind == "stream_event" {
             if let Some(event) = row.event {
@@ -1670,6 +1683,14 @@ impl ChatHistory {
         }
         if role == "result" || prompt {
             self.end_open(stop);
+        }
+        if role == "result" {
+            self.ended += 1;
+            self.answering = false;
+            for uuid in std::mem::take(&mut self.in_turn) {
+                self.commit_echo(&uuid);
+            }
+            self.in_turn = self.said.clone();
         }
         // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on)
         if role == "result"
@@ -2916,6 +2937,26 @@ mod turn_tests {
         transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"said here"}}"#).unwrap());
         transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"h2","message":{"role":"user","content":"one\n\ntwo"}}"#).unwrap());
         assert_eq!(ChatHistory::read(&transcript).user_uuids(), [Some("u0".into()), Some("u1".into()), Some("h2".into())]);
+    }
+
+    #[test]
+    fn a_message_said_here_can_be_reverted_once_its_turns_over() {
+        let mut transcript = Transcript::default();
+        let mut after = |row: &str| {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+            ChatHistory::read(&transcript)
+        };
+        assert_eq!(after(r#"{"type":"_said","uuid":"u1","message":{"role":"user","content":"first"}}"#).user_uuids(), [None]);
+        after(r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"ok"}]}}"#);
+        // (said while it's answered: not known to be in the transcript till the turn that takes it is over)
+        after(r#"{"type":"_said","uuid":"u2","message":{"role":"user","content":"second"}}"#);
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+        assert_eq!(after(result).user_uuids(), [Some("u1".into()), None]);
+        let over = after(result);
+        assert_eq!(over.user_uuids(), [Some("u1".into()), Some("u2".into())]);
+        // (its transcript's copy, come later, isn't shown again)
+        let copied = after(r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"second"}}"#);
+        assert_eq!((copied.blocks.len(), copied.ended), (over.blocks.len(), 2));
     }
 
     #[test]

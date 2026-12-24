@@ -993,6 +993,31 @@ mod tests {
         assert_eq!(r.items.len(), 2);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn task_endings_are_notes_but_never_copied_as_speech() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"one","message":{"content":"Run both checks"}}"#,
+            r#"{"type":"user","uuid":"two","message":{"content":"<task-notification><status>completed</status><summary>Background command \"build\" completed (exit code 0)</summary></task-notification>"}}"#,
+            r#"{"type":"user","uuid":"three","message":{"content":"<task-notification><status>failed</status><summary>Background command \"lint\nsecond line\" failed (exit code 2)</summary></task-notification>"}}"#,
+            r#"{"type":"assistant","uuid":"four","message":{"id":"m","content":[{"type":"text","text":"One passed."}]}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let items = read_chat(&path);
+        assert_eq!(items.len(), 4);
+        for (item, name, failure) in [(&items[1], "build", false), (&items[2], "lint", true)] {
+            let Said::Note { text, failed, .. } = item else { panic!("expected a task note") };
+            assert_eq!(*failed, failure);
+            assert!(text.contains(name));
+            assert_eq!(text.lines().count(), 1);
+            assert!(!text.contains('<'));
+        }
+        let copied = chat_text(&path, "Checks", "/sample");
+        assert_eq!(copied, "# Checks\n\n/sample\n\n**You:**\n\nRun both checks\n\n**Claude:**\n\nOne passed.");
+    }
+
     #[test]
     fn citations_round_trip() {
         let link = citation_link(

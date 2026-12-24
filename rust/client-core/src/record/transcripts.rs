@@ -304,12 +304,7 @@ pub fn compact_text(meta: &CompactMeta) -> String {
         });
     }
     if let Some(ms) = meta.duration_ms.filter(|t| *t >= 1000.0) {
-        let s = (ms / 1000.0).round() as u64;
-        parts.push(if s < 60 {
-            format!("{s}s")
-        } else {
-            format!("{}m {}s", s / 60, s % 60)
-        });
+        parts.push(crate::when::span(ms / 1000.0));
     }
     parts.join(" · ")
 }

@@ -200,11 +200,7 @@ pub(super) fn dims(data: &Arc<[u8]>) -> (f32, f32) {
 }
 
 pub(super) fn size_said(n: usize) -> String {
-    if n >= 1_000_000 {
-        say("images.size_mb", &[("mb", format!("{:.1}", n as f64 / 1e6).as_str().into())])
-    } else {
-        say("images.size_kb", &[("kb", format!("{}", (n as f64 / 1e3).ceil() as u64).as_str().into())])
-    }
+    client_core::size::said(Some(n as f64), client_core::size::Bytes::Image)
 }
 
 /// A file of it: the one it came from, else its bytes written to the temporary folder (opened or shown in its folder).

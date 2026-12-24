@@ -259,38 +259,9 @@ pub fn delta(added: u64, removed: u64) -> Line {
     line
 }
 
-/// How long ago a time was: just now, 5m ago, … 2y ago.
-pub fn time_ago(at: i64, now: i64) -> String {
-    let keys = ["years_ago", "months_ago", "weeks_ago", "days_ago", "hours_ago", "minutes_ago", "just_now"];
-    since(at, now, keys)
-}
-
-/// How long ago, shorter still, for a column of them: now, 5m, … 2y.
-pub fn time_short(at: i64, now: i64) -> String {
-    since(at, now, ["years", "months", "weeks", "days", "hours", "minutes", "now"])
-}
-
-fn since(at: i64, now: i64, keys: [&str; 7]) -> String {
-    let secs = (now - at).max(0);
-    let units = [365 * 86400, 30 * 86400, 7 * 86400, 86400, 3600, 60];
-    match units.iter().position(|n| secs >= *n) {
-        Some(i) => say(&format!("time.{}", keys[i]), &[("n", (secs / units[i]).into())]),
-        None => say(&format!("time.{}", keys[6]), &[]),
-    }
-}
-
 /// A time in full, local: 00:00 Mon 4th May 2020.
 pub fn full_time(at: i64) -> String {
-    let Ok(ts) = Timestamp::from_second(at) else {
-        return String::new();
-    };
-    let z = ts.to_zoned(TimeZone::system());
-    format!(
-        "{} {} {}",
-        z.strftime("%H:%M %a"),
-        say("time.day_of_month", &[("day", i64::from(z.day()).into())]),
-        z.strftime("%B %Y")
-    )
+    baude_units::full_time(at as f64, |day| say("time.day_of_month", &[("day", day.into())]))
 }
 
 /// Now, epoch seconds.
@@ -482,14 +453,6 @@ mod tests {
             .map(|p| p.number)
             .collect();
         assert_eq!(got, vec![2, 1, 4, 3]);
-    }
-
-    #[test]
-    fn ages() {
-        assert_eq!(time_ago(100, 100), time_ago(100, 50));
-        assert_ne!(time_ago(0, 7200), time_ago(0, 30));
-        assert_eq!((time_ago(0, 7200), time_short(0, 7200)), ("2h ago".into(), "2h".into()));
-        assert_eq!(time_short(0, 45 * 86400), "1mo");
     }
 
     #[test]

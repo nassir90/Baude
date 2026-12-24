@@ -16,7 +16,7 @@ use client_core::{
     copy::say,
     record::{
         BACKUP_EVERY_S, HOME, SAVE_MS, RIGHT_PAGES, TabTarget, backup_zip, book, hosted,
-        export::{export_zip, size_text, zip_sizes},
+        export::{export_zip, zip_sizes},
         pages::{LINK_RE, page_target, resolve_page, short_page},
         short_dir,
         store::{Notebook, OpenChat, Store},
@@ -190,6 +190,11 @@ enum SignalView {
 }
 
 use client_core::record::meta::PageMark;
+
+/// An exported file's size, as the file manager will say it.
+fn size_said(n: usize) -> String {
+    client_core::size::said(Some(n as f64), client_core::size::Bytes::Decimal)
+}
 
 fn page_tint(mark: &PageMark, cx: &App) -> gpui::Hsla {
     use frontend_gpui::theme::{number_or, token_or};
@@ -3060,8 +3065,8 @@ impl Record {
             cx.spawn(async move |this, cx| {
                 let (alone, whole) = task.await;
                 let said = match whole {
-                    Some(whole) => format!("{}, or {} with glossary and chats", size_text(alone), size_text(whole)),
-                    None => format!("{}; with glossary and chats, not known", size_text(alone)),
+                    Some(whole) => format!("{}, or {} with glossary and chats", size_said(alone), size_said(whole)),
+                    None => format!("{}; with glossary and chats, not known", size_said(alone)),
                 };
                 let _ = this.update(cx, |this, cx| {
                     if !this.accepts_settings(&visit) { return; }

@@ -1116,7 +1116,7 @@ pub fn run_facts(run: &Run) -> String {
     );
     let mut facts = vec![run.error.clone().unwrap_or_default(), kind];
     if run.ended.is_some() {
-        facts.push(span(run.seconds.unwrap_or(0.)));
+        facts.push(crate::when::span(run.seconds.unwrap_or(0.)));
     }
     facts
         .into_iter()
@@ -1125,26 +1125,6 @@ pub fn run_facts(run: &Run) -> String {
         .join(" · ")
 }
 
-/// A length of time said short: 45s, 2m 5s, 1h 12m.
-pub fn span(seconds: f64) -> String {
-    let s = seconds.round().max(0.) as i64;
-    if s >= 3600 {
-        say(
-            "time.hours_minutes",
-            &[
-                ("hours", (s / 3600).into()),
-                ("minutes", (s % 3600 / 60).into()),
-            ],
-        )
-    } else if s >= 60 {
-        say(
-            "time.minutes_seconds",
-            &[("minutes", (s / 60).into()), ("seconds", (s % 60).into())],
-        )
-    } else {
-        say("time.seconds", &[("seconds", s.into())])
-    }
-}
 
 /// Has every chat the run started said how its first turn finished, or is the run over long enough ago that its page
 /// stops looking?

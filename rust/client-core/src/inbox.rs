@@ -11,6 +11,7 @@ use baude_wire::types::{
 };
 
 pub use crate::when::{clock_when, date_group};
+use crate::when::clock_ahead;
 use crate::{
     copy::say,
     desktop::{self, Dot},
@@ -377,7 +378,7 @@ pub fn warning_line(alert: &UsageAlert, now: f64) -> String {
         ],
     )];
     if let Some(resets) = alert.resets.as_ref().and_then(|r| r.as_f64()) {
-        words.push(say("usage_alerts.resets", &[("time", clock_when(resets, now).into())]));
+        words.push(say("usage_alerts.resets", &[("time", clock_ahead(resets, now).into())]));
     }
     words.push(say(
         "usage_alerts.chats",

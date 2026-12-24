@@ -20,11 +20,11 @@ use serde_json::{Map, Value, json};
 
 use super::{
     kubeconfig::{
-        self as lk, KErr, kube_fmt_age, kube_get, kube_run, kube_run_opt, kube_seconds, loads,
+        self as lk, KErr, kube_get, kube_run, kube_run_opt, kube_seconds, loads,
     },
     py,
 };
-use crate::wording::say;
+use crate::{lookupkube::fmt_age, wording::say};
 
 pub(crate) const KUBE_REFRESH_S: u64 = 10;
 pub(crate) const KUBE_LOG_TAIL: i64 = 500;
@@ -446,25 +446,6 @@ pub(crate) fn quantity(text: &str) -> Option<f64> {
     Some(n * scale)
 }
 
-/// n bytes in words, in powers of 1024.
-pub(crate) fn fmt_bytes(n: Option<f64>) -> String {
-    let Some(n) = n else {
-        return "N/A".into();
-    };
-    let mut v = n.max(0.0);
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut i = 0;
-    while i < units.len() - 1 && v >= 1024.0 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{v:.0}{}", units[i])
-    } else {
-        format!("{v:.1}{}", units[i])
-    }
-}
-
 // ---------------------------------------------------------------- pods (typed: pod.rs)
 /// How a status reads: "ok", "warn" or "bad", or None.
 pub(crate) fn kube_status_tone(text: &str) -> Option<&'static str> {
@@ -592,7 +573,7 @@ fn age_col(title: &str, path: &'static [&'static str]) -> Col {
     col(title, Some("age"), move |o, c| {
         let s = kube_seconds(ks(o, path), c.now);
         Some((
-            json!(kube_fmt_age(s)),
+            json!(fmt_age(s)),
             Key::V(s.map_or(Value::Null, py::float)),
         ))
     })
@@ -710,7 +691,7 @@ fn mem_col(f: Usage) -> Col {
     col("Memory", None, move |o, c| {
         let v = f(o, c, 1).flatten();
         Some((
-            json!(fmt_bytes(v)),
+            json!(baude_units::iec(v)),
             Key::V(v.map_or(json!(-1), |v| json!(v))),
         ))
     })
@@ -1459,7 +1440,7 @@ fn printer_cell(values: &[Value], kind: &str, now: f64) -> (String, Value) {
         } else {
             None
         };
-        return (kube_fmt_age(s), s.map_or(Value::Null, py::float));
+        return (fmt_age(s), s.map_or(Value::Null, py::float));
     }
     if (kind == "integer" || kind == "number") && v.is_number() {
         let n = if kind == "integer" && py::f(v).fract() == 0.0 && !py::is_int(v) {
@@ -1989,7 +1970,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
                             col("Duration", None, |o, c| {
                                 let d = job_duration(o, c);
                                 Some((
-                                    json!(kube_fmt_age(d)),
+                                    json!(fmt_age(d)),
                                     Key::V(match d {
                                         Some(d) if d != 0.0 => py::float(d),
                                         _ => json!(0),
@@ -2624,7 +2605,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
                         let s =
                             kube_seconds(or(get(o, "lastTimestamp"), get(o, "eventTime")), c.now);
                         Some((
-                            json!(kube_fmt_age(s)),
+                            json!(fmt_age(s)),
                             Key::V(s.map_or(Value::Null, py::float)),
                         ))
                     }),
@@ -3493,10 +3474,10 @@ fn kube_use(
     allocatable: Option<f64>,
     memory: bool,
 ) -> wire::KubeUse {
-    let fmt = |v: Option<f64>| if memory { fmt_bytes(v) } else { fmt_cores(v) };
+    let fmt = |v: Option<f64>| if memory { baude_units::iec(v) } else { fmt_cores(v) };
     let alloc = match allocatable {
         None => String::new(),
-        Some(a) if memory => fmt_bytes(Some(a)),
+        Some(a) if memory => baude_units::iec(Some(a)),
         Some(a) => {
             let n = if a % 1.0 != 0.0 {
                 json!(round2(a))
@@ -3555,7 +3536,7 @@ fn fmt_cell(kind: wire::KubeShareColumnKind, n: Option<f64>, none: &str) -> Stri
         (K::Share, Some(n)) => format!("{}%", py::round(n)),
         (K::Count, n) => format!("{}", n.unwrap_or(0.0) as i64),
         (_, None) => none.into(),
-        (K::Bytes, n) => fmt_bytes(n),
+        (K::Bytes, n) => baude_units::iec(n),
         (_, n) => fmt_cores(n),
     }
 }
@@ -3737,7 +3718,7 @@ mod tests {
         assert_eq!(col_title("Up-to-date"), "Up-to-date");
         assert_eq!(kube_quantity(Some(&json!("250m"))), Some(0.25));
         assert_eq!(kube_quantity(Some(&json!("1Ki"))), Some(1024.0));
-        assert_eq!(fmt_bytes(Some(134217728.0)), "128.0MiB");
+        assert_eq!(baude_units::iec(Some(134217728.0)), "128.0MiB");
         let steps = kube_jsonpath(r#".status.conditions[?(@.type=="Ready")].status"#).unwrap();
         let o = json!({"status": {"conditions": [{"type": "A", "status": "x"}, {"type": "Ready", "status": "True"}]}});
         assert_eq!(jsonpath_find(&o, &steps).unwrap(), vec![json!("True")]);

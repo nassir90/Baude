@@ -74,7 +74,7 @@ fn listing_turn(session: &str, cwd: &str, start: usize) -> Vec<String> {
             session,
             cwd,
             json!({"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": format!("t{start}"), "content": "total 8\nbaude.py", "is_error": false}]}),
+            {"type": "tool_result", "tool_use_id": format!("t{start}"), "content": "total 8\nREADME.md", "is_error": false}]}),
         ),
         record(
             "assistant",

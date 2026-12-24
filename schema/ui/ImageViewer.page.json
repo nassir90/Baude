@@ -10,14 +10,6 @@
     "A picture on the side panel's Files page",
     "Click a linked picture, video or PDF (LinkedMedia), or a folded run's thumbnail (ToolGroup)"
   ],
-  "code": [
-    "lightbox.py:Lightbox",
-    "lightbox.py:ZoomPicture",
-    "imageviews.py:ImageActions",
-    "imageviews.py:FileImageActions",
-    "imageviews.py:make_image_interactive",
-    "lightbox.py:image_description"
-  ],
   "copy": [
     "images",
     "common",
@@ -301,11 +293,5 @@
         "images.copied"
       ]
     }
-  ],
-  "scenes": [
-    "26-image-viewer",
-    "27-image-menu",
-    "25-image-read",
-    "31-markdown-image"
   ]
 }

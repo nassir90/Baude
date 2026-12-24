@@ -319,7 +319,7 @@ impl Fake {
         let allowed = answer["behavior"] == "allow";
         self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": tid, "is_error": !allowed,
-             "content": if allowed { "total 8\nbaude.py" } else { "Permission denied by user" }}]}}));
+             "content": if allowed { "total 8\nREADME.md" } else { "Permission denied by user" }}]}}));
         let done = if allowed {
             "Done, one file."
         } else {

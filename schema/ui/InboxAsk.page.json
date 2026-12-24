@@ -9,12 +9,7 @@
     "back / forward in the tab history"
   ],
   "code": [
-    "inboxview.py:AskView",
-    "inboxview.py:AskPage",
-    "inboxview.py:AskMarkdown",
-    "baudelib/inbox.py:Inbox",
-    "Inbox.kt:AskScreen",
-    "baudelib/chattools.py"
+    "Inbox.kt:AskScreen"
   ],
   "copy": [
     "inbox",
@@ -434,12 +429,6 @@
     }
   ],
   "scenes": [
-    "inbox-ask",
-    "inbox-ask-route",
-    "inbox-ask-proposal",
-    "inbox-ask-stopped",
-    "inbox-chat-ask",
-    "inbox-chat-stopped",
-    "inbox-chat-answered"
+    "inbox-ask"
   ]
 }

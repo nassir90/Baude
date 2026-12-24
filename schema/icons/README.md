@@ -1,7 +1,7 @@
 # icons
 
 Every icon Baude, Record, Emission and the Android app draw, an SVG file each, in a folder for each set. The desktop
-apps read them as they run (`baudelib/icons.py`); the Android app's build makes Kotlin of them (`build.gradle.kts`'s
+apps read them as they run (built into them); the Android app's build makes Kotlin of them (`build.gradle.kts`'s
 `baudeIcons`). A symbolic icon is named as GTK's icon theme looks it up (`<name>-symbolic.svg`), drawn on a 16 square.
 
 | Folder | What | Licence | From |

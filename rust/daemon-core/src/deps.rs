@@ -1,8 +1,8 @@
 //! The programs a host's features need that aren't Baude's own (schema/deps), as baudelib/deps.py finds them:
 //! `program` (where one is), `info` (the wire's Dep) and `missing` (its Dep if it isn't here). A way is an env var
 //! (`decides`: set, even empty, it's the only answer), `which` (on PATH, but not `not`), a `glob`, a `run` that
-//! succeeds (its answer kept 30 s), or a probe. A GObject typelib is found by its file, a Python module by python3's
-//! import system. BAUDE_HIDE_DEPS hides some, as in Python.
+//! succeeds (its answer kept 30 s), or a shared library's file (`lib`), or a probe.
+//! BAUDE_HIDE_DEPS hides some.
 #![allow(dead_code)] // (used as the area ports land)
 
 #[cfg(unix)]
@@ -59,7 +59,7 @@ struct Entry {
     start: Option<HashMap<String, String>>,
 }
 
-/// A way it's found: an env var, on PATH, a glob, a probe, a GObject typelib, a Python module, or a command that runs.
+/// A way it's found: an env var, on PATH, a glob, a probe, a system library, or a command that runs.
 #[derive(Default, Deserialize)]
 struct Way {
     env: Option<String>,
@@ -71,9 +71,8 @@ struct Way {
     not: Option<String>,
     glob: Option<String>,
     probe: Option<String>,
-    gi: Option<String>,
-    version: Option<String>,
-    python: Option<String>,
+    /// A shared library, by its file (libwebkit2gtk-4.1.so.0).
+    lib: Option<String>,
     run: Option<Vec<String>>,
 }
 
@@ -188,25 +187,21 @@ fn probe(name: &str) -> Option<i64> {
     }
 }
 
-/// Is a GObject typelib of namespace and version here (GI_TYPELIB_PATH's, then the system's folders)? The apps load
-/// it with PyGObject; the host only looks for its file.
-fn typelib(namespace: &str, version: &str) -> bool {
-    let file = format!("{namespace}-{version}.typelib");
-    let mut dirs: Vec<PathBuf> = env::var_os("GI_TYPELIB_PATH")
+/// Is a shared library of that file name here: in LD_LIBRARY_PATH's folders, then the system's (Debian's a folder per
+/// architecture under /usr/lib)?
+fn library(file: &str) -> bool {
+    let mut dirs: Vec<PathBuf> = env::var_os("LD_LIBRARY_PATH")
         .map(|p| env::split_paths(&p).collect())
         .unwrap_or_default();
-    for dir in [
-        "/opt/homebrew/lib",
-        "/usr/local/lib",
-        "/usr/lib",
-        "/usr/lib64",
-    ] {
-        dirs.push(Path::new(dir).join("girepository-1.0"));
-    }
+    dirs.extend(["/usr/lib64", "/usr/lib", "/usr/local/lib", "/run/current-system/sw/lib"].map(PathBuf::from));
     if let Ok(entries) = std::fs::read_dir("/usr/lib") {
-        dirs.extend(entries.flatten().map(|e| e.path().join("girepository-1.0")));
+        dirs.extend(entries.flatten().map(|e| e.path()));
     }
-    dirs.iter().any(|d| d.join(&file).is_file())
+    library_in(&dirs, file)
+}
+
+fn library_in(dirs: &[PathBuf], file: &str) -> bool {
+    dirs.iter().any(|d| d.join(file).is_file())
 }
 
 /// What a way gives: Some(None) found, Some(Some(n)) a probe's count, None not found.
@@ -217,18 +212,8 @@ fn found(way: &Way) -> Option<Option<i64>> {
     if let Some(name) = &way.probe {
         return probe(name).map(Some);
     }
-    if let (Some(namespace), Some(version)) = (&way.gi, &way.version) {
-        return typelib(namespace, version).then_some(None);
-    }
-    if let Some(module) = &way.python {
-        // (a module the apps' Python can import, asked of python3 on PATH)
-        let argv = [
-            "python3",
-            "-c",
-            "import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)",
-            module,
-        ];
-        return ran(&argv.map(str::to_owned)).then_some(None);
+    if let Some(file) = &way.lib {
+        return library(file).then_some(None);
     }
     if let Some(argv) = &way.run {
         return ran(argv).then_some(None);
@@ -334,7 +319,7 @@ pub(crate) fn info(key: &str) -> wire::Dep {
         name: d.name.clone(),
         r#where: d.place,
         present: there,
-        fix: Some(fix.map(|f| filled(f))),
+        fix: Some(fix.map(|f| f.to_owned())),
         link: Some(d.link.clone()),
         group: Some(d.group.clone()),
         check: Some(d.of.is_some()),
@@ -480,31 +465,6 @@ pub(crate) fn report() -> Vec<wire::Dep> {
     out
 }
 
-/// An install command with the apps' Python put in, as deps._filled: {python} its executable, {managed}
-/// --break-system-packages where it's externally managed (PEP 668's marker, outside a venv). Asked of python3 once.
-fn filled(fix: &str) -> String {
-    static PYTHON: OnceLock<(String, bool)> = OnceLock::new();
-    if !fix.contains('{') {
-        return fix.to_owned();
-    }
-    let (python, managed) = PYTHON.get_or_init(|| {
-        let code = "import os, shlex, sys, sysconfig; print(shlex.quote(sys.executable)); \
-print(int(sys.prefix == sys.base_prefix and os.path.exists(os.path.join(sysconfig.get_path('stdlib'), 'EXTERNALLY-MANAGED'))))";
-        let out = Command::new("python3").args(["-c", code]).stdin(Stdio::null()).output();
-        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        let mut lines = text.lines();
-        (lines.next().unwrap_or("python3").to_owned(), lines.next() == Some("1"))
-    });
-    fix.replace("{python}", python).replace(
-        "{managed}",
-        if *managed {
-            "--break-system-packages "
-        } else {
-            ""
-        },
-    )
-}
-
 /// docker as it's run here: where it was found, else by its name.
 pub(crate) fn docker() -> String {
     program("docker").map_or("docker".to_owned(), |p| p.to_string_lossy().into_owned())
@@ -545,5 +505,16 @@ mod docker_found {
             std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(glob_first(&docker.to_string_lossy()), Some(docker));
+    }
+
+    /// WebKitGTK's found by its library's file (not one a program would run), wherever the system keeps it.
+    #[test]
+    fn webkitgtk_is_found_by_its_library() {
+        let ways = &table()["webkit"].detect["linux"];
+        let file = ways[0].lib.as_deref().unwrap();
+        let (dir, empty) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(dir.path().join(file), "").unwrap();
+        assert!(library_in(&[empty.path().into(), dir.path().into()], file));
+        assert!(!library_in(&[empty.path().into()], file));
     }
 }

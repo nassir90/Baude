@@ -763,19 +763,6 @@ abstract class Screens(private val theme: String) {
         }.positionInRoot.y // (unclipped: boundsInRoot is cut to what shows)
     }
 
-    // (the foot on a host without line_profiler: what's missing and how it's installed, in Line Profiling's place)
-    @Test fun telemetryNoProfiler() {
-        telemetryFixture(profiler = false)
-        show {
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
-                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(1500.dp)) {
-                dev.baude.android.TelemetryPage()
-            }
-        }
-        laidOut()
-        screen("40f-telemetry-no-profiler")
-    }
-
     // (Settings → Access on a host: each capability's rule, Chosen Members with a switch for each member it knows of)
     @Test fun access() {
         accessFixture()
@@ -951,19 +938,16 @@ abstract class Screens(private val theme: String) {
         }
     }
 
-    private fun telemetryFixture(profiler: Boolean = true, memory: Boolean = false) {
+    private fun telemetryFixture(memory: Boolean = false) {
         FixtureConnection.up(activity, Mesh.hosts.first()) { m ->
-            if (m.optString("op") == "deps") return@up org.json.JSONObject().put("op", "deps").put("req", m.opt("req"))
-                .put("deps", org.json.JSONArray(listOf(org.json.JSONObject().put("dep", "line_profiler").put("name", "line_profiler")
-                    .put("where", "host").put("present", false).put("fix", "sudo apt install python3-line-profiler"))))
             if (m.optString("op") != "telemetry_read") return@up null
             val now = System.currentTimeMillis() / 1000.0
             val rng = java.util.Random(7)
-            val state = org.json.JSONObject().put("on", true).put("line_profiler", profiler).put("line_profiling", true)
+            val state = org.json.JSONObject().put("on", true).put("line_profiler", true).put("line_profiling", true)
                 .put("machine", true)
                 .apply { if (memory) put("trace_memory", false) }
                 .put("profiling", org.json.JSONArray(listOf(org.json.JSONObject().put("app", "host").put("default", true)
-                    .put("functions", org.json.JSONArray(listOf("baudelib.telemetry.Telemetry.sample"))))))
+                    .put("functions", org.json.JSONArray(listOf("daemon_core::telemetry::sample"))))))
             val out = org.json.JSONObject().put("op", "telemetry_read").put("req", m.opt("req")).put("host", Mesh.hosts.first().id)
                 .put("state", state)
             when (m.optJSONArray("what")?.optString(0)) {
@@ -1084,10 +1068,10 @@ abstract class Screens(private val theme: String) {
                 }
                 "profiles" -> out.put("profiles", org.json.JSONArray(listOf(org.json.JSONObject().put("at", now - 30)
                     .put("from", now - 60).put("app", "host").put("lines", org.json.JSONArray(listOf(
-                        org.json.JSONObject().put("file", "baudelib/telemetry.py").put("line", 271).put("function", "sample")
-                            .put("code", "stats = proc_stats(sorted(pids))").put("hits", 120).put("seconds", 0.912),
-                        org.json.JSONObject().put("file", "baudelib/telemetry.py").put("line", 131).put("function", "_mac_memory")
-                            .put("code", "if libc.host_statistics64(host, 4, ctypes.byref(vm), ctypes.byref(count)) == 0:")
+                        org.json.JSONObject().put("file", "daemon-core/src/telemetry.rs").put("line", 271).put("function", "sample")
+                            .put("code", "let stats = proc_stats(&pids);").put("hits", 120).put("seconds", 0.912),
+                        org.json.JSONObject().put("file", "daemon-core/src/machine.rs").put("line", 131).put("function", "mac_memory")
+                            .put("code", "if unsafe { host_statistics64(host, 4, vm, &mut count) } == 0 {")
                             .put("hits", 120).put("seconds", 0.402)))),
                     org.json.JSONObject().put("at", now - 30).put("from", now - 60).put("app", "record").put("lines", org.json.JSONArray(listOf(
                         org.json.JSONObject().put("file", "recordstore.py").put("line", 498).put("function", "take")
@@ -1159,9 +1143,8 @@ abstract class Screens(private val theme: String) {
                     dep("kubeconfig", "kubeconfig", false, null, "window.kubernetes").put("check", true)
                         .put("link", "https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/"),
                     docker.put("group", "window.database_schemas"),
-                    dep("vte", "VTE", true, "sudo apt install gir1.2-vte-3.91", "deps.multiplex").put("where", "app"),
                     dep("xvfb", "Xvfb", true, "sudo apt install xvfb", "deps.multiplex"),
-                    dep("webkit", "WebKitGTK", true, "sudo apt install gir1.2-webkit-6.0", "mesh_versions.emission").put("where", "app"),
+                    dep("webkit", "WebKitGTK", true, "sudo apt install libwebkit2gtk-4.1-0", "mesh_versions.emission").put("where", "app"),
                     dep("node", "Node.js", true, "sudo apt install nodejs npm", "side_panel.signal").put("where", "app"))))
                 "deciders" -> r.put("what", "list").put("deciders", org.json.JSONArray(listOf( // (one answering, one not)
                     org.json.JSONObject().put("value", "triage").put("id", "triage").put("name", "Triage")

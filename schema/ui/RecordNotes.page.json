@@ -11,13 +11,6 @@
     "back/forward history",
     "Meta's action card for a page"
   ],
-  "code": [
-    "diaryeditor.py:DiaryEditor",
-    "recordui.py:NotesView",
-    "recordui.py:PageHistory",
-    "recordui.py:EditControls",
-    "codeview.py:FindInText"
-  ],
   "copy": [
     "find",
     "edit_review",

@@ -253,7 +253,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:click-media:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -1451,6 +1451,8 @@ impl Shell {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
                 shell.scene_attached(window, cx);
+            } else if scene == "voice:frame-keys" {
+                shell.scene_in_frame(Self::scene_frame_keys, window, cx);
             } else if scene == "voice:web-picture" {
                 shell.scene_web_picture(window, cx);
             } else if scene == "voice:click-media:frame" {

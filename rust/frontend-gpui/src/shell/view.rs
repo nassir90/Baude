@@ -191,21 +191,28 @@ impl Shell {
         {
             return true;
         }
+        if self.escape_chat(modifiers, window, cx) {
+            return true;
+        }
+        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+            return true;
+        }
+        false
+    }
+
+    /// Escape in the active chat, whichever window it's in: its selection let go of, its find closed, else what's being
+    /// dictated into its box.
+    pub(super) fn escape_chat(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
         if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
-        } else if modifiers != gpui::Modifiers::default() {
-            return false;
-        } else if self.escape_dictation(window, cx) {
-            return true;
-        } else if self.chat_busy() && !self.read_only().0
-            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
-        {
-            self.stop_turn(cx);
         } else {
-            return false;
+            return modifiers == gpui::Modifiers::default() && self.escape_dictation(window, cx);
         }
         true
     }

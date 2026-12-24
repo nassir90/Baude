@@ -288,6 +288,11 @@ fn spot(key: &str, more: bool) -> Option<Point<gpui::Pixels>> {
 impl Shell {
     /// `voice:click-media:frame`: the same in a window of its own (a frame's chat pane), the Baude window behind it.
     pub(in crate::shell) fn scene_click_media_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scene_in_frame(Self::scene_click_media, window, cx);
+    }
+
+    /// A scene run in a frame's window, a chat in it.
+    pub(in crate::shell) fn scene_in_frame(&mut self, scene: fn(&mut Self, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
             let mut asked = false;
             let start = Instant::now();
@@ -309,9 +314,81 @@ impl Shell {
                     continue;
                 }
                 let Ok(Some(frame)) = cx.update(|_, cx| crate::shell::frames::scene_chat(cx)) else { continue };
-                let _ = cx.update(|_, cx| frame.update(cx, |_, window, cx| owner.update(cx, |shell, cx| shell.scene_click_media(window, cx))));
+                let _ = cx.update(|_, cx| frame.update(cx, |_, window, cx| owner.update(cx, |shell, cx| scene(shell, window, cx))));
                 return;
             }
+        })
+        .detach();
+    }
+
+    /// `voice:frame-keys` (#744): the box of a chat in a window of its own takes dictation's keys as the Baude window's does,
+    /// whatever that one shows: Space held starts it, held again sends, and Escape ends it. Then the window closed under it: the Baude window's to go on with, never left listening unseen.
+    pub(in crate::shell) fn scene_frame_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let main = self.window;
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
+            for page in [false, true] {
+                // (the Baude window at its chat, then at another page: no matter to the box here)
+                hands
+                    .until("the Baude window's page", |shell, _, _| {
+                        shell.aside = page.then_some(crate::shell::Aside::Meta);
+                        true
+                    })
+                    .await;
+                hands.write().await;
+                hands.key("space", false);
+                hands.until("Space held begins a dictation", |shell, _, _| shell.voice.dictation.is_some()).await;
+                // (let go of before any microphone's asked for)
+                hands.until("let go of", |shell, _, _| { shell.voice.clear_dictation(); true }).await;
+                hands.up("space");
+                hands.until("the box emptied", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_value("", window, cx)); true }).await;
+                let speaker = hands.listen().await;
+                hands.say(&speaker, "Sent by Space", "Sent by Space").await;
+                hands.send().await;
+                hands.until("Space let go sends it", |shell, _, cx| shell.composer.read(cx).value().is_empty()).await;
+                hands
+                    .until("sent once", |shell, _, cx| {
+                        said(shell, cx).0.iter().filter(|w| *w == "Sent by Space").count() == 1 + usize::from(page)
+                    })
+                    .await;
+                hands.say(&speaker, "Kept", "Kept").await;
+                hands.write().await;
+                hands.key("escape", true);
+                hands.until("a held Escape's repeat ends nothing", |shell, _, _| shell.voice.dictation.as_ref().is_some_and(|d| d.listening())).await;
+                hands.key("escape", false);
+                hands.up("escape");
+                hands.until("Escape ends it, its words kept", |shell, _, cx| shell.voice.dictation.is_none() && shell.composer.read(cx).value().trim() == "Kept").await;
+                hands.until("the box emptied", |shell, window, cx| { shell.composer.update(cx, |i, cx| i.set_value("", window, cx)); true }).await;
+                eprintln!("voice:frame-keys: {}", if page { "with the Baude window at another page" } else { "with the Baude window at its chat" });
+            }
+            let speaker = hands.listen().await;
+            hands.say(&speaker, "Left here", "Left here").await;
+            let owner = hands.owner.clone();
+            let _ = hands.cx.update(|window, _| window.remove_window());
+            // (the Baude window's from here: this one's gone)
+            let start = Instant::now();
+            let mut watched = false;
+            while !watched && start.elapsed() < Duration::from_secs(5) {
+                hands.cx.background_executor().timer(Duration::from_millis(100)).await;
+                speaker.say("on");
+                watched = main
+                    .update(&mut **hands.cx, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        owner.update(cx, |shell, cx| {
+                            shell.voice.dictation.is_none() || shell.composer.read(cx).value().contains("on")
+                        })
+                    })
+                    .is_ok_and(|w| w.unwrap_or(false));
+            }
+            if !watched {
+                eprintln!("voice scene FAILED: the window closed, its dictation left listening with nobody to stop it");
+                std::process::exit(1);
+            }
+            eprintln!("voice:frame-keys passed");
+            let app: &mut gpui::AsyncApp = hands.cx;
+            app.update(|cx| cx.quit());
         })
         .detach();
     }
@@ -620,15 +697,10 @@ impl Shell {
                     eprintln!("voice:click-media: sound {how}");
                 }
             }
-            // (a frame's box has no Escape of its own: only the Baude window's ends it)
-            if framed {
-                hands.until("the dictation let go", |shell, _, _| { shell.voice.clear_dictation(); true }).await;
-                if let Some((key, more)) = targets.first() {
-                    hands.moved(main, key, *more).await;
-                }
-            } else {
-                hands.key("escape", false);
-                hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            hands.key("escape", false);
+            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            if framed && let Some((key, more)) = targets.first() {
+                hands.moved(main, key, *more).await;
             }
             eprintln!("voice:click-media passed: {} opened, {} sounds", targets.len(), sounds.len());
             // (done: no wait for the snapshot's)

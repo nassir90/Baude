@@ -435,6 +435,8 @@ pub(crate) struct Session {
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,
+    /// More top-level messages arrived while the host awaited a context count.
+    pub context_pending: bool,
     /// Renames its claude was asked to make: route id -> (connection, request, title, when it's done without it).
     pub renames: BTreeMap<String, (u64, Value, String, Instant)>,
 }

@@ -400,3 +400,46 @@ mod tests {
         assert!(groups[0].1[1].lone);
     }
 }
+
+#[test]
+fn chat_actions_and_host_views_have_distinct_menu_sections() {
+    use Action::*;
+    let menu = sections();
+    assert_eq!(menu[0], Section::Items(vec![Record, CopyTranscript, ReadOnly]));
+    assert_eq!(Record.label(), say("bot_memory.open_in_record", &[]));
+    assert!(!Record.label().ends_with(['…', '.']));
+    let views = [Kubernetes, Docker, Databases, Terminal, Browser];
+    assert_eq!(menu[2], Section::Items(views.to_vec()));
+    assert!(views.into_iter().all(Action::family));
+    assert!(browser_here(Browser, None, Some("local")));
+    assert!(browser_here(Browser, Some("local"), Some("local")));
+    assert!(!browser_here(Browser, Some("remote"), Some("local")));
+    assert!(!browser_here(Terminal, Some("local"), Some("local")));
+}
+
+#[test]
+fn read_only_and_custom_groups_persist_independently() {
+    use crate::{row_menu, state::Settings};
+    let mut settings = Settings::default();
+    settings.read_only_sessions = read_only_kept(&settings, "watch", true);
+    row_menu::create_group(&mut settings, "Empty".into(), None);
+    for id in ["watch", "write"] {
+        row_menu::create_group(&mut settings, "Active".into(), Some(id.into()));
+    }
+    row_menu::rename_group(&mut settings, "Active", "Review");
+    let bytes = serde_json::to_vec(&settings).unwrap();
+    let mut restored: Settings = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored.group_names.as_ref().unwrap(), &["Empty", "Review"]);
+    for id in ["watch", "write"] {
+        assert_eq!(restored.chat_groups.as_ref().unwrap()[id], "Review");
+    }
+    row_menu::delete_group(&mut restored, "Review");
+    assert_eq!(restored.group_names.as_ref().unwrap(), &["Empty"]);
+    for id in ["watch", "write"] {
+        assert!(restored.chat_groups.as_ref().unwrap()[id].is_empty());
+    }
+    assert!(read_only(&restored, "watch"));
+    assert!(!read_only(&restored, "write"));
+    restored.read_only_sessions = read_only_kept(&restored, "watch", false);
+    assert!(!read_only(&restored, "watch"));
+}

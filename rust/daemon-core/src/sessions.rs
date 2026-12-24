@@ -2166,6 +2166,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     if response.succeeded() {
                         keep_context(server, &mut session, gave);
                     }
+                    if std::mem::take(&mut session.context_pending) {
+                        ask_context(server, &mut session);
+                    }
                     server.sessions.insert(sid, session);
                     return;
                 } else if let Some((conn, theirs)) = session.routes.remove(rid) {
@@ -2325,7 +2328,15 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     true,
                     None,
                 );
-                if context_changes(&kind, said.subtype.as_deref()) && kind != "result" {
+                if context_progress(&said) {
+                    // A burst of replies needs only one follow-up count. Let the
+                    // current answer update the meter before asking again.
+                    if session.context_route.is_some() {
+                        session.context_pending = true;
+                    } else {
+                        ask_context(server, &mut session);
+                    }
+                } else if context_changes(&kind, said.subtype.as_deref()) && kind != "result" {
                     ask_context(server, &mut session);
                 }
                 if kind == "result" {
@@ -2391,6 +2402,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             crate::tasks::agent_gone(server, &sid);
             crate::shellmcp::release(&sid);
             session.process = None;
+            session.context_route = None;
+            session.context_pending = false;
             session.busy = false;
             session.interrupted = None;
             session.acting = false;
@@ -2615,6 +2628,13 @@ pub(crate) fn rename_overdue(server: &mut Server) {
     }
 }
 
+/// Complete messages in this conversation, excluding streamed fragments and subagent traffic.
+fn context_progress(said: &crate::agentmsg::Said) -> bool {
+    said.top()
+        && (said.is("assistant")
+            || said.is("user") && said.blocks().iter().any(|b| b.kind.as_deref() == Some("tool_result")))
+}
+
 /// Whether what's sent to an agent (a control request's subtype) or come from it (a message's type and subtype)
 /// changes how much of its window it's used, asked again after: a turn's end, a compaction, a model picked, a revert
 /// (P475: the count is the host's listing's, for every app; as it starts, it's asked once it's ready).
@@ -2675,6 +2695,7 @@ fn ask_context(server: &mut Server, session: &mut Session) {
     }
     let key = format!("srv_{}", server.token());
     if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+        session.context_pending = false;
         session.context_route = Some(key.clone());
         proc.send(json!({"type":"control_request","request_id":key,"request":{"subtype":"get_context_usage"}}));
     }
@@ -3631,6 +3652,21 @@ mod unanswered_asks {
 
 #[cfg(test)]
 mod context_asked {
+    #[test]
+    fn replies_and_tool_results_advance_only_their_own_meter() {
+        use crate::agentmsg::Said;
+        use serde_json::json;
+        let advances = |msg| super::context_progress(&Said::of(&msg));
+        assert!(advances(json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done"}]}})));
+        let mut tool = json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}});
+        assert!(advances(tool.clone()));
+        tool["parent_tool_use_id"] = json!("child");
+        assert!(!advances(tool));
+        assert!(!advances(json!({"type":"assistant","parent_tool_use_id":"child"})));
+        assert!(!advances(json!({"type":"user","message":{"content":"hi"}})));
+        assert!(!advances(json!({"type":"stream_event"})));
+    }
+
     #[test]
     fn the_context_count_is_asked_again_as_it_changes() {
         use super::context_changes as asked;

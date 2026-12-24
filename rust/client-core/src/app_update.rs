@@ -123,11 +123,42 @@ pub fn running_code(app: App) -> u64 {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let Some(exe) = crate::restart::program_path().map(|p| real(&p)) else { return 0 };
     let folder = real(&app.folder());
-    let Ok(rest) = exe.strip_prefix(&folder) else { return 0 };
+    code_in(&folder, &exe)
+}
+
+fn code_in(folder: &Path, exe: &Path) -> u64 {
+    let Ok(rest) = exe.strip_prefix(folder) else { return 0 };
     rest.components()
         .next()
         .and_then(|c| c.as_os_str().to_str()?.parse().ok())
         .unwrap_or(0)
+}
+
+/// A companion running from a versioned suite can follow a newer installation.
+/// A checkout or standalone binary always restarts in place.
+pub fn companion_restart(name: &str) -> Option<PathBuf> {
+    let current = crate::restart::program_path()?;
+    let app = this_app();
+    let code = running_code(app);
+    let next = (code > 0).then(|| installed_program(app)).flatten();
+    Some(newer_companion(name, code, next.as_deref(), &app.folder()).unwrap_or(current))
+}
+
+fn newer_companion(name: &str, running: u64, installed: Option<&Path>, root: &Path) -> Option<PathBuf> {
+    let program = installed?;
+    let code = code_in(root, program);
+    if running == 0 || code <= running {
+        return None;
+    }
+    let candidate = crate::app_list::suite_bin(program.parent()?, name)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if candidate.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(candidate)
 }
 
 /// Where the build this process runs came from (BaudeInternal#701).
@@ -830,6 +861,29 @@ mod tests {
         assert_eq!(verify_after_restart(App::Gpui), None);
         unsafe { std::env::remove_var("BAUDE_APPS_DIR") };
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_newer_installed_suite_with_record_can_take_over_a_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let bin = root.join("1056/Baude GPUI.app/Contents/MacOS");
+        std::fs::create_dir_all(&bin).unwrap();
+        let app = bin.join(format!("frontend-gpui{}", std::env::consts::EXE_SUFFIX));
+        let record = bin.join(format!("record-gpui{}", std::env::consts::EXE_SUFFIX));
+        let resolve = |running| newer_companion("record", running, Some(&app), root);
+        assert!(resolve(1055).is_none());
+        std::fs::write(&record, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(resolve(1055).is_none());
+            std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(resolve(1055), Some(record));
+        for running in [0, 1056, 1057] {
+            assert!(resolve(running).is_none());
+        }
     }
 
     #[test]

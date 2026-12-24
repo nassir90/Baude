@@ -355,7 +355,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn page_body(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         Some(match self.hp().page {
             Page::General => return None,
-            Page::Subscriptions => self.subs_page(look, window, cx),
+            Page::Subscriptions => self.subs_page(look, cx),
             Page::Dependencies => self.deps_page(look, window, cx),
             Page::Telemetry => self.telemetry_page(look, cx),
             Page::Access => self.access_page(look, window, cx),
@@ -1581,7 +1581,6 @@ pub trait HostPagesOps: HostPagesHost {
     fn subs_page(
         &mut self,
         look: Look,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = self.settings_now();
@@ -1711,7 +1710,7 @@ pub trait HostPagesOps: HostPagesHost {
         }
         for section in &self.hp().subs {
             let rows: Vec<_> = section.missing_tools()
-                .map(|dep| dep_row(dep, None, look, window, cx))
+                .map(|dep| dep_row(dep, None, look, cx))
                 .collect();
             if !rows.is_empty() {
                 let title = if shown > 1 { section.name() } else { say("deps.title", &[]) };
@@ -2049,7 +2048,7 @@ pub trait HostPagesOps: HostPagesHost {
                     for (title, deps) in deps_page::grouped(reply, d.host.local()) {
                         let rows = deps
                             .iter()
-                            .map(|dep| dep_row(dep, None, look, window, cx))
+                            .map(|dep| dep_row(dep, None, look, cx))
                             .collect();
                         out.push(kit::group(Some(title.into()), None, rows, look).into_any_element());
                     }
@@ -3068,7 +3067,6 @@ pub fn dep_row<T: HostPagesHost>(
     dep: &Dep,
     title: Option<String>,
     look: Look,
-    window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
     use gpui_kit::ActiveTheme as _;

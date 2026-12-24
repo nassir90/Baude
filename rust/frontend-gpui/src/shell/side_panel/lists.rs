@@ -468,7 +468,7 @@ pub fn empty(text: String, theme: &Theme) -> AnyElement {
         .w_full()
         .text_center()
         .text_color(theme.muted_foreground)
-        .child(frontend_gpui::words::words(SharedString::from(format!("empty-{text}")), text))
+        .child(frontend_gpui::words::words(gpui::SharedString::from(format!("empty-{text}")), text))
         .into_any_element()
 }
 

@@ -1132,7 +1132,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let title = if self.aside == Some(super::Aside::Meta) {
             say("meta_settings.title", &[])
         } else {
-            self.current().map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+            self.current().or_else(|| self.chat_was()).map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
         };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
@@ -2359,7 +2359,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
         });
         let host_note = host_note.map(|said| {
-            frontend_gpui::host_list::away_note(said, metrics.caption, theme).mx(px(14.)).mt(px(4.))
+            frontend_gpui::host_list::away_note(said, metrics.caption, &theme).mx(px(14.)).mt(px(4.))
         });
         ground
             .children(start)

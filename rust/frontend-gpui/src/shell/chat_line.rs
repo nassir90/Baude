@@ -11,8 +11,8 @@ use client_core::{
     wire::types::{Info, Session},
 };
 use frontend_gpui::words::words;
-use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
-use gpui_kit::{ActiveTheme, Sizable, button::Button};
+use gpui::{AppContext as _, Context, Div, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui_kit::{ActiveTheme, Sizable, button::{Button, ButtonVariants as _}};
 
 use super::{Shell, app_update, view::row};
 
@@ -92,6 +92,11 @@ impl Shell {
         })
     }
 
+    /// The open chat as its host last had it: still its title once its host has it no more.
+    pub(super) fn chat_was(&self) -> Option<&Session> {
+        self.showing.as_ref().filter(|s| Some(&s.chat) == self.view.selected_chat.as_ref())?.was.as_ref()
+    }
+
     /// Why the open chat's earlier messages aren't there, though it can be written to.
     pub(super) fn unread(&self) -> Option<String> {
         let item = self.view.selected_chat.as_ref()?;
@@ -126,6 +131,7 @@ impl Shell {
             .children(line.button.map(|(label, act)| {
                 Button::new("chat-line-act")
                     .xsmall()
+                    .outline()
                     .flex_shrink_0()
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| this.chat_line_act(act, window, cx)))

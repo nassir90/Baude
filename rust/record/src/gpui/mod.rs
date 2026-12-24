@@ -3380,7 +3380,7 @@ impl Record {
         // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
         // (recordhosts.show_host_state: P211-3))
         let note = self.host_note().map(|said| {
-            frontend_gpui::host_list::away_note(said, body * 0.85, theme).mx(px(tree::MARGIN)).mt(px(tree::SPACE))
+            frontend_gpui::host_list::away_note(said, body * 0.85, &theme).mx(px(tree::MARGIN)).mt(px(tree::SPACE))
         });
         let sidebar = div()
             .w(px(SIDE_WIDTH))

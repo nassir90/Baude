@@ -26,6 +26,8 @@ pub struct SharedText {
     /// A line of the lines around it (copied with one line break between, as a code box's): else a paragraph of its
     /// own (a blank line between).
     lines: bool,
+    pills: Vec<super::PlacedPill>,
+    moves: Option<std::rc::Rc<super::Moves>>,
     inline: Arc<Mutex<InlineState>>,
     state: Entity<TextViewState>,
 }
@@ -44,12 +46,19 @@ impl SharedText {
         });
         let inline = Arc::new(Mutex::new(InlineState::default()));
         inline.lock().expect("fresh").set_text(text.into());
-        Self { id, highlights, mono: Vec::new(), lines: true, inline, state }
+        Self { id, highlights, mono: Vec::new(), lines: true, pills: Vec::new(), moves: None, inline, state }
     }
 
     /// These ranges in the code font (a highlight can't change the font): laid out as the same text drawn with them.
     pub fn mono(mut self, ranges: Vec<Range<usize>>) -> Self {
         self.mono = ranges;
+        self
+    }
+
+    /// Its links that are pills, written into its text already (place_pills).
+    pub fn pills(mut self, pills: Vec<super::PlacedPill>, moves: super::Moves) -> Self {
+        self.pills = pills;
+        self.moves = Some(std::rc::Rc::new(moves));
         self
     }
 
@@ -81,6 +90,7 @@ impl Element for SharedText {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut inner = Inline::new(self.id.clone(), self.inline.clone(), vec![], self.highlights.clone())
             .mono(self.mono.clone())
+            .placed(self.pills.clone(), self.moves.clone())
             .into_any_element();
         let layout = inner.request_layout(window, cx);
         (layout, inner)

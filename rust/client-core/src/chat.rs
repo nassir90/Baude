@@ -92,6 +92,8 @@ pub struct ChatOptions {
     pub fast: bool,
     /// The group a new chat's started in (desktop::new_chat_group); a parent's own, for a child, comes first.
     pub group: Option<String>,
+    /// The subscription it's started on, for one replacing a chat that had it; a parent's own, for a child, comes first.
+    pub account: Option<String>,
 }
 
 /// One unsent session per parent. Text and attachments stay in the window's
@@ -272,6 +274,7 @@ impl ChatOptions {
             mode: chat.mode.clone().flatten(),
             fast: chat.fast.unwrap_or(false),
             group: None,
+            account: None,
         }
     }
 
@@ -318,7 +321,7 @@ pub fn start_request(cwd: Option<&str>, options: &ChatOptions, prompt: &str, att
         model: options.model.clone().map(Some),
         fast: options.fast.then_some(true),
         effort: options.effort.clone().map(Some),
-        account: child.and_then(|c| c.account.clone()),
+        account: child.and_then(|c| c.account.clone()).or_else(|| options.account.clone()),
         mode: Some(Some(mode)),
         group: child.and_then(|c| c.group.clone()).or_else(|| options.group.clone().filter(|g| !g.is_empty())).map(Some),
         title: None,
@@ -480,6 +483,27 @@ fn only_a_failed_live_attach_blocks_sending() {
 }
 
 impl Client {
+    /// A conversation this machine keeps, taken up by its host again (it lost it), as it was: its model, effort, mode,
+    /// folder, title, group and subscription.
+    pub async fn take_up(&self, was: &Session) -> Result<Session, Error> {
+        let reply: crate::wire::types::Started = self.call(&Start {
+            adopt: Some(was.id.clone()),
+            cwd: was.cwd.clone().flatten(),
+            model: was.model.clone(),
+            effort: was.effort.clone(),
+            mode: was.mode.clone(),
+            title: Some(was.title.clone().flatten()),
+            group: Some(was.group.clone().flatten()),
+            ..Default::default()
+        }).await?;
+        let session = reply.session.ok_or_else(|| Error::Protocol("host took up no session".into()))?;
+        // (taken up on the CLI's own sign-in; one it had that's gone since leaves it there, as its header says)
+        if let Some(account) = was.account.as_ref().and_then(Option::as_ref).filter(|a| !a.id.is_empty()) {
+            let _ = self.call::<_, crate::wire::types::AccountsReply>(&crate::account_picker::use_msg(&was.id, &account.id)).await;
+        }
+        Ok(session)
+    }
+
     /// The chat attached (its live messages come) and its transcript read. answers: this window answers what the
     /// chat asks (permissions, questions); false, the host leaves those to a window that does.
     pub async fn attach_chat(&self, session: &str, answers: bool) -> Result<(), Error> {

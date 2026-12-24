@@ -156,6 +156,8 @@ pub struct Model {
     reopened: RefCell<Option<String>>,
     /// Why it's going ("idle", "moved"), kept with its tabs for the next browser on its profile to tell its Bot.
     leaving: RefCell<Option<String>>,
+    #[cfg(all(test, feature = "snapshot"))]
+    command_running: Cell<bool>,
     interruption: std::sync::Arc<std::sync::OnceLock<&'static str>>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
@@ -535,7 +537,11 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                             say("bot_browser.interrupted", &[("reason", reason.into())])
                         });
                     }
+                    #[cfg(all(test, feature = "snapshot"))]
+                    model.command_running.set(true);
                     let mut reply = control.run(req).await;
+                    #[cfg(all(test, feature = "snapshot"))]
+                    model.command_running.set(false);
                     if let Some(note) = note {
                         reply.set_note(note);
                     }
@@ -612,6 +618,8 @@ impl Model {
             note: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "note")).flatten()),
             reopened: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "reopen")).flatten()),
             leaving: RefCell::new(None),
+            #[cfg(all(test, feature = "snapshot"))]
+            command_running: Cell::new(false),
             interruption: Default::default(),
             open_said: RefCell::new(None),
             used: Cell::new(Instant::now()),

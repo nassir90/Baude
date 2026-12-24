@@ -40,6 +40,7 @@ pub struct Here {
 }
 
 struct Service {
+    _quit: gpui::Subscription,
     _socket: lines::Server,
     _requests: gpui::Task<()>,
     _idle: gpui::Task<()>,
@@ -129,7 +130,17 @@ fn serve(cx: &mut App) -> Option<Service> {
             });
         }
     });
-    Some(Service { _socket: socket, _requests: requests, _idle: idle })
+    // App shutdown clears windows without necessarily closing each one first.
+    let quit = cx.on_app_quit(|cx| {
+        let views: Vec<_> = HERE.with_borrow(|h| h.values().cloned().collect());
+        for here in views {
+            let model = &here.view.read(cx).model;
+            let _ = model.interruption.set("bot_browser.quit_during_action");
+            model.let_go();
+        }
+        async {}
+    });
+    Some(Service { _quit: quit, _socket: socket, _requests: requests, _idle: idle })
 }
 
 /// host {bot, name}: the Bot's browser taken over and hosted here; answered once it's ready (or why it isn't).
@@ -245,6 +256,10 @@ async fn take_over(pid: &str, bot: &str, target: std::sync::Weak<()>, cx: &mut A
     if HERE.with_borrow(|h| h.contains_key(pid)) {
         return Ok(());
     }
+    #[cfg(all(test, feature = "snapshot"))]
+    if let Some(close) = tests::CLOSE_AFTER_PROBE.take() {
+        close.update(cx, |_, window, _| window.remove_window()).unwrap();
+    }
     let profile = profiles().into_iter().find(|p| p.id == pid).map_or_else(|| "Bot".to_owned(), |p| p.name);
     let Some(handle) = WINDOWS.with_borrow(|w| w.eligible(|shell| (shell.ours)(bot)).map(|shell| shell.handle)) else {
         unlock_profile(pid);
@@ -286,3 +301,7 @@ fn released(pid: &str) {
         unlock_profile(&p);
     });
 }
+
+
+#[cfg(all(test, feature = "snapshot"))]
+mod tests;

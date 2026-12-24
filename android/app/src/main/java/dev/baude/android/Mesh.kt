@@ -934,9 +934,9 @@ object Mesh {
                     take(chat, lines!!)
                     settle(chat.calls, session(hostId, sid)?.state)
                     settleTasks(chat)
-                    chat.loaded.value = true
                 }
-                if (isOpen(chat)) read(chat)
+                if (isOpen(chat)) read(chat) // (before it's loaded: its end may be read in place of what was kept)
+                if (chat.offset >= 0) chat.loaded.value = true
             }
         }
         attach(chat)
@@ -1189,29 +1189,42 @@ object Mesh {
     }
 
     /** More of the chat's transcript read (its last part, the first time: a long one isn't all fetched; what's before
-     * it is read as it's scrolled up to, readEarlier). */
-    fun read(chat: Chat) {
+     * it is read as it's scrolled up to, readEarlier). One that's grown by more than a reply holds since it was read
+     * (BEHIND) has its last part read in place of what's here, not all it missed; not while you read further up in it,
+     * nor while something sent here waits to be seen in it. size: its size, if a reply's said it since it was listed. */
+    fun read(chat: Chat, size: Long = 0) {
         if (chat.restoring) return // (read once what's kept is in)
         if (chat.reading) {
             chat.again = true
             return
         }
         val c = conns[chat.hostId] ?: return
-        val size = session(chat.hostId, chat.sid)?.size?.toLong() ?: 0
-        val from = if (chat.offset < 0) (size - TAIL).coerceAtLeast(0) else chat.offset
+        val now = maxOf(size, session(chat.hostId, chat.sid)?.size?.toLong() ?: 0)
+        val behind = chat.offset >= 0 && now - chat.offset > BEHIND && (chat.atEnd || !chat.loaded.value) &&
+            chat.sent.isEmpty() && chat.queued.none { it.tried }
+        val anew = chat.offset < 0 || behind
+        val from = if (anew) (now - TAIL).coerceAtLeast(0) else chat.offset
         if (chat.offset < 0 && sessions[chat.hostId] == null) return // (its size not known yet: read once it is)
         chat.reading = true
+        val era = chat.era
         c.request(Msg.Transcript(session = chat.sid, offset = from).json()) { r ->
             val bytes = carried(r)
             val got = Msg.TranscriptReply.from(r)
             val at = got.offset?.toLong() ?: from // (where it read from: the start, if from's past its end)
             val next = got.next?.toLong() ?: at
-            val more = next < (got.size?.toLong() ?: next)
+            val more = next > at && next < (got.size?.toLong() ?: next) // (none read: its last line's still being written)
             val ok = r.optString("op") == Op.TRANSCRIPT // (r itself, its base64, not held till the main thread has its turn)
-            val lines = parse(bytes, cutFirst = chat.offset < 0 && at > 0)
+            val lines = parse(bytes, cutFirst = anew && at > 0)
             val first = if (at == 0L) 0L else bytes.indexOf('\n'.code.toByte()).let { if (it < 0) next else at + it + 1 }
             main.post {
                 if (!isOpen(chat)) return@post // (closed as it was read: the rest of it not asked for)
+                if (chat.era != era) { // (read again from nothing meanwhile: this was of what it was)
+                    chat.reading = false
+                    chat.again = false
+                    read(chat)
+                    return@post
+                }
+                if (ok && behind) restart(chat) // (its last part in place of what's here, in one go)
                 if (ok && chat.offset > 0 && chat.offset == from && at != from) {
                     restart(chat) // (its transcript's shorter than what's read: made anew on its host, read anew)
                     chat.reading = false
@@ -1231,7 +1244,7 @@ object Mesh {
                 chat.reading = false
                 if (more || chat.again) {
                     chat.again = false
-                    read(chat)
+                    read(chat, got.size?.toLong() ?: 0)
                 } else {
                     settle(chat.calls, session(chat.hostId, chat.sid)?.state)
                     settleTasks(chat)
@@ -1250,7 +1263,11 @@ object Mesh {
         chat.era++ // (what's before it, being read: let go of, as it's of the transcript as it was)
         chat.readingEarlier = false
         chat.lines.clear()
+        chat.calls.byId.clear() // (a call kept from before would take its result from its own, read again with it)
         chat.ends.clear()
+        chat.uses.clear()
+        chat.orphans.clear()
+        chat.rewound.clear()
         chat.offset = -1
         chat.start = -1
         chat.earlier.value = false
@@ -1899,6 +1916,7 @@ object Mesh {
     private const val TURN_END = "dev.baude.android.TURN_END" // (its extras': the turn's end, TurnEnd's size and uuid)
     private const val TURN_UUID = "dev.baude.android.TURN_UUID"
     const val LINKED = "linked"
+    private const val BEHIND = 1L shl 20 // (as much of a transcript as a host says in one reply)
     private const val TAIL = 400_000L // (a chat's transcript read from its last this much, the first time)
     val IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
 }

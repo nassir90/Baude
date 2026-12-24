@@ -199,7 +199,8 @@ impl Discovery {
         Fut: std::future::Future<Output = Result<DatabasesReply, String>> + Send + 'static,
     {
         let mut cache = self.cache.lock().unwrap();
-        if cache.started.is_none() && !cache.ready() {
+        if cache.ready() { return cache.snapshot(); }
+        if cache.started.is_none() {
             cache.started = Some(Instant::now());
             drop(cache);
             let flight = Flight(self.clone());
@@ -213,12 +214,12 @@ impl Discovery {
             let left = budget.saturating_sub(started.elapsed());
             cache = self.changed.wait_timeout_while(cache, left, |c| c.started == Some(started)).unwrap().0;
         }
-        self.publish(&cache)
+        if cache.started.is_some() { self.publish(&cache) } else { cache.snapshot() }
     }
 
     fn publish(&self, cache: &Cache) -> Scan {
         let found = cache.snapshot();
-        let mut view = self.discovery.live.lock().unwrap();
+        let mut view = self.live.lock().unwrap();
         view.problem = found.problem.clone();
         view.databases = cache.servers.as_ref().and_then(|(at, r)| r.as_ref().ok().map(|_| (*at, found.tables.clone(), found.dbs.clone())));
         if let Some((_, entries)) = &mut view.catalogue {
@@ -266,22 +267,22 @@ impl Discovery {
 }
 
 fn add_tables(cat: &mut BTreeMap<String, Entry>, tables: &[Table]) {
-        for t in tables {
-            let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
-                kind: "symbol".into(),
-                ..Entry::default()
-            });
-            let what = if t.engine == "arango" {
-                "Database collection"
-            } else {
-                "Database table"
-            };
-            if !entry.sources.iter().any(|(w, _)| w == what) {
-                entry
-                    .sources
-                    .push((what.into(), format!("{}, {}", t.database, t.engine)));
-            }
+    for t in tables {
+        let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
+            kind: "symbol".into(),
+            ..Entry::default()
+        });
+        let what = if t.engine == "arango" {
+            "Database collection"
+        } else {
+            "Database table"
+        };
+        if !entry.sources.iter().any(|(w, _)| w == what) {
+            entry
+                .sources
+                .push((what.into(), format!("{}, {}", t.database, t.engine)));
         }
+    }
 }
 
 fn no_schema(key: &Database) -> String {

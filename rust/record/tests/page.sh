@@ -85,7 +85,7 @@ import subprocess,sys
 data=subprocess.check_output(["ffmpeg","-v","error","-i",sys.argv[1],"-vf","scale=1100:720","-pix_fmt","rgb24","-f","rawvideo","-"])
 # Find blue highlight runs in the note, between its title and the next heading.
 bands=[]
-for y in range(117,258):
+for y in range(117,335):
     xs=[]
     for x in range(250,660):
         i=(1100*y+x)*3
@@ -103,7 +103,8 @@ for y in range(117,258):
 print("Painted selection bands",bands)
 assert len(bands)==5, bands
 heading,body,blank,first,last=bands
-assert heading[1]-heading[0]>body[1]-body[0] and heading[2]>body[2]
+# The heading's # isn't drawn: its words start where the paragraph's do.
+assert heading[1]-heading[0]>body[1]-body[0] and heading[2]==body[2]
 assert blank[3]-blank[2]<10 and blank[2]==body[2]
 assert first[2]==last[2] and 12<=first[2]-body[2]<=14
 assert 95<last[3]-last[2]<120 and last[3]<first[3]<body[3]

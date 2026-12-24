@@ -1767,8 +1767,20 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         full.extend_from_slice(args);
         output("git", &full)
     };
-    let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
-    let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
+    // (a release following the site says the commit it was built from: install.json's checkout only gives it Bot
+    // tasks' SDK, and its HEAD is whatever was last pulled there, never what this binary is)
+    let released = crate::install::COMMIT
+        .filter(|_| crate::install::follows_site() && std::env::var_os("BAUDE_CHECKOUT").is_none_or(|c| c.is_empty()))
+        .map(str::to_owned);
+    let commit = released
+        .clone()
+        .or_else(|| git(&["rev-parse", "HEAD"]))
+        .or_else(|| crate::install::COMMIT.map(str::to_owned));
+    let at = released.as_deref().unwrap_or("HEAD");
+    // (the checkout may not hold a release's commit: then when it was made is what its build said)
+    let made = git(&["show", "-s", "--format=%ct", at])
+        .and_then(|s| s.parse().ok())
+        .or_else(|| released.as_ref().and(crate::install::COMMIT_MADE).and_then(|s| s.parse().ok()));
     crate::claude_models::select(&mut identity, &baude_accounts::selected("claude"));
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();

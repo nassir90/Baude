@@ -57,6 +57,7 @@ use gpui_kit::{
 use crate::Launch;
 
 mod edits;
+mod proofing;
 mod meta_panel;
 mod pending;
 #[cfg(feature = "snapshot")]
@@ -153,7 +154,7 @@ struct Note {
     /// What the edits waiting on it would replace, marked on it (edits.rs).
     marks: page_editor::Marks,
     /// Its links to pages with nothing on them yet, drawn grey (P150-1).
-    empty: frontend_gpui::markdown_style::EmptyLinks,
+    empty: frontend_gpui::page_looks::EmptyLinks,
 }
 
 
@@ -237,6 +238,7 @@ pub struct Record {
     saving: bool,
     zipping: bool,
     titled: String,
+    proofing: proofing::Proofing,
     _subscriptions: Vec<Subscription>,
     /// ☰ → Terminal (frontend_gpui::term_view, Baude's): terminals run by this machine's host process.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
@@ -475,6 +477,7 @@ impl Record {
             saving: false,
             zipping: false,
             titled: String::new(),
+            proofing: Default::default(),
             _subscriptions: Vec::new(),
             terminal: None,
             reread: false,
@@ -876,6 +879,8 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("proof-") => this.proof_scene(action[6..].into(),window,cx),
                     #[cfg(feature = "snapshot")]
                     "late-host" => this.late_host_scene(window,cx),
                     #[cfg(feature = "snapshot")]
@@ -1910,8 +1915,9 @@ impl Record {
         let title =
             cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
         let marks = page_editor::Marks::default();
-        let empty = frontend_gpui::markdown_style::EmptyLinks::default();
+        let empty = frontend_gpui::page_looks::EmptyLinks::default();
         let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
+        self.attach_proofing(&body, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
         let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
             let page = this.tabs.iter().find_map(|t| match t {
@@ -2987,6 +2993,7 @@ impl Record {
         if !self.settings_open {
             self.begin_settings();
         }
+        self.proofing_status(cx);
         self.settings_open = true;
         self.page_shown(window, cx);
         // (each second while it's open: Telemetry's reads, Subscriptions' usage again, as Baude's)
@@ -3084,14 +3091,15 @@ impl Record {
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
             let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 set(this, !on);
+                if id == "spelling" { this.refresh_proofing(cx); }
                 this.save_now();
                 cx.notify();
             }));
             kit::action_row(title, subtitle.map(Into::into), vec![], vec![sw.into_any_element()], look).into_any_element()
         };
+        let check = switch_row("spelling", say("proofing.check", &[]), self.proofing.status.clone(), self.store.spell_check, cx, |r,v| r.store.spell_check=v);
         let full = switch_row("full", say("meta_settings.full_width", &[]), None, self.store.full_width, cx, |r, v| r.store.full_width = v);
-        // (no Markup visibility: a page is one box, its markup faint on every line as a message box's, never hidden:
-        // BaudeInternal#674, as Record GTK's since #1507)
+        // (no Markup visibility: a page's markup shows on the caret's line alone: page_looks::layout)
         let (said, when) = crate::version::version();
         let version = kit::action_row(said, Some(when.into()), vec![], vec![], look).into_any_element();
         let backup = switch_row(
@@ -3169,7 +3177,7 @@ impl Record {
             .py(px(24.))
             .gap(px(24.))
             .child(meta)
-            .child(kit::group(None, None, std::iter::once(full).chain(shared).collect(), look))
+            .child(kit::group(None, None, [full,check].into_iter().chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look))
@@ -3720,8 +3728,10 @@ impl Record {
                         let value = t.value().to_string();
                         let end = value.split('\n').take(line + 1).map(|l| l.len() + 1).sum::<usize>().saturating_sub(1);
                         t.set_cursor(end.min(value.len()), window, cx);
-                        t.focus(window, cx);
                     });
+                    // (after the window's own first focus, which is put off to the end of this draw)
+                    let text = text.clone();
+                    window.defer(cx, move |window, cx| text.update(cx, |t, cx| t.focus(window, cx)));
                 }
                 // (title:TEXT: TEXT typed over the page's title, as a hand would (its row and tab follow it: P247-1))
                 if let Some(at) = self.scene.iter().position(|s| s.starts_with("title:")) {

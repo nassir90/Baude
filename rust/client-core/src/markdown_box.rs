@@ -241,26 +241,6 @@ fn line_marks(line: &str) -> LineMarks {
     out
 }
 
-/// Layout needs the block kind without running inline markup on every line.
-pub fn block_looks(text: &str) -> Vec<Option<LineLook>> {
-    let lines: Vec<_> = text.split('\n').collect();
-    lines.iter().zip(kinds(&lines, None)).map(|(line, (code, fence))| {
-        if code || fence { None }
-        else if let Some(tail) = line.strip_prefix('>') {
-            (!tail.trim_start().starts_with('>')).then_some(LineLook::Quote)
-        }
-        else { HEADING.captures(line).map(|h| LineLook::Heading(h[1].len().min(3) as u8)) }
-    }).collect()
-}
-
-#[test]
-fn page_layout_keeps_quotes_and_headings_out_of_code() {
-    assert_eq!(block_looks(">> nested\n> > nested"), [None,None]);
-    let text = "# Rain\n> Wind\n```\n> example\n# literal\n```\n## Next";
-    let looks = block_looks(text);
-    assert_eq!(looks, [Some(LineLook::Heading(1)), Some(LineLook::Quote), None, None, None, None, Some(LineLook::Heading(2))]);
-}
-
 /// Each line of text's look and marks; typing, the line the caret's on (for which fence is the new one).
 pub fn marks(text: &str, typing: Option<usize>) -> Vec<LineMarks> {
     let lines: Vec<&str> = text.split('\n').collect();

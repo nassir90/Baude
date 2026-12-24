@@ -301,32 +301,16 @@ impl Record {
         &self,
         input: &Entity<InputState>,
         page: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
+        use gpui_kit::input::{Insert, RopeExt as _};
         let state = input.read(cx);
-        let mut edits = self
-            .edits
-            .iter()
-            .filter(|e| e.page == page && Some(&e.notebook) == self.current.as_ref())
-            .peekable();
-        if edits.peek().is_none() {
-            if state.has_review_space() {
-                input.update(cx, |s, c| {
-                    s.inline_reviews(&[], &[], px(0.), window, c);
-                });
-            }
-            return vec![];
-        }
-        let size = px(self.body * self.reading_zoom());
-        let Some((width, line)) = state.review_metrics() else {
-            return vec![];
-        };
-        let mut wrapper = cx.text_system().line_wrapper(window.text_style().font(), size);
-        let available = (width - line * 2.).max(size);
+        let edits = self.edits.iter().filter(|e| e.page == page && Some(&e.notebook) == self.current.as_ref());
         let text = state.value();
-        let mut inline = vec![];
-        let mut below = vec![];
+        let mut spans = Vec::new();
+        let mut controls = Vec::new();
+        let bg = cx.theme().success.opacity(0.24);
         let mut order: Vec<_> = edits.map(|e| (placed(&text, e), e)).collect();
         order.sort_by_key(|(at, _)| at.as_ref().map_or(text.len(), |r| r.end));
         for (at, edit) in order {
@@ -343,61 +327,38 @@ impl Record {
             let replacement = replacement.trim_end_matches('\n');
             let mut shown = edit.clone();
             if at.is_none() { shown.gone = Some(true); }
-            let mut pieces = vec![];
-            for part in replacement.split('\n') {
-                let mut from = 0;
-                for stop in wrapper.wrap_line(&[gpui::LineFragment::text(part)], available,
-                    gpui::IndentAdjustment::NoIndent) {
-                    pieces.push(part[from..stop.ix].to_owned());
-                    from = stop.ix;
-                }
-                pieces.push(part[from..].to_owned());
+            let pos = state.text().offset_to_point(anchor);
+            let below = whole || replacement.contains('\n') || at.is_none();
+            let green = if below { format!("\n{replacement}") } else { replacement.to_string() };
+            let first = spans.len();
+            if !green.is_empty() {
+                spans.push((pos.row, Insert { at: pos.column, text: green.into(),
+                    style: gpui::HighlightStyle { background_color: Some(bg), ..Default::default() } }));
             }
-            if whole || replacement.contains('\n') || at.is_none() {
-                use gpui_kit::input::RopeExt as _;
-                below.push((state.text().offset_to_point(anchor).row, shown, pieces, anchor));
-            } else {
-                let last = pieces.len()-1;
-                for (i, part) in pieces.into_iter().enumerate() {
-                    let width = window.text_system().shape_line(part.clone().into(), size,
-                        &[window.text_style().to_run(part.len())], None).width;
-                    let controls = (i == last).then(|| shown.clone());
-                    let extent = if controls.is_some() { width + line * 2. } else { width };
-                    inline.push((end, extent, part, controls));
-                }
-            }
+            // Non-breaking spaces reserve room for the controls in the same shaped line.
+            let slot = spans.len();
+            let count = if shown.gone == Some(true) { 1 } else { 2 };
+            spans.push((pos.row, Insert { at: pos.column, text: "\u{2007}".repeat(count*3).into(), style: Default::default() }));
+            controls.push((first, slot, shown));
         }
-        let gaps: Vec<_> = inline.iter().map(|(at, width, ..)| (*at,*width)).collect();
-        let requests: Vec<_> = below.iter().map(|(row, _, lines, _)| (*row, lines.len())).collect();
-        let (points, tops) = input.update(cx, |s,c| s.inline_reviews(&gaps, &requests, line, window, c));
-        let bg = cx.theme().background.blend(cx.theme().success.opacity(0.24));
+        if spans.is_empty() && !state.has_review_space() { return vec![]; }
+        input.update(cx, |s,c| s.set_page_inserts(spans, c));
         let mut result = Vec::new();
-        let mut piece = |x, y, part: String, edit: Option<&Edit>, at: usize| {
-            let target = input.clone();
-            let strip = div();
+        for (_first, slot, edit) in controls {
+            let Some(rect) = input.read(cx).insert_bounds(slot).last().copied() else { continue };
             #[cfg(feature = "snapshot")]
-            let strip = if let Some(e) = edit { measured(strip, format!("green-{}", e.id)) } else { strip };
-            let strip = strip.absolute().left(x).top(y).flex().h(line).items_center()
-                .text_size(size).line_height(line)
-                .child(div().bg(bg).h(line).whitespace_nowrap().child(part)
-                    .on_mouse_down(gpui::MouseButton::Left, move |_,w,c| {
-                        c.stop_propagation();
-                        target.update(c, |s,c| {
-                            s.set_cursor(at.min(s.text().len()), w, c);
-                            s.focus(w,c);
-                        });
-                    }))
-                .children(edit.map(|e| self.decision_buttons(e, "page", line, cx)));
-            result.push(strip.into_any_element());
-        };
-        for ((at, _, part, edit), point) in inline.into_iter().zip(points) {
-            piece(point.x, point.y, part, edit.as_ref(), at);
-        }
-        for ((_, edit, rows, end), top) in below.into_iter().zip(tops) {
-            let count = rows.len();
-            for (i, row) in rows.into_iter().enumerate() {
-                piece(px(0.), top + i * line, row, (i+1 == count).then_some(&edit), end);
+            if let Some(first) = input.read(cx).insert_bounds(_first).first() {
+                let bounds = *first;
+                let key = format!("green-{}", edit.id);
+                result.push(div().absolute().left(bounds.left()).top(bounds.top()).w(bounds.size.width).h(bounds.size.height)
+                    .on_children_prepainted(move |items,_,_| {
+                        if let Some(b) = items.first() { CONTROLS.with_borrow_mut(|m| m.insert(key.clone(),*b)); }
+                    }).child(div().size_full()).into_any_element());
             }
+            let count = if edit.gone == Some(true) { 1. } else { 2. };
+            let line = rect.size.height.min(rect.size.width / count);
+            result.push(self.decision_buttons(&edit, "page", line, cx)
+                .absolute().left(rect.left()).top(rect.top()).into_any_element());
         }
         result
     }

@@ -182,6 +182,8 @@ pub struct Dictation {
     hands_free: bool,
     /// Space or Enter pressed while dictating: send once the last words are in.
     sending: bool,
+    /// Capture stopped, but a local decoder may still be working on the tail.
+    drain_started: Option<Instant>,
     /// A send asked for while listening (Space or Shift+Space held, Enter): it goes once no phrase is mid-way
     /// (the one being said lands first), and dictation goes on listening for the next message.
     asked: bool,
@@ -196,6 +198,8 @@ pub struct Dictation {
     /// VAD starts can precede both the first caption and a previous final.
     pending_phrases: usize,
     edited_chars: usize,
+    /// Text typed after a stopped recognizer's partial stays after its eventual final.
+    trailing: String,
     received: Arc<std::sync::atomic::AtomicBool>,
     release: Option<channel::Sender<Capture>>,
     errors: Option<UnboundedReceiver<Event>>,
@@ -220,6 +224,7 @@ impl Dictation {
             input_only: false,
             hands_free: false,
             sending: false,
+            drain_started: None,
             asked: false,
             now: false,
             pressed: SendKey::default(),
@@ -227,6 +232,7 @@ impl Dictation {
             spoke: false,
             pending_phrases: 0,
             edited_chars: 0,
+            trailing: String::new(),
             received: Default::default(),
             release: None,
             errors: None,
@@ -347,6 +353,29 @@ impl Dictation {
         self.release();
     }
 
+    /// Stop capturing and send only after the recognizer drains the last phrase.
+    /// Use the same stopped-recording path as Enter, including draft-only editors.
+    pub fn finish_and_send(&mut self) {
+        if self.listening() {
+            self.pressed = SendKey::default();
+            self.now = false;
+            self.sending = !self.input_only;
+            self.release();
+        }
+    }
+
+    pub fn finishing_send(&self) -> bool {
+        self.finishing() && self.sending
+    }
+
+    /// The editor now owns the draft. Late words may complete it, never submit it.
+    pub fn disarm_send(&mut self) {
+        if self.finishing() {
+            self.sending = false;
+            self.now = false;
+        }
+    }
+
     /// A send asked for while listening, once no phrase is mid-way: what's in the box, if anything.
     fn asked_send(&mut self) -> Option<Result<SpaceAction, String>> {
         if !self.asked || self.pending_phrases != 0 || !self.preview.text().is_empty() || self.release.is_none() {
@@ -373,6 +402,7 @@ impl Dictation {
     /// Stop listening, keeping the words in the box (the mic button, a key-up, focus moving).
     pub fn release(&mut self) {
         if let Some(stop) = self.release.take() {
+            self.drain_started = Some(Instant::now());
             let _ = stop.send(Capture::Stop);
         } else if self.released.is_none() {
             self.released = Some(self.level(self.started.elapsed()));
@@ -439,6 +469,7 @@ impl Dictation {
         next.received = self.received.clone();
         next.muted = self.muted.clone();
         self.sending = false;
+        self.drain_started = Some(Instant::now());
         Some(std::mem::replace(self, next))
     }
 
@@ -558,8 +589,9 @@ impl Dictation {
         let Some(d) = active.filter(|d| d.recording() && d.rendered == current) else {
             return append(current);
         };
+        d.disarm_send();
         d.prefix = append(&d.prefix);
-        d.rendered = d.compose(d.preview.text());
+        d.rendered = d.editor_text(d.preview.text());
         d.rendered.clone()
     }
 
@@ -578,8 +610,18 @@ impl Dictation {
                 self.rendered = current.to_owned();
             }
         } else if current != self.rendered {
-            self.edited_chars = self.edited_chars.max(self.preview.text().chars().count());
-            self.prefix = current.to_owned();
+            self.disarm_send();
+            if self.finishing() && self.edited_chars == 0
+                && (!self.preview.text().is_empty() || !self.trailing.is_empty())
+                && let Some(spoken) = self.rendered.strip_suffix(&self.trailing)
+                && let Some(suffix) = current.strip_prefix(spoken)
+            {
+                self.trailing = suffix.to_owned();
+            } else {
+                self.trailing.clear();
+                self.edited_chars = self.edited_chars.max(self.preview.text().chars().count());
+                self.prefix = current.to_owned();
+            }
             self.rendered = current.to_owned();
         }
         if let Some((at, initial)) = self.closing {
@@ -594,15 +636,26 @@ impl Dictation {
         }
         let action = self.poll();
         if action.is_none() && self.recording() {
-            if self.preview.text().is_empty() {
+            if self.preview.text().is_empty() && self.trailing.is_empty() {
                 if self.rendered != self.prefix {
                     self.rendered.clone_from(&self.prefix);
                 }
             } else {
-                self.rendered = self.compose(self.preview.text());
+                self.rendered = self.editor_text(self.preview.text());
             }
         }
         action
+    }
+
+    fn editor_text(&self, words: &str) -> String {
+        let mut text = self.compose(words);
+        text.push_str(&self.trailing);
+        text
+    }
+
+    /// Best available draft after an error, including the unanimated part of a partial.
+    pub fn recovery_draft(&self) -> String {
+        self.editor_text(self.preview.unsent().unwrap_or_default())
     }
 
     pub fn poll(&mut self) -> Option<Result<SpaceAction, String>> {
@@ -654,13 +707,8 @@ impl Dictation {
             let (label, fill, expansion) = self.pressed.hint().unwrap_or(("", 0., 0.));
             (self.label, self.fill, self.expansion) = (label, fill, expansion);
         }
-        if let Some(errors) = self.errors.as_mut() {
-            while let Ok(event) = errors.try_recv() {
-                if let Event::Failed(message) = event {
-                    return Some(Err(message));
-                }
-            }
-        }
+        // Read queued phrases before reporting a failure from the separate capture
+        // channel. Otherwise an error can hide a final queued on the same tick.
         loop {
             match self.events.as_mut().unwrap().try_recv() {
                 Ok(Event::SpeechStarted) => {
@@ -705,7 +753,21 @@ impl Dictation {
                     continue;
                 }
                 Ok(Event::Failed(e)) => return Some(Err(e)),
-                Err(mpsc::error::TryRecvError::Disconnected) => {
+                Err(state) => {
+                    if let Some(errors) = self.errors.as_mut() {
+                        while let Ok(event) = errors.try_recv() {
+                            if let Event::Failed(message) = event {
+                                return Some(Err(message));
+                            }
+                        }
+                    }
+                    if matches!(state, mpsc::error::TryRecvError::Empty) {
+                        // Match the MLX endpoint limit for in-process recognizers too.
+                        if self.drain_started.is_some_and(|at| at.elapsed() >= Duration::from_secs(90)) {
+                            return Some(Err("Dictation timed out waiting for the last words".into()));
+                        }
+                        break;
+                    }
                     if self.release.is_some() {
                         // (the recognizer gone mid-dictation: what was asked to be sent still goes)
                         if let Some(sent) = self.asked_send() {
@@ -713,30 +775,32 @@ impl Dictation {
                         }
                         return Some(Err("Dictation stopped".into()));
                     }
-                    let text = std::mem::take(&mut self.prefix);
+                    if self.sending && (self.pending_phrases != 0 || self.preview.unsent().is_some()) {
+                        return Some(Err("Dictation stopped before the last words arrived".into()));
+                    }
+                    let mut text = std::mem::take(&mut self.prefix);
+                    text.push_str(&std::mem::take(&mut self.trailing));
                     if self.sending {
                         return self.sent(text);
                     }
                     self.rendered.clear();
                     return Some(Ok(SpaceAction::Draft(text)));
                 }
-                Err(_) => {
-                    self.preview.tick();
-                    if let Some(sent) = self.asked_send() {
-                        return Some(sent);
-                    }
-                    if self.pending_phrases == 0 && self.due.is_some_and(|at| Instant::now() >= at)
-                        && self.preview.text().is_empty()
-                        && self.release.is_some()
-                    {
-                        let text = self.prefix.clone();
-                        return self.sent(text);
-                    }
-                    return None;
-                }
                 _ => {}
             }
         }
+        self.preview.tick();
+        if let Some(sent) = self.asked_send() {
+            return Some(sent);
+        }
+        if self.pending_phrases == 0 && self.due.is_some_and(|at| Instant::now() >= at)
+            && self.preview.text().is_empty()
+            && self.release.is_some()
+        {
+            let text = self.prefix.clone();
+            return self.sent(text);
+        }
+        None
     }
 }
 
@@ -1217,6 +1281,106 @@ fn a_lost_key_up_never_leaves_space_swallowed() {
     assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft(String::new()))));
     assert_eq!(d.label, "");
     assert!(!d.pending_hold());
+}
+
+#[test]
+fn finish_and_send_drains_once_without_jumping_the_queue() {
+    let (mut d, tx) = recording(Dictation::gesture("Typed"));
+    tx.send(Event::SpeechStarted).unwrap();
+    tx.send(Event::Partial("fir".into())).unwrap();
+    assert_eq!(d.poll_editor("Typed"), None);
+    d.now = true;
+    d.send();
+    d.finish_and_send();
+    assert!(d.finishing() && !d.listening());
+    tx.send(Event::Said("first".into())).unwrap();
+    assert_eq!(d.poll_editor(&d.rendered.clone()), None);
+    d.finish_and_send();
+    tx.send(Event::Said("last".into())).unwrap();
+    drop(tx);
+    assert_eq!(d.poll_editor(&d.rendered.clone()), Some(Ok(SpaceAction::Send("Typed first last".into()))));
+    assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft(String::new()))));
+}
+
+#[test]
+fn edits_and_composer_sends_disarm_the_floating_send() {
+    for (current, expected) in [
+        ("", "ing."),
+        ("deploy to stag Tomorrow.", "deploy to staging. Tomorrow."),
+        ("Please deploy to stag", "Please deploy to staging."),
+    ] {
+        let (mut d, tx) = recording(Dictation::gesture(""));
+        tx.send(Event::Partial("deploy to stag".into())).unwrap();
+        for _ in 0..20 {
+            assert_eq!(d.poll_editor(&d.rendered.clone()), None);
+        }
+        assert_eq!(d.rendered(), "deploy to stag");
+        d.finish_and_send();
+        assert!(d.finishing_send());
+        tx.send(Event::Said("deploy to staging.".into())).unwrap();
+        drop(tx);
+        assert_eq!(d.poll_editor(current), Some(Ok(SpaceAction::Draft(expected.into()))));
+        assert!(!d.finishing_send());
+    }
+    // A submit can leave the text unchanged until an asynchronous acknowledgement.
+    let (mut d, tx) = recording(Dictation::gesture("draft"));
+    d.finish_and_send();
+    d.disarm_send();
+    tx.send(Event::Said("late".into())).unwrap();
+    drop(tx);
+    assert_eq!(d.poll_editor("draft"), Some(Ok(SpaceAction::Draft("draft late".into()))));
+}
+
+#[test]
+fn restoring_queued_text_does_not_authorize_sending_it() {
+    let (mut d, tx) = recording(Dictation::gesture("draft"));
+    d.finish_and_send();
+    let current = Dictation::restore(Some(&mut d), "draft", "queued");
+    drop(tx);
+    assert_eq!(d.poll_editor(&current), Some(Ok(SpaceAction::Draft(current.clone()))));
+}
+
+#[test]
+fn stalled_or_failed_decoders_keep_the_best_draft() {
+    for failure in ["timeout", "error", "disconnect"] {
+        let (mut d, tx) = recording(Dictation::gesture("typed"));
+        d.finish_and_send();
+        tx.send(Event::Said("first".into())).unwrap();
+        tx.send(Event::Partial("last".into())).unwrap();
+        match failure {
+            "timeout" => d.drain_started = Some(Instant::now() - Duration::from_secs(91)),
+            "error" => {
+                let (errors, rx) = mpsc::unbounded_channel();
+                d.errors = Some(rx);
+                errors.send(Event::Failed("offline".into())).unwrap();
+            }
+            _ => drop(tx),
+        }
+        assert!(matches!(d.poll_editor("typed"), Some(Err(_))));
+        assert_eq!(d.recovery_draft(), "typed first last");
+    }
+}
+
+#[test]
+fn finish_and_send_respects_pause_empty_and_draft_only_inputs() {
+    let (mut d, tx) = recording(Dictation::hands_free(""));
+    tx.send(Event::Said("ready".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    d.toggle_mute();
+    d.finish_and_send();
+    drop(tx);
+    assert_eq!(d.poll_editor("ready"), Some(Ok(SpaceAction::Send("ready".into()))));
+
+    for draft in ["", "feedback"] {
+        let (mut d, tx) = recording(if draft.is_empty() {
+            Dictation::gesture("")
+        } else {
+            Dictation::input_only(draft, true)
+        });
+        d.finish_and_send();
+        drop(tx);
+        assert_eq!(d.poll_editor(draft), Some(Ok(SpaceAction::Draft(draft.into()))));
+    }
 }
 
 #[test]

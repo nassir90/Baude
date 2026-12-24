@@ -1405,6 +1405,10 @@ impl Shell {
             shell.model_search.update(cx, |search, cx| search.set_value("transcription", window, cx));
         }
         shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "voice:escape-image") {
+            shell.scene_escape_image(window, cx);
+        }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
             let gesture = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state))?;
@@ -3753,6 +3757,7 @@ impl Shell {
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice.composer_submitted(false);
         if self.attach_failed() || self.read_only().0 { return; }
         // (a revert waiting: made first, then what's in the box sent: revert.rs)
         if self.commit_revert(window, cx) {

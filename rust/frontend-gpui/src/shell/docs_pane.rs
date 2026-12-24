@@ -79,6 +79,8 @@ pub struct DocsPane {
     /// The page written in, one box formatted as it's typed (page_editor, as Record's notes), while no changes wait.
     editor: Option<gpui::Entity<gpui_kit::input::InputState>>,
     _editor_sub: Option<gpui::Subscription>,
+    /// The page's links to pages with nothing on them, drawn grey.
+    empty: frontend_gpui::page_looks::EmptyLinks,
     /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
     editor_stale: bool,
     pages_open: bool,
@@ -141,6 +143,7 @@ impl DocsPane {
             page: PageLines::new(15. * 1.05),
             editor: None,
             _editor_sub: None,
+            empty: Default::default(),
             editor_stale: false,
             pages_open: false,
             pages_width: PAGES_OPEN,
@@ -500,6 +503,14 @@ impl DocsPane {
         let deciding = !self.core.tracked().proposals.is_empty();
         let lines = if !deciding && self.can_write() {
             let kept = self.core.tracked().kept.clone();
+            *self.empty.borrow_mut() = kept
+                .split('\n')
+                .flat_map(page::links)
+                .filter_map(|(_, to)| match to {
+                    LinkTo::Page(name) if !self.core.has_file(&self.core.page_named(&name)) => Some(name),
+                    _ => None,
+                })
+                .collect();
             let editor = match self.editor.clone() {
                 Some(editor) => {
                     // (read again from its host: given to the box unless it's being typed in, so nothing typed since
@@ -512,7 +523,7 @@ impl DocsPane {
                     editor
                 }
                 None => {
-                    let editor = frontend_gpui::page_editor::new_input(&kept, &self.scroll, window, cx);
+                    let editor = frontend_gpui::page_editor::new_input(&kept, &self.scroll, self.empty.clone(), window, cx);
                     self._editor_sub = Some(frontend_gpui::page_editor::watch(&editor, window, cx, |this: &mut Self, _, text, cx| {
                         if text != this.core.tracked().kept {
                             this.page.set_text(&text);

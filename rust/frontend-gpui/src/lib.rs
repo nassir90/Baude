@@ -98,6 +98,8 @@ pub mod looping_video;
 #[cfg(feature = "gpui")]
 pub mod page_lines;
 #[cfg(feature = "gpui")]
+pub mod page_looks;
+#[cfg(feature = "gpui")]
 pub mod ui;
 #[cfg(feature = "gpui")]
 pub mod skin;

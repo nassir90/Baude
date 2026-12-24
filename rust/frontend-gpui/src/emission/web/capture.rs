@@ -28,6 +28,8 @@ pub(super) fn picture(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Re
         let stride = image.stride() as usize;
         let mut bytes = Vec::new();
         image.with_data(|data| bytes.extend_from_slice(data)).map_err(|e| e.to_string())?;
+        drop(image);
+        drop(surface);
         client_core::lines::runtime()
             .spawn_blocking(move || convert(bytes, w as u32, h as u32, stride, alpha, within))
             .await
@@ -53,9 +55,19 @@ fn convert(
         }
     }
     bytes.truncate(row * h as usize);
-    for pixel in bytes.chunks_exact_mut(4) {
+    // thumbnail averages channels independently. Resize native words before
+    // unpacking them, keeping alpha premultiplied until after filtering.
+    let mut pixels = RgbaImage::from_raw(w, h, bytes).ok_or("Incomplete browser surface")?;
+    if let Some((mw, mh)) = within
+        && (w > mw || h > mh)
+    {
+        pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(mw.max(1), mh.max(1)).into_rgba8();
+    }
+    let (width, height) = pixels.dimensions();
+    let mut rgba = pixels.into_raw();
+    for pixel in rgba.chunks_exact_mut(4) {
         let [a, r, g, b] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
-        let rgba = match (alpha, a) {
+        let straight_rgba = match (alpha, a) {
             (false, _) | (_, 255) => [r, g, b, 255],
             (_, 0) => [0; 4],
             (_, a) => {
@@ -63,15 +75,9 @@ fn convert(
                 [straight(r), straight(g), straight(b), a]
             }
         };
-        pixel.copy_from_slice(&rgba);
+        pixel.copy_from_slice(&straight_rgba);
     }
-    let mut pixels = RgbaImage::from_raw(w, h, bytes).ok_or("Incomplete browser surface")?;
-    if let Some((mw, mh)) = within
-        && (w > mw || h > mh)
-    {
-        pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(mw.max(1), mh.max(1)).into_rgba8();
-    }
-    Ok(Picture { width: pixels.width(), height: pixels.height(), rgba: pixels.into_raw() })
+    Ok(Picture { width, height, rgba })
 }
 
 #[test]

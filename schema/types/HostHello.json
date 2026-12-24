@@ -40,7 +40,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Where its host process takes links straight from other members (address:port, on its Tailscale network): both ends prove their keys there, no ssh needed. None: only by ssh."
+      "description": "Where its host process takes links straight from other members (address:port, on its LAN or its Tailscale network): both ends prove their keys there, no ssh needed. None: only by ssh."
     },
     "parts": {
       "type": "boolean",

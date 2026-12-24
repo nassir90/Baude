@@ -57,6 +57,8 @@ const FRESH: Duration = Duration::from_secs(2);
 
 pub(crate) struct Mesh {
     key: Ed25519KeyPair,
+    /// The same key, as links over a LAN prove it (lantls.rs); None if it couldn't be made one of TLS's.
+    tls: Option<crate::lantls::Own>,
     pub bonjour: Option<String>,
     pins: BTreeMap<String, String>,
     inactive: BTreeSet<String>,
@@ -81,6 +83,9 @@ pub(crate) struct Mesh {
     pub isolated: bool,
     /// Where this host takes links straight from other members (tailnet.rs), as its record says.
     addresses: Vec<String>,
+    /// The LAN this machine's on.
+    lan: Option<crate::tailnet::Lan>,
+    network_moved: Arc<Notify>,
     /// Told as links and records change: a way to a member may be there now.
     moved: Arc<Notify>,
     started: Instant,
@@ -495,8 +500,12 @@ impl Mesh {
             .enumerate()
             .map(|(index, out)| (index as u64, out))
             .collect();
+        let tls = <&[u8; 32]>::try_from(seed.as_slice()).ok().and_then(|seed| {
+            crate::lantls::Own::new(seed).inspect_err(|e| eprintln!("mesh: no links over a LAN: {e}")).ok()
+        });
         Ok(Self {
             key,
+            tls,
             bonjour: cfg!(target_os = "macos")
                 .then(|| output("scutil", &["--get", "LocalHostName"]))
                 .flatten()
@@ -517,6 +526,8 @@ impl Mesh {
             backoffs: BTreeMap::new(),
             isolated,
             addresses: Vec::new(),
+            lan: None,
+            network_moved: Arc::default(),
             moved: Arc::default(),
             started: Instant::now(),
             seen,
@@ -550,8 +561,12 @@ impl Mesh {
     }
 
     /// Where this host takes links straight from other members now: said to all of them.
-    pub(crate) fn listening(host: &Host, addresses: Vec<String>) {
+    pub(crate) fn listening(host: &Host, addresses: Vec<String>, lan: Option<crate::tailnet::Lan>) {
         let mut server = host.lock().unwrap();
+        // (on another LAN: members on it can be linked to there, now)
+        if std::mem::replace(&mut server.mesh.lan, lan) != lan && lan.is_some() {
+            server.mesh.network_changed();
+        }
         if server.mesh.addresses != addresses {
             server.mesh.addresses = addresses;
             Self::publish(&mut server);
@@ -560,6 +575,28 @@ impl Mesh {
 
     pub(crate) fn addresses(&self) -> Vec<String> {
         self.addresses.clone()
+    }
+
+    /// What takes links over the LAN: this host's key, and the keys of the members it knows (one deactivated here is
+    /// told so, once it's shown it's that member: welcome).
+    pub(crate) fn lan_members(&self) -> Option<(crate::lantls::Own, Vec<String>)> {
+        let keys = self.pins.values().filter(|_| !self.isolated).cloned().collect();
+        Some((self.tls.clone()?, keys))
+    }
+
+    /// Is there any member that could link here?
+    pub(crate) fn knows_members(&self) -> bool {
+        !self.isolated && self.pins.keys().any(|m| !self.inactive.contains(m) && !self.unlinked.contains(m))
+    }
+
+    /// Told as this machine's network changes.
+    pub(crate) fn network_moved(&self) -> Arc<Notify> {
+        self.network_moved.clone()
+    }
+
+    /// What makes a link to member over the LAN, and to no other.
+    pub(crate) fn lan_dialer(&self, member: &str) -> Option<Arc<rustls::ClientConfig>> {
+        self.tls.as_ref()?.dialer(self.pinned(member)?).ok()
     }
 
     pub(crate) fn sign(&self, body: &[u8]) -> String {
@@ -630,6 +667,7 @@ impl Mesh {
                     }
                 }
             });
+            server.mesh.network_moved.notify_one();
             let again = server.mesh.network_changed();
             if again > 0 {
                 let why = match change {
@@ -817,6 +855,10 @@ impl Mesh {
             .flatten()
             .filter(|_| self.pins.contains_key(member))
             .filter_map(|a| crate::tailnet::valid(a))
+            // (a LAN's is one to try only from the same LAN: anywhere else it's some other machine's)
+            .filter(|at| {
+                crate::tailnet::way(at.ip()) != Some(crate::tailnet::Way::Lan) || self.lan.is_some_and(|l| l.has(at.ip()))
+            })
             .map(Place::Direct)
             .collect()
     }
@@ -1783,7 +1825,8 @@ impl Mesh {
                     if only.is_some() && !failed.is_empty() {
                         b.partly(errors)
                     } else {
-                        let steps = places.iter().any(|p| matches!(p, Place::Direct(_))).then_some(crate::backoff::STRAIGHT_S);
+                        let steps = (net && places.iter().any(|p| matches!(p, Place::Direct(_))))
+                            .then_some(crate::backoff::STRAIGHT_S);
                         b.failed(net, steps, errors)
                     }
                 } else {

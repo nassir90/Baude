@@ -87,6 +87,8 @@ impl Way {
 }
 
 struct Lab {
+    /// Its hosts take links straight over a LAN (127.0.0.1, for one), rather than Tailscale.
+    lan: bool,
     dir: tempfile::TempDir,
     hosts: Mutex<HashMap<String, Child>>,
     ways: Mutex<HashMap<(String, String), Arc<Way>>>,
@@ -96,7 +98,13 @@ impl Lab {
     fn new() -> Lab {
         // (a short path: a socket's has to fit in 104 bytes)
         let dir = tempfile::Builder::new().prefix("bm").tempdir_in("/tmp").unwrap();
-        Lab { dir, hosts: Mutex::default(), ways: Mutex::default() }
+        Lab { lan: false, dir, hosts: Mutex::default(), ways: Mutex::default() }
+    }
+
+    fn on_a_lan() -> Lab {
+        let mut lab = Lab::new();
+        lab.lan = true;
+        lab
     }
 
     fn home(&self, name: &str) -> PathBuf {
@@ -144,7 +152,8 @@ impl Lab {
             .env("BAUDE_RUNTIME_DIR", home.join("run"))
             .env("BAUDE_SSH", &ssh)
             .env("BAUDE_NETWORK_FILE", home.join("network"))
-            .env("BAUDE_MESH_ADDRESS", if direct { "127.0.0.1" } else { "off" })
+            .env("BAUDE_MESH_ADDRESS", if direct && !self.lan { "127.0.0.1" } else { "off" })
+            .env("BAUDE_MESH_LAN", if direct && self.lan { "127.0.0.1" } else { "off" })
             .stdout(Stdio::piped())
             .stderr(log);
         let mut child = cmd.spawn().unwrap();
@@ -183,6 +192,13 @@ impl Lab {
         });
         self.ways.lock().unwrap().insert((from.into(), to.into()), way.clone());
         way
+    }
+
+    /// Where of takes links straight, as by keeps it (links.json's found).
+    fn address(&self, of: &str, by: &str) -> String {
+        let kept: Value = serde_json::from_slice(&fs::read(self.home(by).join("state/links.json")).unwrap()).unwrap();
+        let id = self.id(of);
+        kept["found"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap()["addresses"][0].as_str().unwrap().to_owned()
     }
 
     /// from links to to by ssh, and is.
@@ -378,7 +394,15 @@ fn members_learned_of_through_another_link_straight_and_outlive_it() {
 /// A host unlinked isn't linked to straight by the back door.
 #[test]
 fn an_unlinked_member_is_not_linked_straight() {
-    let lab = Lab::new();
+    unlinked(&Lab::new());
+}
+
+#[test]
+fn an_unlinked_member_is_not_linked_over_a_lan() {
+    unlinked(&Lab::on_a_lan());
+}
+
+fn unlinked(lab: &Lab) {
     for name in ["a", "hub", "b"] {
         lab.host(name, true);
     }
@@ -404,13 +428,7 @@ fn an_address_takes_only_a_member_with_its_key() {
     lab.link("b", "hub");
     let b = lab.id("b");
     lab.until(20, "a and b linked straight", || lab.hops("a", "b") == Some(1));
-    // (as b keeps a's: links.json's found)
-    let address = |of: &str, by: &str| {
-        let kept: Value = serde_json::from_slice(&fs::read(lab.home(by).join("state/links.json")).unwrap()).unwrap();
-        let id = lab.id(of);
-        kept["found"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap()["addresses"][0].as_str().unwrap().to_owned()
-    };
-    let at = address("a", "b");
+    let at = lab.address("a", "b");
     let say = |lines: &[&dyn Fn(&Value) -> String]| -> Value {
         let mut out = std::net::TcpStream::connect(&at).unwrap();
         out.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
@@ -632,4 +650,147 @@ fn a_slow_link_is_made_while_its_asked_for() {
     });
     println!("a link 4 s in the making, asked for all the while: {:.1} s", took.as_secs_f64());
     assert!(took < RETRIED, "{took:?}\n{}", lab.logs());
+}
+
+/// On a LAN with no Tailscale and no ssh either way: linked straight, much said both ways at once, and still linked
+/// with the host between them gone, and after one's started again.
+#[test]
+fn members_on_one_lan_link_straight_and_outlive_the_host_between_them() {
+    let lab = Lab::on_a_lan();
+    for name in ["a", "hub", "b"] {
+        lab.host(name, true);
+    }
+    lab.link("a", "hub");
+    lab.link("b", "hub");
+    let (a, b) = (lab.id("a"), lab.id("b"));
+    let took = lab.until(20, "a and b linked straight", || lab.hops("a", "b") == Some(1) && lab.hops("b", "a") == Some(1));
+    println!("linked straight over a LAN in {took:?}");
+    lab.kill("hub");
+    let long = json!({"op": "nonesuch", "req": 1, "text": "x".repeat(5_000_000)});
+    thread::scope(|s| {
+        let both = [s.spawn(|| lab.ask("a", Some(&b), &long)), s.spawn(|| lab.ask("b", Some(&a), &long))];
+        let (failed, slowest) = burst(&lab, "a", &b, 10, 5);
+        assert!(failed.is_empty(), "{failed:?}");
+        println!("50 requests meanwhile, the slowest {slowest:?}");
+        for got in both {
+            assert_eq!(got.join().unwrap().expect("a long request")["op"], "error");
+        }
+    });
+    lab.kill("a");
+    lab.host("a", true);
+    lab.until(20, "linked straight again after a restart", || lab.hello("b", &a).is_ok() && lab.hello("a", &b).is_ok());
+}
+
+/// Someone else on the LAN, with no key of the mesh's: not told whose machine it is, whether they speak as a member
+/// would on Tailscale, as a web browser would, or say nothing that's anything.
+#[test]
+fn a_stranger_on_the_lan_gets_nowhere() {
+    let lab = Lab::on_a_lan();
+    for name in ["ay-machine", "hub", "bee-machine"] {
+        lab.host(name, true);
+    }
+    lab.link("ay-machine", "hub");
+    lab.link("bee-machine", "hub");
+    let (a, b) = (lab.id("ay-machine"), lab.id("bee-machine"));
+    lab.until(20, "linked straight", || lab.hops("ay-machine", "bee-machine") == Some(1));
+    let at = lab.address("ay-machine", "bee-machine");
+    for said in [
+        format!("{}\n", json!({"meet": b, "nonce": "0123456789abcdef0123456789abcdef"})),
+        format!("{}\n", json!({"op": "hello", "client": "tool", "version": 57})),
+        "GET / HTTP/1.1\r\n\r\n".into(),
+        "x".repeat(100_000),
+    ] {
+        let mut out = std::net::TcpStream::connect(&at).unwrap();
+        out.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let _ = out.write_all(said.as_bytes());
+        let mut got = Vec::new();
+        let _ = out.read_to_end(&mut got);
+        let text = String::from_utf8_lossy(&got);
+        assert!(got.len() < 64 && !text.contains("machine") && !text.contains(&a), "{text}");
+    }
+    assert_eq!(lab.hops("ay-machine", "bee-machine"), Some(1), "and the link there was is as it was");
+}
+
+/// The TLS a member speaks over a LAN, from outside the host: any key, whoever's at the other end.
+mod as_a_member {
+    use rustls::{
+        ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme, StreamOwned,
+        client::{
+            AlwaysResolvesClientRawPublicKeys,
+            danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        },
+        crypto::aws_lc_rs::{default_provider, sign::any_eddsa_type},
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
+        sign::CertifiedKey,
+    };
+    use std::{net::TcpStream, sync::Arc};
+
+    #[derive(Debug)]
+    struct Anyone;
+
+    impl ServerCertVerifier for Anyone {
+        fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ED25519]
+        }
+        fn requires_raw_public_keys(&self) -> bool {
+            true
+        }
+    }
+
+    pub fn connect(at: &str, seed: &[u8]) -> StreamOwned<ClientConnection, TcpStream> {
+        let start = [0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20];
+        let key = any_eddsa_type(&PrivatePkcs8KeyDer::from([&start[..], seed].concat())).unwrap();
+        let shown = CertificateDer::from(key.public_key().unwrap().as_ref().to_vec());
+        let own = Arc::new(CertifiedKey::new(vec![shown], key));
+        let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Anyone))
+            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(own)));
+        let tls = ClientConnection::new(Arc::new(config), ServerName::try_from("mesh").unwrap()).unwrap();
+        let stream = TcpStream::connect(at).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(15))).unwrap();
+        StreamOwned::new(tls, stream)
+    }
+}
+
+/// A member comes over the LAN with its own key and says it's another (as one passing on that other's words would):
+/// turned away as it says so. As itself, it's met; with a key that's no member's, nothing's said at all.
+#[test]
+fn a_member_cant_come_as_another_over_a_lan() {
+    let lab = Lab::on_a_lan();
+    for name in ["a", "hub", "b", "c"] {
+        lab.host(name, true);
+    }
+    for name in ["a", "b", "c"] {
+        lab.link(name, "hub");
+    }
+    lab.until(20, "a linked straight to both", || lab.hops("a", "b") == Some(1) && lab.hops("a", "c") == Some(1));
+    let (b, c) = (lab.id("b"), lab.id("c"));
+    let at = lab.address("a", "b");
+    let seed = |of: &str| {
+        let text = fs::read_to_string(lab.home(of).join("state/mesh-key")).unwrap();
+        (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>()
+    };
+    let meets = |seed: &[u8], who: &str| -> Result<Value, String> {
+        let mut out = as_a_member::connect(&at, seed);
+        writeln!(out, "{}", json!({"meet": who, "nonce": "0123456789abcdef0123456789abcdef"})).map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        BufReader::new(out).read_line(&mut line).map_err(|e| e.to_string())?;
+        serde_json::from_str(&line).map_err(|e| e.to_string())
+    };
+    assert!(meets(&seed("c"), &c).unwrap()["host"].is_object(), "as itself");
+    let as_another = meets(&seed("c"), &b).unwrap();
+    assert!(as_another["error"].as_str().unwrap().contains("isn't the member") && as_another["host"].is_null(), "{as_another}");
+    assert!(meets(&[9; 32], &b).is_err(), "a stranger, saying it's a member");
 }

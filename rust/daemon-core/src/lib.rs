@@ -56,6 +56,7 @@ mod localmodels;
 mod lookup;
 mod lookupgit;
 mod lookupkube;
+mod lantls;
 mod machine;
 mod mcpcall;
 pub mod shellmcp;

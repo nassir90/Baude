@@ -39,7 +39,6 @@ struct JsonObject(#[allow(dead_code)] std::collections::HashMap<String, serde::d
 /// A request: its raw JSON line, answered once (dropped unanswered: the asker sees the socket close).
 pub struct Asked {
     pub raw: String,
-    cancelled: Option<Box<dyn FnOnce() -> String + Send + Sync>>,
     #[cfg(unix)]
     stream: Option<tokio::net::UnixStream>,
     /// What came after the first line in the same read (a watch's next lines), not to be lost.
@@ -47,18 +46,11 @@ pub struct Asked {
     leftover: Vec<u8>,
 }
 
-impl Drop for Asked {
-    fn drop(&mut self) {
-        if let Some(reason) = self.cancelled.take() {
-            self.send(&ErrorLine { error: reason() });
-        }
-    }
-}
-
 impl Asked {
-    /// Return an error if the handler is cancelled before answering or taking the stream.
-    pub fn on_cancel(&mut self, reason: impl FnOnce() -> String + Send + Sync + 'static) {
-        self.cancelled = Some(Box::new(reason));
+    /// At shutdown the executor may not poll another task. Try a nonblocking
+    /// write inline, handing only an unwritten suffix back to Tokio.
+    pub fn interrupt(mut self, error: String) {
+        self.send(&ErrorLine { error }, true);
     }
 
     /// Parse the incoming request line into a typed serde struct.
@@ -69,28 +61,29 @@ impl Asked {
 
     /// Answer with a typed serde value (written asynchronously on Tokio).
     pub fn answer_typed<T: Serialize>(mut self, reply: &T) {
-        self.cancelled = None;
-        self.send(reply);
+        self.send(reply, false);
     }
 
-    fn send<T: Serialize>(&mut self, reply: &T) {
+    fn send<T: Serialize>(&mut self, reply: &T, urgent: bool) {
         #[cfg(unix)]
         if let Some(mut stream) = self.stream.take() {
             let Ok(mut bytes) = serde_json::to_vec(reply) else {
                 return;
             };
             bytes.push(b'\n');
+            let sent = if urgent { stream.try_write(&bytes).unwrap_or(0) } else { 0 };
+            if sent == bytes.len() { return; }
             runtime().spawn(async move {
                 use tokio::io::AsyncWriteExt;
                 let _ = tokio::time::timeout(Duration::from_secs(30), async {
-                    let _ = stream.write_all(&bytes).await;
+                    let _ = stream.write_all(&bytes[sent..]).await;
                     let _ = stream.shutdown().await;
                 })
                 .await;
             });
         }
         #[cfg(not(unix))]
-        let _ = reply;
+        let _ = (reply, urgent);
     }
 
     pub fn fail(self, why: impl Into<String>) {
@@ -192,7 +185,6 @@ impl Server {
                     let stream = reader.into_inner();
                     let _ = asked.send(Asked {
                         raw: line,
-                        cancelled: None,
                         stream: Some(stream),
                         leftover,
                     });
@@ -275,12 +267,11 @@ mod tests {
         let caller = std::thread::spawn(move || {
             ask_typed::<_, Failure>(&target, &Ping { op: "info".into() }, Duration::from_secs(5)).unwrap()
         });
-        let mut call = runtime().block_on(async {
+        let call = runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap()
         });
-        call.on_cancel(|| "closed".into());
         drop(current);
-        drop(call);
+        call.interrupt("closed".into());
         assert_eq!(caller.join().unwrap().error, "closed");
         assert!(!path.exists());
     }

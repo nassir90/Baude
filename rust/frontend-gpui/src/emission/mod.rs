@@ -156,9 +156,9 @@ pub struct Model {
     reopened: RefCell<Option<String>>,
     /// Why it's going ("idle", "moved"), kept with its tabs for the next browser on its profile to tell its Bot.
     leaving: RefCell<Option<String>>,
-    #[cfg(all(test, feature = "snapshot"))]
-    command_running: Cell<bool>,
-    interruption: std::sync::Arc<std::sync::OnceLock<&'static str>>,
+    // The listener runs commands serially. Shutdown must answer the current
+    // request before GPUI stops polling the cancelled listener task.
+    command: RefCell<Option<Asked>>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
     done: Cell<bool>,
@@ -486,7 +486,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                             let since = *unseen.get_or_insert_with(Instant::now);
                                             if since.elapsed() > Duration::from_secs(2) {
                                                 hub.borrow_mut().clear();
-                                                let _ = m.interruption.set("bot_browser.hidden_during_action");
+                                                m.interrupt("bot_browser.hidden_during_action");
                                                 m.let_go();
                                                 break;
                                             }
@@ -528,20 +528,9 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         profiles::pending_note(&pid_here, Some(""), "reopen");
                         told.join(" ")
                     });
-                    let mut asked = asked;
-                    if model.hosted {
-                        let reason = model.interruption.clone();
-                        asked.on_cancel(move || {
-                            use client_core::copy::say;
-                            let reason = say(reason.get().copied().unwrap_or("bot_browser.cancelled_during_action"), &[]);
-                            say("bot_browser.interrupted", &[("reason", reason.into())])
-                        });
-                    }
-                    #[cfg(all(test, feature = "snapshot"))]
-                    model.command_running.set(true);
+                    model.command.replace(Some(asked));
                     let mut reply = control.run(req).await;
-                    #[cfg(all(test, feature = "snapshot"))]
-                    model.command_running.set(false);
+                    let Some(asked) = model.command.take() else { break };
                     if let Some(note) = note {
                         reply.set_note(note);
                     }
@@ -618,9 +607,7 @@ impl Model {
             note: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "note")).flatten()),
             reopened: RefCell::new(agent.then(|| profiles::pending_note(&pid, None, "reopen")).flatten()),
             leaving: RefCell::new(None),
-            #[cfg(all(test, feature = "snapshot"))]
-            command_running: Cell::new(false),
-            interruption: Default::default(),
+            command: RefCell::default(),
             open_said: RefCell::new(None),
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
@@ -635,8 +622,15 @@ impl Model {
         })
     }
 
+    fn interrupt(&self, cause: &str) {
+        if let Some(asked) = self.command.take() {
+            let reason = say(cause, &[]);
+            asked.interrupt(say("bot_browser.interrupted", &[("reason", reason.into())]));
+        }
+    }
+
     fn release_pages(&self) {
-        let _ = self.interruption.set(match self.leaving.borrow().as_deref() {
+        self.interrupt(match self.leaving.borrow().as_deref() {
             Some("window_closed") => "bot_browser.closed_during_action",
             Some("idle") => "bot_browser.idle_during_action",
             Some("moved") => "bot_browser.moved_during_action",

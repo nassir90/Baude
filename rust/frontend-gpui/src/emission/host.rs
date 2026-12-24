@@ -135,7 +135,7 @@ fn serve(cx: &mut App) -> Option<Service> {
         let views: Vec<_> = HERE.with_borrow(|h| h.values().cloned().collect());
         for here in views {
             let model = &here.view.read(cx).model;
-            let _ = model.interruption.set("bot_browser.quit_during_action");
+            model.interrupt("bot_browser.quit_during_action");
             model.let_go();
         }
         async {}

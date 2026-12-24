@@ -36,6 +36,8 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
         assert!(cmd.env("BAUDE_TEST_QUIT", "1").status().unwrap().success());
         return;
     }
+    // Real socket replies wake the GPUI executor from Tokio.
+    cx.executor().allow_parking();
     cx.update(gpui_kit::init);
     let first = cx.add_empty_window().window_handle();
     let other = cx.add_empty_window().window_handle();
@@ -80,11 +82,11 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(5));
         cx.run_until_parked();
-        if cx.update(|app| hosted.view.read(app).model.command_running.get()) {
+        if cx.update(|app| hosted.view.read(app).model.command.borrow().is_some()) {
             break;
         }
     }
-    assert!(cx.update(|app| hosted.view.read(app).model.command_running.get()));
+    assert!(cx.update(|app| hosted.view.read(app).model.command.borrow().is_some()));
     if std::env::var_os("BAUDE_TEST_QUIT").is_some() {
         cx.quit();
     } else {

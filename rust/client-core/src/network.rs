@@ -818,19 +818,23 @@ async fn pump(shared: Weak<Shared>, slot: u64, mut subscription: DesktopSubscrip
     }
 }
 
-/// Every few seconds: this machine's host process looked for, and servers.json taken up as it is edited.
-async fn tick(weak: Weak<Shared>) {
-    let mut interval = Interval::new(TICK);
-    loop {
-        interval.tick().await;
-        let Some(shared) = weak.upgrade() else {
+/// This machine's host process gone silent, and nothing's being done about it.
+#[cfg(not(target_arch = "wasm32"))]
+fn silent(remote: &crate::hosts::Remote) -> bool {
+    remote.mine()
+        && !remote.deactivated
+        && matches!(remote.link, crate::state::LinkState::Disconnected(_))
+        && remote.wedged.as_ref().is_none_or(|w| !w.restarting && w.failed.is_none())
+}
+
+impl Shared {
+    /// servers.json taken up as it's edited, and this machine's host process, if its socket's there now.
+    fn look(self: &Arc<Self>) {
+        if self.file.is_none() {
             return;
-        };
-        if shared.file.is_none() {
-            continue;
         }
-        let on_disk = shared.on_disk();
-        let mut inner = shared.lock();
+        let on_disk = self.on_disk();
+        let mut inner = self.lock();
         let hosts = &mut inner.state.hosts;
         let changed = [
             hosts.here_if_socket(),
@@ -838,30 +842,43 @@ async fn tick(weak: Weak<Shared>) {
             hosts.take_saved(&on_disk),
         ];
         if changed.contains(&true) {
-            shared.reconcile(&mut inner);
-            shared.changed(&mut inner);
+            self.reconcile(&mut inner);
+            self.changed(&mut inner);
         }
-        // (this machine's not answering: whether it's there all the same, looked at with nothing held)
+    }
+
+    /// Whether this machine's host process, silent, is there all the same (wedged.rs), as it was found.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn found_wedged(&self, pid: Option<u32>) {
+        let now = pid.map(|pid| crate::hosts::Wedged { pid, restarting: false, failed: None });
+        let mut inner = self.lock();
+        if let Some(remote) = inner.state.hosts.remotes.values_mut().find(|r| silent(r)).filter(|r| r.wedged != now) {
+            remote.wedged = now;
+            self.changed(&mut inner);
+        }
+    }
+}
+
+/// Every few seconds: a look at what's saved, and at this machine's host process.
+async fn tick(weak: Weak<Shared>) {
+    let mut interval = Interval::new(TICK);
+    loop {
+        interval.tick().await;
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        shared.look();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let silent = |r: &&mut crate::hosts::Remote| {
-                r.mine() && !r.deactivated && matches!(r.link, crate::state::LinkState::Disconnected(_))
-                    && r.wedged.as_ref().is_none_or(|w| !w.restarting && w.failed.is_none())
-            };
-            if !inner.state.hosts.remotes.values_mut().any(|r| silent(&r)) {
+            if !shared.lock().state.hosts.remotes.values().any(silent) {
                 continue;
             }
-            drop(inner);
             let identity = shared.identity.clone();
+            // (nothing held while it's asked: the last window may close meanwhile)
             drop(shared);
             let pid = crate::wedged::pid(&identity).await;
             let Some(shared) = weak.upgrade() else { return };
-            let mut inner = shared.lock();
-            let now = pid.map(|pid| crate::hosts::Wedged { pid, restarting: false, failed: None });
-            if let Some(remote) = inner.state.hosts.remotes.values_mut().find(silent).filter(|r| r.wedged != now) {
-                remote.wedged = now;
-                shared.changed(&mut inner);
-            }
+            shared.found_wedged(pid);
         }
     }
 }

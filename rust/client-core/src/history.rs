@@ -1182,6 +1182,17 @@ impl ChatHistory {
             self.retrying = Some(text).filter(|_| live);
             return true;
         }
+        if event == "vcs_state_changed" {
+            let branch = row.branch.clone().unwrap_or_default();
+            let text = say(
+                "claude_events.repository",
+                &[("kind", row.vcs_kind.clone().unwrap_or_default().as_str().into()), ("branch", branch.as_str().into())],
+            );
+            // (the folder it was in, if not the chat's: chatwindow's repository_changed)
+            let folder = row.cwd.as_deref().map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty() && self.cwd.as_deref() != Some(c)).map(str::to_owned);
+            self.blocks.push(ChatBlock::Note(Note { text, artifact_url: None, git: Some(GitAt { branch, folder }), trust: None }));
+            return true;
+        }
         let words = row.content.clone().or_else(|| row.text.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_default();
         let text = say(
             "claude_events.said",

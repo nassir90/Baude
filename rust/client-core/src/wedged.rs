@@ -171,6 +171,12 @@ mod unix {
             assert_eq!(held(dir.path()), None, "stopping");
             std::fs::remove_file(dir.path().join(".stopping")).unwrap();
             drop(file);
+            // (a process another test starts can hold a copy of the file for a moment)
+            for _ in 0..50 {
+                if held(dir.path()).is_some() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             assert_eq!(held(dir.path()), None, "its lock let go of");
             child.kill().unwrap();
             child.wait().unwrap();

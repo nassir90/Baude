@@ -136,7 +136,7 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
         return Some(ChatLine::new(Kind::Elsewhere, say("chat_banner.active_elsewhere", &[])));
     }
     if dropped {
-        let mut line = ChatLine::new(Kind::Dropped, say("chat_banner.dropped", &[("host", name.into())]));
+        let mut line = ChatLine::new(Kind::Dropped, say("chat_tile.host_away", &[("host", name.into())]));
         line.waiting = true;
         return Some(line);
     }
@@ -210,7 +210,7 @@ mod tests {
     fn one_line_at_a_time_the_first_that_applies() {
         let (mut app, item) = app(WhereVia::Local, LinkState::Connected);
         let chat: Session = serde_json::from_str(
-            r#"{"id":"c","desktop":true,"elsewhere":true,"account_exhausted":true,"account":{"id":"w","name":"Work"}}"#,
+            r#"{"id":"c","desktop":true,"elsewhere":true,"account_exhausted":true,"account":{"id":"w","name":"Work","provider":"claude"}}"#,
         ).unwrap();
         let refused = ChatOpenError::Attach(Error::Refused { error: "not yours to open".into(), code: None, detail: None });
         let none = ChatOpenError::Attach(Error::Refused { error: "no session c".into(), code: None, detail: None });

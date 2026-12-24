@@ -62,7 +62,33 @@ private fun docChange(kind: String): String = when (kind) {
 }
 
 data class DocVersion(val text: String, val seen: String, val revision: String?,
-                      val change: String? = null, val from: String? = null)
+                      val change: String? = null, val from: String? = null, val movedTo: String? = null) {
+    val missing get() = change == "removed"
+}
+
+/** Match the host's line boundaries. A choice resolves overlapping edits only. */
+fun mergeDocument(base: String, mine: String, host: String, preferMine: Boolean = false): String? {
+    if (mine == host || host == base) return mine
+    if (mine == base) return host
+    val lines = base.split("\n")
+    fun changes(text: String) = hunks(lines, text.split("\n")).flatMap { h ->
+        if (h.lines.size == h.to - h.from) h.lines.mapIndexed { i, line ->
+            Hunk(h.from + i, h.from + i + 1, listOf(line))
+        } else listOf(h)
+    }
+    val local = changes(mine)
+    val result = ArrayList(local)
+    for (h in changes(host)) {
+        if (h in local) continue
+        val collision = local.any { o ->
+            if (h.from == h.to || o.from == o.to) h.from <= o.to && o.from <= h.to
+            else h.from < o.to && o.from < h.to
+        }
+        if (!collision) result.add(h)
+        else if (!preferMine) return null
+    }
+    return applied(lines, result).joinToString("\n")
+}
 
 class DocPageState {
     var conflict by mutableStateOf<DocVersion?>(null)
@@ -82,15 +108,25 @@ class DocPageState {
     }
 
     fun reconcile(host: DocVersion, chooseMine: Boolean? = null) {
-        if (chooseMine == false || (host.text == text && host.seen == seen)) return accept(host)
-        val merged = if (chooseMine == true) text else merge3(base, text, host.text)
-        val accepted = when {
-            chooseMine == true -> seen
-            host.revision == null -> merged
-            else -> merge3(baseSeen, seen, host.seen)
+        if (chooseMine == false) return accept(host)
+        if (host.missing) {
+            if (chooseMine == null) conflict = host
+            else {
+                // Recreate only against an absent page, leaving any move destination intact.
+                base = ""
+                baseSeen = ""
+                revision = null
+                change = null
+                conflict = null
+                edits = 1
+            }
+            return
         }
+        if (host.text == text && host.seen == seen) return accept(host)
+        val merged = mergeDocument(base, text, host.text, chooseMine == true)
+        val accepted = if (host.revision == null) merged else mergeDocument(baseSeen, seen, host.seen, chooseMine == true)
         if (merged == null || accepted == null ||
-            (chooseMine == null && (host.change == "removed" || host.change == "moved"))) {
+            (chooseMine == null && (host.change == "added" || host.change == "moved"))) {
             conflict = host
             return
         }
@@ -217,16 +253,44 @@ class DocsState(val hostId: String, val sid: String) {
         page.saving = true
         val read = JSONObject().put("action", "read").put("path", pagePath(at))
         if (review || page.revision != null) read.put("review", true)
-        ask(read) { r ->
+        fun got(host: DocVersion) {
             page.saving = false
-            if (r.optString("op") != "bot_docs") {
-                said(Wording.BotMemory.couldntLoadDoc(why = error(r)))
-                return@ask
-            }
-            val host = version(r)
             page.reconcile(host)
             keep(at, page)
             if (retry && page.conflict == null && page.edits > 0) write(at, page, said, null, false)
+        }
+        ask(read) { r ->
+            val host = if (r.optString("op") == "bot_docs") version(r) else null
+            if (host != null && !host.missing && host.text.isNotEmpty()) return@ask got(host)
+            // A failed plain read alone is not proof of deletion. Review reports a move
+            // on its destination, so match its source path before naming it.
+            val listing = JSONObject().put("action", "list")
+            if (read.optBoolean("review")) listing.put("review", true)
+            ask(listing) listingReply@{ answer ->
+                val entries = answer.optJSONArray("entries")
+                if (entries == null || (0 until entries.length()).any {
+                        entries.getJSONObject(it).optString("path") == pagePath(at)
+                    }) {
+                    if (host != null && !host.missing) got(host)
+                    else {
+                        page.saving = false
+                        said(Wording.BotMemory.couldntLoadDoc(why = error(r)))
+                    }
+                    return@listingReply
+                }
+                val missing = DocVersion("", "", null, "removed")
+                val changes = answer.optJSONObject("changes") ?: return@listingReply got(missing)
+                val moves = changes.keys().asSequence().filter { changes.optString(it) == "moved" }.iterator()
+                fun findMove() {
+                    if (!moves.hasNext()) return got(missing)
+                    val path = moves.next()
+                    ask(JSONObject().put("action", "read").put("review", true).put("path", path)) { candidate ->
+                        if (candidate.optString("from") == pagePath(at)) got(missing.copy(movedTo = path))
+                        else findMove()
+                    }
+                }
+                findMove()
+            }
         }
     }
 
@@ -234,7 +298,25 @@ class DocsState(val hostId: String, val sid: String) {
         val at = doc ?: return
         val page = current ?: return
         if (page.saving) return
-        page.reconcile(page.conflict ?: return, mine)
+        val host = page.conflict ?: return
+        if (mine && host.revision != null && host.change in listOf("added", "moved")) {
+            page.saving = true
+            ask(JSONObject().put("action", "review").put("path", pagePath(at))
+                .put("revision", host.revision).put("decision", true)) { reply ->
+                page.saving = false
+                if (reply.optString("op") != "bot_docs") {
+                    said(Wording.BotMemory.couldntSave(why = error(reply)))
+                    recover(at, page, said, false)
+                } else {
+                    page.reconcile(version(reply), true)
+                    keep(at, page)
+                    write(at, page, said, null, true)
+                }
+            }
+            return
+        }
+        page.reconcile(host, mine)
+        if (!mine && host.missing) { doc = null; opened.remove(at) }
         keep(at, page)
         if (mine) save(said) else list()
     }
@@ -347,18 +429,25 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
                     val other = page.conflict ?: return@Box
                     val c = LocalBaude.current
                     Column(Modifier.fillMaxSize().padding(16.dp)) {
-                        Text(Wording.BotMemory.docConflict, style = Type.title, color = c.fg)
+                        val explanation = when {
+                            other.movedTo != null -> Wording.BotMemory.movedConflict(path = other.movedTo)
+                            other.missing -> Wording.BotMemory.removedConflict
+                            sid == SHARED_SESSION -> Wording.BotMemory.sharedConflict
+                            else -> Wording.BotMemory.docConflict
+                        }
+                        Text(explanation, style = Type.title, color = c.fg)
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                            for ((label, value) in listOf(Wording.BotMemory.phoneVersion to page.text,
-                                Wording.BotMemory.hostVersion to other.text)) {
+                            val versions = mutableListOf(Wording.BotMemory.phoneVersion to page.text)
+                            if (!other.missing) versions.add(Wording.BotMemory.hostVersion to other.text)
+                            for ((label, value) in versions) {
                                 Text(label, style = Type.bold, color = c.dim, modifier = Modifier.padding(top = 20.dp))
                                 Text(value, style = Type.body, color = c.fg, modifier = Modifier.padding(vertical = 8.dp))
                             }
                         }
                         if (!page.saving) {
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-                                BarButton(Wording.BotMemory.takeHost) { d.choose(false, say) }
-                                BarButton(Wording.BotMemory.keepPhone) { d.choose(true, say) }
+                                BarButton(if (other.missing) Wording.BotMemory.discardPhone else Wording.BotMemory.takeHost) { d.choose(false, say) }
+                                BarButton(if (other.missing) Wording.BotMemory.restorePhone else Wording.BotMemory.keepPhone) { d.choose(true, say) }
                             }
                         }
                     }

@@ -79,4 +79,47 @@ class DocsTest {
             assertEquals(if (mine) 1 else 0, restored.edits)
         }
     }
+    @Test fun keepMineResolvesOnlyOverlapsAndKeepsReviewDecisions() {
+        val page = DocPageState()
+        page.accept(DocVersion("one\ntwo\nthree", "one\ntwo\nthree", "a"))
+        page.seen = "mine\ntwo\nthree"
+        page.text = page.seen
+        page.edits++
+        val host = DocVersion("host\ntwo\nnew", "one\ntwo\nthree", "b")
+        page.reconcile(host)
+        assertEquals(host, page.conflict)
+        page.reconcile(host, true)
+        assertEquals("mine\ntwo\nnew", page.text)
+        assertEquals("mine\ntwo\nthree", page.seen)
+        assertEquals(listOf(Hunk(2, 3, listOf("new"))), hunks(page.seen.lines(),page.text.lines()))
+        val accepted = DocPageState()
+        accepted.accept(DocVersion("one\nproposal\nthree", "one\ntwo\nthree", "a"))
+        accepted.seen = "mine\nproposal\nthree"
+        accepted.text = accepted.seen
+        accepted.reconcile(host.copy(text = "host\nproposal\nnew"), true)
+        assertEquals("mine\nproposal\nthree", accepted.seen)
+        assertEquals("mine\nproposal\nnew", accepted.text)
+    }
+
+    @Test fun restoreOrDiscardMissingAndMovedPages() {
+        for (destination in listOf(null, "New.md")) for (mine in listOf(true, false)) {
+            val p = edited("1")
+            val missing = DocVersion("", "", null, "removed", movedTo = destination)
+            p.reconcile(missing)
+            assertEquals(missing, p.conflict)
+            p.reconcile(missing, mine)
+            assertEquals(null, p.conflict)
+            assertEquals(null, p.revision)
+            assertEquals("", p.base)
+            assertEquals(if (mine) "mine\ntwo" else "", p.text)
+            assertEquals(if (mine) 1 else 0, p.edits)
+        }
+    }
+
+    @Test fun strictLineBoundaries() {
+        assertEquals(null, mergeDocument("10","20","11"))
+        assertEquals(null, mergeDocument("meet at 10:00","meet at 11:00","meet at 10:30"))
+        assertEquals(null, mergeDocument("one\ntwo","ONE\ntwo","one\nnew\ntwo"))
+        assertEquals("ONE\nTWO", mergeDocument("one\ntwo","ONE\ntwo","one\nTWO"))
+    }
 }

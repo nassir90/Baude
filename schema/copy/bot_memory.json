@@ -1,6 +1,11 @@
 {
   "description": "A Bot's memory, on the side panel's Memory page (Baude's) and the Android app's: its notes, read and saved.",
   "messages": {
+    "moved_conflict": "This page moved to {$path} on the host. You can restore your edit at the original path.",
+    "removed_conflict": "This page was removed on the host. You can restore it with your edit.",
+    "shared_conflict": "Someone else edited this shared page. Your edit is saved on this phone.",
+    "discard_phone": "Discard my edit",
+    "restore_phone": "Restore page",
     "doc_conflict": "The Bot changed this page too. Your edit is saved on this phone.",
     "phone_version": "Your unsent version",
     "host_version": "Version on the host",

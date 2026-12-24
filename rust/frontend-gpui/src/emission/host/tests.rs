@@ -91,7 +91,7 @@ fn takeover_and_interrupted_commands(cx: &mut gpui::TestAppContext) {
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     let request = if mode == "personal" {
-        r#"{"op":"click","x":10,"y":10}"#
+        r#"{"op":"click","from_pane":true,"x":10,"y":10}"#
     } else {
         r#"{"op":"wait","seconds":15}"#
     };

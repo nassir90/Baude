@@ -1960,6 +1960,45 @@ mod picture_tests {
     }
 
     #[gpui::test]
+    fn a_picture_on_its_own_says_where_its_from_and_has_the_apps_menu(cx: &mut TestAppContext) {
+        struct Page { text: String, lines: bool }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let id = window.window_handle().window_id();
+                crate::thumbnail::frame(id, &[id], cx);
+                div().w(px(700.)).child(crate::text::TextView::markdown(SharedString::from(self.text.clone()), self.text.clone(), window, cx).picture_lines(self.lines))
+            }
+        }
+        cx.update(crate::init);
+        crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        crate::text::set_picture_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.ppm");
+        std::fs::write(&path, [b"P6 960 480 255\n".as_slice(), &[90; 960 * 480 * 3]].concat()).unwrap();
+        let url = path.to_str().unwrap();
+        let (page, cx) = cx.add_window_view(|_, _| Page { text: String::new(), lines: true });
+        let show = |text: String, lines: bool, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| { (page.text, page.lines) = (text, lines); cx.notify(); });
+            cx.run_until_parked();
+        };
+        show(format!("![wide]({url})"), true, cx);
+        let line = cx.debug_bounds("from").expect("a line over it");
+        // (under its line, 480 wide and half as tall: a right-click just inside its far corner is on it, one past it isn't)
+        let at = |x: f32, y: f32| gpui::point(line.left() + px(x), line.bottom() + px(4. + y));
+        for (x, y) in [(470., 230.), (490., 230.), (470., 250.)] {
+            cx.simulate_mouse_down(at(x, y), gpui::MouseButton::Right, gpui::Modifiers::default());
+        }
+        assert_eq!(asked.take(), [url]);
+        // (among words, or in a view that isn't a chat: none)
+        for (text, lines) in [(format!("See ![wide]({url}) there"), true), (format!("![wide]({url})"), false)] {
+            show(text, lines, cx);
+            assert!(cx.debug_bounds("from").is_none());
+        }
+    }
+
+    #[gpui::test]
     fn missing_created_and_deleted_picture_rechecks_on_visit(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let dir = tempfile::tempdir().unwrap();

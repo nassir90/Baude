@@ -62,7 +62,7 @@
     },
     {
       "name": "local file missing",
-      "shows": "Only the \"Image: <alt>\" link."
+      "shows": "Its alt text, in italics."
     }
   ],
   "removed": [

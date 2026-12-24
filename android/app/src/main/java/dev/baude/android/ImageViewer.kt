@@ -153,7 +153,7 @@ object Viewer {
                 val shown = b.src.removePrefix("file://")
                 val web = shown.startsWith("http://") || shown.startsWith("https://")
                 out.add(ViewItem("md:" + b.src, null, chat.hostId, if (web) null else PathCheck.absolute(place, shown), b.alt.ifBlank { null },
-                    if (web) shown else null) { bytesOf(place, shown) })
+                    if (web) shown else null, load = { bytesOf(place, shown) }))
                 }
             }
         }
@@ -181,6 +181,16 @@ object ImageSpots {
 val LocalImageOpener = compositionLocalOf<(String) -> Unit> { {} }
 val LocalImageItem = compositionLocalOf<(String) -> ViewItem?> { { null } }
 
+/** Where a picture is on screen, kept (ImageSpots) as long as it's drawn. */
+@Composable
+fun Modifier.spot(key: String, laid: (IntSize) -> Unit = {}): Modifier {
+    androidx.compose.runtime.DisposableEffect(key) { onDispose { ImageSpots.rects.remove(key) } }
+    return onGloballyPositioned {
+        laid(it.size)
+        ImageSpots.rects[key] = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+    }
+}
+
 /** A picture in a chat: a tap opens it large, a long press opens its menu (view, copy, open elsewhere). */
 @Composable
 fun ImageTouch(key: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -189,11 +199,7 @@ fun ImageTouch(key: String, modifier: Modifier = Modifier, content: @Composable 
     var menu by remember { mutableStateOf<Offset?>(null) }
     var height by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    androidx.compose.runtime.DisposableEffect(key) { onDispose { ImageSpots.rects.remove(key) } }
-    Box(modifier.onGloballyPositioned {
-        height = it.size.height
-        ImageSpots.rects[key] = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
-    }.semantics { role = androidx.compose.ui.semantics.Role.Image; onClick { opener(key); true } }
+    Box(modifier.spot(key) { height = it.height }.semantics { role = androidx.compose.ui.semantics.Role.Image; onClick { opener(key); true } }
         .pointerInput(key) { detectTapGestures(onTap = { opener(key) }, onLongPress = { menu = it }) }) {
         content()
         menu?.let { at ->
@@ -583,7 +589,7 @@ private fun ViewerStage(st: ViewerState) {
             ?: item.name ?: item.url ?: Wording.Images.untitled
         val bytes = img?.bytes?.size ?: 0
         val info = listOfNotNull(
-            img?.let { "${it.w}×${it.h} · ${formatBytes(bytes, ByteStyle.IMAGE)}" } ?: item.linked?.size?.let { formatBytes(it) },
+            img?.let { "${it.w}×${it.h} · ${formatBytes(bytes, ByteStyle.IMAGE)}" } ?: item.linked?.size?.let { formatBytes(it, ByteStyle.IMAGE) },
             if (n > 1) "${st.index + 1} / $n" else null,
             if (zoom > 1.01f) "${Math.round(zoom * 100)}%" else null).joinToString("  ·  ")
         val hostFile = hostHit(item) != null

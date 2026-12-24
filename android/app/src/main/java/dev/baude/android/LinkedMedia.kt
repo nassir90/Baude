@@ -262,12 +262,13 @@ fun WithLinked(files: List<LinkedFile>, block: @Composable () -> Unit) {
         LinkedStrip(files)
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val beside = maxWidth * Tokens.Media.besideShare.toFloat()
         if (maxWidth < Tokens.Media.besideFrom) Column(verticalArrangement = Arrangement.spacedBy(Tokens.Media.gap)) {
             block()
             LinkedStrip(files)
         } else Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Media.gap * 2)) {
             Box(Modifier.weight(1f)) { block() }
-            Box(Modifier.width(maxWidth * Tokens.Media.besideShare.toFloat())) { LinkedStrip(files) }
+            Box(Modifier.width(beside)) { LinkedStrip(files) }
         }
     }
 }
@@ -376,7 +377,7 @@ object Handed {
             val u = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", here)
             ctx.startActivity(made(u, guessMime(file.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: CancellationException) { throw e } catch (_: android.content.ActivityNotFoundException) {
-            toast(Wording.Images.cannotOpen)
+            toast(Wording.LinkedMedia.noApp(name = file.name))
         } catch (e: Exception) {
             toast(Wording.LinkedMedia.notFetched(name = file.name, why = e.message ?: Wording.LinkedMedia.hostGone))
         }
@@ -445,8 +446,8 @@ private fun RunThumb(item: ViewItem, open: () -> Unit) {
     val picture = if (item.held != null) drawnPicture(small, item.held.key, side, ::minOf, item.held::bytes)?.picture
         else if (item.kind == MediaKind.VIDEO && item.linked != null) previewOf(item.linked, side)?.picture else null
     val shape = RoundedCornerShape(Tokens.Media.runRadius)
-    ImageSpot("run:" + item.key, Modifier.size(Tokens.Media.runSide).clip(shape).background(c.fg.copy(alpha = 0.08f)).border(1.dp, c.fg.copy(alpha = 0.12f), shape)
-        .clickable(onClick = open).semantics { contentDescription = Wording.Meta.openItem(name = item.name ?: Wording.Images.untitled) }) {
+    Box(Modifier.spot("run:" + item.key).size(Tokens.Media.runSide).clip(shape).background(c.fg.copy(alpha = 0.08f)).border(1.dp, c.fg.copy(alpha = 0.12f), shape)
+        .clickable(onClick = open).semantics { contentDescription = Wording.Meta.openItem(name = item.name ?: Wording.Images.untitled) }, contentAlignment = Alignment.Center) {
         if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else if (item.kind != MediaKind.IMAGE) Icon(iconOf(item.kind), null, tint = c.fg.copy(alpha = 0.7f), modifier = Modifier.size(16.dp.icon))
         if (item.kind == MediaKind.VIDEO && picture != null) PlayBadge(18)

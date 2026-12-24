@@ -18,6 +18,7 @@
     "not_played": "{$name} can't be played here: Open opens it in its app",
     "not_a_pdf": "{$name} can't be read here: Open opens it in its app",
     "host_gone": "its host isn't connected",
-    "more_actions": "More actions"
+    "more_actions": "More actions",
+    "no_app": "No app here opens {$name}"
   }
 }

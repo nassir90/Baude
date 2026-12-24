@@ -415,7 +415,16 @@ fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Colo
     val density = LocalDensity.current
     val markerWidth = remember(density) { with(density) { measure.measure("00", Type.body.copy(fontWeight = FontWeight.Bold)).size.width.toDp() } }
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) {
-        for ((i, b) in blocks.withIndex()) Linked(linked[i]) { when (b) {
+        var from = 0
+        while (from < blocks.size) {
+        // (a list whose files are shown with it is one with them; any other block's its own)
+        var to = from
+        while (blocks[to] is Block.Item && blocks.getOrNull(to + 1) is Block.Item) to++
+        val files = linked[to]
+        if (files == null) to = from
+        val some = blocks.subList(from, to + 1)
+        from = to + 1
+        Linked(files) { for (b in some) when (b) {
             is Block.Para -> PillText(rememberInline(b.lines.joinToString("\n"), pills = true).found(), style = Type.body, color = color)
             is Block.Heading -> PillText(rememberInline(b.text, pills = true).found(), color = color, style = Type.body.copy(
                 fontSize = Type.body.fontSize * when (b.level) { 1 -> Tokens.Markdown.h1.toFloat(); 2 -> Tokens.Markdown.h2.toFloat(); else -> 1f },
@@ -438,12 +447,15 @@ fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Colo
             is Block.Table -> MarkdownTable(b.rows, color, under)
             is Block.Image -> LocalMarkdownPictures.current?.Line(b.alt, b.src) ?: MarkdownImage(b.alt, b.src)
         } }
+        }
     }
 }
 
 /** A block, with the files it links if it has any shown with it. */
 @Composable
-private fun Linked(files: List<LinkedFile>?, block: @Composable () -> Unit) { if (files == null) block() else WithLinked(files, block) }
+private fun Linked(files: List<LinkedFile>?, block: @Composable () -> Unit) {
+    if (files == null) block() else WithLinked(files) { Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) { block() } }
+}
 
 /** What a Bot said (and anyone's markdown): its text as Baude draws a reply's. under: what its code sits on. */
 @Composable

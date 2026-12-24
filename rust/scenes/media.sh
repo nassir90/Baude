@@ -39,5 +39,8 @@ xref=$(($(wc -c <"$pdf")))
     printf '%010d 00000 n \n' "${at[@]}"
     printf 'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' "$xref"
 } >>"$pdf"
+# (a document with a picture from the web, served from here: voice:web-picture)
+export BAUDE_SCENE_WEB=$garden/plans
+printf '# Planting notes\n\nSix beds, with the marigolds at the end nearest the path.\n\n![The beds](https://garden.invalid/bed-plan.png)\n\nCarrots get the deeper soil.\n' >"$garden/plans/notes.md"
 # (the linked-run scene reads its pictures by where the app's started)
 cd "$garden"

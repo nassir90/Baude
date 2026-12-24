@@ -231,6 +231,8 @@ pub(crate) struct Setup {
     /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto (selfupdate.rs).
     pub restart_owners: std::collections::BTreeSet<&'static str>,
     pub restart_to: Option<String>,
+    /// Since when the updater's own restart has waited (selfupdate::overdue).
+    pub update_since: Option<std::time::Instant>,
     /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
     pub update: Option<baude_wire::types::Update>,
     /// The host's socket (what an agent's MCP relays connect to).

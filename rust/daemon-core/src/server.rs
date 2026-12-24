@@ -662,7 +662,11 @@ impl Server {
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
         }
-        if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
+        if self.restart_requested
+            && self.restart_holds.is_empty()
+            && !crate::release::replacing()
+            && (self.blockers().is_empty() || crate::selfupdate::overdue(self))
+        {
             self.halt(true);
             return None;
         }

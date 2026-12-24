@@ -497,10 +497,21 @@ fn bot_targets(changes: Vec<Change>, lookup: impl Fn(&str) -> Option<crate::meta
 
 /// Record's changes to Bots' docs (ids bot:<session>): each page written, or deleted (None). The ids done; whether the
 /// Shared notebook's changed. Given each Bot's meta (taken under the host's lock); run off it, one at a time.
+type BotWrites = (Vec<String>, bool, BTreeMap<String, String>, BTreeMap<String, Vec<String>>);
+
 fn write_bot_notebooks(
     dir: &std::path::Path,
     changes: &[(Change, crate::meta::SessionMeta)],
-) -> Result<(Vec<String>, bool, BTreeMap<String, String>), String> {
+) -> Result<BotWrites, String> {
+    write_checked(dir, changes, |_| {})
+}
+
+fn write_checked(
+    dir: &std::path::Path,
+    changes: &[(Change, crate::meta::SessionMeta)],
+    before_write: impl Fn(&std::path::Path),
+) -> Result<BotWrites, String> {
+    let mut partial: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut done = Vec::new();
     let mut shared = false;
     let mut conflicts = BTreeMap::new();
@@ -537,6 +548,7 @@ fn write_bot_notebooks(
         for (page, path, checked, text) in writes {
             // File tools may run while an earlier page is being versioned.
             let target = crate::docs::doc_path(&docs, Some(&path))?;
+            before_write(&target);
             if crate::docs::text_at(&target)? != checked {
                 conflicts.insert(c.id.clone(), page);
                 continue 'notebook;
@@ -559,11 +571,13 @@ fn write_bot_notebooks(
                     crate::docs::bot_docs(dir, meta, &write)?;
                 }
             }
+            shared |= sid == crate::shared::SESSION;
+            partial.entry(c.id.clone()).or_default().push(page);
         }
-        shared |= sid == crate::shared::SESSION;
+        partial.remove(&c.id);
         done.push(c.id.clone());
     }
-    Ok((done, shared, conflicts))
+    Ok((done, shared, conflicts, partial))
 }
 
 /// notes: written (Record's notebooks here, and Bots' docs), or listed.
@@ -597,7 +611,8 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-            let (more, shared, conflicts) = wrote?;
+            let (more, shared, conflicts, partial) = wrote?;
+            if !partial.is_empty() { reply.written_pages = Some(partial); }
             if let Some(page) = conflicts.values().next() {
                 reply.error = Some(crate::wording::say_with("hosts.page_conflict", &[("page", page.as_str().into())]));
                 reply.conflicts = Some(conflicts);
@@ -717,13 +732,13 @@ mod hosted_tests {
         };
         let targets = bot_targets(vec![page("missing", "Home", Some("x")), page("studio", "Home", Some("first"))],
             |sid| (sid == "studio").then(|| bot.clone()));
-        let (done, _, conflicts) = write_bot_notebooks(dir, &targets).unwrap();
+        let (done, _, conflicts, _) = write_bot_notebooks(dir, &targets).unwrap();
         assert_eq!(done, ["bot:studio"]);
         assert!(conflicts.is_empty());
         let docs = crate::state::bot_dir(dir, &bot).join("docs");
         assert_eq!(fs::read_to_string(docs.join("Home.md")).unwrap(), "first");
         fs::write(docs.join("Plan.md"), "host").unwrap();
-        let (done, _, conflicts) = write_bot_notebooks(dir, &[
+        let (done, _, conflicts, _) = write_bot_notebooks(dir, &[
             (page("studio", "Plan", Some("stale")), bot.clone()),
             (page(crate::shared::SESSION, "Home", Some("later")), crate::shared::owner()),
         ]).unwrap();
@@ -736,5 +751,29 @@ mod hosted_tests {
         delete.was = Some(Some(BTreeMap::from([("Plan".into(), "host".into())])));
         assert_eq!(write_bot_notebooks(dir, &[(delete, bot)]).unwrap().0.len(), 1);
         assert!(!docs.join("Plan.md").exists());
+    }
+
+    #[test]
+    fn external_change_after_preflight_reports_written_shared_pages() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let meta = crate::shared::owner();
+        let id = format!("{BOT_BOOK}{}", crate::shared::SESSION);
+        let mut change = Change {
+            id: id.clone(), name: None, new: None, was: None, drop: None,
+            pages: Some(Some(BTreeMap::from([("A".into(),Some("first".into())),("B".into(),Some("second".into()))]))),
+        };
+        let (done, shared, conflicts, partial) = write_checked(dir,&[(change.clone(),meta.clone())],|path| {
+            if path.ends_with("B.md") { fs::write(path,"external").unwrap(); }
+        }).unwrap();
+        assert!(done.is_empty());
+        assert!(shared);
+        assert_eq!(conflicts[&id], "B");
+        assert_eq!(partial[&id], ["A"]);
+        let docs = crate::state::bot_dir(dir,&meta).join("docs");
+        assert_eq!(fs::read_to_string(docs.join("B.md")).unwrap(),"external");
+        fs::write(docs.join("B.md"), "  ").unwrap();
+        change.pages = Some(Some(BTreeMap::from([("B".into(),Some("new".into()))])));
+        assert_eq!(write_bot_notebooks(dir,&[(change,meta)]).unwrap().2[&id],"B");
     }
 }

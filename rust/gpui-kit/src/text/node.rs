@@ -688,7 +688,10 @@ impl Paragraph {
                 let key = picture_key(&url);
                 let visit_key = (_window.window_handle().window_id(), key);
                 let failed = PICTURE_STATUS.with_borrow(|all| all.get(&visit_key).is_some_and(|(_, ok)| !ok));
-                if pending.is_some() || failed || source.is_none() {
+                let inline = pending.is_some() || failed || source.is_none();
+                #[cfg(test)]
+                picture_tests::PRESENTATIONS.with_borrow_mut(|log| log.push((key, inline)));
+                if inline {
                     if let Some(source) = source {
                         probes.push(super::inline::PictureProbe {
                             byte: text.len(), key,
@@ -1647,6 +1650,40 @@ mod picture_tests {
     use gpui::{Context, Render, TestAppContext};
     use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
+    thread_local!(pub(super) static PRESENTATIONS: RefCell<Vec<(u64,bool)>> = RefCell::default());
+
+    #[gpui::test]
+    fn failed_web_and_corrupt_local_images_stay_inline_when_revisited(cx: &mut TestAppContext) {
+        // TestAppContext supplies GPUI's fake HTTP client with a 404 response.
+        cx.update(crate::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.png");
+        std::fs::write(&path, b"not a PNG").unwrap();
+        let url = "https://example.invalid/map.png";
+        let keys = [picture_key(url), picture_key(path.to_str().unwrap())];
+        let text = format!("Before ![web]({url}) and ![local]({}) after", path.display());
+        let (body, cx) = cx.add_window_view(|_, _| Body {
+            text, pending: vec![], calls: Default::default(), visible: true,
+        });
+        cx.run_until_parked();
+        let states = |key| PRESENTATIONS.with_borrow(|log| log.iter()
+            .filter_map(|&(id, inline)| (key == id).then_some(inline)).collect::<Vec<_>>());
+        for key in keys {
+            let seen = states(key);
+            assert_eq!(seen.first(), Some(&false), "first frame should reserve the slot");
+            assert_eq!(seen.last(), Some(&true), "failed image must settle inline");
+        }
+        PRESENTATIONS.with_borrow_mut(Vec::clear);
+        for visible in [false, true] {
+            body.update(cx, |body, cx| { body.visible = visible; cx.notify(); });
+            cx.run_until_parked();
+        }
+        for key in keys {
+            let seen = states(key);
+            assert!(!seen.is_empty() && seen.iter().all(|inline| *inline), "{seen:?}");
+        }
+    }
+
     struct Body {
         text: String,
         pending: Vec<std::path::PathBuf>,
@@ -1673,7 +1710,7 @@ mod picture_tests {
         cx.update(crate::init);
         let calls = Rc::new(RefCell::new(BTreeSet::new()));
         let pending: Vec<_> = (0..60).map(|i| std::path::PathBuf::from(format!("/fixture/{i}.png"))).collect();
-        let text = pending.iter().map(|p| format!("![map]({})", p.display())).collect::<Vec<_>>().join("  \n");
+        let text = pending.iter().map(|p| format!("![Station map of the north trail after the storm, with footbridges and water levels marked. ]({})", p.display())).collect::<Vec<_>>().join("  \n");
         let (_, cx) = cx.add_window_view(|_, _| Body { text, pending, calls: calls.clone(), visible: true });
         cx.run_until_parked();
         let calls = calls.borrow();
@@ -1686,7 +1723,7 @@ mod picture_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("map.png");
         let key = picture_key(path.to_str().unwrap());
-        let text = format!("Before ![map]({}) after", path.display());
+        let text = format!("Before ![Station map of the north trail after the storm, with footbridges and water levels marked. ]({}) after", path.display());
         let (body, cx) = cx.add_window_view(|_, _| Body {
             text, pending: vec![], calls: Default::default(), visible: true,
         });

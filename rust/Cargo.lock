@@ -5293,6 +5293,7 @@ dependencies = [
  "serde_repr",
  "smallvec",
  "smol",
+ "tempfile",
  "tracing",
  "tree-sitter",
  "tree-sitter-json",

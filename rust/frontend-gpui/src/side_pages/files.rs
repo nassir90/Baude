@@ -232,13 +232,13 @@ fn gallery_px(w: f32, h: f32, scale: f32) -> u32 {
     bucket
 }
 
-fn fallback_icon(path: &str, gallery: bool, cx: &App) -> AnyElement {
+fn fallback_icon(path: &str, gallery: bool, cx: &App) -> gpui::Svg {
     let theme = cx.theme();
     let icon = icon(icon_asset(core::file_icon(path)));
     if gallery {
-        icon.size(px(32.)).text_color(theme.muted_foreground).into_any_element()
+        icon.size(px(32.)).text_color(theme.muted_foreground)
     } else {
-        icon.text_color(theme.foreground).into_any_element()
+        icon.text_color(theme.foreground)
     }
 }
 
@@ -1404,4 +1404,21 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
         }
     }
     assert_eq!(requests.borrow().as_slice(), ["/fixture/b.png"]);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn fallback_icons_keep_tree_and_gallery_size_and_ink(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        for (gallery, size, ink) in [
+            (false, gpui_kit::icon_pixels(16.), cx.theme().foreground),
+            (true, px(32.), cx.theme().muted_foreground),
+        ] {
+            let mut icon = fallback_icon("broken.png", gallery, cx);
+            assert_eq!(icon.text_style().color, Some(ink));
+            assert_eq!(icon.style().size.width, Some(size.into()));
+            assert_eq!(icon.style().size.height, Some(size.into()));
+        }
+    });
 }

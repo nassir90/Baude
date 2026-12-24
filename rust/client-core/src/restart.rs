@@ -75,6 +75,51 @@ pub enum QuitReply {
     Error(Box<WireError>),
 }
 
+/// Older hosts do not keep a pending restart. Repeat the idle-only request
+/// while busy, notifying the window only on the first busy reply.
+#[derive(Default)]
+pub struct OlderRestart {
+    waiting: bool,
+}
+
+impl OlderRestart {
+    pub fn reply(
+        &mut self,
+        reply: Result<QuitReply, String>,
+        waiting: impl FnOnce(usize),
+    ) -> Result<Option<std::time::Duration>, String> {
+        match reply? {
+            QuitReply::Busy(busy) => {
+                if !self.waiting {
+                    self.waiting = true;
+                    waiting(busy.sessions.as_ref().map_or(1, |s| s.len().max(1)));
+                }
+                Ok(Some(std::time::Duration::from_secs(5)))
+            }
+            QuitReply::Quitting(_) => Ok(None),
+            QuitReply::Error(error) => Err(error.error),
+        }
+    }
+}
+
+#[test]
+fn older_restart_waits_without_forcing_or_repeating_the_notice() {
+    let mut restart = OlderRestart::default();
+    let mut notices = Vec::new();
+    for _ in 0..3 {
+        let request = older_msg(false);
+        assert_eq!(request.restart, Some(true));
+        assert_eq!(request.if_idle, Some(true));
+        let busy = serde_json::from_str(r#"{"op":"busy","sessions":["a","b"]}"#).unwrap();
+        let delay = restart.reply(Ok(QuitReply::Busy(busy)), |n| notices.push(n)).unwrap();
+        assert_eq!(delay, Some(std::time::Duration::from_secs(5)));
+    }
+    assert_eq!(notices, [2]);
+    let quitting = serde_json::from_str(r#"{"op":"quitting"}"#).unwrap();
+    assert_eq!(restart.reply(Ok(QuitReply::Quitting(quitting)), |_| panic!()), Ok(None));
+    assert_eq!(restart.reply(Err("offline".into()), |_| panic!()), Err("offline".into()));
+}
+
 /// Send a `quit` request and decode its typed reply (`Quitting`, `Busy`, or `Error`).
 pub async fn send_quit(client: Option<Client>, request: &Quit) -> Result<QuitReply, String> {
     let Some(client) = client else {

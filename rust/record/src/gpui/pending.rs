@@ -7,6 +7,7 @@ type Job = (Vec<Books>, Box<dyn FnOnce(io::Result<()>) + Send>);
 pub(super) struct Writer {
     jobs: mpsc::Sender<Job>,
     failures: mpsc::Receiver<String>,
+    warned: bool,
 }
 
 impl Writer {
@@ -44,7 +45,7 @@ impl Writer {
                 complete(saved);
             }
         });
-        (Self { jobs, failures }, restored)
+        (Self { jobs, failures, warned: false }, restored)
     }
 
     pub fn submit(&self, books: Vec<Books>, complete: impl FnOnce(bool) + Send + 'static) {
@@ -53,8 +54,9 @@ impl Writer {
         }
     }
 
-    pub fn failure(&self) -> Option<String> {
-        self.failures.try_iter().last()
+    pub fn warn_once(&mut self, startup: Option<String>) -> Option<String> {
+        let error = startup.or_else(|| self.failures.try_iter().last())?;
+        (!std::mem::replace(&mut self.warned, true)).then_some(error)
     }
 
     pub fn finish(&self, books: Vec<Books>, until: Instant) -> io::Result<()> {
@@ -72,8 +74,10 @@ fn second_writer_sends_without_touching_the_first_writers_file() {
     std::fs::write(&path, "[]").unwrap();
     let (first, loaded) = Writer::open(path.clone());
     assert!(loaded.is_ok());
-    let (second, blocked) = Writer::open(path.clone());
-    assert!(blocked.is_err());
+    let (mut second, blocked) = Writer::open(path.clone());
+    let reason = blocked.unwrap_err().to_string();
+    assert_eq!(second.warn_once(Some(reason.clone())), Some(reason.clone()));
+    assert_eq!(second.warn_once(Some(reason)), None);
     let (tx, rx) = mpsc::channel();
     second.submit(vec![], move |dispatch| tx.send(dispatch).unwrap());
     assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap());

@@ -1220,7 +1220,6 @@ impl Record {
         .detach();
     }
 
-    /// A request on record.sock: what a later start was for, or another host's changes taken in.
     fn requested_id(&self, name: &str) -> Option<String> {
         let local = if self.here() { self.store.notebooks.as_slice() } else { &[] };
         client_core::record_launch::notebook_id(name, local, &self.hosted.books)
@@ -1239,6 +1238,7 @@ impl Record {
         }
     }
 
+    /// A request on record.sock: what a later start was for, or another host's changes taken in.
     fn asked(
         &mut self,
         req: client_core::record::listen::Request,
@@ -1314,6 +1314,7 @@ impl Record {
     fn show(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.save_now();
         self.pending_notebook = None;
+        self.open_first = false;
         let was = self.current.clone();
         let changed = was.as_deref() != id;
         if changed

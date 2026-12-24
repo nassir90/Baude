@@ -463,6 +463,23 @@ pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
     out
 }
 
+/// A button may outlive its proposal when a revision arrives between press and release.
+pub fn current_proposal(open: Option<&str>, waiting: &[wire::Edit], edit: &wire::Edit) -> bool {
+    open == Some(edit.notebook.as_str()) && edit.status == wire::EditStatus::Pending && waiting.contains(edit)
+}
+
+/// Accept exactly the passage selected by the tracked preview, including its character offset.
+pub fn accepted_text(notebook: &Notebook, edit: &wire::Edit) -> Option<String> {
+    if notebook.id != edit.notebook || edit.gone == Some(true) {
+        return None;
+    }
+    let text = notebook.pages.get(&edit.page)?;
+    let mut shown = page_edits(text, &edit.page, std::slice::from_ref(edit));
+    shown.tracked.placed(0)?;
+    shown.tracked.decide(0, true);
+    Some(shown.tracked.kept)
+}
+
 /// Where an edit's old text is on the page here, as place finds it (as given, else with its spaces either side left
 /// out; empty: the page's end); found more than once, the one nearest near (where the host had it, in characters).
 /// None: it isn't on the page at all.
@@ -932,6 +949,31 @@ mod tests {
             Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
         assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
         assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
+    }
+
+    #[test]
+    fn decisions_follow_the_current_proposal_and_its_preview() {
+        let mut nb = book(&[("Home", "é ab\nab")]);
+        let mut edit = wire::Edit {
+            id: "proposal".into(), notebook: nb.id.clone(), page: "Home".into(),
+            old: "ab".into(), new: "changed".into(), start: Some(5i64.into()),
+            status: wire::EditStatus::Pending, ..Default::default()
+        };
+        let waiting = [edit.clone()];
+        let open = Some(nb.id.as_str());
+        assert!(current_proposal(open, &waiting, &edit));
+        assert_eq!(accepted_text(&nb, &edit).as_deref(), Some("é ab\nchanged"));
+        assert!(!current_proposal(None, &waiting, &edit));
+        assert!(!current_proposal(open, &[], &edit));
+        assert!(!decide(&nb.id, &edit.id, false).accept);
+        assert_eq!(nb.pages["Home"], "é ab\nab");
+        edit.new = "revised".into();
+        assert!(!current_proposal(open, &waiting, &edit));
+        edit.old = "missing".into();
+        assert!(accepted_text(&nb, &edit).is_none());
+        edit.old.clear();
+        nb.pages.clear();
+        assert!(accepted_text(&nb, &edit).is_none());
     }
 
     #[test]

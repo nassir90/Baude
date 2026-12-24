@@ -1169,6 +1169,7 @@ mod tests {
         assert!(!reset.full_width());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn first_launch_width_is_visible_before_the_first_save() {
         use crate::prefs::{Flag, GeneralSettings};

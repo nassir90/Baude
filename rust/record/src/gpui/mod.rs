@@ -299,6 +299,7 @@ pub struct Record {
     parked: Vec<hosted::Books>,
     pending_writer: pending::Writer,
     pending_warning: bool,
+    reviewed_draft: Option<(String, String, String, String)>,
     flushed: bool,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
     wrote_tx: std::sync::mpsc::Sender<hosted::Receipt>,
@@ -494,6 +495,7 @@ impl Record {
             parked,
             pending_writer,
             pending_warning: false,
+            reviewed_draft: None,
             flushed: false,
             wrote_tx,
             wrote_rx,
@@ -565,10 +567,17 @@ impl Record {
             window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
         }
         if recovering {
-            let names = std::iter::once(&me.hosted).chain(&me.parked)
-                .filter(|b| b.unsent()).map(|b| me.host_name(&b.key)).collect::<Vec<_>>().join(", ");
-            let text = say("hosts.pending_notes", &[("host", names.into())]);
-            window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
+            for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
+                let name = me.host_name(&b.key);
+                let why = b.pending_ids().find_map(|id| b.review_pages(id).into_iter()
+                    .find_map(|page| b.refusal(id, &page).map(str::to_owned)));
+                let text = if let Some(why) = why {
+                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
+                } else {
+                    say("hosts.pending_notes", &[("host", name.into())])
+                };
+                window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
+            }
         }
         cx.on_app_quit(|this, _| {
             this.finish_saves();
@@ -654,7 +663,7 @@ impl Record {
             let (back, host, why) = (me.wrote_tx.clone(), host.to_owned(), why.to_owned());
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(3000)).await;
-                let _ = back.send((host, String::new(), None, Err(why), vec![]));
+                let _ = back.send((host, String::new(), None, Err(hosted::Failure::Connection(why)), vec![]));
             })
             .detach();
         }
@@ -1165,7 +1174,7 @@ impl Record {
         self.pending_writer.submit(pending, move |saved| {
             for (client, key, o) in requests {
                 if !saved {
-                    let _ = back.send((key, o.id, o.now, Err(String::new()), vec![]));
+                    let _ = back.send((key, o.id, o.now, Err(hosted::Failure::Local), vec![]));
                     continue;
                 }
                 let back = back.clone();
@@ -1186,24 +1195,30 @@ impl Record {
         }
         let mut changed = false;
         while let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.try_recv() {
-            changed |= wrote.is_ok() || !accepted.is_empty();
+            changed = true;
             if let Some(b) = self.books_of(&key) {
+                if let Err(failure) = &wrote {
+                    b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
+                }
                 b.received(&id, now, wrote.is_ok(), &accepted);
             }
             // (a failed write said once, its host by name, sent again with the next save (recordhosts.write's done))
             match wrote {
                 Ok(()) => {
                     if let Some(ids) = self.save_failed.get_mut(&key) {
-                        ids.remove(&id);
+                        ids.retain(|entry| !entry.starts_with(&format!("{id}/")));
                     }
                 }
-                Err(why) => {
-                    let ids = self.save_failed.entry(key.clone()).or_default();
-                    let first = ids.is_empty();
-                    ids.insert(id);
-                    if first {
-                        let host = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key, |(_, n, _)| n);
-                        said.push(say("hosts.not_saved", &[("host", host.as_str().into()), ("why", why.as_str().into())]));
+                Err(hosted::Failure::Local) => {}
+                Err(failure) => {
+                    let host = self.host_name(&key);
+                    let (message, why) = match failure {
+                        hosted::Failure::Refused(why, _) => ("hosts.pending_refused", why),
+                        hosted::Failure::Connection(why) => ("hosts.pending_connection", why),
+                        hosted::Failure::Local => unreachable!(),
+                    };
+                    if self.save_failed.entry(key).or_default().insert(format!("{id}/{message}")) {
+                        said.push(say(message, &[("host", host.into()), ("why", why.into())]));
                     }
                 }
             }
@@ -1327,34 +1342,39 @@ impl Record {
             .map_or_else(|| key.to_owned(), |(_, n, _)| n)
     }
 
-    fn review_pending(&mut self, key: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn review_pending(&mut self, key: &str, id: &str, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_host(key.to_owned(), window, cx);
-        if self.hosted.has(id) {
+        if let Some(text) = self.hosted.find(id).and_then(|n| n.pages.get(page)).cloned() {
             self.show(Some(id), window, cx);
-            if let Some(page) = self.hosted.changed_page(id) {
-                self.open_note(&page, true, window, cx);
+            self.open_note(page, true, window, cx);
+            if self.hosted.refusal(id, page).is_some() {
+                self.reviewed_draft = Some((key.into(), id.into(), page.into(), text));
             }
         }
         cx.notify();
     }
 
-    fn ask_discard(&mut self, key: String, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_discard(&mut self, key: String, id: String, page: String, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host_name(&key);
-        let before = self.hosted.find(&id).cloned();
+        let Some(n) = self.hosted.find(&id) else { return };
+        let before = n.pages.get(&page).cloned();
+        let name = n.name.clone();
         Self::ask_sure(
-            say("hosts.stop_retry", &[]),
-            say("hosts.stop_detail", &[("host", host.into())]),
+            say("hosts.stop_retry", &[("page", page.as_str().into())]),
+            say("hosts.stop_detail", &[("host", host.into()), ("name", name.into())]),
             say("hosts.discard_retry", &[]), window, cx,
             move |this, window, cx| {
-                if this.hosted.key != key || this.hosted.find(&id) != before.as_ref()
-                    || !this.hosted.dirty(&id) || !this.hosted.discard(&id) {
+                if this.hosted.key != key || this.hosted.find(&id).and_then(|n| n.pages.get(&page)) != before.as_ref()
+                    || !this.hosted.discard_page(&id, &page) {
                     return this.toast(say("hosts.review_again", &[]), window, cx);
                 }
+                this.reviewed_draft = None;
                 if this.current.as_ref() == Some(&id) {
-                    this.show(None, window, cx);
+                    this.tabs.retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
+                    this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
                 }
                 this.read_once = false;
-                this.save_failed.entry(key.clone()).or_default().remove(&id);
+                this.save_failed.remove(&key);
                 this.keep_pending();
                 cx.notify();
             },
@@ -1392,6 +1412,9 @@ impl Record {
             let Some(left) = network_until.checked_duration_since(std::time::Instant::now()) else { break };
             let Ok((key, id, now, wrote, accepted)) = self.wrote_rx.recv_timeout(left) else { break };
             if let Some(b) = self.books_of(&key) {
+                if let Err(failure) = &wrote {
+                    b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
+                }
                 b.received(&id, now, wrote.is_ok(), &accepted);
                 if wrote.is_ok() && b.dirty(&id) {
                     self.save_hosted();
@@ -4452,18 +4475,22 @@ impl Record {
         let mut pending = Vec::new();
         for b in std::iter::once(&self.hosted).chain(&self.parked) {
             for id in b.pending_ids() {
-                let key = b.key.clone();
-                let host = self.host_name(&key);
-                let name = b.find(id).map_or(id.as_str(), |n| n.name.as_str());
-                let args = [("host", host.into()), ("name", name.into())];
-                let id = id.clone();
-                let discard = self.hosted.key == key && (self.current.as_ref() == Some(&id) || !b.has(&id));
-                let label = say(if discard { "hosts.discard_pending" } else { "hosts.review_pending" }, &args);
-                pending.push(menu_ui::item_row(format!("retry-{}", pending.len()), label, None, None, true, look, cx,
-                    move |r: &mut Record, w, cx| {
-                        if discard { r.ask_discard(key.clone(), id.clone(), w, cx); }
-                        else { r.review_pending(&key, &id, w, cx); }
-                    }));
+                for page in b.review_pages(id) {
+                    let key = b.key.clone();
+                    let Some(n) = b.find(id) else { continue };
+                    let discard = self.current.as_ref() == Some(id) && self.hosted.key == key
+                        && b.refusal(id, &page).is_some()
+                        && self.reviewed_draft.as_ref().is_some_and(|(k, i, p, text)|
+                            k == &key && i == id && p == &page && n.pages.get(&page) == Some(text));
+                    let args = [("name", n.name.as_str().into()), ("page", page.as_str().into())];
+                    let label = say(if discard { "hosts.discard_pending" } else { "hosts.review_pending" }, &args);
+                    let id = id.clone();
+                    pending.push(menu_ui::item_row(format!("retry-{}", pending.len()), label, None, None, true, look, cx,
+                        move |r: &mut Record, w, cx| {
+                            if discard { r.ask_discard(key.clone(), id.clone(), page.clone(), w, cx); }
+                            else { r.review_pending(&key, &id, &page, w, cx); }
+                        }));
+                }
             }
         }
         sections.insert(0, pending);

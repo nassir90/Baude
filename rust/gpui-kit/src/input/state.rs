@@ -2378,6 +2378,7 @@ impl Render for InputState {
             self._pending_update = false;
         }
 
+        let tables = self.page_tables(window, cx);
         div()
             .id("input-state")
             .flex_1()
@@ -2385,6 +2386,7 @@ impl Render for InputState {
             .flex_grow(1.)
             .overflow_x_hidden()
             .child(TextElement::new(cx.entity().clone()).placeholder(self.placeholder.clone()))
+            .children(tables)
             .children(self.diagnostic_popover.clone())
             .children(self.context_menu.as_ref().map(|menu| menu.render()))
             .children(self.hover_popover.clone())

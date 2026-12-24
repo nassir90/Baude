@@ -1142,6 +1142,7 @@ impl Node {
 
     fn render_table(
         item: &Node,
+        click: Option<super::TableClick>,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
@@ -1236,7 +1237,17 @@ impl Node {
                     })
                     .when(row_ix < last, |this| this.border_b_1())
                     .border_color(if header { theme.border } else { theme.border.opacity(0.5) })
-                    .children(cells),
+                    .children(cells)
+                    .map(|row| match click.clone() {
+                        None => row.into_any_element(),
+                        Some(edit) => row.id(("edit-row", row_ix)).on_click(move |ev, window, cx| {
+                            if let gpui::ClickEvent::Mouse(m) = ev
+                                && (m.up.position - m.down.position).magnitude() < px(3.)
+                            {
+                                edit(row_ix, window, cx);
+                            }
+                        }).into_any_element(),
+                    }),
             );
         }
         let boxed = div()
@@ -1313,6 +1324,7 @@ impl Node {
     pub(super) fn render_root(
         &self,
         list_state: Option<ListState>,
+        click: Option<super::TableClick>,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
@@ -1322,6 +1334,12 @@ impl Node {
             ..Default::default()
         };
 
+        // The editor passes a single table. Keep its click action out of the shared parse cache.
+        if click.is_some() && let Node::Root { children } = self
+            && let [table @ Node::Table(_)] = children.as_slice()
+        {
+            return Self::render_table(table, click, node_cx, window, cx).into_any_element();
+        }
         let Some(list_state) = list_state else {
             return self
                 .render_block(options, node_cx, window, cx)
@@ -1455,7 +1473,7 @@ impl Node {
                 })
                 .into_any_element(),
             Node::CodeBlock(code_block) => code_block.render(&options, node_cx, window, cx),
-            Node::Table { .. } => Self::render_table(self, node_cx, window, cx).into_any_element(),
+            Node::Table { .. } => Self::render_table(self, None, node_cx, window, cx).into_any_element(),
             Node::Divider => div()
                 .pb(mb)
                 .child(div().id("divider").bg(cx.theme().border).h(px(2.)))

@@ -1405,6 +1405,7 @@ impl Element for TextElement {
             window.paint_path(path.clone(), *color);
         }
 
+        let previews = state.text_wrapper.tables.iter().filter(|t| t.shown).map(|t| t.rows.clone()).collect::<Vec<_>>();
         let page_selection = (state.text_wrapper.page_layout.is_some() && state.has_selection()
             && state.ime_marked_range.is_none()).then(|| state.selection_range());
         let mut byte = prepaint.last_layout.visible_range_offset.start;
@@ -1422,6 +1423,11 @@ impl Element for TextElement {
                 origin.y + offset_y,
             );
 
+            if previews.iter().any(|r| r.contains(&row)) {
+                offset_y += line.size(line_height).height;
+                byte += line.len() + 1;
+                continue;
+            }
             if line.inset > px(0.) {
                 window.paint_quad(fill(Bounds::new(p, size(px(3.), line.size(line_height).height)), rule));
             }

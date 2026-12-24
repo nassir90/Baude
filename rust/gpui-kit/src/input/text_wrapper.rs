@@ -50,6 +50,7 @@ pub(super) struct LongestRow {
 pub(super) struct TextWrapper {
     pub(super) page_layout: Option<fn(&str) -> Vec<PageLine>>,
     pub(super) blocks: Vec<PageLine>,
+    pub(super) tables: Vec<super::page_tables::Preview>,
     text: Rope,
     /// Total wrapped lines (Inlucde the first line), value is start and end index of the line.
     soft_lines: usize,
@@ -76,6 +77,7 @@ impl TextWrapper {
         Self {
             page_layout: None,
             blocks: Vec::new(),
+            tables: Vec::new(),
             text: Rope::new(),
             font,
             font_size,
@@ -114,6 +116,22 @@ impl TextWrapper {
         self.corner = corner;
         self.update_all(&self.text.clone(), cx);
         true
+    }
+
+    pub(super) fn table_space(&mut self) {
+        self.restore_rows();
+        for table in &self.tables {
+            if !table.shown { continue; }
+            let Some(rows) = self.lines.get_mut(table.rows.clone()) else { continue };
+            let n: usize = rows.iter().map(LineItem::lines_len).sum();
+            if n < table.height {
+                let last = rows.last_mut().unwrap();
+                self.full_rows.push((table.rows.end - 1, last.wrapped_lines.clone()));
+                let end = last.len();
+                last.wrapped_lines.extend((n..table.height).map(|_| end..end));
+            }
+        }
+        self.soft_lines = self.lines.iter().map(LineItem::lines_len).sum();
     }
 
     fn restore_rows(&mut self) {
@@ -212,7 +230,10 @@ impl TextWrapper {
         cx: &mut App,
     ) {
         if let Some(layout) = self.page_layout {
-            let blocks = layout(&changed_text.to_string());
+            let raw = changed_text.to_string();
+            self.restore_rows();
+            self.tables = super::page_tables::parse(&raw);
+            let blocks = layout(&raw);
             // A changed fence may restyle lines beyond the edited range.
             let first = changed_text.offset_to_point(range.start).row;
             let old_end = self.text.offset_to_point(range.end.min(self.text.len())).row + 1;

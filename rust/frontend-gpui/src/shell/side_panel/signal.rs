@@ -77,7 +77,7 @@ impl SignalHost for Shell {
     }
 
     fn signal_find_links(text: &str) -> Vec<(Range<usize>, String)> {
-        super::super::md_links::find(text)
+        super::super::md_links::find_in_chat(text)
     }
 
     fn signal_open_url(this: &WeakEntity<Self>, url: &str, cx: &mut App) {

@@ -16,6 +16,9 @@ type Menu = Box<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 /// Which stretches of a paragraph's text to draw in red (TextView::red_words), as its text is drawn.
 pub type WordFinder = std::sync::Arc<dyn Fn(&str) -> Vec<Range<usize>> + Send + Sync>;
 
+/// Which of a view's words are links besides those written as one (TextView::links_from): each one's place, its address.
+pub type LinkFinder = std::rc::Rc<dyn Fn(&str) -> Vec<(Range<usize>, String)>>;
+
 /// (every thread's: text that changes, or a theme that does, is parsed again on another)
 static COLOURS: std::sync::RwLock<Option<Colours>> = std::sync::RwLock::new(None);
 

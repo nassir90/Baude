@@ -37,6 +37,8 @@ pub struct Pill {
 #[derive(Default)]
 struct Known {
     repos: HashMap<String, (Option<Instant>, Vec<Pull>)>,
+    /// When each host was last asked of a repository, whatever it said: another host may know better.
+    asked: HashMap<(String, String), Instant>,
     /// Each host's folder's own repository (owner/name; None: it has none), as it was last asked.
     own: HashMap<(String, String), (Instant, Option<String>)>,
 }
@@ -174,7 +176,10 @@ pub enum Wanted {
 pub fn stale(wanted: &Wanted, host: &str, folder: &str) -> bool {
     let old = |at: Option<Instant>| at.is_none_or(|at| at.elapsed() >= FRESH);
     known(|k| match wanted {
-        Wanted::Repo(repo) => old(k.repos.get(&repo.to_lowercase()).and_then(|(at, _)| *at)),
+        Wanted::Repo(repo) => {
+            let repo = repo.to_lowercase();
+            old(k.repos.get(&repo).and_then(|(at, _)| *at)) && old(k.asked.get(&(host.to_owned(), repo)).copied())
+        }
         Wanted::Own => old(k.own.get(&(host.to_owned(), folder.to_owned())).map(|(at, _)| *at)),
     })
 }
@@ -187,7 +192,9 @@ pub async fn ask(wanted: Wanted, host: &str, client: &Client, folder: &str) -> b
     };
     // (asked: not again till it's stale, whatever it says)
     known(|k| match &wanted {
-        Wanted::Repo(repo) => k.repos.entry(repo.to_lowercase()).or_default().0 = Some(Instant::now()),
+        Wanted::Repo(repo) => {
+            k.asked.insert((host.to_owned(), repo.to_lowercase()), Instant::now());
+        }
         Wanted::Own => k.own.entry((host.to_owned(), folder.to_owned())).or_insert_with(|| (Instant::now(), None)).0 = Instant::now(),
     });
     // (no gh there, signed out, or the host lost: what was read before is kept)
@@ -294,6 +301,10 @@ mod tests {
 
     #[test]
     fn asked_again_once_its_old() {
+        // (a host that couldn't say doesn't stop another being asked)
+        let other = Wanted::Repo("acme/links-e".into());
+        known(|k| k.asked.insert(("a".into(), "acme/links-e".into()), Instant::now()));
+        assert!(!stale(&other, "a", "/x") && stale(&other, "b", "/x"));
         let repo = Wanted::Repo("acme/links-d".into());
         assert!(stale(&repo, "", ""));
         took("Acme/links-d", Vec::new());

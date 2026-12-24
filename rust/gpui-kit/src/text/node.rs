@@ -305,6 +305,34 @@ impl Paragraph {
             .sum::<usize>()
     }
 
+    /// About how many letters wide it's drawn: text_len, its links that are pills as short as they read.
+    fn drawn_len(&self, node_cx: &NodeContext, cx: &App) -> usize {
+        // (a logo and the room round it, in letters)
+        const LOGO: usize = 4;
+        let shorter = |node: &InlineNode| {
+            let written = node.marks.iter().filter_map(|(range, style)| {
+                let link = style.link.as_ref()?;
+                let link = link.identifier.as_ref().and_then(|id| node_cx.link_refs.get(id)).unwrap_or(link);
+                Some((range.clone(), link.url.to_string(), false))
+            });
+            let mut links: Vec<_> = written.collect();
+            for (range, url) in node_cx.find_links(&node.text) {
+                let over = |taken: &Range<usize>| taken.start < range.end && range.start < taken.end;
+                if !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
+                    links.push((range, url, true));
+                }
+            }
+            links.into_iter().fold(node.text.len(), |len, (range, url, found)| {
+                let pill = node.text.get(range).and_then(|said| super::hooks::link_pill(&url, said, found, cx));
+                pill.map_or(len, |pill| {
+                    let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
+                    len.saturating_sub(cut) + LOGO
+                })
+            })
+        };
+        self.children.iter().map(shorter).sum()
+    }
+
     pub(crate) fn merge(&mut self, other: Self) {
         self.children.extend(other.children);
     }
@@ -472,9 +500,25 @@ pub(crate) struct NodeContext {
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     /// (Baude) TextView::red_words of the view drawing it now: not part of what was parsed.
     pub(crate) red_words: Option<super::hooks::WordFinder>,
+    /// (Baude) TextView::links_from of the view drawing it now.
+    pub(crate) links_from: Option<LinksFrom>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LinksFrom(pub super::hooks::LinkFinder);
+
+impl std::fmt::Debug for LinksFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LinksFrom")
+    }
 }
 
 impl NodeContext {
+    /// The links in plain text, as the view drawing it finds them, else as the app does.
+    fn find_links(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        self.links_from.as_ref().map_or_else(|| super::hooks::find_links(text), |find| find.0(text))
+    }
+
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
         self.link_refs.insert(identifier, link);
     }
@@ -863,7 +907,7 @@ impl Paragraph {
                     .filter(|(_, style)| style.code || style.link.is_some())
                     .map(|(range, _)| range.clone())
                     .collect();
-                for (range, url) in super::hooks::find_links(&inline_node.text) {
+                for (range, url) in node_cx.find_links(&inline_node.text) {
                     if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
                         continue;
                     }
@@ -1324,7 +1368,8 @@ impl Node {
                     cols.push(LEAST);
                     longest.push(LEAST);
                 }
-                let len = cell.children.text_len();
+                // (one edited in place keeps its text)
+                let len = if click.is_some() { cell.children.text_len() } else { cell.children.drawn_len(node_cx, cx) };
                 cols[ix] = cols[ix].max(len.min(most));
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }

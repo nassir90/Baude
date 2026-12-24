@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
 
-use super::pills::{Pill, PlacedPill, place_pills};
+use super::pills::{Moves, Pill, PlacedPill, place_pills};
 
 /// A soft wrap has two caret positions. A range ending at the break uses
 /// the preceding line end. The first selected glyph belongs to the new line.
@@ -53,6 +53,8 @@ pub(super) struct Inline {
     /// (Baude) its links drawn as pills: as they're given, then as they're laid out.
     pills: Vec<(Range<usize>, Pill)>,
     placed: Vec<PlacedPill>,
+    /// Where its text's places went as they were written into it.
+    moves: Option<Rc<Moves>>,
     tips: Vec<gpui::AnyElement>,
     font: Pixels,
 
@@ -122,6 +124,7 @@ impl Inline {
             in_table: false,
             pills: Vec::new(),
             placed: Vec::new(),
+            moves: None,
             tips: Vec::new(),
             font: px(0.),
             text: text.clone(),
@@ -152,8 +155,9 @@ impl Inline {
     }
 
     /// (Baude) Pills already written into its text (place_pills).
-    pub(super) fn placed(mut self, placed: Vec<PlacedPill>) -> Self {
+    pub(super) fn placed(mut self, placed: Vec<PlacedPill>, moves: Option<Rc<Moves>>) -> Self {
         self.placed = placed;
+        self.moves = moves;
         self
     }
 
@@ -177,6 +181,7 @@ impl Inline {
             self.mono.iter_mut().for_each(|r| *r = moves.range(r));
             self.probes.iter_mut().for_each(|p| p.range = moves.range(&p.range));
             self.placed = placed;
+            self.moves = Some(Rc::new(moves));
         }
         // (each in its own ink and the text's own letters, whatever its link's in; struck through only where its words are)
         for pill in &self.placed {
@@ -627,7 +632,7 @@ impl Element for Inline {
         {
             let selected = state.selection.map(|s| s.start..s.end);
             let copied = state.selected();
-            reader.line(&self.text, &text_layout, selected.clone().zip(copied), |bytes| {
+            reader.line(&self.text, self.moves.as_deref(), &text_layout, selected.clone().zip(copied), |bytes| {
                 marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
                     self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
@@ -673,7 +678,10 @@ impl Element for Inline {
         // (the words looked for (find), each match in found's tint, the current one's stronger: hooks::set_find)
         if let Some(marks) = super::hooks::find_marks(window.window_handle().window_id()) {
             let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
-            for (start, end) in occurrences(&self.text, &marks.words) {
+            // (looked for in its links' own words, as they're counted, and marked where those are now)
+            let looked_in = self.moves.as_ref().map_or(&self.text, |m| m.was());
+            for (start, end) in occurrences(looked_in, &marks.words) {
+                let Range { start, end } = self.moves.as_ref().map_or(start..end, |m| m.range(&(start..end)));
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
                 self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }

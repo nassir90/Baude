@@ -59,12 +59,16 @@ struct Move {
 
 /// Where a text's places went as its pills were written into it.
 #[derive(Default)]
-pub struct Moves(Vec<Move>);
+pub struct Moves {
+    /// The text before they were.
+    was: SharedString,
+    pills: Vec<Move>,
+}
 
 impl Moves {
     fn at(&self, old: usize, end: bool) -> usize {
         let (mut was, mut now) = (0, 0);
-        for m in self.0.iter().take_while(|m| m.was.start < old) {
+        for m in self.pills.iter().take_while(|m| m.was.start < old) {
             if old < m.was.end {
                 (was, now) = (m.was.start, m.words);
                 for (cut, len) in m.cuts.iter().map(|(c, len)| (m.was.start + c.start..m.was.start + c.end, len)) {
@@ -88,6 +92,25 @@ impl Moves {
     /// A range of the text it was, in the text it is: one starting or ending where a pill does has all of it.
     pub fn range(&self, old: &Range<usize>) -> Range<usize> {
         self.at(old.start, false)..self.at(old.end, true)
+    }
+
+    /// A range of the text it is, in the text it was: any of a pill is all of it, as it's copied.
+    pub(super) fn back(&self, now: &Range<usize>) -> Range<usize> {
+        let at = |new: usize, end: bool| {
+            let (mut was, mut from) = (0, 0);
+            for m in self.pills.iter().take_while(|m| m.now.start < new) {
+                if new < m.now.end {
+                    return if end { m.was.end } else { m.was.start };
+                }
+                (was, from) = (m.was.end, m.now.end);
+            }
+            was + new - from
+        };
+        at(now.start, false)..at(now.end, true)
+    }
+
+    pub(super) fn was(&self) -> &SharedString {
+        &self.was
     }
 }
 
@@ -118,7 +141,7 @@ pub fn place_pills(
         .max(px(1.));
     let room = |wide: Pixels| SPACE.repeat((wide / space).round().max(1.) as usize);
     let mut out = String::with_capacity(text.len());
-    let (mut moves, mut placed, mut at) = (Moves::default(), Vec::new(), 0);
+    let (mut moves, mut placed, mut at) = (Moves { was: text.to_owned().into(), pills: Vec::new() }, Vec::new(), 0);
     for (range, pill) in pills {
         let Some(said) = text.get(range.clone()).filter(|s| !s.is_empty() && range.start >= at) else { continue };
         out.push_str(&text[at..range.start]);
@@ -141,7 +164,7 @@ pub fn place_pills(
         out.push_str(&said[from..]);
         let end = out.len();
         out.push_str(&room(pill.room.after + MARGIN));
-        moves.0.push(Move {
+        moves.pills.push(Move {
             was: range.clone(),
             now: start..out.len(),
             words,
@@ -302,6 +325,11 @@ mod tests {
             assert_eq!(moves.range(&(0..4)).end, placed[0].range.start);
             assert_eq!(shown(17..23), ", done");
             assert_eq!(moves.range(&(17..23)).start, placed[1].range.end);
+            // (and back: any of one is all of it)
+            assert_eq!(moves.back(&(0..placed[0].range.start)), 0..4);
+            assert_eq!(moves.back(&(2..placed[0].range.start + 2)), 2..14);
+            assert_eq!(moves.back(&(placed[1].range.end..out.len())), 17..23);
+            assert_eq!(moves.back(&(0..out.len())), 0..text.len());
             // (a word inside one: bold in a link)
             assert_eq!(shown(11..14), "now");
             assert_eq!(shown(5..14), "12\u{a0}now");
@@ -361,5 +389,55 @@ mod tests {
         let pieces = crate::text::shared_pieces(window);
         assert_eq!(pieces.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["https://example.org/12 is in"]);
         crate::text::set_shared_selection(window, None);
+    }
+
+    /// A passage kept before a link in it was a pill is still marked once it's one; a right click leaves what's selected.
+    #[gpui::test]
+    fn a_kept_passage_stays_as_a_pill_comes(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, Modifiers, MouseButton, Render};
+        struct Reply(crate::text::PassageMarks);
+        impl Render for Reply {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.begin_frame();
+                crate::text::TextView::markdown("said", "#12 is in and the totals follow", w, cx)
+                    .selectable(true)
+                    .links_from(|text| if PILLED.get() { vec![(0..text.find(' ').unwrap(), "https://example.org/12".into())] } else { Vec::new() })
+                    .passage_marks(Some(self.0.clone()))
+            }
+        }
+        thread_local!(static PILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        cx.update(crate::init);
+        crate::text::set_link_pills(|_, _, found, _| found.then(|| pill(vec![(0..3, "12".into())])));
+        let marks = crate::text::PassageMarks::default();
+        let kept = marks.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Reply(kept));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let picked = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| crate::text::selected_text_view(window.window_handle().window_id(), cx)).map(|(_, words)| words)
+        };
+        draw(cx);
+        let (from, to) = (point(px(60.), px(9.)), point(px(150.), px(9.)));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let words = picked(cx).expect("a passage");
+        cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(from, MouseButton::Right, Modifiers::default());
+        draw(cx);
+        assert_eq!(picked(cx).as_deref(), Some(words.as_str()));
+        marks.replace_intersections("said", false);
+        marks.keep(&words);
+        for pilled in [false, true] {
+            PILLED.set(pilled);
+            draw(cx);
+            let hit = marks.marked_at(point(px(105.), px(9.)));
+            assert!(hit, "marked, pilled: {pilled}");
+        }
     }
 }

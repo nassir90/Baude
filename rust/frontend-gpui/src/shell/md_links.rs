@@ -388,12 +388,12 @@ fn register(found: &Found) {
     MADE.with_borrow_mut(|m| m.extend(found.iter().map(|(_, href)| href.clone()).filter(|h| h.starts_with("baude-file:"))));
 }
 
-/// The links in a reply's text: find's, and the bare #12s that are the chat's repository's pull requests.
-pub(super) fn find(text: &str) -> Found {
-    frontend_gpui::link_pills::with_bare(text, find_written(text))
+/// The links in a chat's text: find's, and the bare #12s that are its repository's pull requests.
+pub(super) fn find_in_chat(text: &str) -> Found {
+    frontend_gpui::link_pills::with_bare(text, find(text))
 }
 
-fn find_written(text: &str) -> Found {
+pub(super) fn find(text: &str) -> Found {
     let base = BASE.with_borrow(Clone::clone);
     let key = (base, text.to_owned());
     if let Some(found) = FOUND.with_borrow_mut(|f| f.get(&key)) {

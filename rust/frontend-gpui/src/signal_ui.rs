@@ -1120,7 +1120,7 @@ fn paragraph<H: SignalHost>(
         cx,
     )
     .mono(mono_ranges)
-    .pills(seen_pills)
+    .pills(seen_pills, moves)
     // (a list's items copied a line apart; a paragraph or heading a paragraph of its own, a blank line between)
     .lines(depth > 0);
     let clear = gpui::transparent_black();

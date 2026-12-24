@@ -759,9 +759,19 @@ pub fn click(signal: &Signal, surface: &str) -> Click {
     click_in(signal, surface, None)
 }
 
+/// The pull request or issue a name was found to be, its page known.
+fn pull(signal: &Signal, surface: &str) -> Option<Ref> {
+    let found = signal.with(|s| s.refs.get(surface).cloned())?;
+    (found.kind == "pr" && found.status == "resolved" && found.data.url.as_ref().is_some_and(|u| !u.is_empty())).then_some(found)
+}
+
 /// What a click on a link in a reply (message: its hash) does: where the reader placed it there first (open_ref's (a)
 /// and (b)), else as click.
 pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click {
+    // (a pull request's drawn as one, whatever the reader made of its words)
+    if let Some(pr) = pull(signal, surface) {
+        return click_ref(surface, &pr, || signal.open_location(surface, 0));
+    }
     let dec = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned()));
     if let Some(d) = dec {
         if d.verdict == "link"
@@ -841,6 +851,9 @@ pub fn copied(signal: &Signal, surface: &str, message: Option<&str>) -> crate::l
         Copied::Path(crate::links::path_at_line(std::path::Path::new(&path), line))
     };
     let name = || Copied::Name(surface.to_owned());
+    if let Some(url) = pull(signal, surface).and_then(|r| r.data.url) {
+        return Copied::Link(url);
+    }
     if let Some(d) = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned())) {
         return match d.path.filter(|p| d.verdict == "link" && !p.is_empty()) {
             Some(path) => at(format!("{}/{path}", signal.root), d.line),
@@ -848,11 +861,6 @@ pub fn copied(signal: &Signal, surface: &str, message: Option<&str>) -> crate::l
         };
     }
     let Some(r) = signal.with(|s| s.refs.get(surface).cloned()) else { return name() };
-    if r.kind == "pr" && r.status == "resolved"
-        && let Some(url) = r.data.url.filter(|u| !u.is_empty())
-    {
-        return Copied::Link(url);
-    }
     let picked = r.status == "ambiguous" && r.data.checked.as_deref() == Some("haiku") && r.data.pick.is_some();
     let one = r.status == "resolved" && r.locations.len() == 1
         && matches!(r.kind.as_str(), "file" | "symbol" | "constant" | "config" | "cli" | "k8s");

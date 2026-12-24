@@ -2823,7 +2823,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
-            .chain(said.iter().map(|m| (m.id.clone(), m.text.clone())))
+            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_deref().unwrap_or_default()))))
             .chain(queued.iter().map(|t| (t.id.clone(), t.text.clone())))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
@@ -2853,8 +2853,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let waiting = chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty());
                 if said.is_empty() && waiting.is_none() { return None; }
                 let mut tail = column().w_full();
-                for (i, block) in said.iter().flat_map(|m| &m.blocks).enumerate() {
-                    tail = tail.child(transcript_item(&skin, block, n.saturating_sub(1), SAID_KEYS + i, &disclosed, &asks, &entity, item_metrics, dark, window, cx));
+                let mut i = 0;
+                for m in said.iter() {
+                    for block in &m.blocks {
+                        tail = tail.child(transcript_item(&skin, block, n.saturating_sub(1), SAID_KEYS + i, &disclosed, &asks, &entity, item_metrics, dark, window, cx));
+                        i += 1;
+                    }
+                    if let Some(why) = &m.unanswered {
+                        tail = tail.child(super::outgoing::unanswered_line(why, cx).px(px(chat_v)));
+                    }
                 }
                 if let Some(chat) = waiting {
                     tail = tail.child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx));

@@ -372,11 +372,11 @@ impl Shell {
             return cx.notify();
         };
         let network = self.network.clone();
-        let Some(client) = network.client(&host) else {
+        if network.client(&host).is_none() {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
             self.meta_not_said(id.as_deref(), text, cx);
             return cx.notify();
-        };
+        }
         let start = match chat.is_none().then(|| {
             let cwd = std::env::var("HOME").unwrap_or_default();
             network.read(|app| meta::start(&self.area.settings, app, &cwd, &text))
@@ -407,7 +407,7 @@ impl Shell {
             self.meta.drawn = u64::MAX;
         }
         let (words, sent) = (text.clone(), id);
-        let task = self.runtime.spawn(client_core::meta::say_to(client, network, start, chat, text));
+        let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {

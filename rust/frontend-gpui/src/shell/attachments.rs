@@ -33,7 +33,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    fn of(attachment: Attachment) -> Self {
+    pub(super) fn of(attachment: Attachment) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Held { id, name: attachment.name, media_type: attachment.media_type, data: attachment.data.into() }

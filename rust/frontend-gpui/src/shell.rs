@@ -1584,6 +1584,7 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
@@ -3878,10 +3879,12 @@ impl Shell {
             QueueChange::Add(queued) => Some(queued.id.clone()),
             _ => None,
         };
-        let Some(client) = self.network.client(&chat.host) else {
+        let again = adding.as_ref().and_then(|id| self.outbox.get(id)).is_some_and(|m| m.again);
+        let client = self.network.client(&chat.host);
+        if client.is_none() && !again {
             if let Some(id) = adding { self.refused(&id, say("sidebar.no_connection", &[]), cx); }
             return;
-        };
+        }
         let network = self.network.clone();
         // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
         // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background):
@@ -3909,13 +3912,23 @@ impl Shell {
             _ => Vec::new(),
         };
         let task = self.runtime.spawn(async move {
-            for tool_use_id in moving {
-                let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
-            }
-            let queue = match &change {
-                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await,
-                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await,
-                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await,
+            let queue = match (&change, client) {
+                // (its answer lost: sent again by its id till its host says it has it)
+                (QueueChange::Add(queued), _) => {
+                    let sent = client_core::resend::Sent { host: &chat.host, id: &queued.id, again, needs_once: false };
+                    network.answered(sent, |client, _| {
+                        let (chat, queued) = (chat.id.clone(), queued.clone());
+                        async move { client.queue_add(&chat, queued).await }
+                    }).await
+                }
+                (_, None) => Err(client_core::connection::Error::Closed),
+                (QueueChange::Drop(id), Some(client)) => client.queue_drop(&chat.id, id).await,
+                (QueueChange::SendNow(id), Some(client)) => {
+                    for tool_use_id in moving {
+                        let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+                    }
+                    client.queue_send_now(&chat.id, id).await
+                }
             };
             // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
             let result = queue.map(|queue| {

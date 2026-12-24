@@ -1707,6 +1707,11 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     (first, others)
 }
 
+/// The messages it was still to be answered for: the first window's to send again.
+pub(super) fn take_unanswered() -> Vec<restart::Unanswered> {
+    RESTORED.with_borrow_mut(|state| state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default())
+}
+
 /// Only one window should replay a pending edit to the host.
 pub(super) fn take_pending(chat: &client_core::state::HostItem) -> Option<(i64, String)> {
     RESTORED.with_borrow_mut(|state| {

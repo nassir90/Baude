@@ -1,0 +1,7 @@
+{
+  "description": "Under a message sent whose host hasn't said whether it has it: it's sent again by itself, and taken once.",
+  "messages": {
+    "lost": "Lost the connection to {$host} before it confirmed this message. Baude will send it again when {$host} reconnects.",
+    "slow": "{$host} hasn't confirmed this message yet"
+  }
+}

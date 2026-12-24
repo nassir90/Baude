@@ -123,8 +123,7 @@ fn a_reply_whose_answer_was_lost_is_taken_once() {
 }
 
 #[test]
-fn a_model_question_answered_and_its_answer_lost_isnt_refused_after() {
-    // (a reply that answers its ask closes it: sent again, it's still the one that was taken, not one too late)
+fn a_reply_taken_before_its_ask_was_withdrawn_isnt_refused_after() {
     let lab = Lab::new();
     let sid = lab.head().start();
     let mut head = lab.head();
@@ -132,7 +131,7 @@ fn a_model_question_answered_and_its_answer_lost_isnt_refused_after() {
     let ask = raised["ask"].clone();
     let reply = json!({"op":"inbox_say","ask":ask,"text":"the oat one","id":FIRST});
     assert_ne!(head.ask(reply.clone())["op"], "error");
-    assert_eq!(head.ask(json!({"op":"inbox_withdraw","ask":ask,"session":sid}))["op"], "inbox_done");
+    assert_eq!(Head::new(&lab.socket, Some(&sid)).ask(json!({"op":"inbox_withdraw","ask":ask,"session":sid}))["op"], "inbox_done");
     let again = head.ask(reply.clone());
     assert_ne!(again["op"], "error", "{again}");
     let mut other = reply;

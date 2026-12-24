@@ -111,7 +111,7 @@ impl Shell {
             self.applied_theme = theme;
             // (an installed theme is a folder holding its package, or the folder unpacked: BaudeInternal#1043)
             let path = client_core::themes::picked_in(&self.area.settings);
-            match super::load_theme(path.as_deref()) {
+            match frontend_gpui::theme::load(path.as_deref()) {
                 Ok(package) => {
                     self.pending_theme = Some(package);
                     self.pending_scene = Some(path);

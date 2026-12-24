@@ -31,6 +31,7 @@ use gpui_kit::{
 use super::{
     Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
+    tool_cards::fxhash,
 };
 use baude_theme::stylesheet::Node;
 
@@ -2018,7 +2019,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let avatar = |size: f32| -> AnyElement {
                     match picture.clone() {
                         // (set into the page, as GTK's picture-frame and its shade)
-                        Some(picture) => super::side_panel::git::shaded(
+                        Some(picture) => frontend_gpui::faces::shaded(
                             img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
                             size,
                         ),
@@ -3572,11 +3573,11 @@ pub(super) fn sender_face(
         return None;
     }
     Some(match picture {
-        Some(picture) => super::side_panel::git::shaded(
+        Some(picture) => frontend_gpui::faces::shaded(
             img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
             FACE,
         ),
-        None => super::side_panel::git::initials(name, FACE),
+        None => frontend_gpui::faces::initials(name, FACE),
     })
 }
 
@@ -4138,13 +4139,6 @@ fn fold(
         .into_any_element()
 }
 
-/// A short id for a piece of text (element ids for code boxes and their copy buttons).
-fn fxhash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
 
 
 /// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,

@@ -24,7 +24,7 @@ use gpui::{
 };
 use gpui_kit::input::InputState;
 
-use super::{Shell, chat_select, find, host_draft, markdown_input, palette, view::Metrics};
+use super::{Shell, chat_select, find, host_draft, palette, view::Metrics};
 
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
@@ -250,7 +250,7 @@ impl Shell {
     /// The message box a well writes in: Enter a new line, ⌘↵ sends, typing kept by the chat's host (only the active
     /// well's box acts: another's is the active one's once it's clicked).
     pub(super) fn make_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(markdown_input::styler()));
+        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
         Self::watch_composer(&composer, window, cx);
         composer
     }

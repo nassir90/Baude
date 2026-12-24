@@ -729,17 +729,6 @@ fn group(title: String, suffix: Option<AnyElement>, body: AnyElement) -> AnyElem
         .into_any_element()
 }
 
-fn icon_button(
-    id: impl Into<SharedString>,
-    path: &'static str,
-    tip: String,
-    theme: &gpui_kit::Theme,
-) -> Button {
-    flat(gpui::ElementId::Name(id.into()))
-        .tooltip(tip)
-        .child(icon(path).text_color(theme.foreground))
-}
-
 fn task_page(
     shell: &mut Shell,
     skin: &Rc<Skin>,
@@ -754,7 +743,7 @@ fn task_page(
     let weak = cx.entity().downgrade();
     let action = |id: &'static str, path: &'static str, tip: String, kind: &'static str| {
         let (w, task) = (weak.clone(), t.clone());
-        icon_button(id, path, tip, &theme)
+        lists::icon_button(id, path, tip, &theme)
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |shell, cx| {
                     if kind == "run" {
@@ -891,7 +880,7 @@ fn task_page(
                             )
                     }))
                     .child(
-                        icon_button(
+                        lists::icon_button(
                             format!("rm:{}", tr.id),
                             "adwaita/list-remove-symbolic.svg",
                             say("tasks.remove_trigger", &[]),
@@ -923,7 +912,7 @@ fn task_page(
     body = body.child(group(
         say("tasks.triggers", &[]),
         Some(
-            icon_button(
+            lists::icon_button(
                 "add-trigger",
                 "adwaita/list-add-symbolic.svg",
                 say("tasks.add_trigger", &[]),
@@ -962,7 +951,7 @@ fn task_page(
     body = body.child(group(
         say("signal_card.inputs", &[]),
         Some(
-            icon_button(
+            lists::icon_button(
                 "edit-inputs",
                 "adwaita/document-edit-symbolic.svg",
                 say("tasks.change", &[]),
@@ -1129,7 +1118,7 @@ fn run_page(
     if core::going(&r.status) {
         let run = r.clone();
         buttons.push(
-            icon_button(
+            lists::icon_button(
                 "run-stop",
                 "adwaita/media-playback-stop-symbolic.svg",
                 say("common.stop", &[]),
@@ -1317,7 +1306,7 @@ fn step_button(
     theme: &gpui_kit::Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    icon_button(id, path, String::new(), theme)
+    lists::icon_button(id, path, String::new(), theme)
         .on_click(cx.listener(move |shell, _, window, cx| {
             if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
                 let (least, most) = if f.hours {
@@ -1662,7 +1651,7 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                             },
                         ))
                         .child(
-                            icon_button(
+                            lists::icon_button(
                                 format!("rmin:{i}"),
                                 "adwaita/list-remove-symbolic.svg",
                                 say("tasks.remove_input", &[]),

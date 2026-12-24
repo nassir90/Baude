@@ -993,7 +993,8 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
         .into_any_element()
 }
 
-fn fxhash(text: &str) -> u64 {
+/// A short id for a piece of text (element ids for code boxes and their copy buttons).
+pub(super) fn fxhash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);

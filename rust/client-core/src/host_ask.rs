@@ -81,3 +81,24 @@ pub fn browser_open_msg() -> BrowserOpen {
         trace: None,
     }
 }
+
+/// Identifies one opening of Settings, even when the window stays alive.
+#[derive(Clone, Default)]
+pub struct SettingsVisit(std::sync::Arc<()>);
+
+impl SettingsVisit {
+    pub fn accepts(&self, request: &Self, open: bool) -> bool {
+        open && std::sync::Arc::ptr_eq(&self.0, &request.0)
+    }
+}
+
+#[test]
+fn settings_replies_end_with_their_dialog() {
+    let current = SettingsVisit::default();
+    let request = current.clone();
+    assert!(current.accepts(&request, true));
+    assert!(!current.accepts(&request, false));
+    let reopened = SettingsVisit::default();
+    assert!(!reopened.accepts(&request, true));
+    assert!(reopened.accepts(&reopened.clone(), true));
+}

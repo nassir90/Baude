@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use baude_theme::Theme;
 use client_core::prefs::GeneralSettings as _;
 use client_core::{
     copy::say,

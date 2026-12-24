@@ -705,6 +705,7 @@ struct Shell {
     title_gliding: std::rc::Rc<std::cell::Cell<bool>>,
     /// What each block drawn keeps its views by (rekey).
     shown_keys: Rc<Vec<usize>>,
+    revert_targets: Rc<std::collections::BTreeMap<usize, String>>,
     /// A right-click → New session being written: the chat it's under (its grey row's), and the title it last had.
     pending_parent: Option<HostItem>,
     pending_title: String,
@@ -1211,6 +1212,7 @@ impl Shell {
             title_glide: std::cell::Cell::new(None),
             title_gliding: std::rc::Rc::default(),
             shown_keys: Rc::default(),
+            revert_targets: Rc::default(),
             pending_parent: None,
             // (pending:ID, a scene: a New session under the local chat ID, grey where it'll be)
             scene_pending: launch.scene.iter().find_map(|s| s.strip_prefix("pending:")).map(str::to_owned),
@@ -2327,6 +2329,7 @@ impl Shell {
             *n += 1;
         }
         self.shown_keys = Rc::new(keys);
+        self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
     /// The history read again from its start (an older page come): each block that's as it was kept as the same block
@@ -3103,9 +3106,7 @@ impl Shell {
         self.view.inbox_open = false;
         if self.view.selected_chat.as_ref() != Some(&chat) {
             // (a revert waiting in the chat left: let go, the chat as it was)
-            if self.reverting.as_ref().is_some_and(|r| !r.asked) {
-                self.reverting = None;
-            }
+            self.reverting = None;
             // (the chat left: its box saved to its host while it still holds its text)
             self.save_box_before_switch(cx);
             let draft = self.drafts.get(&chat).cloned().unwrap_or_default();

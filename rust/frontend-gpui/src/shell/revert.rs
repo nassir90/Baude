@@ -3,9 +3,9 @@
 //! and the box as it was; sending makes the revert (claude's rewind_conversation, its turn stopped if it's running),
 //! then, once the chat's cut back, sends what's in the box.
 
-use std::{collections::HashMap, time::Duration};
+use std::{rc::Rc, time::Duration};
 
-use client_core::{copy::say, history::ChatBlock, state::HostItem};
+use client_core::{copy::say, state::HostItem};
 use gpui::{Context, Window};
 
 use super::Shell;
@@ -14,38 +14,18 @@ use super::Shell;
 /// before it (Esc's).
 pub(super) struct Reverting {
     /// The message's uuid: what's hidden is it and all after it, wherever it is now (an older page in front moves it).
-    pub uuid: String,
+    pub uuid: Rc<str>,
     pub chat: HostItem,
     draft: String,
     /// The well it's in (the rewind's answer looked for there, whichever's active by then).
     well: client_core::wells::WellId,
     /// The rewind asked, its answer not in yet: ⟳ and Enter let be meanwhile.
-    pub asked: bool,
+    asked: bool,
 }
 
 impl Shell {
-    /// Your own messages among the shown blocks (not another chat's, said to this one): each one's place, its uuid, what
-    /// it said.
-    pub(super) fn own_turns(&self) -> HashMap<usize, (String, String)> {
-        let uuids = self.history.user_uuids();
-        let mut nth = 0;
-        let mut out = HashMap::new();
-        for (i, block) in self.shown.iter().enumerate() {
-            if let ChatBlock::User(text) = block.as_ref() {
-                let uuid = uuids.get(nth).cloned().flatten();
-                nth += 1;
-                if client_core::sender::said_by(text).is_none()
-                    && let Some(uuid) = uuid
-                {
-                    out.insert(i, (uuid, text.clone()));
-                }
-            }
-        }
-        out
-    }
-
     /// ⟳ on the message at from: it and what's after it hidden, what it said in the box (the box's text kept for Esc).
-    pub(super) fn start_revert(&mut self, _from: usize, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_revert(&mut self, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
         if self.reverting.as_ref().is_some_and(|r| r.asked) {
             return;
@@ -55,7 +35,7 @@ impl Shell {
             None => self.composer.read(cx).value().to_string(),
         };
         let well = self.active_well();
-        self.reverting = Some(Reverting { uuid, chat, draft, well, asked: false });
+        self.reverting = Some(Reverting { uuid: uuid.into(), chat, draft, well, asked: false });
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
@@ -90,14 +70,16 @@ impl Shell {
             self.reverting = None;
             return false;
         }
-        rev.asked = true;
         let (chat, uuid, well) = (rev.chat.clone(), rev.uuid.clone(), rev.well);
         let Some(client) = self.network.client(&chat.host) else {
             self.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("chat_tile.host_away", &[("host", chat.host.as_str().into())]).into())]));
             cx.notify();
             return true;
         };
-        let (id, target) = (chat.id.clone(), uuid.clone());
+        // Offline attempts must leave Escape and retry available. Each new
+        // preview owns a distinct Rc, even when revisiting the same message.
+        rev.asked = true;
+        let (id, target) = (chat.id.clone(), uuid.to_string());
         let task = self.runtime.spawn(async move {
             client
                 .control(&id, &client_core::chat::ControlRequest::RewindConversation { target_message_uuid: target, interrupt_if_running: true })
@@ -110,9 +92,9 @@ impl Shell {
             let refused = |weak: &gpui::WeakEntity<Shell>, cx: &mut gpui::AsyncWindowContext, why: String| {
                 let _ = weak.update(cx, |this, cx| {
                     this.with_well(well, |this| {
-                        if let Some(r) = this.reverting.as_mut().filter(|r| r.uuid == uuid) {
-                            r.asked = false;
-                        }
+                        let Some(r) = this.reverting.as_mut().filter(|r| Rc::ptr_eq(&r.uuid, &uuid)) else { return };
+                        if this.view.selected_chat.as_ref() != Some(&chat) { return; }
+                        r.asked = false;
                         this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
                     });
                     cx.notify();
@@ -128,10 +110,10 @@ impl Shell {
                 let state = weak
                     .update(cx, |this, _| {
                         this.with_well(well, |this| {
-                            if this.view.selected_chat.as_ref() != Some(&chat) || this.reverting.as_ref().is_none_or(|r| r.uuid != uuid) {
+                            if this.view.selected_chat.as_ref() != Some(&chat) || this.reverting.as_ref().is_none_or(|r| !Rc::ptr_eq(&r.uuid, &uuid)) {
                                 return None;
                             }
-                            let gone = !this.history.user_uuids().iter().flatten().any(|u| *u == uuid);
+                            let gone = !this.history.has_user_turn(&uuid);
                             Some((gone, this.chat_busy()))
                         })
                         .flatten()

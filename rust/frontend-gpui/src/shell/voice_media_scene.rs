@@ -77,6 +77,59 @@ impl Hands<'_> {
         .await;
     }
 
+    /// Dictation by a scripted recogniser, its phrases ending and settling as a real one's do.
+    async fn listen(&mut self) -> baude_voice::Speaker {
+        let mut speaker = None;
+        self.until("the dictation starts", |shell, window, cx| {
+            let draft = shell.composer.read(cx).value();
+            let (dictation, words) = baude_voice::Dictation::scripted(&draft, Duration::from_millis(200));
+            shell.voice.epoch += 1;
+            shell.voice.dictating_meta = false;
+            shell.voice.draft_target = None;
+            shell.voice.dictation = Some(dictation);
+            shell.voice.dictation_owner = shell.box_key();
+            // (as dictate's)
+            shell.voice.floating = true;
+            shell.watch_dictation(shell.composer.clone(), window, cx);
+            speaker = Some(words);
+            true
+        })
+        .await;
+        speaker.expect("a speaker")
+    }
+
+    /// Words said, and the box then reading as it should; nothing sent by them.
+    async fn say(&mut self, speaker: &baude_voice::Speaker, words: &str, reads: &str) {
+        speaker.say(words);
+        self.until(&format!("“{reads}” in the box"), |shell, _, cx| {
+            shell.voice.dictation.as_ref().is_some_and(|d| d.listening()) && shell.composer.read(cx).value().trim() == reads
+        })
+        .await;
+    }
+
+    /// A file attached to the open chat's box, as + or a drop does it, and its thumbnail's place.
+    async fn attach(&mut self, file: &'static str) -> Point<gpui::Pixels> {
+        let mut before = 0;
+        self.until("a file attached", |shell, _, cx| {
+            before = shell.attachments.get(&shell.box_key()).map_or(0, Vec::len);
+            shell.attach_paths(vec![std::env::current_dir().expect("the chat's folder").join(file)], cx);
+            true
+        })
+        .await;
+        self.until("its thumbnail", |shell, _, _| {
+            shell.attachments.get(&shell.box_key()).is_some_and(|h| h.len() == before + 1) && tray().is_some()
+        })
+        .await;
+        tray().expect("a thumbnail").center()
+    }
+
+    /// Space held in the box, then let go: what's in it sent.
+    async fn send(&mut self) {
+        self.key("space", false);
+        self.cx.background_executor().timer(Duration::from_millis(500)).await;
+        self.up("space");
+    }
+
     /// Where a picture of one colour is drawn: the middle of it, once it's there.
     async fn seen(&mut self, colour: [u8; 3]) -> Point<gpui::Pixels> {
         let start = Instant::now();
@@ -202,6 +255,29 @@ impl Hands<'_> {
     }
 }
 
+/// Your messages as the open chat draws them, those on their way too: their words, and the pictures sent with any.
+fn said(shell: &mut Shell, cx: &mut Context<Shell>) -> (Vec<String>, usize) {
+    let open = shell.view.selected_chat.clone();
+    let mut queued = open.map_or_else(Vec::new, |chat| shell.network.read(|app| client_core::queue::queued(app, &chat)));
+    let (sent, waiting) = shell.outgoing_shown(&queued, cx);
+    queued.extend(waiting);
+    let mut words: Vec<_> = queued.into_iter().map(|q| q.text).collect();
+    let mut pictures = 0;
+    for block in shell.shown.iter().chain(sent.iter().flat_map(|m| &m.blocks)) {
+        match block.as_ref() {
+            ChatBlock::User(text) => words.push(text.to_string()),
+            ChatBlock::Pictures(sent) => pictures += sent.len(),
+            _ => {}
+        }
+    }
+    (words, pictures)
+}
+
+/// Where the first picture attached to a chat's box is drawn.
+fn tray() -> Option<gpui::Bounds<gpui::Pixels>> {
+    lightbox::places().into_iter().find(|(k, _)| k.ends_with(":attach:chat:0")).map(|(_, b)| b)
+}
+
 /// Where a picture's to be clicked: its middle, or the +N drawn after it.
 fn spot(key: &str, more: bool) -> Option<Point<gpui::Pixels>> {
     let (_, b) = lightbox::places().into_iter().find(|(k, _)| k == key)?;
@@ -283,6 +359,164 @@ impl Shell {
             hands.key("escape", false);
             hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
             eprintln!("voice:web-picture passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `voice:attached` (#737), in scenes.sh's chat with scenes/media.sh's files: dictation with a file attached. Attached
+    /// while words are coming, its picture opened and left, another chat opened and this one again, ✕, then sent by
+    /// Space held: the words and the file once, in one message, and none with the next. Then started with one attached
+    /// already; and in a read-only chat, not at all.
+    pub(in crate::shell) fn scene_attached(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const PICTURE: &str = "photos/dawn.jpg";
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            let mut other = None;
+            hands
+                .until("two chats, this one read", |shell, _, cx| {
+                    let Some(mine) = shell.box_key() else { return false };
+                    other = shell.network.read(|app| {
+                        let chats = &app.hosts.remotes.get(&mine.host)?.chats;
+                        let chat = chats.iter().find(|c| c.id != mine.id && shell.voice_destination(&HostItem { host: mine.host.clone(), id: c.id.clone() }, c))?;
+                        Some(HostItem { host: mine.host.clone(), id: chat.id.clone() })
+                    });
+                    other.is_some() && !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()
+                })
+                .await;
+            let other = other.expect("another chat");
+            let (mut mine, mut start) = (None, (Vec::new(), 0));
+            hands.until("the chat as it was", |shell, _, cx| { mine = shell.box_key(); start = said(shell, cx); true }).await;
+            let mine = mine.expect("the chat");
+            hands.write().await;
+            let speaker = hands.listen().await;
+            hands.say(&speaker, "These are the beds", "These are the beds").await;
+            // (attached as the words come; its picture opened large and left; nothing's sent by any of it)
+            let at = hands.attach(PICTURE).await;
+            hands.say(&speaker, "by the path", "These are the beds by the path").await;
+            hands.click(at).await;
+            hands.until("the picture opened large", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            hands.say(&speaker, "at dawn", "These are the beds by the path at dawn").await;
+            hands.key("escape", false);
+            hands.key("escape", true);
+            hands.up("escape");
+            hands.back("the attached picture").await;
+            let before = start.clone();
+            hands.until("nothing sent yet", |shell, _, cx| shell.outbox.iter().next().is_none() && said(shell, cx) == before).await;
+            let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+            eprintln!("voice:attached: words kept through attaching and looking");
+            // (another chat opened and spoken into, the file staying here; then this one, a file in its box)
+            hands.until("the other chat opens", |shell, window, cx| { shell.open_chat(other.clone(), window, cx); true }).await;
+            hands
+                .until("dictating into the other chat", |shell, _, cx| {
+                    shell.voice.dictation_owner.as_ref() == Some(&other) && shell.box_key().as_ref() == Some(&other)
+                        && shell.composer.read(cx).value().is_empty() && shell.attachments.get(&shell.box_key()).is_none_or(Vec::is_empty)
+                })
+                .await;
+            hands.say(&speaker, "Over here", "Over here").await;
+            hands
+                .until("the chat with the file to be switched to", |shell, _, _| {
+                    shell.network.read(|app| app.session(&mine).is_some_and(|c| shell.voice_destination(&mine, c)))
+                })
+                .await;
+            hands.until("back to the first", |shell, window, cx| { shell.open_chat(mine.clone(), window, cx); true }).await;
+            hands
+                .until("dictating beside the file again", |shell, _, _| {
+                    shell.voice.dictation_owner.as_ref() == Some(&mine) && shell.box_key().as_ref() == Some(&mine)
+                        && shell.attachments.get(&shell.box_key()).is_some_and(|h| h.len() == 1)
+                })
+                .await;
+            hands.write().await;
+            hands.say(&speaker, "today", "These are the beds by the path at dawn today").await;
+            eprintln!("voice:attached: words kept through another chat and back");
+            // (✕: the file gone, the words not)
+            let Some(thumb) = tray() else { fail("the thumbnail went", hands.cx) };
+            hands.click(gpui::point(thumb.right() + px(16.), thumb.center().y)).await;
+            hands.until("✕ takes the file off", |shell, _, _| shell.attachments.get(&shell.box_key()).is_none_or(Vec::is_empty)).await;
+            hands.back("✕").await;
+            // (sent: the words and the file, once; what's said next goes without it)
+            hands.attach(PICTURE).await;
+            hands.say(&speaker, "again", "These are the beds by the path at dawn today again").await;
+            hands.send().await;
+            hands
+                .until("the box and its tray emptied by the send", |shell, _, cx| {
+                    shell.composer.read(cx).value().is_empty() && shell.attachments.get(&shell.box_key()).is_none_or(Vec::is_empty)
+                })
+                .await;
+            hands.say(&speaker, "And no picture with this", "And no picture with this").await;
+            hands.send().await;
+            let mut want = start.clone();
+            want.0.push("These are the beds by the path at dawn today again".into());
+            want.0.push("And no picture with this".into());
+            want.1 += 1;
+            want.0.sort();
+            hands
+                .until("each message once, the picture with the first", |shell, _, cx| {
+                    let mut now = said(shell, cx);
+                    now.0.sort();
+                    now == want
+                })
+                .await;
+            // (and still so once the chat's said it has them)
+            hands.until("both taken by the chat", |shell, _, _| shell.outbox.iter().next().is_none()).await;
+            hands.cx.background_executor().timer(Duration::from_secs(1)).await;
+            let mut now = (Vec::new(), 0);
+            hands.until("the chat as it is", |shell, _, cx| { now = said(shell, cx); true }).await;
+            now.0.sort();
+            if now != want {
+                fail(&format!("each message once, the picture with the first: {now:?}"), hands.cx);
+            }
+            eprintln!("voice:attached: sent once, with its file");
+            // (the recogniser fails before any words: the file's kept for them, not sent alone)
+            hands.attach(PICTURE).await;
+            speaker.lose();
+            hands.key("space", false);
+            hands.cx.background_executor().timer(Duration::from_millis(450)).await;
+            speaker.say("Lost");
+            hands.cx.background_executor().timer(Duration::from_millis(50)).await;
+            hands.up("space");
+            hands.until("the file on its way", |shell, _, _| shell.attachments.get(&shell.box_key()).is_none_or(Vec::is_empty)).await;
+            hands
+                .until("the file given back, its words never heard", |shell, _, cx| {
+                    let mut now = said(shell, cx);
+                    now.0.sort();
+                    now == want && shell.attachments.get(&shell.box_key()).is_some_and(|h| h.len() == 1)
+                })
+                .await;
+            eprintln!("voice:attached: kept when no words came");
+            hands.write().await;
+            hands.key("escape", false);
+            hands.up("escape");
+            hands.until("Escape ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            // (a file attached first, then Space down: a hold begun. Let go of at once: no microphone's asked for)
+            hands.write().await;
+            for read_only in [false, true] {
+                if read_only {
+                    let speaker = hands.listen().await;
+                    hands.say(&speaker, "Kept", "Kept").await;
+                    hands
+                        .until("made read-only", |shell, _, cx| {
+                            shell.area.settings.read_only_sessions = client_core::main_menu::read_only_kept(&shell.area.settings, &mine.id, true);
+                            cx.notify();
+                            shell.read_only().0
+                        })
+                        .await;
+                    hands.until("a read-only chat ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+                }
+                let mut begun = false;
+                let _ = hands.owner.clone().update_in(hands.cx, |shell, window, cx| {
+                    shell.composer.update(cx, |i, cx| i.focus(window, cx));
+                    shell.hold_space(None, false, window, cx);
+                    begun = shell.voice.dictation.is_some();
+                    shell.voice.clear_dictation();
+                    shell.voice.space_down = false;
+                });
+                if begun == read_only {
+                    fail(if read_only { "a hold began in a read-only chat" } else { "no hold began with a file attached" }, hands.cx);
+                }
+            }
+            eprintln!("voice:attached passed");
             let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();

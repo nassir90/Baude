@@ -254,6 +254,8 @@ impl Shell {
                 .hover(|s| s.bg(theme.foreground.opacity(0.1)))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.remove", &[])).build(window, cx))
                 .child(tinted("adwaita/window-close-symbolic.svg", theme.foreground))
+                // (the box keeps the keyboard: Space, Enter and Escape are its own while it's dictated into)
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tray_held_mut(&tray).retain(|h| h.id != id);
                     cx.notify();

@@ -41,7 +41,11 @@ impl Head {
     }
 
     fn start(&mut self) -> String {
-        let reply = self.ask(json!({"op":"start","mode":"default","attach":true,"prompt":"hello"}));
+        self.start_in("default")
+    }
+
+    fn start_in(&mut self, mode: &str) -> String {
+        let reply = self.ask(json!({"op":"start","mode":mode,"attach":true,"prompt":"hello"}));
         assert_eq!(reply["op"], "started", "{reply}");
         self.until(|e| e["msg"]["type"] == "result");
         reply["session"]["id"].as_str().unwrap().to_owned()
@@ -201,4 +205,16 @@ done
     assert_eq!(reply["error"], "The agent stopped before answering");
     assert!(reply.get("next_permission_mode").is_none());
     assert_eq!(owner.listing(&sid)["mode"], "default");
+
+    // The same agent exits before replying to a downgrade from live Bypass.
+    let elevated = owner.start_in("bypassPermissions");
+    assert_eq!(owner.listing(&elevated)["mode"], "bypassPermissions");
+    owner.choose(&elevated, "plan");
+    assert_eq!(
+        owner.reply("plan")["error"],
+        "The agent stopped before answering"
+    );
+    let listing = owner.listing(&elevated);
+    assert_eq!(listing["mode"], "plan");
+    assert!(listing.get("next_permission_mode").is_none());
 }

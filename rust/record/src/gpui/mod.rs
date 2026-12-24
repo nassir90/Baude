@@ -181,7 +181,22 @@ enum SignalView {
     Diagram(client_core::db_view::Target),
 }
 
+use client_core::record::meta::PageMark;
+
+fn page_tint(mark: &PageMark, cx: &App) -> gpui::Hsla {
+    use frontend_gpui::theme::{number_or, token_or};
+    let (key, fallback) = match mark {
+        PageMark::Added => ("diff.added", cx.theme().success),
+        PageMark::Edited => ("diff.edited", cx.theme().warning),
+        PageMark::Moved => ("diff.moved", cx.theme().primary),
+        PageMark::Removed(_) => ("diff.removed", cx.theme().danger),
+    };
+    token_or(key, fallback, cx).opacity(number_or("diff.mark-alpha", 0.22, cx))
+}
+
 enum Tab {
+    /// A snapshot only. Never register it as an editable or persisted note.
+    Deleted(String, String),
     Note(Note),
     Chat(Chat),
     /// ☰ → Ongoing Feedback: Baude's page (frontend_gpui::fixes_ui), in a tab of its own (B-70).
@@ -362,6 +377,7 @@ impl Tab {
             Tab::Note(n) => TabTarget::Note(n.text.entity_id()),
             Tab::Chat(c) => TabTarget::Chat(c.chat.path.clone()),
             Tab::Code(c) => TabTarget::Code(c.view.entity_id()),
+            Tab::Deleted(page, _) => TabTarget::Deleted(page.clone()),
             Tab::Fixes => TabTarget::Feedback,
         }
     }
@@ -1811,7 +1827,7 @@ impl Record {
 
     // ---- pages
 
-    fn page_rows(&self) -> (Vec<String>, std::collections::BTreeSet<String>) {
+    fn page_rows(&self, marks: &std::collections::BTreeMap<String, PageMark>) -> (Vec<String>, std::collections::BTreeSet<String>) {
         let open: Vec<String> = self
             .tabs
             .iter()
@@ -1834,6 +1850,7 @@ impl Record {
             .collect();
         names.insert(HOME.into());
         names.extend(open);
+        names.extend(marks.keys().cloned());
         let all = n.page_names();
         for (page, text) in &n.pages {
             for m in LINK_RE.captures_iter(text) {
@@ -2573,7 +2590,7 @@ impl Record {
                     .map(|p| p.to_string_lossy().into_owned())
             }
             Tab::Chat(c) => Some(c.chat.path.clone()),
-            Tab::Fixes => None,
+            Tab::Fixes | Tab::Deleted(..) => None,
             // (its file, at the line marked (MainTabs.copy_link: CodePage.tab_link))
             Tab::Code(c) => Some(c.path.clone()),
         }
@@ -3119,9 +3136,12 @@ impl Record {
         let theme = cx.theme().clone();
         let me = cx.entity();
         let body = self.body;
-        let (order, grey) = self.page_rows();
+        let marks = self.page_marks();
+        let (order, grey) = self.page_rows(&marks);
+        let tints: std::collections::BTreeMap<_,_> = marks.iter().map(|(name, mark)| (name, page_tint(mark, cx))).collect();
         let shown = match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => Some(n.page.clone()),
+            Some(Tab::Deleted(name, _)) => Some(name.clone()),
             _ => None,
         };
         let ink = theme.foreground;
@@ -3216,6 +3236,23 @@ impl Record {
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
             let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
+            let inner = inner.when_some(tints.get(name), |el, tint| el.bg(*tint));
+            if let Some(PageMark::Removed(_)) = marks.get(name) {
+                let name = name.clone();
+                let m = me.clone();
+                rows.push(wrap(inner.line_through().on_click(move |_, _, cx| m.update(cx, |this, cx| {
+                    let Some(PageMark::Removed(text)) = this.page_marks().remove(&name) else { return };
+                    let at = match this.tabs.iter().position(|t| matches!(t, Tab::Deleted(p, _) if *p == name)) {
+                        Some(i) => i,
+                        None => this.tabs.len(),
+                    };
+                    let tab = Tab::Deleted(name.clone(), text.to_owned());
+                    if at == this.tabs.len() { this.tabs.push(tab); } else { this.tabs[at] = tab; }
+                    this.pick_tab(at, cx);
+                    cx.notify();
+                })).into_any_element(), segments));
+                continue;
+            }
             let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.primary.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
             let inner = inner
@@ -3406,6 +3443,7 @@ impl Record {
                         "baude/baude-claude-symbolic.svg",
                         format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
                     ),
+                    Tab::Deleted(page, _) => (short_page(page).into(), "adwaita/text-x-generic-symbolic.svg", page.clone()),
                     Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
                     Tab::Code(c) => (
                         std::path::Path::new(&c.path).file_name().map_or_else(|| c.path.clone(), |n| n.to_string_lossy().into_owned()),
@@ -3726,6 +3764,7 @@ impl Record {
                 let body = div().flex().flex_col().gap(px(8.)).children(self.edit_cards(&page, cx)).child(body);
                 // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
                 // letters so nothing under them is cut off)
+                let tint = self.page_marks().get(&page).map(|mark| page_tint(mark, cx));
                 let title_size = 26. * self.scale;
                 div()
                     .id("note")
@@ -3743,6 +3782,7 @@ impl Record {
                             .text_color(theme.foreground)
                             .child(
                                 div()
+                                    .when_some(tint, |el, color| el.bg(color))
                                     // (Escape in the title: its name back as it was (P247-1); Down or Enter into the text)
                                     .capture_action(cx.listener({
                                         let (title, page) = (title.clone(), page.clone());
@@ -3784,6 +3824,14 @@ impl Record {
             Some(Tab::Code(c)) => {
                 let (path, view) = (c.path.clone(), c.view.clone());
                 self.code_page(path, view, cx)
+            }
+            Some(Tab::Deleted(page, text)) => {
+                let color = page_tint(&PageMark::Removed(""), cx);
+                div().id("removed-page").size_full().overflow_y_scroll()
+                    .child(width(div(), 820.).p(px(22.)).flex().flex_col().gap(px(8.))
+                        .child(div().bg(color).text_size(px(26. * self.scale)).line_through().child(short_page(page).to_owned()))
+                        .child(div().bg(color).child(div().line_through().child(text.clone()))))
+                    .into_any_element()
             }
             Some(Tab::Fixes) => div()
                 .id("fixes")

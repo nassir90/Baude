@@ -351,6 +351,14 @@ impl Record {
     }
 
     /// Whether this turn's changes are all on the host picked (Undo only then: another's aren't listed here).
+    pub(super) fn page_marks(&self) -> std::collections::BTreeMap<String, record_meta::PageMark<'_>> {
+        let Some(book) = self.notebook() else { return Default::default() };
+        record_meta::page_marks(book, self.meta.turn.iter().filter_map(|done| match done {
+            Done::Pages { host, change } if *host == self.store.host => Some(change),
+            _ => None,
+        }))
+    }
+
     fn meta_undoable(&self) -> bool {
         self.meta.turn.iter().all(|d| match d {
             Done::Pages { host, .. } | Done::Made { host, .. } => *host == self.store.host,

@@ -321,6 +321,69 @@ pub struct PagesChange {
     pub moved: BTreeMap<String, String>,
 }
 
+/// Changes visible for the current Meta turn, scoped to one notebook.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageMark<'a> {
+    Added,
+    Edited,
+    Moved,
+    Removed(&'a str),
+}
+
+pub fn page_marks<'a>(book: &Notebook, changes: impl IntoIterator<Item = &'a PagesChange>) -> BTreeMap<String, PageMark<'a>> {
+    use PageMark::*;
+    let changes: Vec<_> = changes.into_iter().filter(|c| c.before.contains_key(&book.id)).collect();
+    // Recover each operation's result even when the name was reused.
+    let mut present: std::collections::BTreeSet<&str> = book.pages.keys().map(String::as_str).collect();
+    let mut deleted = std::collections::BTreeSet::new();
+    for (i, change) in changes.iter().enumerate().rev() {
+        for (page, was) in &change.before[&book.id] {
+            if was.is_some() {
+                if present.insert(page) && !change.moved.contains_key(page) {
+                    deleted.insert((i,page));
+                }
+            } else {
+                present.remove(page.as_str());
+            }
+        }
+    }
+    let mut marks = BTreeMap::new();
+    for (i,change) in changes.into_iter().enumerate() {
+        let Some(before) = change.before.get(&book.id) else { continue };
+        let mut moved = BTreeMap::new();
+        for (old, new) in &change.moved {
+            let previous = marks.remove(old);
+            if before.contains_key(new) {
+                moved.insert(new.clone(), if previous == Some(Added) { Added } else { Moved });
+            }
+        }
+        for (name, was) in before {
+            if change.moved.contains_key(name) || moved.contains_key(name) { continue; }
+            let mark = match (was, marks.get(name)) {
+                (None, Some(Removed(_))) => Edited,
+                (None, _) => Added,
+                (Some(_), Some(Added | Moved)) => continue,
+                (Some(_), _) => Edited,
+            };
+            marks.insert(name.clone(), mark);
+        }
+        marks.extend(moved);
+        if change.moved.is_empty() {
+            for (name, was) in before {
+                if deleted.contains(&(i,name)) && let Some(text) = was {
+                    if marks.get(name) == Some(&Added) {
+                        marks.remove(name);
+                    } else {
+                        marks.insert(name.clone(), Removed(text.as_str()));
+                    }
+                }
+            }
+        }
+    }
+    marks.retain(|name, mark| book.pages.contains_key(name) != matches!(mark, Removed(_)));
+    marks
+}
+
 impl PagesChange {
     /// Its pages put back as they were before, in the notebook (of those it changed).
     pub fn undo(&self, notebook: &mut Notebook) {
@@ -1013,6 +1076,27 @@ mod tests {
         assert_eq!(names.len(), 10);
         assert!(names.contains(&"propose_edit".to_owned()) && names.contains(&"move_pages".to_owned()));
         assert!(system_prompt().contains(TO_LEARN));
+    }
+
+    #[test]
+    fn page_marks_follow_moves_and_preserve_deleted_text_for_review() {
+        use PageMark::*;
+        let mut n = book(&[("Home", "hello"), ("Draft", "private"), ("Plan", "today")]);
+        let changes = [
+            add_page(&mut n, "Log", "day").unwrap(),
+            edit_page(&mut n, "Log", "day", "night").unwrap(),
+            edit_page(&mut n, "Home", "hello", "hey").unwrap(),
+            move_pages(&mut n, &["Plan".into()], "Log").unwrap(),
+            delete_page(&mut n, "Draft").unwrap(),
+        ];
+        let marks = page_marks(&n, &changes);
+        assert_eq!(marks["Log"], Added);
+        assert_eq!(marks["Home"], Edited);
+        assert_eq!(marks["Log:Plan"], Moved);
+        assert!(!marks.contains_key("Plan"));
+        assert_eq!(marks["Draft"], Removed("private"));
+        assert!(!n.pages.contains_key("Draft"));
+        assert!(page_marks(&n, []).is_empty());
     }
 
     #[test]

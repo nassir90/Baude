@@ -265,6 +265,7 @@ impl ChatOptions {
             mode: chat.mode.clone().flatten(),
             fast: chat.fast.unwrap_or(false),
             group: None,
+            account: None,
         }
     }
 

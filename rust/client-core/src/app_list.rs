@@ -188,6 +188,13 @@ fn registers() -> bool {
     folder().is_none()
 }
 
+/// An app macOS is told of (its Launch Services), so it's found by its identifier, and allowed notifications.
+pub fn register(app: &Path) {
+    if registers() && Path::new(LSREGISTER).exists() {
+        let _ = Command::new(LSREGISTER).arg("-f").arg(app).output();
+    }
+}
+
 /// Where an app's launcher goes: its .app, else its .desktop entry and its logo (small: and its 16 px logo).
 fn launchers(app: &App, small: bool) -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
@@ -306,7 +313,7 @@ pub fn icon_png(svg: &str, size: u32, mac: bool) -> Option<Vec<u8>> {
 }
 
 /// A logo as macOS's .icns: its ic07–ic10 PNGs, 128 to 1024 px.
-fn icns(svg: &str) -> Vec<u8> {
+pub fn icns(svg: &str) -> Vec<u8> {
     let mut entries = Vec::new();
     for (kind, size) in [
         (b"ic07", 128),
@@ -326,7 +333,7 @@ fn icns(svg: &str) -> Vec<u8> {
     out
 }
 
-fn sha1_hex(text: &str) -> String {
+pub fn sha1_hex(text: &str) -> String {
     use sha1::{Digest, Sha1};
     Sha1::digest(text.as_bytes())
         .iter()
@@ -760,9 +767,7 @@ fn install_one(app: &App, svg: &str, command: &[String]) -> io::Result<Vec<PathB
             script.as_bytes(),
             0o755,
         )?;
-        if registers() && Path::new(LSREGISTER).exists() {
-            let _ = Command::new(LSREGISTER).arg("-f").arg(&paths[0]).output();
-        }
+        register(&paths[0]);
         if registers() && which("mdimport").is_some() {
             let _ = Command::new("mdimport").arg(&paths[0]).output();
         }

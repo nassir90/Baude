@@ -142,6 +142,69 @@ fn a_head_is_answered_over_a_named_pipe_on_windows() {
 
 #[cfg(unix)]
 #[test]
+fn held_send_checks_the_destination_and_keeps_denied_messages() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = home.path().join("run/host.sock");
+    let state = home.path().join("state");
+    let caller = "11111111-1111-4111-8111-111111111111";
+    let elevated = "22222222-2222-4222-8222-222222222222";
+    let manual = "33333333-3333-4333-8333-333333333333";
+    fs::create_dir_all(state.join("sessions")).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        state.join("access.json"),
+        r#"{"rules":{"shell":{"who":"nobody"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        state.join(format!("sessions/{caller}.json")),
+        json!({"id":caller, "started_by":{"id":manual,"verified":true}}).to_string(),
+    )
+    .unwrap();
+    for (id, mode) in [(elevated, "bypassPermissions"), (manual, "default")] {
+        fs::write(state.join(format!("sessions/{id}.json")), json!({
+            "id":id, "mode":mode, "cwd":home.path(), "held":[{"id":"note","text":"synthetic answer"}]
+        }).to_string()).unwrap();
+    }
+    let cli = home.path().join("claude");
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
+      *user*) echo '{"type":"result","subtype":"success","result":"ok"}' ;;
+    esac
+done
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let hello = json!({"op":"hello","client":"held-test","req":1,"as":caller});
+    assert_eq!(
+        ask(&mut stream, &mut reader, &hello.to_string())["op"],
+        "hello"
+    );
+    let mut held = |session: &str, send: bool| {
+        let request = json!({"op":"held","session":session,"id":"note","send":send,"req":2});
+        ask(&mut stream, &mut reader, &request.to_string())
+    };
+    let denied = held(elevated, true);
+    assert_eq!(denied["denied"], "shell", "{denied}");
+    // Only the explicit discard may consume the held message.
+    assert_eq!(held(elevated, false)["op"], "held");
+    assert_eq!(held(elevated, false)["op"], "error");
+    let sent = held(manual, true);
+    assert_eq!(sent["op"], "held", "{sent}");
+    assert_eq!(held(manual, false)["op"], "error");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_socket_in_a_shared_folder_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_baude-daemon"))

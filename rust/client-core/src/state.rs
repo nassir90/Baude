@@ -1251,6 +1251,7 @@ mod tests {
         assert_eq!(baude.current().zoom(), 1.7);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn sidebar_grouping_survives_each_menu_choice_and_relaunch() {
         let dir = tempfile::tempdir().unwrap();

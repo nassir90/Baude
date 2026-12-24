@@ -8,6 +8,8 @@
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 use client_core::history::{ChatBlock, CompactMeta, Compaction, ToolCall, ToolImage, ToolRun};
+#[cfg(feature = "snapshot")]
+use gpui::AppContext as _;
 use gpui::{Bounds, Pixels, px};
 
 use super::Shell;
@@ -102,7 +104,17 @@ pub(super) fn of(scene: &[String], shell: gpui::WeakEntity<Shell>) {
     }
 }
 
-/// Every case opened and closed three times at each place in the list, its header measured in each frame.
+/// Where in the chat's window a case is tried.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Down(f32),
+    End,
+    OpenFromEnd(f32),
+    /// Open, this far past where the chat would end were it closed.
+    PastClosedEnd(f32),
+}
+
+/// Every case opened and closed twice at each place in the list, its header measured in each frame.
 #[cfg(feature = "snapshot")]
 pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Path, cx: &mut gpui::AsyncApp) {
     let Some(shell) = SHELL.take() else { return };
@@ -122,39 +134,83 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
     };
     for (index, (name, key, _)) in cases().into_iter().enumerate() {
         let Some(key) = key else { continue };
-        // (as far down its window as each of these, a part of a pixel among them; None, the chat's end)
-        for place in [Some(180.), Some(180.25), Some(180.5), Some(180.8), None] {
+        // (as far down its window as each of these, a part of a pixel among them; the chat's end; and opened first,
+        // then that far up from the end, where closing it takes away what the list was scrolled into)
+        let places = [
+            Place::Down(180.), Place::Down(180.25), Place::Down(180.7), Place::End,
+            Place::OpenFromEnd(0.), Place::OpenFromEnd(0.6), Place::OpenFromEnd(7.3), Place::OpenFromEnd(40.5),
+            Place::PastClosedEnd(0.3), Place::PastClosedEnd(0.7), Place::PastClosedEnd(1.4), Place::PastClosedEnd(-0.6),
+        ];
+        for place in places {
+            let opened = matches!(place, Place::OpenFromEnd(_) | Place::PastClosedEnd(_));
+            // (only what's near the end can be in sight from there)
+            if !matches!(place, Place::Down(_)) && !matches!(name, "late" | "last") {
+                continue;
+            }
+            // (how far the chat scrolls with it closed)
+            let mut closed_end = 0.;
+            if matches!(place, Place::PastClosedEnd(_)) {
+                let _ = shell.update(cx, |this, cx| {
+                    this.collapse_room = None;
+                    this.disclosed.remove(&(key.clone(), false));
+                    this.list.remeasure();
+                    this.list.scroll_to_end();
+                    cx.notify();
+                });
+                for _ in 0..2 {
+                    frame(cx).await;
+                }
+                closed_end = shell.update(cx, |this, _| f32::from(this.list.max_offset_for_scrollbar().y)).unwrap_or_default();
+            }
             let _ = shell.update(cx, |this, cx| {
                 this.collapse_room = None;
+                this.disclosed.remove(&(key.clone(), false));
+                if opened {
+                    this.disclosed.insert((key.clone(), false));
+                }
+                this.list.remeasure();
                 match place {
-                    Some(down) => {
+                    Place::Down(down) => {
                         this.list.pause_following_tail();
                         this.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.) });
                         this.list.scroll_by(px(-down));
                     }
-                    None => this.list.scroll_to_end(),
+                    Place::End | Place::OpenFromEnd(_) | Place::PastClosedEnd(_) => this.list.scroll_to_end(),
                 }
                 cx.notify();
             });
-            for _ in 0..4 {
+            if opened && place != Place::OpenFromEnd(0.) {
+                for _ in 0..2 {
+                    frame(cx).await;
+                }
+                let _ = shell.update(cx, |this, cx| {
+                    let end = f32::from(this.list.max_offset_for_scrollbar().y);
+                    let up = match place {
+                        Place::OpenFromEnd(up) => up,
+                        Place::PastClosedEnd(past) => end - closed_end - past,
+                        _ => 0.,
+                    };
+                    this.list.scroll_by(px(-up));
+                    cx.notify();
+                });
+            }
+            for _ in 0..3 {
                 frame(cx).await;
             }
             let Some(at) = take(&key) else {
-                if place.is_some() {
-                    println!("disclosure: {name} at {place:?}: not drawn");
-                }
+                println!("disclosure: {name} at {place:?}: not drawn");
                 continue;
             };
             let (mut caret, mut words) = (0_f32, 0_f32);
             let mut ys = vec![f32::from(at[0].top())];
-            for press in 0..6 {
+            for press in 0..4 {
                 let _ = shell.update(cx, |this, cx| {
                     let weak = cx.entity().downgrade();
                     let key = key.clone();
                     cx.defer(move |cx| super::tool_cards::toggle(&weak, (key, false), index, cx));
                     let _ = this;
                 });
-                for n in 0..4 {
+                for n in 0..3 {
                     frame(cx).await;
                     let Some(now) = take(&key) else { continue };
                     let far = |was: f32, part: usize| {
@@ -162,11 +218,11 @@ pub(super) async fn measure(window: gpui::AnyWindowHandle, shot: &std::path::Pat
                         if by.abs() > was.abs() { by } else { was }
                     };
                     (caret, words) = (far(caret, 0), far(words, 1));
-                    if n == 3 {
+                    if n == 2 {
                         ys.push(f32::from(now[0].top()));
                     }
                 }
-                if place == Some(180.) && press < 2 {
+                if place == Place::Down(180.) && press < 2 {
                     save(&format!("{name}-{}", if press == 0 { "open" } else { "closed" }), cx);
                 }
             }

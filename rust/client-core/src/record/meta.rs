@@ -112,12 +112,33 @@ pub struct Passages {
     pub picks: Vec<String>,
     pub page: Option<String>,
     pub limited: bool,
+    truncated: Option<usize>,
 }
 
 impl Passages {
-    pub fn note(page: &str, selected: &str) -> Option<Self> {
-        let text = crate::markdown_box::to_markdown(selected);
-        if text.trim().chars().count() <= 2 { return None; }
+    /// Shortening a live selection can retire its own quote, never another draft.
+    pub fn update_note(&mut self, page: &str, body: &str, range: std::ops::Range<usize>, previous: Option<&Self>) -> bool {
+        if let Some(next) = Self::note(page, body, range) {
+            *self = next;
+        } else if self.page.as_deref() == Some(page) && previous == Some(self) {
+            *self = Self::default();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn note(page: &str, body: &str, range: std::ops::Range<usize>) -> Option<Self> {
+        let selected = body.get(range.clone())?;
+        if selected.trim().chars().count() <= 2 { return None; }
+        // Keep the fence and line-start context. Display bullets and Markdown
+        // dashes have the same character count but different UTF-8 lengths.
+        let text = if selected.contains(['•', '◦']) {
+            let from = body[..range.start].chars().count();
+            crate::markdown_box::to_markdown(body).chars().skip(from).take(selected.chars().count()).collect()
+        } else {
+            selected.to_owned()
+        };
         let mut result = Self::default();
         result.pick(&text, false);
         result.page = Some(page.to_owned());
@@ -127,11 +148,22 @@ impl Passages {
     pub fn pick(&mut self, text: &str, add: bool) {
         if text.trim().chars().count() <= 2 { return; }
         if !add || self.page.is_some() { *self = Self::default(); }
-        if self.picks.iter().any(|p| p == text) { return; }
+        // Identical words at different positions are distinct. The reader resolves overlaps.
         let left = 6000usize.saturating_sub(self.picks.iter().map(|s| s.chars().count()).sum());
         let value: String = text.chars().take(left).collect();
-        self.limited = value.len() < text.len();
+        self.limited = self.truncated.is_some() || value.len() < text.len();
+        if !value.is_empty() && value.len() < text.len() { self.truncated = Some(self.picks.len()); }
         if !value.is_empty() { self.picks.push(value); }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        self.picks.remove(index);
+        self.truncated = self.truncated.and_then(|i| match i.cmp(&index) {
+            std::cmp::Ordering::Less => Some(i),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i - 1),
+        });
+        self.limited = self.truncated.is_some();
     }
 
     fn words(&self) -> String {
@@ -204,6 +236,12 @@ fn selected_passages_round_trip_as_one_quote() {
     assert_eq!(said_of("> typed\n\nhello"), "> typed\n\nhello");
     picks.pick("first", false);
     picks.pick("first", true);
+    assert_eq!(picks.label().unwrap(), "[1] first [2] first");
+    picks.pick(&"é".repeat(6000), true);
+    picks.remove(0);
+    assert!(picks.limited);
+    picks.remove(1);
+    assert!(!picks.limited);
     assert_eq!(said_of(&picks.message("", "", true, &[])), "> first\n\nWhat does this mean?");
     picks.pick("second\nline", true);
     assert_eq!(picks.label().unwrap(), "[1] first [2] second line");
@@ -215,14 +253,33 @@ fn selected_passages_round_trip_as_one_quote() {
 }
 
 #[test]
+fn short_note_selection_only_retires_its_own_quote() {
+    let mut staged = Passages::default();
+    staged.pick("saved chat", false);
+    assert!(!staged.update_note("Home", "Journal", 0..1, None));
+    assert_eq!(staged.label().as_deref(), Some("saved chat"));
+    assert!(staged.update_note("Home", "Journal", 0..5, None));
+    let live = staged.clone();
+    assert!(!staged.update_note("Home", "Journal", 0..2, None));
+    assert!(!staged.update_note("Other", "Journal", 0..2, Some(&live)));
+    assert!(staged.update_note("Home", "Journal", 0..2, Some(&live)));
+    assert!(staged.picks.is_empty());
+}
+
+#[test]
 fn selected_notes_send_markdown_without_the_label() {
-    assert!(Passages::note("Home", "\n  ").is_none());
-    assert!(Passages::note("Home", "éé").is_none());
-    let note = Passages::note("Home", "• Ship Monday").unwrap();
-    let msg = note.message("Change", "Home.md", true, &[]);
+    let note = |text: &str| Passages::note("Home", text, 0..text.len());
+    let fenced = "• List\n```\n• literal\n```";
+    let at = fenced.find("• literal").unwrap();
+    let code = Passages::note("Home", fenced, at..at+"• literal".len()).unwrap();
+    assert_eq!(code.picks, ["• literal"]);
+    assert!(note("\n  ").is_none());
+    assert!(note("éé").is_none());
+    let selected = note("• Ship Monday").unwrap();
+    let msg = selected.message("Change", "Home.md", true, &[]);
     assert!(msg.contains("<selection page=\"Home\" file=\"Home.md\">\n- Ship Monday\n</selection>"));
     assert!(msg.contains("old_text"));
-    let long = Passages::note("Home", &"long ".repeat(1400)).unwrap();
+    let long = note(&"long ".repeat(1400)).unwrap();
     assert!(!long.message("Change", "", true, &[]).contains("old_text"));
     assert_eq!(said_of(&msg), "> Home · - Ship Monday\n\nChange");
 }

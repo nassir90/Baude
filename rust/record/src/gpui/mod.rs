@@ -58,6 +58,8 @@ use crate::Launch;
 
 mod edits;
 mod meta_panel;
+#[cfg(feature = "snapshot")]
+mod passage_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -78,7 +80,8 @@ pub fn run(launch: Launch) -> ExitCode {
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
-            let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
+            let light = launch.snapshot.is_some() && launch.scene.iter().any(|s| s == "light");
+            let mode = if light { ThemeMode::Light } else if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             // (text at Baude's size: the desktop's, every other size in proportion)
             let scale = frontend_gpui::theme::text_scale(&package);
             let package = std::rc::Rc::new(package);
@@ -96,7 +99,7 @@ pub fn run(launch: Launch) -> ExitCode {
                     WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         window.set_window_title("Record");
-                        if !launch.dark {
+                        if !launch.dark && !light {
                             gpui_theme::follow_appearance(window);
                         }
                         let view = cx.new(|cx| {
@@ -544,6 +547,24 @@ impl Record {
             .detach();
         }
         me.watch_edits(cx);
+        if let Some(previous) = launch.previous_build.clone() {
+            #[cfg(feature = "snapshot")]
+            let snapshot = launch.snapshot.is_some();
+            let notice = cx.background_executor().spawn(async move {
+                client_core::app_update::build_info(client_core::app_update::this_app()).restarted_notice("Record", &previous)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                if let Some(text) = notice.await {
+                    // Hold the toast until it will still be visible on the snapshot's sixth second.
+                    #[cfg(feature = "snapshot")]
+                    if snapshot {
+                        cx.background_executor().timer(Duration::from_secs(3)).await;
+                    }
+                    let _ = this.update_in(cx, |this, window, cx| this.toast(text, window, cx));
+                }
+            })
+            .detach();
+        }
         // (meta:TEXT: said to Meta once this machine's host is reached)
         // (feedback: Send Feedback… opened once the window's up, for a shot of it)
         if launch.scene.iter().any(|s| s == "feedback") {
@@ -770,6 +791,8 @@ impl Record {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
                     // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
                     "group-editor" => {
@@ -1657,21 +1680,36 @@ impl Record {
         });
         self._subscriptions.push(typed);
         let mut last = None;
+        let mut staged = None;
         let observed = cx.observe_in(&body, window, move |this, input, _, cx| {
             if !this.right_open || this.right_page != 0 { return; }
             let Some(Tab::Note(note)) = this.tabs.get(this.selected) else { return };
             if note.text != input { return; }
             let state = input.read(cx);
             let range = state.selection_range();
-            if range.is_empty() { last = None; return; }
-            if last.as_ref() == Some(&range) { return; }
-            last = Some(range.clone());
-            if let Some(selected) = state.value().get(range)
-                && let Some(passage) = client_core::record::meta::Passages::note(&note.page, selected)
-            {
-                this.meta.passages = passage;
-                cx.notify();
+            let len = state.text().len();
+            if range.is_empty() {
+                let previous = staged.take();
+                if last.take().is_some_and(|(_, old_len)| old_len != len)
+                    && this.meta.passages.update_note(&note.page, "", 0..0, previous.as_ref())
+                {
+                    cx.notify();
+                }
+                return;
             }
+            if last.as_ref() == Some(&(range.clone(), len)) { return; }
+            let previous = staged.take();
+            let shrinking = last.as_ref().is_some_and(|(old, _): &(std::ops::Range<usize>, _)| {
+                old.start == range.start || old.end == range.end
+            });
+            last = Some((range.clone(), len));
+            if !this.meta.passages.update_note(&note.page, &state.value(), range, previous.as_ref().filter(|_| shrinking)) {
+                return;
+            }
+            staged = this.meta.passages.page.is_some().then(|| this.meta.passages.clone());
+            this.meta.marks.clear();
+            this.meta.restored = false;
+            cx.notify();
         });
         self._subscriptions.push(observed);
         let renamed = cx.subscribe_in(
@@ -2129,8 +2167,15 @@ impl Record {
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
         self.save_now();
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        let error = client_core::restart::exec_self(&args);
+        let Some(program) = client_core::restart::program_path() else {
+            return self.toast("no executable", window, cx);
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(std::env::args_os().skip(1));
+        if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
+            command.env(crate::PREVIOUS_BUILD, version);
+        }
+        let error = client_core::restart::exec_command(&mut command);
         self.toast(error.to_string(), window, cx);
     }
 
@@ -2426,7 +2471,7 @@ impl Record {
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
-            let at = (0..c.records.items.len()).position(|i| view == said_id(&c.chat.path, i).to_string())?;
+            let at = (0..c.records.items.len()).position(|i| said_view(&view, c, i))?;
             let it = &c.records.items[at];
             // (its words as Python's citation has them: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
@@ -2451,7 +2496,7 @@ impl Record {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let passage = picked.and_then(|(view, passage)| {
-            (0..c.records.items.len()).any(|i| view == said_id(&c.chat.path, i).to_string()).then_some(passage)
+            (0..c.records.items.len()).any(|i| said_view(&view, c, i)).then_some(passage)
         });
         let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
             return self.toast("Select a passage to bookmark first", window, cx);
@@ -3098,17 +3143,35 @@ impl Record {
 
     /// Observe the text view's own selection. Copy, Cite and Bookmark continue
     /// to use that live selection even after the composer has kept a passage.
-    fn quote_selected(&mut self, _: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.meta.reading) || !self.right_open || self.right_page != 0 { return; }
+    fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button != gpui::MouseButton::Left { return; }
+        let Some(start) = self.meta.reading.take() else { return };
+        if !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
-        let Some((view, text)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) else { return };
-        if (0..chat.records.items.len()).any(|i| {
-            let key = said_id(&chat.chat.path, i).to_string();
-            view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
-        }) {
-            self.meta.passages.pick(&text, false);
-            cx.notify();
+        let add = self.meta.adding && self.meta.source_chat == chat.chat.path
+            && self.meta.passages.page.is_none() && self.meta.marks.count() == self.meta.passages.picks.len();
+        let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
+            .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
+        let marks = &self.meta.marks;
+        let quote = &mut self.meta.passages;
+        if let Some((view, words)) = live.filter(|(_, t)| (start != ev.position || ev.click_count > 1) && t.trim().chars().count() > 2) {
+            let Some(removed) = marks.replace_intersections(&view, add) else { return };
+            if !add {
+                *quote = Default::default();
+                self.meta.restored = false;
+                self.meta.source_chat = chat.chat.path.clone();
+            } else {
+                for index in removed { quote.remove(index); }
+            }
+            let count = quote.picks.len();
+            quote.pick(&words, true);
+            if quote.picks.len() > count { marks.keep(&quote.picks[count]); }
+        } else if add {
+            if let Some(index) = marks.remove_at(ev.position) {
+                quote.remove(index);
+            }
         }
+        cx.notify();
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3328,6 +3391,8 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
+                let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
+                self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
                     .records
                     .items
@@ -3345,22 +3410,22 @@ impl Record {
                                     .rounded(px(14.))
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
-                                        TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                            .selectable(true),
+                                        TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                            .selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
                         // (a reply's names linked as Signal links them, as Baude's chat draws them (B-48); a reply with
                         // none, or Signal off, Markdown as ever)
                         Said::Assistant { text, .. } => {
-                            let path = c.chat.path.clone();
+                            let message = said_id(c, i);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                                TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
-                                    .selectable(true)
+                                TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
+                                    .selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3368,8 +3433,9 @@ impl Record {
                             .px(px(2.))
                             .py_1()
                             .child(
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                    .selectable(true),
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                    .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
+                                    .selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -3412,8 +3478,12 @@ impl Record {
                 }
                 div()
                     .id("chat")
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.meta.reading = true))
-                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
+                        this.meta.reading = Some(ev.position);
+                        this.meta.adding = ev.modifiers.control || ev.modifiers.platform;
+                        if !this.meta.adding && !this.meta.restored { this.meta.marks.clear(); }
+                    }))
+                    .capture_any_mouse_up(cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
                     .size_full()
@@ -3425,7 +3495,14 @@ impl Record {
                     .pt(px(16.))
                     .pb(px(32.))
                     .gap(px(14.))
-                    .children(items.into_iter().map(|item| width(div(), 760.).px(px(20.)).child(item)))
+                    .children(items.into_iter().map(|item| {
+                        let row = width(div(), 760.).relative().pr(px(20.)).child(item);
+                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
+                        row.pl(px(40.)).child(gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
+                    }))
                     .into_any_element()
             }
             None => div()
@@ -4086,8 +4163,15 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 
 /// A chat's message's text view, named by its chat and its place in it (what a citation finds the selection's
 /// message by: the same place in another chat isn't it).
-fn said_id(chat: &str, i: usize) -> gpui::ElementId {
-    gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
+fn said_view(view: &str, chat: &Chat, index: usize) -> bool {
+    let key = said_id(chat, index).to_string();
+    view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+}
+
+fn said_id(chat: &Chat, i: usize) -> gpui::ElementId {
+    let path = &chat.chat.path;
+    let message = chat.records.items[i].id().unwrap_or_default();
+    gpui::ElementId::NamedInteger(format!("said:{path}:{message}").into(), i as u64)
 }
 
 /// A bookmark source's chat: link's session (client_core::record::bookmarks::Source::session).

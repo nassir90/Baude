@@ -31,7 +31,6 @@ data class Contact(val hostId: String, val session: Msg.Session) {
     val said: Double get() = (session.said ?: session.updated)?.toDouble() ?: 0.0
     val state: String get() = session.state ?: "stopped"
     val asking: Boolean get() = !session.asks.isNullOrEmpty()
-    val alwaysOffered: Boolean get() = alwaysOffered(session.model, hostId)
     val pictureKey: String get() = "$hostId/$id/${session.bot?.picture}"
 }
 

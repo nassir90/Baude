@@ -13,6 +13,21 @@ use gpui::{
 
 use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
 
+/// A soft wrap has two caret positions. A range ending at the break uses
+/// the preceding line end. The first selected glyph belongs to the new line.
+pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Option<Point<Pixels>> {
+    glyph_span(layout, offset, ch).map(|(start, _)| start)
+}
+
+fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
+    let pos = layout.position_for_index(offset)?;
+    let next = layout.position_for_index(offset + ch.len_utf8());
+    Some((match next {
+        Some(next) if next.y > pos.y && ch != '\n' => point(layout.bounds().left(), next.y),
+        _ => pos,
+    }, next))
+}
+
 /// A inline element used to render a inline text and support selectable.
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
@@ -143,12 +158,11 @@ impl Inline {
             let mut offset = 0;
             for c in self.text.chars() {
                 let next = offset + c.len_utf8();
-                if let Some(pos) = text_layout.position_for_index(offset)
+                if let Some((pos, end)) = glyph_span(text_layout, offset, c)
                     && pos.y + line_height > shown.top()
                     && pos.y < shown.bottom()
                 {
-                    let width = text_layout
-                        .position_for_index(next)
+                    let width = end
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
                     if in_flow(pos, width, a, b, line_height, from_margin) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
@@ -174,13 +188,13 @@ impl Inline {
         let mut offset = 0;
         let mut chars = self.text.chars().peekable();
         while let Some(c) = chars.next() {
-            let Some(pos) = text_layout.position_for_index(offset) else {
+            let Some((pos, end)) = glyph_span(text_layout, offset, c) else {
                 offset += c.len_utf8();
                 continue;
             };
 
             let mut char_width = line_height.half();
-            if let Some(next_pos) = text_layout.position_for_index(offset + 1) {
+            if let Some(next_pos) = end {
                 if next_pos.y == pos.y {
                     char_width = next_pos.x - pos.x;
                 }
@@ -203,17 +217,19 @@ impl Inline {
 
     /// Paint the selection background.
     fn paint_selection(
+        &self,
         selection: &Selection,
         text_layout: &TextLayout,
         bounds: &Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
+        self.paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
     }
 
     /// A stretch of the text (bytes start..end) shaded in colour, line by line as a selection is.
     fn paint_range(
+        &self,
         start: usize,
         end: usize,
         colour: gpui::Hsla,
@@ -226,7 +242,7 @@ impl Inline {
         if end < start {
             std::mem::swap(&mut start, &mut end);
         }
-        let Some(start_position) = text_layout.position_for_index(start) else {
+        let Some(start_position) = self.text.get(start..end).and_then(|s| s.chars().next()).and_then(|ch| glyph_start(text_layout, start, ch)) else {
             return;
         };
         let Some(end_position) = text_layout.position_for_index(end) else {
@@ -452,6 +468,18 @@ impl Element for Inline {
             self.layout_selections(&text_layout, window, cx);
 
         state.selection = selection;
+        let mut marked = Vec::new();
+        if let Some(view) = GlobalState::global(cx).text_view_state()
+            && let Some(reader) = &view.read(cx).reading
+        {
+            let selected = state.selection.map(|s| s.start..s.end);
+            reader.line(&self.text, &text_layout, selected.clone(), |bytes| {
+                marked.push(bytes.clone());
+                if Some(&bytes) != selected.as_ref() {
+                    self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
+                }
+            });
+        }
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)
         // (only a view under the shared selection: what it finds is what that selection shades)
         if let Some((at, whole)) = GlobalState::global(cx)
@@ -495,11 +523,11 @@ impl Element for Inline {
             let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
             for (start, end) in occurrences(&self.text, &marks.words) {
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
-                Self::paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
+                self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }
         }
         if let Some(selection) = &state.selection {
-            Self::paint_selection(selection, &text_layout, &bounds, window, cx);
+            self.paint_selection(selection, &text_layout, &bounds, window, cx);
         }
 
         // mouse move, update hovered link (only where there are links: a code box's every move would draw the chat again)
@@ -555,6 +583,11 @@ impl Element for Inline {
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
+                        if (event.modifiers.platform || event.modifiers.control)
+                            && text_layout.index_for_position(event.position).is_ok_and(|i| marked.iter().any(|r| r.contains(&i)))
+                        {
+                            return;
+                        }
                         cx.stop_propagation();
                         // (the app's own links, a file's at its line, opened by it; anything else as an address)
                         if !super::hooks::open_link(&link.url, window, cx) {
@@ -592,9 +625,9 @@ fn word_ends(
         start = text[..start].char_indices().rev().take_while(|(_, c)| wordy(*c)).last().map_or(start, |(i, _)| i);
         end += text[end..].char_indices().take_while(|(_, c)| wordy(*c)).map(|(_, c)| c.len_utf8()).sum::<usize>();
     }
-    let first = layout.position_for_index(start)?;
-    let last_start = text[..end].char_indices().last().map_or(start, |(i, _)| i);
-    let last = layout.position_for_index(last_start)?;
+    let first = glyph_start(layout, start, text[start..].chars().next()?)?;
+    let (last_start, last_char) = text[..end].char_indices().next_back()?;
+    let last = glyph_start(layout, last_start, last_char)?;
     let last_w = layout.position_for_index(end).filter(|n| n.y == last.y).map_or(line_height.half(), |n| n.x - last.x);
     let half = line_height.half();
     Some((Point::new(first.x + px(1.), first.y + half), Point::new(last.x + last_w - px(1.), last.y + half)))

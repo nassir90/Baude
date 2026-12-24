@@ -612,6 +612,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
 }
 
+/** How many times a conversation's been composed (ConversationSkipsTest: not as you type). */
+internal var conversationsDrawn = 0
+
 /** A chat's conversation: its lines, what's being said, what's asked and what's queued. On its own, so that a key pressed
  * in the box, which the page is composed again for, isn't a reason to compose this. revert: a message of yours taken
  * back, if it can be; revealed: the one whose button for it is shown. */
@@ -619,6 +622,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
 private fun Conversation(chat: Chat, name: String, session: Msg.Session?, working: Boolean, list: androidx.compose.foundation.lazy.LazyListState,
                          side: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
                          reveal: (String?) -> Unit, revert: ((Line) -> Unit)?) {
+    androidx.compose.runtime.SideEffect { conversationsDrawn++ }
     val density = LocalDensity.current
     LazyColumn(modifier.fillMaxSize().selectionAutoScroll(list, follow).onSizeChanged {
         CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
@@ -632,10 +636,9 @@ private fun Conversation(chat: Chat, name: String, session: Msg.Session?, workin
                 if (chat.readingEarlier) Spinner() // (only while it's asked for, or asked again soon)
             }
         }
-        val offered = alwaysOffered(session?.let { it.model.orEmpty() }, chat.hostId)
         val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
         drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
-            answer = { AskButtons(chat, it, offered, askName) }, view = { chat.showAgent.value = it.id },
+            answer = { AskButtons(chat, it, askName) }, view = { chat.showAgent.value = it.id },
             background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
             val uuid = line.uuid
             androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
@@ -652,7 +655,7 @@ private fun Conversation(chat: Chat, name: String, session: Msg.Session?, workin
             else SelectionContainer { Thinking(part.text) }
         }
         items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
-            Asked(chat, ask, offered, askName) // (one with no card of its own: this phone's own agents', as claude's)
+            Asked(chat, ask, askName) // (one with no card of its own: this phone's own agents', as claude's)
         }
         val held = session?.held.orEmpty().filter { it.id.orEmpty() !in chat.holding }
         items(held, key = { "held:" + it.id.orEmpty() }) { h -> Held(chat, h, working) }
@@ -713,7 +716,7 @@ fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: a
  * call's input is shown, and Allow, Always allow (for Claude Code's models), Deny; claude's own questions
  * (AskUserQuestion) as a form. */
 @Composable
-fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude") {
+fun Asked(chat: Chat, ask: Ask, name: String = "Claude") {
     val c = LocalBaude.current
     val questions = ask.input.optJSONArray("questions")
     Column(Modifier.fillMaxWidth().border(1.dp, c.warning, RoundedCornerShape(Gap.cardRadius))
@@ -735,7 +738,7 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
             }
             SelectionContainer { InputView(tool, input) }
         }
-        AskButtons(chat, ask, alwaysOffered, name)
+        AskButtons(chat, ask, name)
     }
 }
 
@@ -743,7 +746,9 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
  * models), Deny; claude's questions (AskUserQuestion) as a form, answered or skipped. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude") {
+fun AskButtons(chat: Chat, ask: Ask, name: String = "Claude") {
+    Mesh.tick.value // (what its host takes, known as it connects: the conversation isn't drawn again for that)
+    val always = alwaysOffered(Mesh.session(chat.hostId, chat.sid)?.let { it.model.orEmpty() }, chat.hostId)
     val c = LocalBaude.current
     val questions = ask.input.optJSONArray("questions")
     val writes = chat.chrome.writes.value // (its host lets this phone only read it: nothing to answer with)
@@ -758,7 +763,7 @@ fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Cla
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(Wording.Common.allow, suggested = true, enabled = writes) { Mesh.answer(chat, ask, allow = true) }
             // (a plan's agreed to each time)
-            if (alwaysOffered && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
+            if (always && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
                 enabled = writes) {
                 Mesh.answer(chat, ask, allow = true, always = true)
             }

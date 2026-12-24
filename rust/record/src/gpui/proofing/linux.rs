@@ -158,8 +158,9 @@ fn receive(reader: &mut impl BufRead) -> Option<Value> {
     reader.read_exact(&mut bytes).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
+/// (spelling is Enchant's; a heading in sentence case isn't a mistake, as macOS has it)
 fn config() -> Value {
-    json!({"linters":{"SpellCheck":false,"spell_check":false}})
+    json!({"linters":{"SpellCheck":false,"spell_check":false,"UseTitleCase":false}})
 }
 impl Harper {
     fn start() -> Option<Self> {
@@ -262,6 +263,9 @@ impl Harper {
             let Some(range) = utf16_range(line, start, end.saturating_sub(start).max(1)) else {
                 continue;
             };
+            if beside_whats_masked(line, &range, diag["code"].as_str().unwrap_or_default()) {
+                continue;
+            }
             let actions = self.request(
                 "textDocument/codeAction",
                 json!({"textDocument":doc,"range":r,"context":{"diagnostics":[diag]}}),
@@ -291,6 +295,20 @@ impl Harper {
         }
         self.notify("textDocument/didClose", json!({"textDocument":doc}))?;
         Some(hits)
+    }
+}
+
+/// Is a word blamed for what's hidden next to it (proofing::masked's spaces)? The article before a `code`, and the word
+/// after one that starts a sentence: Harper can't see what either goes with. (Two spaces are ones someone typed.)
+fn beside_whats_masked(line: &str, word: &std::ops::Range<usize>, rule: &str) -> bool {
+    let hidden = |spaces: usize, all: bool| spaces > if all { 1 } else { 2 };
+    let (before, after) = (&line[..word.start], &line[word.end..]);
+    match rule {
+        "AnA" => hidden(after.len() - after.trim_start().len(), after.trim().is_empty()),
+        "SentenceCapitalization" => {
+            hidden(before.len() - before.trim_end().len(), before.trim().is_empty())
+        }
+        _ => false,
     }
 }
 
@@ -340,6 +358,24 @@ impl Checker {
         }
         hits
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_word_isnt_blamed_for_whats_hidden_beside_it() {
+    let beside = |source: &str, word: &str, rule: &str| {
+        let line = masked(source);
+        let at = line.find(word).unwrap();
+        beside_whats_masked(&line, &(at..at + word.trim_end().len()), rule)
+    };
+    assert!(beside("Add a `verbose` option.", "a ", "AnA"));
+    assert!(beside("It has an 8 GB disk.", "an ", "AnA"));
+    assert!(beside("It broke. `cargo` was missing.", "was", "SentenceCapitalization"));
+    assert!(beside("We met at noon. 3 people came late.", "people", "SentenceCapitalization"));
+    assert!(beside("3 people came late.", "people", "SentenceCapitalization"));
+    assert!(!beside("Add a option to `cargo`.", "a ", "AnA"));
+    assert!(!beside("It broke.  was it `cargo`?", "was", "SentenceCapitalization"));
+    assert!(!beside("Run `cargo` could of it.", "could", "Other"));
 }
 
 #[cfg(test)]

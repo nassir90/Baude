@@ -1626,12 +1626,11 @@ impl Shell {
     /// The asks no call shown waits on (client_core::tool_view::unplaced_asks), each a card of its own at the chat's end
     /// (GTK's unplaced_ask_card): its tool, what it would do (its input's description or title, else its input,
     /// shortened), Allow, Always allow <tool> and Deny, answered as an ask in a call's card is.
-    pub(super) fn unplaced_ask_cards(&self, metrics: super::view::Metrics, cx: &mut gpui::Context<Self>) -> Vec<AnyElement> {
-        let asks = self.chat_asks();
+    pub(super) fn unplaced_ask_cards(&self, asks: &Asks, shown: &[Arc<history::ChatBlock>], metrics: super::view::Metrics, cx: &mut gpui::Context<Self>) -> Vec<AnyElement> {
         let Some(chat) = asks.chat.clone() else { return Vec::new() };
         let theme = cx.theme().clone();
         let destructive = frontend_gpui::theme::token_or("libadwaita.destructive_bg_color", theme.danger, cx);
-        client_core::tool_view::unplaced_asks(&self.shown, &asks.list)
+        client_core::tool_view::unplaced_asks(shown, &asks.list)
             .into_iter()
             .map(|ask| {
                 let tool = ask.tool.clone().flatten().unwrap_or_default();

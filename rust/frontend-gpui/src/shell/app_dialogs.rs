@@ -20,6 +20,7 @@ use gpui::{
 use gpui_kit::{Disableable, input::Input};
 
 use frontend_gpui::host_pages::HostPagesOps as _;
+use frontend_gpui::meta_forms::MetaFormsOps as _;
 use super::{
     Shell,
     area::{AlertAction, Choice, Overlay, ToastAction},

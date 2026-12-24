@@ -3238,7 +3238,8 @@ mod gone_tests {
         assert_eq!(kept.keys().collect::<Vec<_>>(), [B, C]);
         let seen: BTreeMap<String, f64> =
             serde_json::from_slice(&fs::read(dir.path().join("mesh-seen.json")).unwrap()).unwrap();
-        assert_eq!(seen[C], later);
+        // (as near as JSON's numbers are read back)
+        assert!((seen[C] - later).abs() < 0.001);
         assert!(!seen.contains_key(A));
         // (reloaded: the times kept, not taken as new)
         let mut mesh = Mesh::load(dir.path(), false).unwrap();

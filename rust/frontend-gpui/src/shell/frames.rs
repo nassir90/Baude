@@ -392,9 +392,21 @@ impl Render for Frame {
                 let _ = this.owner.update(cx, |shell, cx| shell.press_ended(window, cx));
             }))
             .track_focus(&self.focus)
-            .capture_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
-                if let Some(owner) = this.owner.upgrade() && owner.read(cx).voice.drawer_frame == Some(handle) {
-                    owner.update(cx, |shell, cx| shell.voice_key_up(event, cx));
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                let _ = this.owner.update(cx, |shell, cx| shell.voice_key_up(event, cx));
+            }))
+            // (what the box, or a view over it, left: the chat's, as in the Baude window)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key != "escape" || event.is_held { return; }
+                let frame = Some(window.window_handle().window_id().as_u64());
+                let done = this.owner.update(cx, |shell, cx| {
+                    shell.active_frame == frame && !shell.dialog_up(window, cx) && !shell.lightbox_over(window)
+                        && shell.escape_chat(key.modifiers, window, cx)
+                });
+                if done.unwrap_or(false) {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .capture_key_down(
@@ -409,7 +421,7 @@ impl Render for Frame {
                     if key.key == "escape" && (event.is_held || owner.read(cx).lightbox_focus(window).is_some() || owner.update(cx, |shell, cx| shell.dialog_up(window, cx))) {
                         return;
                     }
-                    if open && owner.update(cx, |shell, cx| shell.voice_key_down(event, window, cx)) {
+                    if owner.update(cx, |shell, cx| shell.voice_key_down(event, window, cx)) {
                         return;
                     }
                     if (key.key == "/" && (key.modifiers.control || key.modifiers.platform))

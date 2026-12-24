@@ -5,7 +5,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env, fs,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, OnceLock},
@@ -20,6 +19,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::filelines::FileLines;
 use crate::{
     procs,
     state::{now, real, xdg},
@@ -925,9 +925,9 @@ pub(crate) fn chat_git_events(path: &Path) -> ChatGit {
         return found.clone();
     }
     let (mut calls, mut events): (HashMap<String, String>, Vec<GitEvent>) = Default::default();
-    if let Ok(file) = fs::File::open(path) {
-        for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
+    if let Ok(mut lines) = FileLines::open(path, 0) {
+        while let Some(line) = lines.next() {
+            let line = String::from_utf8_lossy(line);
             if !line.contains("\"tool_use\"") && !line.contains("\"tool_result\"") {
                 continue;
             }
@@ -1058,16 +1058,8 @@ pub(crate) fn chat_pr_links(path: &Path) -> Vec<(Option<String>, i64)> {
     if done == size {
         return found;
     }
-    if let Ok(mut file) = fs::File::open(path)
-        && file.seek(SeekFrom::Start(done)).is_ok()
-    {
-        let mut bytes = Vec::new();
-        let _ = file.read_to_end(&mut bytes);
-        for raw in bytes.split_inclusive(|b| *b == b'\n') {
-            if !raw.ends_with(b"\n") {
-                break;
-            }
-            done += raw.len() as u64;
+    if let Ok(mut lines) = FileLines::open(path, done) {
+        while let Some(raw) = lines.next_whole() {
             let text = String::from_utf8_lossy(raw);
             let has_hash_digit = raw
                 .windows(2)
@@ -1089,6 +1081,7 @@ pub(crate) fn chat_pr_links(path: &Path) -> Vec<(Option<String>, i64)> {
                 }
             }
         }
+        done = lines.done;
     }
     kept.lock()
         .unwrap()

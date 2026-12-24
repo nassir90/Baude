@@ -1401,7 +1401,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::TaskReport(_) | Request::TaskAsk(_) => {
             crate::tasks::script_op(&mut server, conn, &request)
         }
-        Request::TaskOutput(o) => Some(crate::tasks::task_output(&server, conn, o)),
+        Request::TaskOutput(o) => crate::tasks::task_output(&server, conn, o),
         _ if crate::hostops::handles(&request) => {
             crate::hostops::handle(host, &mut server, conn, &request, req_of(&msg))
         }

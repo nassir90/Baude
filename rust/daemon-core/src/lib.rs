@@ -30,6 +30,7 @@ mod drafts;
 mod edits;
 mod emission;
 mod endpoints;
+mod filelines;
 mod fileuri;
 pub mod fixes;
 mod forms;

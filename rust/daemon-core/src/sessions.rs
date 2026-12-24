@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use baude_wire::{Outgoing, Request, types as wire};
 use wire::ChatQueue;
 
+use crate::filelines::FileLines;
 use crate::{
     meta::SessionMeta,
     agent::{self, Agent, Event},
@@ -1456,19 +1457,12 @@ fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> 
     if entry.0 != path || size < entry.1 {
         *entry = (path.to_owned(), 0, BTreeSet::new());
     }
-    let mut data = Vec::new();
-    let read = File::open(path).and_then(|mut f| {
-        f.seek(SeekFrom::Start(entry.1))?;
-        f.take(size - entry.1).read_to_end(&mut data)
-    });
-    if read.is_err() {
-        return entry.2.clone();
+    if let Ok(mut lines) = FileLines::open(path, entry.1) {
+        while let Some(line) = lines.next_whole() {
+            entry.2.extend(crate::fileuri::transcript_paths(line, cwd));
+        }
+        entry.1 = lines.done;
     }
-    let whole = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-    for line in data[..whole].split(|b| *b == b'\n') {
-        entry.2.extend(crate::fileuri::transcript_paths(line, cwd));
-    }
-    entry.1 += whole as u64;
     entry.2.clone()
 }
 
@@ -2511,9 +2505,9 @@ fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
     let bytes = fs::metadata(path)?.len();
     let (mut messages, mut pictures) = (0u64, 0u64);
     let mut replies = BTreeSet::new();
-    let text = fs::read(path)?;
-    for line in String::from_utf8_lossy(&text).lines() {
-        let Ok(d) = serde_json::from_str::<Value>(line) else {
+    let mut lines = FileLines::open(path, 0)?;
+    while let Some(line) = lines.next() {
+        let Ok(d) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) else {
             continue;
         };
         let kind = d["type"].as_str().unwrap_or_default();

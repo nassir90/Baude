@@ -709,23 +709,42 @@ fn codex_empty_thread(server: &Server, session: &crate::state::Session) -> bool 
     let Some(path) = session.transcript(&server.dir) else {
         return true;
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    no_answer_in(&path)
+}
+
+/// Whether a transcript has nothing its agent said (one that can't be read, or has a line that can't: no).
+fn no_answer_in(path: &std::path::Path) -> bool {
+    let Ok(mut lines) = crate::filelines::FileLines::open(path, 0) else {
         return false;
     };
-    let mut lines = vec![];
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        match serde_json::from_str::<Value>(line) {
-            Ok(v) => lines.push(v),
-            Err(_) => return false,
+    while let Some(line) = lines.next() {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if serde_json::from_slice::<Value>(line).map_or(true, |v| v["type"] == "assistant") {
+            return false;
         }
     }
-    !lines.iter().any(|v| v["type"] == "assistant")
+    true
 }
 
 #[cfg(test)]
 mod asked_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_transcript_with_no_answer_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let of = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            no_answer_in(&path)
+        };
+        assert!(of("") && of("{\"type\":\"user\"}\n\n") && of("{\"type\":\"user\"}"));
+        assert!(!of("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n") && !of("{\"type\":\"user\"}\n{\"ty"));
+        assert!(!no_answer_in(&dir.path().join("none")));
+    }
 
     #[test]
     fn a_connections_requests_and_hello_are_kept_typed() {

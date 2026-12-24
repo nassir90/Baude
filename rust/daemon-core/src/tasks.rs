@@ -31,6 +31,7 @@ use tokio::{
     time::sleep,
 };
 
+use crate::filelines::FileLines;
 use crate::forms::{self, answered, clean_field, coerce, field_said};
 use crate::imagehead;
 
@@ -3919,16 +3920,15 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
 
 // ------------------------------------------------------------------------------------------- task_output
 
-/// The output files a chat's transcript names (a background task's start or end).
-fn output_files(transcript: Option<&Path>) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let Some(data) = transcript.and_then(|p| fs::read(p).ok()) else {
-        return out;
+/// Whether a chat's transcript names a file as a background task's output (its start or end): read no further than
+/// where it does.
+fn names_output(transcript: &Path, file: &str) -> bool {
+    let Ok(mut lines) = FileLines::open(transcript, 0) else {
+        return false;
     };
-    let whole = &data[..data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)];
-    let text = String::from_utf8_lossy(whole);
-    for line in text.split('\n') {
-        let mut rest = line;
+    while let Some(line) = lines.next_whole() {
+        let line = String::from_utf8_lossy(line);
+        let mut rest = &*line;
         loop {
             let a = rest.find("Output is being written to: ");
             let b = rest.find("<output-file>");
@@ -3959,18 +3959,18 @@ fn output_files(transcript: Option<&Path>) -> BTreeSet<String> {
                 _ => break,
             };
             let name = name.trim();
-            if !name.is_empty() {
-                out.insert(name.to_owned());
+            if !name.is_empty() && name == file {
+                return true;
             }
             rest = &rest[next..];
         }
     }
-    out
+    false
 }
 
 /// task_output: the last part of a background task's output file, one its chat's transcript names, not any file.
-pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> baude_wire::Outgoing {
-    let req = o.req.clone();
+/// Read off the host's lock (a transcript can be hundreds of MB), and answered then.
+pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> Option<baude_wire::Outgoing> {
     let session = server.sessions.get(&o.session);
     if let Some(s) = session
         && server
@@ -3979,9 +3979,21 @@ pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> b
             .is_some_and(|c| c.origin.is_some())
         && !server.allowed(conn, "manage_read", Some(s))
     {
-        return crate::server::denied(req, "manage_read").into();
+        return Some(crate::server::denied(o.req.clone(), "manage_read").into());
     }
-    let named = session.is_some_and(|s| output_files(s.transcript(&server.dir).as_deref()).contains(&o.path));
+    let finder = session.map(|s| s.transcript_finder(&server.dir));
+    let tx = server.connections.get(&conn)?.tx.clone();
+    let o = o.clone();
+    tokio::task::spawn_blocking(move || {
+        let transcript = finder.and_then(|f| f.find());
+        crate::server::send_on(&tx, output_of(transcript.as_deref(), &o));
+    });
+    None
+}
+
+fn output_of(transcript: Option<&Path>, o: &wire::TaskOutput) -> baude_wire::Outgoing {
+    let req = o.req.clone();
+    let named = transcript.is_some_and(|t| names_output(t, &o.path));
     let path_str = Some(o.path.clone());
     if !named {
         return baude_wire::Outgoing::from(wire::File {
@@ -4025,6 +4037,33 @@ pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> b
                 ..Default::default()
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn a_background_tasks_output_is_read_if_its_chat_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, file) = (dir.path().join("chat.jsonl"), dir.path().join("b1.output"));
+        let file = file.to_str().unwrap();
+        fs::write(file, "said").unwrap();
+        fs::write(
+            &chat,
+            format!("{{}}\nOutput is being written to: /a/b.output. <output-file>\n<output-file> {file} </output-file>\nOutput is being written to: /late"),
+        )
+        .unwrap();
+        assert!(names_output(&chat, "/a/b.output") && names_output(&chat, file));
+        // (a line still being written, what's in no line, no file, and no chat)
+        assert!(!names_output(&chat, "/late") && !names_output(&chat, "/etc/passwd") && !names_output(&chat, ""));
+        let of = |chat: Option<&Path>| match output_of(chat, &wire::TaskOutput { path: file.into(), ..Default::default() }) {
+            baude_wire::Outgoing::File(f) => (f.data, f.error.is_some()),
+            _ => panic!("not a file"),
+        };
+        assert_eq!(of(Some(&chat)), (Some(STANDARD.encode("said")), false));
+        assert_eq!(of(None), (None, true));
     }
 }
 

@@ -28,6 +28,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
+use crate::filelines::FileLines;
 use crate::{
     agent::{Agent, Event, Input},
     state::{GRACE_S, Session, home, text},
@@ -187,9 +188,8 @@ fn line(entry: &Value) -> String {
 
 /// A pi session file's first line, if it's a session's header.
 fn head(path: &Path) -> Option<Value> {
-    let text = fs::read(path).ok()?;
-    let first = text.split(|b| *b == b'\n').next().unwrap_or_default();
-    let first = String::from_utf8_lossy(first);
+    let mut lines = FileLines::open(path, 0).ok()?;
+    let first = String::from_utf8_lossy(lines.next().unwrap_or_default());
     let head: Value = serde_json::from_str(if first.trim().is_empty() {
         "{}"
     } else {

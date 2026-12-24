@@ -108,8 +108,9 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
 }
 
 /** A host's listing (op sessions) as a head has it: what of it is the same as it was last time is what was made of it
- * then. A host says all its sessions again as any of them changes, a megabyte for a thousand of them, and all but one
- * or two are as they were. One a connection, on its thread. */
+ * then. A host that takes a subscribe's changes says only those that are new or not as they were, and the ids of those
+ * gone; one from before that says all its sessions again as any of them changes, a megabyte for a thousand of them, and
+ * all but one or two are as they were. One a connection, on its thread. */
 class Listing {
     private var kept: androidx.collection.LongObjectMap<Msg.Session> = androidx.collection.MutableLongObjectMap()
     private var last: List<Msg.Session>? = null
@@ -120,10 +121,16 @@ class Listing {
         val b = l.bytes
         var sessions: List<Msg.Session>? = null
         var info: Msg.Info? = null
+        var changed: List<Msg.Session>? = null
+        var gone: Set<String>? = null
         var odd = false
         val whole = JsonBytes.fields(b, l.from, l.to) { key, keyEnd, value, end ->
             when {
                 JsonBytes.same(b, key, keyEnd, SESSIONS) -> sessions = rows(b, value, end).also { if (it == null) odd = true }
+                JsonBytes.same(b, key, keyEnd, CHANGED) -> changed = made(b, value, end) { at, to -> session(b, at, to) }.also { if (it == null) odd = true }
+                JsonBytes.same(b, key, keyEnd, GONE) -> gone = HashSet<String>().also { ids ->
+                    if (!JsonBytes.items(b, value, end) { at, to -> JsonBytes.plain(b, at, to)?.let(ids::add) ?: run { odd = true } }) odd = true
+                }
                 JsonBytes.same(b, key, keyEnd, SERVER) -> {
                     val mark = mark(b, value, end)
                     val was = server
@@ -133,28 +140,40 @@ class Listing {
                 JsonBytes.same(b, key, keyEnd, REQ) -> if (b[value] != 'n'.code.toByte()) odd = true // (a request's answer)
             }
         }
-        return if (!whole || odd) null else Listed(Msg.Sessions(sessions = sessions, server = info))
+        if (!whole || odd) return null
+        if (changed != null || gone != null) sessions = since(changed.orEmpty(), gone.orEmpty())
+        return Listed(Msg.Sessions(sessions = sessions, server = info))
+    }
+
+    /** The sessions as last said, but for these changed (some new) and these gone: newest first, as the host has them. */
+    private fun since(changed: List<Msg.Session>, gone: Set<String>): List<Msg.Session> {
+        val now = changed.associateByTo(LinkedHashMap()) { it.id }
+        val list = last.orEmpty().filter { it.id !in gone }.map { now.remove(it.id) ?: it } + now.values
+        kept = androidx.collection.emptyLongObjectMap() // (they're not all said again)
+        return list.sortedByDescending { it.said?.toDouble() ?: 0.0 }.also { last = it }
     }
 
     private fun rows(b: ByteArray, from: Int, to: Int): List<Msg.Session>? {
         val now = androidx.collection.MutableLongObjectMap<Msg.Session>(kept.size + 1)
-        val list = ArrayList<Msg.Session>(kept.size + 1)
-        var bad = false
-        val whole = JsonBytes.items(b, from, to) { at, end ->
+        val list = made(b, from, to) { at, end ->
             val mark = mark(b, at, end)
-            val s = kept[mark] ?: json(b, at, end)?.let { Msg.Session.from(it) }
-            if (s == null) bad = true
-            else {
-                now[mark] = s
-                list.add(s)
-            }
-        }
-        if (!whole || bad) return null
+            (kept[mark] ?: session(b, at, end))?.also { now[mark] = it }
+        } ?: return null
         kept = now
         val was = last
         if (was != null && was.size == list.size && list.indices.all { was[it] === list[it] }) return was // (nothing to draw)
         return list.also { last = it }
     }
+
+    /** Each of an array's as one makes it; null if it isn't an array, or one can't be made. */
+    private fun made(b: ByteArray, from: Int, to: Int, one: (Int, Int) -> Msg.Session?): List<Msg.Session>? {
+        val list = ArrayList<Msg.Session>()
+        var bad = false
+        val whole = JsonBytes.items(b, from, to) { at, end -> one(at, end)?.let(list::add) ?: run { bad = true } }
+        return if (whole && !bad) list else null
+    }
+
+    private fun session(b: ByteArray, from: Int, to: Int) = json(b, from, to)?.let { Msg.Session.from(it) }
 
     private fun json(b: ByteArray, from: Int, to: Int): JSONObject? =
         try { JSONObject(String(b, from, to - from, Charsets.UTF_8)) } catch (_: Exception) { null }
@@ -169,6 +188,8 @@ class Listing {
 
     private companion object {
         val SESSIONS = "sessions".toByteArray()
+        val CHANGED = "changed".toByteArray()
+        val GONE = "gone".toByteArray()
         val SERVER = "server".toByteArray()
         val REQ = "req".toByteArray()
     }

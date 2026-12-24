@@ -1535,7 +1535,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn subs_page(
         &mut self,
         look: Look,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = self.settings_now();
@@ -1662,6 +1662,17 @@ pub trait HostPagesOps: HostPagesHost {
             }
             col = col.child(kit::boxed(rows, look));
             body = body.child(col);
+        }
+        for section in &self.hp().subs {
+            let rows: Vec<_> = section.missing_tools()
+                .map(|dep| dep_row(dep, None, look, window, cx))
+                .collect();
+            if !rows.is_empty() {
+                let title = if shown > 1 { section.name() } else { say("deps.title", &[]) };
+                let key = section.host.as_ref().map(|h| h.key.as_str()).unwrap_or_default();
+                body = body.child(div().id(SharedString::from(format!("missing-tools-{key}")))
+                    .child(kit::group(Some(title.into()), None, rows, look)));
+            }
         }
         out.push(body.into_any_element());
         out

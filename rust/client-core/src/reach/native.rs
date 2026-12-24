@@ -6,10 +6,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -31,7 +28,7 @@ use tokio_util::{
     codec::{Decoder, Encoder, Framed, LinesCodec, LinesCodecError},
 };
 
-use super::{Diagnostics, Opened};
+use super::{Diagnostics, Heard, Opened};
 use crate::{
     connection::{Endpoint, Error, HELLO_TIMEOUT},
     rt,
@@ -75,22 +72,24 @@ impl Encoder<String> for Lines {
 trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
-/// A transport whose bytes read are counted as they come (Opened's heard).
-struct Counted {
+/// A transport that says when bytes come (Opened's heard).
+struct Listened {
     inner: Box<dyn Transport>,
-    heard: Arc<AtomicU64>,
+    heard: Arc<Heard>,
 }
 
-impl AsyncRead for Counted {
+impl AsyncRead for Listened {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let had = buf.filled().len();
         let got = Pin::new(&mut self.inner).poll_read(cx, buf);
-        self.heard.fetch_add((buf.filled().len() - had) as u64, Ordering::Relaxed);
+        if buf.filled().len() > had {
+            self.heard.hear();
+        }
         got
     }
 }
 
-impl AsyncWrite for Counted {
+impl AsyncWrite for Listened {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
@@ -139,8 +138,8 @@ pub(super) async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
             }
         })
     });
-    let heard = Arc::<AtomicU64>::default();
-    let transport = Counted { inner: transport, heard: heard.clone() };
+    let heard = Arc::<Heard>::default();
+    let transport = Listened { inner: transport, heard: heard.clone() };
     let framed = Framed::new(transport, Lines(LinesCodec::new_with_max_length(MAX_LINE)));
     let channel = SinkExt::<String>::sink_map_err(framed, |error| Error::Frame(error.to_string()))
         .map_err(|error| Error::Frame(error.to_string()));
@@ -359,14 +358,33 @@ fn own_folder(path: &Path) -> bool {
     meta.mode() & 0o077 == 0 || fs::set_permissions(path, fs::Permissions::from_mode(0o700)).is_ok()
 }
 
+fn ssh_binary() -> std::ffi::OsString {
+    env::var_os("BAUDE_SSH").filter(|path| !path.is_empty()).unwrap_or_else(|| "ssh".into())
+}
+
+/// (ssh -O stop: its master takes no more sessions, and those it has go on)
+pub(super) async fn retire(endpoint: &Endpoint) {
+    let Endpoint::Ssh { destination, .. } = endpoint else { return };
+    let Some(path) = control_path(destination).filter(|path| path.exists() && is_ssh_dest(destination)) else {
+        return;
+    };
+    let mut command = Command::new(ssh_binary());
+    command
+        .args(["-O", "stop", "-o"])
+        .arg(format!("ControlPath={}", path.display()))
+        .args(["--", destination])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = rt::timeout(HELLO_TIMEOUT, command.status()).await;
+}
+
 fn ssh(destination: &str, strict: bool) -> Result<(Box<dyn Transport>, Option<Child>), Error> {
     if !is_ssh_dest(destination) {
         return Err(Error::Protocol("invalid SSH destination".into()));
     }
-    let binary = env::var_os("BAUDE_SSH")
-        .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| "ssh".into());
-    let mut command = Command::new(binary);
+    let mut command = Command::new(ssh_binary());
     command.args([
         "-T",
         "-o",

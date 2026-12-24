@@ -42,6 +42,8 @@ pub(super) struct Showing {
     /// Dropping this pane cancels its callback even if another pane keeps
     /// the same chat attached. The network request has its own shared hold.
     pub attaching: Option<gpui::Task<()>>,
+    /// Which of its host's connections (Remote's connections) it's attached to.
+    pub connection: u64,
     pub open_error: Option<client_core::chat::ChatOpenError>,
 }
 
@@ -49,7 +51,7 @@ impl Showing {
     pub fn new(chat: HostItem, network: &Network) -> Self {
         let shown = count(&chat, |n| n + 1);
         network.chat_opened(&chat);
-        Self { chat, network: network.clone(), shown, asked: false, attaching: None, open_error: None }
+        Self { chat, network: network.clone(), shown, asked: false, attaching: None, connection: 0, open_error: None }
     }
 
     /// Its host out of reach and none of it held (let go of since it was left, or not opened since the app started):

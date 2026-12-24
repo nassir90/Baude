@@ -4148,16 +4148,16 @@ impl Shell {
             // Subscribe before sending: the agent's answer can arrive before
             // the host acknowledges delivery. Read each new live frame once.
             let mut changes = network.changes();
-            let mut seen = network.read(|app| {
-                app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id).map(|t| t.live.len())
-            }).unwrap_or(0);
+            let mut replies = network.read(|app| {
+                app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)
+                    .map(client_core::chat::SettingReplies::from_end)
+            }).unwrap_or_default();
             let request = client.control_chat(&chat.id, &setting).await?;
             tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 loop {
                     let answer = network.read(|app| {
-                        let live = &app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live;
-                        let start = std::mem::replace(&mut seen, live.len());
-                        client_core::chat::setting_response(live.get(start..).unwrap_or(live), &request)
+                        let transcript = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+                        replies.read(transcript, &request)
                     });
                     if let Some(answer) = answer {
                         return answer;

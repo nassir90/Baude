@@ -90,7 +90,7 @@ internal fun modeStatus(session: Msg.Session?, said: String?, waiting: String?):
         val label = programModes(program(session?.model)).firstOrNull { it.first == mode }?.second ?: mode
         Wording.ChatHeader.modeWaiting(mode = label)
     }
-    return ModeStatus(listOfNotNull(said, nextModeLine(session), slow), unresolved)
+    return ModeStatus(listOfNotNull(said, session?.deliveryHold, nextModeLine(session), slow), unresolved)
 }
 
 /** The program a model runs on, as models.model_program says: claude, codex, antigravity, apple or pi. */

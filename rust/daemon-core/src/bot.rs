@@ -380,7 +380,11 @@ pub(crate) fn listing_snapshot(server: &Server, session: &Session) -> crate::sta
     } else {
         bot_of(server, session)
     };
-    session.listing_snapshot(bot_of, crate::agenttools::browser_as(server, session))
+    session.listing_snapshot(
+        bot_of,
+        crate::agenttools::browser_as(server, session),
+        crate::agent_access::delivery_hold(server, session),
+    )
 }
 
 pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {

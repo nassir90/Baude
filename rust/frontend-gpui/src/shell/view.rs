@@ -135,7 +135,9 @@ impl Shell {
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
         // its keys (Esc, ⌘/, ⌘K) reached again)
-        let (to, which) = if meta_here {
+        let (to, which) = if let Some(focus) = self.lightbox_focus().filter(|_| self.area.overlays.is_empty()) {
+            (focus.clone(), "the media viewer")
+        } else if meta_here {
             (gpui::Focusable::focus_handle(self.meta.input.read(cx), cx), "Meta's box")
         } else if chat_here {
             (gpui::Focusable::focus_handle(self.composer.read(cx), cx), "the chat's box")
@@ -146,6 +148,64 @@ impl Shell {
             eprintln!("baude: the focus was on something this window doesn't draw: given back to {which}");
         }
         to.focus(window, cx);
+    }
+}
+
+impl Shell {
+    /// Called in the bubble phase, after the focused view has had first refusal.
+    /// Short-circuit at the first dismissal, even if it restores composer focus.
+    fn escape_shell(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.pick_frame) || self.voice.draft_menu.take().is_some() {
+            return true;
+        }
+        if !self.area.overlays.is_empty() {
+            self.close_overlay(cx);
+            return true;
+        }
+        if frontend_gpui::signal_ui::dismiss_popover(self) {
+            return true;
+        }
+        if self.sel_menu.take().is_some() || self.link_menu.take().is_some()
+            || self.row_menu_open.take().is_some() || self.group_menu.take().is_some()
+        {
+            return true;
+        }
+        if self.lightbox.is_some() {
+            self.lightbox_close(window, cx);
+            return true;
+        }
+        if self.menu.take().is_some() || std::mem::take(&mut self.voice.menu)
+            || self.at_list.take().is_some() || self.slash_list.take().is_some()
+        {
+            return true;
+        }
+        if self.voice.drawer {
+            self.voice.drawer = false;
+            self.voice.drawer_frame = None;
+            self.composer.update(cx, |i, cx| i.focus(window, cx));
+            return true;
+        }
+        if self.picks.clear() || (self.reverting.is_some() && self.cancel_revert(window, cx))
+            || self.inbox_clear_selection()
+        {
+            return true;
+        }
+        if self.chat_sel.is_some() {
+            self.chat_sel_clear(cx);
+        } else if self.find.is_some() {
+            self.find_close(cx);
+        } else if modifiers != gpui::Modifiers::default() {
+            return false;
+        } else if self.escape_dictation(window, cx) {
+            return true;
+        } else if self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+        } else {
+            return false;
+        }
+        true
     }
 }
 
@@ -203,9 +263,12 @@ impl Render for Shell {
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
-        if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
-            let composer = self.composer.clone();
-            composer.update(cx, |s, cx| s.focus(window, cx));
+        if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
+            if let Some(focus) = self.lightbox_focus() {
+                window.focus(focus, cx);
+            } else if !self.view.inbox_open && self.aside.is_none() {
+                self.composer.update(cx, |s, cx| s.focus(window, cx));
+            }
         }
         // (a hung-up call's unsent words put in its chat's box)
         if self.put_in_box.is_some() {
@@ -647,32 +710,13 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
                 super::side_panel::signal::enter(cx.entity_id());
                 let key=&ev.keystroke;
-                if this.voice_key_down(ev, window, cx) { return; }
+                // Leave Escape to the focused view first. In particular a lightbox
+                // restores focus to the composer while it is still closing.
+                if key.key == "escape" && (ev.is_held || this.dialog_up(window, cx)) { return; }
                 if this.pane_picker.is_some() && this.pane_picker_key(&key.key, key.modifiers, window, cx) { cx.stop_propagation(); return; }
-                // (Esc on a revert not sent: put back as it was)
-                if key.key == "escape" && this.area.overlays.is_empty() && this.row_menu_open.is_none()
-                    && this.menu.is_none() && this.picks.clear()
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
-                if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.row_menu_open.is_none()
-                    && this.lightbox.is_none() && this.at_list.is_none() && this.slash_list.is_none() && this.cancel_revert(window, cx) {
-                    cx.stop_propagation(); return;
-                }
+                if this.voice_key_down(ev, window, cx) { return; }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
-                if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
-                // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it;
-                // not while something over the window takes Esc first (an overlay, a menu))
-                let free = this.area.overlays.is_empty() && this.row_menu_open.is_none() && this.lightbox.is_none();
-                if key.key=="escape" && free && this.voice.drawer && this.voice.drawer_frame.is_some() {
-                    this.voice.drawer = false;
-                    this.voice.drawer_frame = None;
-                    this.composer.update(cx,|i,cx|i.focus(window,cx));
-                    cx.stop_propagation();cx.notify();return
-                }
-                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && free && this.voice.drawer && this.voice.drawer_frame.is_none()) {
+                if key.key=="/" && (key.modifiers.control || key.modifiers.platform) {
                     this.voice.drawer = !this.voice.drawer || this.voice.drawer_frame.take().is_some();
                     if this.voice.drawer{
                         this.meta_refresh(cx);
@@ -705,23 +749,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, window, cx| { if !this.inbox_select_all(window, cx) { this.chat_select_all(cx); } }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
-                    this.close_overlay(cx);
-                } else if ev.keystroke.key == "escape" && this.inbox_clear_selection() {
-                    cx.notify();
-                } else if ev.keystroke.key == "escape" && this.chat_sel.is_some() {
-                    this.chat_sel_clear(cx);
-                } else if ev.keystroke.key == "escape" && this.find.is_some() {
-                    this.find_close(cx);
-                } else if ev.keystroke.key == "escape" && !ev.is_held
-                    && ev.keystroke.modifiers == gpui::Modifiers::default()
-                    && this.menu.is_none() && this.row_menu_open.is_none() && this.lightbox.is_none()
-                    && this.at_list.is_none() && this.slash_list.is_none() && this.reverting.is_none()
-                    && this.chat_busy() && !this.read_only().0
-                    && gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window)
-                {
-                    this.stop_turn(cx);
-                    cx.stop_propagation();
+                if ev.keystroke.key == "escape" {
+                    if !ev.is_held && !this.dialog_up(window, cx)
+                        && this.escape_shell(ev.keystroke.modifiers, window, cx)
+                    {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                 } else if ev.keystroke.key == "enter"
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
@@ -2810,8 +2844,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // Scrolling up or incoming text consumes the remaining space.
         // GPUI skips painting if padding fills the viewport. Keep a pixel
         // free in addition to the list's eight pixels of top padding.
-        let padding = self.collapse_room.map_or(0., |(room, _)| room.min((seen - 9.).max(0.)));
-        if let Some((room, anchor)) = self.collapse_room {
+        let padding = self.collapse_room.map_or(0., |held| held.room.min((seen - 9.).max(0.)));
+        if let Some(held) = self.collapse_room {
             // GPUI may have resumed following the padded end. Let new text
             // fill the gap before following the actual last row again.
             self.list.pause_following_tail();
@@ -2819,7 +2853,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             window.defer(cx, move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.with_well(well, |this| {
-                        if this.collapse_room != Some((room, anchor)) {
+                        if this.collapse_room != Some(held) {
                             return;
                         }
                         let top = -f32::from(this.list.scroll_px_offset_for_scrollbar().y);
@@ -2827,10 +2861,17 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         // gap instead, accounting for the eight-pixel top inset.
                         let gap = this.list.item_count().checked_sub(1)
                             .and_then(|last| this.list.bounds_for_item(last))
-                            .map_or(0., |last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
-                        let left = (gap - (top - anchor).max(0.)).min(padding);
-                        if top <= 0. || room - left >= 0.5 {
-                            this.collapse_room = (top > 0. && left >= 1.).then_some((left, top.min(anchor)));
+                            .map(|last| f32::from(this.list.viewport_bounds().bottom() - last.bottom()) - 8.);
+                        let next = match held.next(top, gap) {
+                            super::wells::Held::Still(next) => Some(next),
+                            super::wells::Held::Follow => {
+                                this.list.scroll_to_end();
+                                None
+                            }
+                            super::wells::Held::Done => None,
+                        };
+                        if next != Some(held) {
+                            this.collapse_room = next;
                             cx.notify();
                         }
                     });
@@ -3722,34 +3763,16 @@ pub(super) fn transcript_item_beside(
     let theme = cx.theme().clone();
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
         let mono = theme.mono_font_family.clone();
-        let code_bg = theme.foreground.opacity(0.06);
         let dim = theme.muted_foreground;
-        let mut style = TextViewStyle::default()
-            .paragraph_gap(gpui::rems(0.35))
-            .heading_font_size(move |level, _| {
-                px(match level {
-                    1 => 22.,
-                    2 => 18.,
-                    3 => 16.,
-                    _ => 15.,
-                })
-            });
-        style.is_dark = dark;
-        if dark {
-            style.highlight_theme =
-                gpui_kit::highlighter::HighlightTheme::default_dark().clone();
-        }
+        // (how it looks is every view's: gpui_kit's TextViewStyle)
         let mut refinement = gpui::StyleRefinement::default();
-        refinement.background = Some(code_bg.into());
-        // (code at the chat's size, its zoom too)
-        refinement.text.font_size = Some(px(metrics.mono).into());
         // (as tall as its lines, up to code_max; past that it scrolls inside)
         refinement.max_size.height = Some(px(metrics.code_max).into());
         refinement.overflow.y = Some(gpui::Overflow::Scroll);
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
-            .style(style.code_block(refinement))
+            .style(TextViewStyle::default().code_block(refinement))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
@@ -4149,21 +4172,13 @@ fn fold(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let open = disclosed.contains(&(key.clone(), false));
-    let (s, k) = (shell.clone(), (key.clone(), false));
-    let head = row()
-        .id(SharedString::from(format!("fold-head:{index}:{key}")))
-        .gap(px(6.))
-        .cursor_pointer()
-        .text_size(px(metrics.body * 0.85))
-        .child(
-            icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
-                .text_color(theme.foreground),
-        )
-        .child(div().opacity(0.6).child(heading))
-        .when_some(tip, |el, tip| {
-            el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        })
-        .on_click(move |_, _, cx| super::tool_cards::toggle(&s, k.clone(), index, cx));
+    let head = super::tool_cards::disclosure_head(
+        format!("fold-head:{index}:{key}"), &key, open, theme.foreground, div().opacity(0.6).child(heading), shell, index,
+    )
+    .text_size(px(metrics.body * 0.85))
+    .when_some(tip, |el, tip| {
+        el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    });
     // (quiet: all of it a note's size and grey, as GTK's .sysnote expander is; else only its heading)
     column()
         .w_full()

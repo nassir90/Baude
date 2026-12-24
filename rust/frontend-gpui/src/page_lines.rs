@@ -10,32 +10,18 @@ use std::{cell::RefCell, collections::HashMap, ops::Range};
 use client_core::markdown_page::{self as page, LineKind, LinkTo, Look};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     InteractiveText, IntoElement, KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement,
-    StrikethroughStyle, Styled, StyledText, Subscription, TextLayout, UnderlineStyle, Window, div,
+    StrikethroughStyle, Styled, StyledText, Subscription, TextLayout, Window, div,
     px, rgba,
 };
+use crate::page_looks;
 use gpui_kit::{
     ActiveTheme,
     input::{Input, InputEvent, InputState},
 };
 
 pub const MARGIN: f32 = 22.;
-const LIST_PAD: f32 = 6.;
-/// A list level's indent (the page list's too).
-pub const INDENT: f32 = 18.;
-const MARKER_COL: f32 = 16.;
-/// Each heading's (size against the text's, weight, space above, space below).
-pub const HEADINGS: [(f32, FontWeight, f32, f32); 6] = [
-    (1.4, FontWeight(800.), 20., 6.),
-    (1.22, FontWeight::BOLD, 18., 6.),
-    (1.1, FontWeight::SEMIBOLD, 16., 4.),
-    (1., FontWeight::MEDIUM, 14., 4.),
-    (0.9, FontWeight::MEDIUM, 12., 4.),
-    (0.85, FontWeight::MEDIUM, 12., 4.),
-];
-const HEADING_INK: [f32; 6] = [1., 1., 0.82, 0.7, 0.7, 0.6];
-
 /// What a page's owner says of it.
 pub trait PageHost: Sized + 'static {
     fn page_lines(&self) -> &PageLines;
@@ -326,10 +312,6 @@ pub fn render_line<T: PageHost>(
     let theme = cx.theme().clone();
     let body = this.page_lines().body;
     let fg = theme.foreground;
-    let grey = gpui::hsla(0., 0., 0.54, 1.);
-    // (links in the accent's words, light or dark, the picked one's: diaryeditor's accent_text_rgba)
-    let accent: Hsla = crate::theme::accent_text(cx);
-    let quote = crate::theme::number_or("markdown.quote-opacity", 0.85, cx);
     let removed = diff_bg("removed", 0.16);
     let added = diff_bg("added", 0.22);
     // (markup off the caret's line, and what's never shown, left out; the rest styled)
@@ -353,37 +335,10 @@ pub fn render_line<T: PageHost>(
         if r.is_empty() {
             continue;
         }
-        let style = match look {
-            Look::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
-            Look::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() },
-            Look::Strike => HighlightStyle {
-                strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: None }),
-                ..Default::default()
-            },
-            Look::Highlight => HighlightStyle { background_color: Some(gpui::hsla(0.14, 0.92, 0.57, 0.35)), ..Default::default() },
-            Look::Code => HighlightStyle { background_color: Some(gpui::hsla(0., 0., 0.5, 0.16)), ..Default::default() },
-            Look::Link => HighlightStyle {
-                color: Some(accent),
-                underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
-                ..Default::default()
-            },
-            Look::NewLink => HighlightStyle {
-                color: Some(grey),
-                font_style: Some(FontStyle::Italic),
-                underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
-                ..Default::default()
-            },
-            Look::Ref => HighlightStyle {
-                color: Some(rgba(0x2f8f72ff).into()),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                background_color: Some(rgba(0x4f8a7c24).into()),
-                ..Default::default()
-            },
-            // (a list's number as its bullets are: bold, in the words' colour)
-            Look::Number => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
-            Look::Markup if caret_line => HighlightStyle { color: Some(grey), ..Default::default() },
-            Look::Markup | Look::Hidden => continue,
-        };
+        if matches!(look, Look::Hidden) || matches!(look, Look::Markup) && !caret_line {
+            continue;
+        }
+        let style = page_looks::style(*look, cx);
         highlights.push((r, style));
     }
     for (range, to) in page::links(text) {
@@ -402,13 +357,13 @@ pub fn render_line<T: PageHost>(
             },
         ));
     }
-    let (mut size, mut weight, mut top, mut ink) = (body, FontWeight::NORMAL, 3., fg);
+    let (mut size, mut weight, mut top) = (body, FontWeight::NORMAL, body * page_looks::LINE_SPACE);
     if let LineKind::Heading(n) = kind {
-        let (scale, w, above, _) = HEADINGS[n as usize - 1];
-        size = body * scale;
+        let (above, _) = page_looks::heading_space(n);
+        let w = page_looks::heading(n).1;
+        size = body * page_looks::heading_scale(n, cx);
         weight = w;
-        top = above * body / 11.;
-        ink = fg.opacity(HEADING_INK[n as usize - 1]);
+        top = above * body;
         // (the heading's weight under the rest: its markup grey, at the text's weight)
         let past = map
             .iter()
@@ -438,31 +393,25 @@ pub fn render_line<T: PageHost>(
             })
             .into_any_element(),
     };
-    let mut el = div().w_full().pt(px(top)).text_size(px(size)).font_weight(weight).text_color(ink).min_h(px(size * 1.3));
+    let mut el = div().w_full().pt(px(top)).text_size(px(size)).font_weight(weight).text_color(fg).min_h(px(size * 1.3));
     el = match kind {
         LineKind::Item { level, bullet } => {
-            let start = LIST_PAD + INDENT * level as f32;
-            let marker = if bullet {
+            // (its bullet, or its number, before its words, which wrap under themselves)
+            let marker = bullet.then(|| {
                 div()
-                    .w(px(MARKER_COL))
-                    .flex()
-                    .justify_end()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(fg.opacity(0.7))
-                    .child(if level % 2 == 1 { "◦" } else { "•" })
-                    .into_any_element()
-            } else {
-                div().w(px(0.)).into_any_element()
-            };
+                    .text_color(page_looks::marker_ink(cx))
+                    .child(if level % 2 == 1 { "◦ " } else { "• " })
+            });
+            let start = page_looks::item_inset(level);
             el.child(
                 div()
                     .flex()
                     .flex_row()
                     .min_w_0()
                     .items_start()
-                    .pl(px(start))
-                    .gap(px(6.))
-                    .child(marker)
+                    .when(bullet, |el| el.child(div().w(px(start)).flex_none().flex().justify_end().children(marker)))
+                    .when(!bullet, |el| el.pl(px(start - body * 1.2)))
                     .child(div().flex_1().min_w_0().child(text_el)),
             )
         }
@@ -470,18 +419,17 @@ pub fn render_line<T: PageHost>(
             div()
                 .flex()
                 .flex_row()
-                .child(div().w(px(3.)).bg(fg.opacity(0.25)))
-                .child(div().pl(px(10.)).text_color(fg.opacity(quote)).child(text_el)),
+                .child(div().w(px(theme.quote_width)).bg(fg.opacity(theme.quote_rule_opacity)))
+                .child(div().pl(px(theme.quote_padding)).text_color(page_looks::quote_ink(cx)).child(text_el)),
         ),
         LineKind::Code { .. } => el
             .font_family(theme.mono_font_family.clone())
             .text_size(px(size * crate::fonts::code_scale(&theme.mono_font_family)))
-            // (on the words' colour at .07, as Python's page editor drew a ``` block)
-            .bg(fg.opacity(0.07))
-            .px(px(12.))
+            .bg(page_looks::code_shade(cx))
+            .px(px(page_looks::CODE_PAD))
             .child(text_el),
         LineKind::Rule if !shown.is_empty() || text.trim().is_empty() => el.child(text_el),
-        LineKind::Rule => el.child(div().my(px(size * 0.6)).h(px(1.)).bg(fg.opacity(0.3))),
+        LineKind::Rule => el.child(div().my(px(size * 0.7)).h(px(page_looks::RULE)).bg(theme.border)),
         _ => el.child(text_el),
     };
     if current {
@@ -518,7 +466,7 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
                     && *at == line
                 {
                     let size = match look.kind {
-                        LineKind::Heading(n) => body * HEADINGS[n as usize - 1].0,
+                        LineKind::Heading(n) => body * page_looks::heading_scale(n, cx),
                         LineKind::Code { .. } => body * crate::fonts::code_scale(&cx.theme().mono_font_family),
                         _ => body,
                     };
@@ -578,7 +526,7 @@ pub fn rows_view<T: PageHost>(this: &mut T, rows: Vec<Row>, window: &mut Window,
             _ => 0.,
         };
         if let LineKind::Heading(n) = kind {
-            after_heading = Some(HEADINGS[n as usize - 1].3 * body / 11.);
+            after_heading = Some(page_looks::heading_space(n).1 * body);
         }
         out.push(div().pt(px(pad)).child(el).into_any_element());
     }

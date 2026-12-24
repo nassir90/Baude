@@ -65,56 +65,16 @@ pub fn styler() -> Styler {
     })
 }
 
-
-/// A page's styler (page_editor): a message box's, and its [[links]] to other pages in the accent's words, underlined,
-/// as a page draws its links (their brackets faint).
-pub fn page_styler() -> Styler {
-    page_styler_with(None)
-}
-
-/// The links of a page (as written between [[ ]]) whose pages have nothing on them yet: drawn grey, not in the accent
-/// (recordnotes' empty-page links: P150-1).
-pub type EmptyLinks = Rc<std::cell::RefCell<std::collections::BTreeSet<String>>>;
-
-/// page_styler, empty's links grey.
-pub fn page_styler_with(empty: Option<EmptyLinks>) -> Styler {
-    let base = styler();
-    Rc::new(move |text, cx| {
-        let mut out = base(text, cx);
-        let theme = cx.theme();
-        let (fg, bg) = (theme.foreground, theme.background);
-        let faint = HighlightStyle { color: Some(bg.blend(fg.opacity(0.35))), ..Default::default() };
-        let accent = crate::theme::accent_text(cx);
-        let link = HighlightStyle {
-            color: Some(accent),
-            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(accent), wavy: false }),
-            ..Default::default()
-        };
-        let mut at = 0;
-        for line in text.split('\n') {
-            for (range, to) in client_core::markdown_page::links(line) {
-                if let client_core::markdown_page::LinkTo::Page(name) = &to
-                    && line[range.clone()].starts_with("[[")
-                {
-                    let (s, e) = (at + range.start, at + range.end);
-                    let grey = empty.as_ref().is_some_and(|e| e.borrow().contains(name));
-                    let style = if grey {
-                        let dim = bg.blend(fg.opacity(0.5));
-                        HighlightStyle {
-                            color: Some(dim),
-                            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(dim), wavy: false }),
-                            ..Default::default()
-                        }
-                    } else {
-                        link
-                    };
-                    out.push((s..s + 2, faint));
-                    out.push((s + 2..e.saturating_sub(2).max(s + 2), style));
-                    out.push((e.saturating_sub(2)..e, faint));
-                }
-            }
-            at += line.len() + 1;
+/// Code blocks coloured as every head of Baude colours them (client_core), light or dark: asked for once, as an app starts.
+pub fn colour_code() {
+    gpui_kit::text::set_code_colours(|code, lang, dark| {
+        // (a huge block left plain, as GTK's: coloured whole it held the window up)
+        if code.len() > 100_000 {
+            return Vec::new();
         }
-        out
-    })
+        client_core::side_panel::code::spans(code, lang, dark)
+            .into_iter()
+            .map(|(a, b, [r, g, bl])| (a..b, gpui::rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(bl)).into()))
+            .collect()
+    });
 }

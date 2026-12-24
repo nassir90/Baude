@@ -809,12 +809,14 @@ fn visible_tile(
 /// A sound: ▶, its name over its shape, how long it is; played in its place.
 fn sound_card(file: &File, key: String, shell: &WeakEntity<Shell>, _cx: &mut App) -> AnyElement {
     let (file, shell) = (file.clone(), shell.clone());
-    visible(frontend_gpui::ui::hash(file.key()), move |visit, _window, cx| {
-        visible_sound(&file, key, &shell, visit, cx)
+    visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
+        visible_sound(&file, key, &shell, visit, window, cx)
     }).w_full().max_w(px(token("audio"))).h(px(token("audio-height"))).into_any_element()
 }
 
-fn visible_sound(file: &File, key: String, shell: &WeakEntity<Shell>, visit: Visit, cx: &mut App) -> AnyElement {
+fn visible_sound(
+    file: &File, key: String, shell: &WeakEntity<Shell>, visit: Visit, window: &mut gpui::Window, cx: &mut App,
+) -> AnyElement {
     let made = preview(file, visit, shell, cx);
     let playing = sound(file, shell, cx);
     let theme = cx.theme().clone();
@@ -825,8 +827,42 @@ fn visible_sound(file: &File, key: String, shell: &WeakEntity<Shell>, visit: Vis
         playing.update(cx, |playing, _| playing.told(p.length));
     }
     let said = if failed { say("linked_media.not_played", &[("name", name.as_str().into())]) } else { name.clone() };
+    // The same sound can appear in several rows. Keyboard focus belongs to
+    // the card that was touched, not the shared playback or the composer.
+    let state = window.use_keyed_state(SharedString::from(format!("{key}/focus")), cx, |_, cx| {
+        (cx.focus_handle(), None::<gpui::WeakFocusHandle>)
+    });
+    let focus = state.read(cx).0.clone();
+    let pressed = state.clone();
+    let player = playing.clone();
     let el = column()
         .id(SharedString::from(key))
+        .track_focus(&focus)
+        // The scrubber consumes mouse down in bubble phase.
+        .capture_any_mouse_down(move |ev, window, cx| {
+            if ev.button == gpui::MouseButton::Left && !focus.is_focused(window) {
+                let previous = window.focused(cx).map(|h| h.downgrade());
+                pressed.update(cx, |s, _| s.1 = previous);
+                window.focus(&focus, cx);
+            }
+        })
+        .on_key_down(move |ev, window, cx| {
+            if ev.keystroke.modifiers != gpui::Modifiers::default() { return; }
+            match ev.keystroke.key.as_str() {
+                "space" if !ev.is_held => player.update(cx, |p, cx| p.toggle(cx)),
+                "escape" if !ev.is_held => {
+                    player.update(cx, |p, cx| p.pause(cx));
+                    if let Some(before) = state.read(cx).1.as_ref().and_then(|h| h.upgrade()) {
+                        window.focus(&before, cx);
+                    } else {
+                        window.blur(cx);
+                    }
+                }
+                "space" | "escape" => {}
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
         .w_full()
         .max_w(px(token("audio")))
         .min_h(px(token("audio-height")))
@@ -837,6 +873,11 @@ fn visible_sound(file: &File, key: String, shell: &WeakEntity<Shell>, visit: Vis
         .child(div().w_full().px(px(4.)).text_size(px(12.)).when(!failed, |el| el.truncate()).child(said))
         .child(play::bar(&playing, &name, &peaks, theme.foreground, theme.primary, cx));
     lightbox::with_menu(el, file.shown(), None, None, shell.clone()).into_any_element()
+}
+
+/// A folded run's thumbnail's side.
+pub(super) fn run_side() -> gpui::Pixels {
+    px(token("run-side"))
 }
 
 /// What a folded run's calls read, small at the end of its line: the first few, then +N for the rest; each opens the
@@ -884,7 +925,7 @@ pub(super) fn run_thumbs(run: &client_core::history::ToolRun, key: &str, shell: 
     }
     let theme = cx.theme().clone();
     let most = token("run-most") as usize;
-    let (side, radius) = (px(token("run-side")), px(token("run-radius")));
+    let (side, radius) = (run_side(), px(token("run-radius")));
     let square = |id: String| {
         div()
             .id(SharedString::from(id))

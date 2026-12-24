@@ -252,8 +252,8 @@ impl RenderOnce for Input {
 
         self.state.update(cx, |state, cx| {
             let corner = self.corner.filter(|_| state.mode.is_auto_grow()).map(|size| {
-                let rows = (f32::from(size.height) / (f32::from(window.rem_size()) * LINE_HEIGHT.0)).ceil() as usize;
-                (size.width, rows, state.mode.max_rows())
+                // The editor already subtracts its scrollbar margin from every row.
+                ((size.width - RIGHT_MARGIN).max(px(0.)), state.mode.max_rows())
             });
             if state.text_wrapper.set_corner(corner, cx) {
                 state.mode.update_auto_grow(&state.text_wrapper);
@@ -368,6 +368,9 @@ impl RenderOnce for Input {
                 MouseButton::Left,
                 window.listener_for(&self.state, InputState::on_mouse_up),
             )
+            .when(state.text_wrapper.page_layout.is_some(), |this| {
+                this.on_mouse_up_out(MouseButton::Left, window.listener_for(&self.state, InputState::on_mouse_up_out))
+            })
             .on_mouse_up(
                 MouseButton::Right,
                 window.listener_for(&self.state, InputState::on_mouse_up),
@@ -401,7 +404,17 @@ impl RenderOnce for Input {
             .items_center()
             .gap(gap_x)
             .refine_style(&self.style)
-            .when_some(self.corner.filter(|_| state.text_wrapper.footer), |el, size| el.pb(size.height + px(4.)))
+            .when_some(self.corner.filter(|_| state.mode.is_auto_grow()), |el, size| {
+                if state.text_wrapper.footer {
+                    el.pb(size.height + px(4.))
+                } else if state.text_wrapper.len() > 1 {
+                    // Keep the entire preceding line above the buttons.
+                    let line_height = window.rem_size() * LINE_HEIGHT.0;
+                    el.pb((size.height - line_height).max(px(0.)))
+                } else {
+                    el
+                }
+            })
             .children(prefix)
             .when(state.mode.is_multi_line(), |mut this| {
                 let paddings = this.style().padding.clone();

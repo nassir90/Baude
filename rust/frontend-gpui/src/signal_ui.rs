@@ -47,6 +47,20 @@ pub trait SignalHost: Sized + 'static {
     /// The chat shown, and its folder (the chat's own, else the window's).
     fn signal_chat(&self) -> Option<HostItem>;
     fn signal_cwd(&self) -> Option<String>;
+    fn signal_selection(&self) -> u64 { 0 }
+    fn signal_focus_git(&mut self, rev: Option<String>, sha: Option<String>, folder: Option<String>, cx: &mut Context<Self>) {
+        if let Some(git) = self.signal_git() {
+            git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
+        }
+    }
+    fn signal_unresolved(&mut self, surface: &str, detail: Option<core::Ref>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = detail.filter(|r| r.data.db.is_some() || r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column"))) {
+            show_definition(self, r, window, cx);
+        } else {
+            show_ref(self, surface, cx);
+        }
+    }
+    fn has_signal_page(&self) -> bool { false }
     fn signal_place(&self) -> Option<core::glossary::Place> { None }
     /// How long the chat's history is, and the history as Signal's reader reads it (chat_events).
     fn signal_history_len(&self) -> usize;
@@ -88,7 +102,9 @@ pub struct Pop {
     lookup: bool,
     at: Point<Pixels>,
     /// What the reader says it is (not in the code, an outside tool), when that's what it shows.
-    explain: Option<client_core::side_panel::signal::Ref>,
+    explain: Option<core::Ref>,
+    // Explicit palette choices work independently of automatic links in chat text.
+    project: Option<String>,
 }
 
 #[derive(Default)]
@@ -187,6 +203,11 @@ fn chat_id() -> String {
 /// What the page keeps while another is shown: its filter, the card shown, the scenes' asks done.
 #[derive(Default)]
 pub struct State {
+    pub picked_place: Option<core::glossary::Place>,
+    opened_definition: Option<(String, core::Ref)>,
+    picks: client_core::ref_search::Picks,
+    looking: Option<String>,
+    tables: Option<(Option<String>, Vec<client_core::db_view::Target>)>,
     search: Option<Entity<InputState>>,
     card: Option<String>,
     scened: BTreeSet<String>,
@@ -202,13 +223,13 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
         let weak = cx.entity().downgrade();
         OPEN_KUBE.with(|f| {
             f.borrow_mut().insert(me, Box::new(move |r: core::resolve::Running, cx: &mut App| {
-                let _ = weak.update(cx, |this, _| {
-                    this.signal_open_kubernetes(
+                let _ = weak.update(cx, |this, cx| {
+                    if this.signal_open_kubernetes(
                         &r.context,
                         Some(&r.namespace),
                         Some(&r.kind),
                         Some(&r.name),
-                    );
+                    ) { cx.notify(); }
                 });
             }))
         });
@@ -237,6 +258,9 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
         changed
     });
     if changed {
+        cancel_pick(shell, cx);
+        shell.signal_state().picked_place = None;
+        shell.signal_state().opened_definition = None;
         set_signal(shell, None, None, false, cx);
     }
     for ask in shell.signal_scene() {
@@ -324,6 +348,7 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
                                 surface: name.to_owned(),
                                 lookup: false,
                                 at,
+                                project: None,
                                 explain: None,
                             });
                         });
@@ -1139,6 +1164,7 @@ fn paragraph<H: SignalHost>(
 
 /// A Signal link clicked (open_ref).
 fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: &mut Context<H>) {
+    cancel_pick(shell, cx);
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     match page::click_in(&signal, surface, message.as_deref()) {
@@ -1147,6 +1173,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                 surface: surface.to_owned(),
                 lookup: false,
                 at,
+                project: None,
                 explain: Some(r),
             })
         }),
@@ -1158,6 +1185,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                 surface: surface.to_owned(),
                 lookup: true,
                 at,
+                project: None,
                 explain: None,
             })
         }),
@@ -1166,6 +1194,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                 surface: surface.to_owned(),
                 lookup: false,
                 at,
+                project: None,
                 explain: None,
             })
         }),
@@ -1179,6 +1208,7 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
                     surface: surface.to_owned(),
                     lookup: true,
                     at,
+                    project: None,
                     explain: None,
                 })
             }),
@@ -1187,14 +1217,31 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
     cx.notify();
 }
 
+fn begin_lookup<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>) -> u64 {
+    let id = shell.signal_state().picks.begin();
+    let name = surface.to_owned();
+    cx.spawn(async move |weak, cx| {
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        let _ = weak.update(cx, |this, cx| {
+            let state = this.signal_state();
+            if state.picks.waiting(id) {
+                state.looking = Some(say("references.looking_for", &[("name", name.into())]));
+                cx.notify();
+            }
+        });
+    }).detach();
+    id
+}
+
 /// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
 /// (or the database), its popover.
 fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: &mut Context<H>) {
+    cancel_pick(shell, cx);
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     let target = page::db_target(&signal, surface, message.as_deref());
     let name = surface.to_owned();
-    let _ = shell;
+    let id = begin_lookup(shell, surface, cx);
     cx.spawn(async move |weak, cx| {
         let s2 = signal.clone();
         let found = cx
@@ -1204,6 +1251,8 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
             )
             .await;
         let _ = weak.update(cx, |this, cx| {
+            if !this.signal_state().picks.finish(id) { return; }
+            this.signal_state().looking = None;
             let opened = found.is_some_and(|(t, c)| {
                 this.signal_open_database(
                     &t.container,
@@ -1219,6 +1268,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
                         surface: name.clone(),
                         lookup: false,
                         at,
+                        project: None,
                         explain: None,
                     })
                 });
@@ -1237,18 +1287,85 @@ pub fn show_git<H: SignalHost>(
     cx: &mut Context<H>,
 ) {
     shell.signal_show_page(Page::Git, cx);
-    if let Some(git) = shell.signal_git() {
-        git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
-    }
+    shell.signal_focus_git(rev, sha, folder, cx);
 }
 
-/// A name opened where it is, as its link opens it (⌘K's pick in Record): its file on the Code page, a branch on Git, a
-/// Kubernetes object or a table in its view, else its popover.
-pub fn open_name<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>) {
-    open_ref(shell, surface, Point::default(), cx);
+/// A note or chat choice supersedes a pending viewer just as a name does.
+pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
+    enter(cx.entity_id());
+    let state = shell.signal_state();
+    state.picks.invalidate();
+    state.tables = None;
+    state.looking = None;
+    with(|w| w.pop = None);
 }
 
-/// The Signal page at a name's card (show_ref).
+/// A project name from either palette. A saved name does not require the reader to be on.
+pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
+    shell: &mut H, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<H>,
+) {
+    use crate::resources::{databases::DatabasesOps, kube::{KubeOps, KubeScene}};
+    use page::Destination;
+    let Some(folder) = shell.signal_cwd() else { return };
+    let (chat, selection) = (shell.signal_chat(), shell.signal_selection());
+    let surface = item.surface.clone();
+    let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
+    let connection = host.as_deref().and_then(|h| shell.signal_client(h))
+        .map(|client| core::live::Host { client, runtime: shell.signal_runtime() });
+    let id = begin_lookup(shell, &surface, cx);
+    let lookup = cx.background_executor().spawn(async move {
+        let pick = page::destination_on(&folder, &surface, connection);
+        (folder, surface, pick)
+    });
+    cx.spawn_in(window, async move |weak, cx| {
+        let (folder, surface, (place, pick)) = lookup.await;
+        let _ = weak.update_in(cx, |this, window, cx| {
+            let state = this.signal_state();
+            if !state.picks.finish(id) { return; }
+            state.looking = None;
+            cx.notify();
+            if this.signal_selection() != selection || this.signal_chat() != chat || this.signal_cwd().as_ref() != Some(&folder) {
+                return;
+            }
+            enter(cx.entity_id());
+            this.signal_state().picked_place = Some(place);
+            match pick {
+                Destination::Kubernetes { context, namespace, resource, name } => {
+                    this.open_kube(host, Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
+                }
+                Destination::Context(context) => this.open_kube(host, Some(KubeScene::target(Some(context), None, None)), window, cx),
+
+                Destination::ChooseTable(tables) => this.signal_state().tables = Some((host, tables)),
+                Destination::Database(target) => this.open_diagram(host, false, Some(target), window, cx),
+                Destination::Folder(path) => {
+                    this.signal_show_page(Page::Files, cx);
+                    if let Some(files) = this.signal_files() {
+                        files.update(cx, |files, _| files.go_to(&path, true));
+                    }
+                }
+                Destination::Link(Click::Open { path, line }) => this.signal_open_code(&path, line, cx),
+                Destination::Link(Click::Git { rev, sha, folder }) => show_git(this, rev, sha, folder, cx),
+                Destination::Link(Click::Url(url)) if url.starts_with("https://") || url.starts_with("http://") => cx.open_url(&url),
+                Destination::Link(Click::Explain(r)) => this.signal_unresolved(&surface, Some(r), window, cx),
+                _ => this.signal_unresolved(&surface, None, window, cx),
+            }
+            cx.notify();
+        });
+    }).detach();
+}
+
+/// A palette choice is explicit. Give it its own reference and project
+/// so the popover and its location buttons need no running Signal reader.
+pub fn show_definition<H: SignalHost>(shell: &mut H, r: core::Ref, window: &mut Window, cx: &mut Context<H>) {
+    let root = shell.signal_place().and_then(|p| p.top).or_else(|| shell.signal_cwd()).unwrap_or_default();
+    let width = if r.locations.is_empty() { 320. } else { 520. };
+    let at = gpui::point((window.viewport_size().width - px(width)) / 2. + px(40.), px(88.));
+    with(|w| w.pop = Some(Pop {
+        surface: r.surface.clone(), lookup: false, at, project: Some(root), explain: Some(r),
+    }));
+    cx.notify();
+}
+
 pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>) {
     shell.signal_state().card = Some(surface.to_owned());
     shell.signal_show_page(Page::Signal, cx);
@@ -1257,17 +1374,21 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 // ------------------------------------------------------------------------------------------------ popovers --
 
 /// The popover open now over the window, and the toast (the shell's top layer draws them).
-pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) -> Vec<AnyElement> {
+pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) -> Vec<AnyElement> {
     let mut out = Vec::new();
-    if let Some(pop) = with(|w| w.pop.clone())
-        && let Some(signal) = current()
-    {
-        let body = if pop.lookup {
-            lookup_popover(&signal, &pop.surface, cx)
-        } else if let Some(r) = &pop.explain {
-            names_popover_of(shell, &signal, page::card_of(r, &signal.root), cx)
+    if let Some(pop) = with(|w| w.pop.clone()) {
+        let body = if let (Some(root), Some(r)) = (pop.project, pop.explain.as_ref()) {
+            names_popover_of(shell, page::card_of(r, &root), Some((root, r)), cx)
         } else {
-            names_popover(shell, &signal, &pop.surface, cx)
+            current().and_then(|signal| {
+                if pop.lookup {
+                    lookup_popover(&signal, &pop.surface, cx)
+                } else if let Some(r) = &pop.explain {
+                    names_popover_of(shell, page::card_of(r, &signal.root), None, cx)
+                } else {
+                    names_popover(shell, &signal, &pop.surface, cx)
+                }
+            })
         };
         if let Some(body) = body {
             out.push(
@@ -1282,7 +1403,29 @@ pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Conte
             );
         }
     }
-    if let Some((text, show, at)) = shell.signal_state().toast.clone() {
+    if let Some((host, targets)) = &shell.signal_state().tables {
+        use crate::resources::databases::DatabasesOps;
+        let mut list = column().id("schema-choices").occlude().max_h(px(320.)).overflow_y_scroll()
+            .bg(cx.theme().popover).rounded(px(10.)).p(px(10.)).shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.signal_state().tables = None;
+                cx.notify();
+            }));
+        for (i, target) in targets.iter().enumerate() {
+            let (host, target) = (host.clone(), target.clone());
+            let label = format!("{}/{} · {}.{}", target.container, target.database, target.schema, target.table.as_deref().unwrap_or_default());
+            list = list.child(Button::new(("schema-choice", i)).ghost().label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.signal_state().tables = None;
+                    this.open_diagram(host.clone(), false, Some(target.clone()), window, cx);
+                })));
+        }
+        out.push(deferred(anchored().position(gpui::point(window.viewport_size().width / 2. - px(140.), px(102.)))
+            .snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element());
+    }
+    let looking = shell.signal_state().looking.clone();
+    let message = looking.clone().map(|text| (text, false, std::time::Instant::now())).or_else(|| shell.signal_state().toast.clone());
+    if let Some((text, show, at)) = message {
         if at.elapsed() < Duration::from_secs(4) {
             let theme = cx.theme().clone();
             out.push(
@@ -1319,7 +1462,8 @@ pub fn overlay<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Conte
                     )
                     .into_any_element(),
             );
-            let left = Duration::from_secs(4) - at.elapsed();
+            if looking.is_some() { return out; }
+            let left = Duration::from_secs(4).saturating_sub(at.elapsed());
             cx.spawn(async move |weak, cx| {
                 cx.background_executor().timer(left).await;
                 let _ = weak.update(cx, |_, cx| cx.notify());
@@ -1361,18 +1505,17 @@ fn names_popover<H: SignalHost>(
     cx: &mut Context<H>,
 ) -> Option<AnyElement> {
     let card = page::card(signal, surface)?;
-    names_popover_of(shell, signal, card, cx)
+    names_popover_of(shell, card, None, cx)
 }
 
 fn names_popover_of<H: SignalHost>(
     shell: &mut H,
-    signal: &Arc<Signal>,
     card: page::Card,
+    project: Option<(String, &core::Ref)>,
     cx: &mut Context<H>,
 ) -> Option<AnyElement> {
     let surface = card.surface.clone();
     let surface = surface.as_str();
-    let _ = signal;
     let theme = cx.theme().clone();
     let mono = theme.mono_font_family.clone();
     let _ = shell;
@@ -1406,46 +1549,50 @@ fn names_popover_of<H: SignalHost>(
             })),
         );
     }
-    if card.schema {
-        let (name, at) = (surface.to_owned(), with(|w| w.pointer));
-        head = head.child(
-            icon_btn(
-                "pop-db",
-                "links/db.svg",
-                "Show it in its database's schema diagram".into(),
-            )
-            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                with(|w| w.pop = None);
-                open_schema(this, &name, at, cx);
-            })),
-        );
+    if project.is_none() || shell.has_signal_page() {
+        if project.is_none() && card.schema {
+            let (name, at) = (surface.to_owned(), with(|w| w.pointer));
+            head = head.child(
+                icon_btn(
+                    "pop-db",
+                    "links/db.svg",
+                    "Show it in its database's schema diagram".into(),
+                )
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    with(|w| w.pop = None);
+                    open_schema(this, &name, at, cx);
+                })),
+            );
+        }
+        let saved = project.as_ref().map(|(root, r)| (root.clone(), (*r).clone()));
+        if current().is_some() {
+            head = head.child(
+                icon_btn(
+                    "pop-again",
+                    "adwaita/view-refresh-symbolic.svg",
+                    card.again_tip.clone(),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(s) = current() { s.refresh(std::slice::from_ref(&surface_a)); }
+                    with(|w| w.pop = None);
+                    cx.notify();
+                })),
+            );
+        }
+        head = head
+            .child(
+                icon_btn(
+                    "pop-open",
+                    "baude/baude-open-symbolic.svg",
+                    say("common.open", &[]),
+                )
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    with(|w| w.pop = None);
+                    this.signal_state().opened_definition = saved.clone();
+                    show_ref(this, &surface_b, cx);
+                })),
+            );
     }
-    head = head
-        .child(
-            icon_btn(
-                "pop-again",
-                "adwaita/view-refresh-symbolic.svg",
-                card.again_tip.clone(),
-            )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                if let Some(s) = current() {
-                    s.refresh(std::slice::from_ref(&surface_a));
-                }
-                with(|w| w.pop = None);
-                cx.notify();
-            })),
-        )
-        .child(
-            icon_btn(
-                "pop-open",
-                "baude/baude-open-symbolic.svg",
-                say("common.open", &[]),
-            )
-            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                with(|w| w.pop = None);
-                show_ref(this, &surface_b, cx);
-            })),
-        );
     let mut body = column()
         .id("signal-pop")
         .occlude()
@@ -1467,6 +1614,11 @@ fn names_popover_of<H: SignalHost>(
                 .child(status.clone()),
         );
     }
+    if project.is_some() {
+        for fact in &card.facts {
+            body = body.child(markup(fact, &theme, &mono));
+        }
+    }
     if !card.places.is_empty() {
         let mut table = column()
             .id("pop-places")
@@ -1474,6 +1626,7 @@ fn names_popover_of<H: SignalHost>(
             .overflow_y_scroll();
         for (i, place) in card.places.iter().enumerate() {
             let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
+            let saved = project.as_ref().and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
             table = table.child(
                 row()
                     .id(SharedString::from(format!("place:{i}")))
@@ -1513,7 +1666,11 @@ fn names_popover_of<H: SignalHost>(
                     )
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
-                        open_place(this, &s, index, was, cx);
+                        if let Some((root, loc)) = saved.clone().filter(|_| !was) {
+                            open_saved_location(this, root, loc, s.clone(), cx);
+                        } else {
+                            open_place(this, &s, index, was, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -1613,8 +1770,25 @@ fn link_icon(name: &str) -> SharedString {
     }
 }
 
+fn open_saved_location<H: SignalHost>(shell: &mut H, root: String, loc: core::Loc, surface: String, cx: &mut Context<H>) {
+    let id = shell.signal_state().picks.begin();
+    let task = cx.background_executor().spawn(async move { core::locate(&root, &loc) });
+    cx.spawn(async move |weak, cx| {
+        let (path, line, how) = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            if !this.signal_state().picks.finish(id) { return; }
+            if how == "lost" {
+                let text = say("references.source_gone", &[("name", surface.into())]);
+                this.signal_state().toast = Some((text, false, std::time::Instant::now()));
+            } else {
+                this.signal_open_code(&path, line, cx);
+            }
+            cx.notify();
+        });
+    }).detach();
+}
+
 fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<H>) {
-    let Some(signal) = current() else { return };
     if as_it_was {
         shell.signal_state().toast = Some((
             "That version of the file wasn't kept".into(),
@@ -1623,6 +1797,13 @@ fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_w
         ));
         return;
     }
+    let saved = shell.signal_state().opened_definition.as_ref()
+        .filter(|(_, r)| r.surface == surface)
+        .and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
+    if let Some((root, loc)) = saved {
+        return open_saved_location(shell, root, loc, surface.to_owned(), cx);
+    }
+    let Some(signal) = current() else { return };
     match signal.open_location(surface, index) {
         Some((path, line)) => {
             if let Some(files) = shell.signal_files() {
@@ -2115,13 +2296,18 @@ fn card_view<H: SignalHost>(
             move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.signal_state().card = None;
+                    this.signal_state().opened_definition = None;
                     cx.notify();
                 });
             }
         },
     );
     let _ = shell;
-    let Some(card) = current().and_then(|s| page::card(&s, surface)) else {
+    let Some(card) = current().and_then(|s| page::card(&s, surface)).or_else(|| {
+        shell.signal_state().opened_definition.as_ref()
+            .filter(|(_, r)| r.surface == surface)
+            .map(|(root, r)| page::card_of(r, root))
+    }) else {
         return column().child(header).into_any_element();
     };
     let mut body = column()
@@ -2305,7 +2491,7 @@ fn card_view<H: SignalHost>(
         body = body.child(rows);
     }
     let s = surface.to_owned();
-    let mut actions = row().gap(px(6.)).child(
+    let mut actions = row().gap(px(6.)).when(current().is_some(), |bar| bar.child(
         Button::new("signal-refresh")
             .small()
             .outline()
@@ -2316,7 +2502,7 @@ fn card_view<H: SignalHost>(
                     sig.refresh(std::slice::from_ref(&s));
                 }
             }),
-    );
+    ));
     if card.git {
         let s = surface.to_owned();
         actions = actions.child(

@@ -106,6 +106,7 @@ impl Shell {
 
     /// The panel shown on page.
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        frontend_gpui::signal_ui::cancel_pick(self, cx);
         self.set_panel(true, cx);
         self.side.page = page;
         cx.notify();
@@ -329,7 +330,7 @@ impl Shell {
             metrics,
             window,
             cx,
-            move |this, index, _| this.side.page = pages[index],
+            move |this, index, cx| this.show_page(pages[index], cx),
         );
         browser::visible(self, shown == Page::Browser, cx);
         let body = match shown {

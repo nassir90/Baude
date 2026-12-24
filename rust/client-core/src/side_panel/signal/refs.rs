@@ -550,6 +550,9 @@ impl Ref {
             }
             "stale" => return say("signal.status_stale", &[]),
             "ambiguous" => {
+                if self.reason.trim().is_empty() {
+                    return say("signal.match_count", &[("n", self.locations.len().into())]);
+                }
                 return say(
                     "signal.status_matches",
                     &[

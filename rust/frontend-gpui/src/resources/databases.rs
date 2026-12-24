@@ -90,6 +90,7 @@ pub struct DbView {
     fit_next: bool,
     /// The sample scene's: no host asked (its made-up schema stands).
     sample: bool,
+    target: Option<db_view::Target>,
 }
 
 impl DbView {
@@ -108,9 +109,13 @@ pub trait DatabasesOps: ResCore {
     }
 
     fn open_databases_on(&mut self, host: Option<String>, sample: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_diagram(host, sample, None, window, cx);
+    }
+
+    fn open_diagram(&mut self, host: Option<String>, sample: bool, target: Option<db_view::Target>, window: &mut Window, cx: &mut Context<Self>) {
         let host = if sample { Some("local".to_owned()) } else { host };
         let Some(key) = host.or_else(|| self.res_host_for_new()).or_else(|| self.res_local().clone()) else { return };
-        let fresh = self.views().databases.as_ref().is_none_or(|d| d.host != key || d.sample != sample);
+        let fresh = target.is_some() || self.views().databases.as_ref().is_none_or(|d| d.host != key || d.sample != sample || d.target.is_some());
         if fresh {
             // (the reads' numbers carried on from the Shell's: a late answer from before isn't taken for this one's)
             self.views_mut().db_generation += 1;
@@ -164,6 +169,7 @@ pub trait DatabasesOps: ResCore {
                 row_h: crate::theme::number_or("schema.row-h", 24., cx) as f64,
                 fit_next: false,
                 sample,
+                target,
             }));
         }
         self.res_close_menu();
@@ -193,7 +199,7 @@ pub trait DatabasesOps: ResCore {
         if self.views().databases.as_ref().is_some_and(|d| d.sample) {
             return;
         }
-        let Some(host) = self.views().databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some((host, generation)) = self.views().databases.as_ref().map(|d| (d.host.clone(), d.generation)) else { return };
         let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
@@ -204,7 +210,7 @@ pub trait DatabasesOps: ResCore {
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
             let _ = weak.update(cx, |this, cx| {
-                if this.views().databases.as_ref().is_none_or(|d| d.host != host) {
+                if this.views().databases.as_ref().is_none_or(|d| d.host != host || d.generation != generation) {
                     return;
                 }
                 let r = match reply {
@@ -229,7 +235,19 @@ pub trait DatabasesOps: ResCore {
                     d.servers = servers;
                     d.dbs = r.databases.unwrap_or_default();
                 }
-                this.db_pick_server(keep, cx);
+                if let Some(d) = this.views().databases.as_ref() && let Some(target) = &d.target {
+                    let Some(server) = target.server(&d.servers, &d.dbs) else {
+                        let name = target.table.as_deref().unwrap_or(&target.database);
+                        return this.db_say(say("databases.no_table_here", &[("table", name.into())]), cx);
+                    };
+                    let db = target.database.clone();
+                    if !db.is_empty() && let Some(d) = this.views_mut().databases.as_mut() {
+                        d.database = Some(db);
+                    }
+                    this.db_pick_server(server, cx);
+                } else {
+                    this.db_pick_server(keep, cx);
+                }
                 cx.notify();
             });
         })
@@ -286,7 +304,17 @@ pub trait DatabasesOps: ResCore {
                 let spaces = db_view::schemas(&tables);
                 d.tables = tables;
                 d.links_all = r.links.unwrap_or_default();
-                let ns = if spaces.contains(&d.namespace) { d.namespace.clone() } else { spaces[0].clone() };
+                let ns = if let Some(target) = &d.target {
+                    let Some(table) = d.tables.iter().find(|t| target.matches(t)) else {
+                        let error = if let (None, Some(name)) = (&target.table, &target.column) {
+                            say("databases.no_column_here", &[("column", name.as_str().into())])
+                        } else {
+                            say("databases.no_table_here", &[("table", target.table.as_deref().unwrap_or(&database).into())])
+                        };
+                        return this.db_say(error, cx);
+                    };
+                    table.schema.clone()
+                } else if spaces.contains(&d.namespace) { d.namespace.clone() } else { spaces[0].clone() };
                 d.spaces = spaces;
                 this.db_show_namespace(&ns, took);
                 cx.notify();
@@ -355,6 +383,14 @@ pub trait DatabasesOps: ResCore {
         d.status = d.summary.clone();
         d.cards = cards;
         d.links = links;
+        if let Some(target) = d.target.take()
+            && (target.table.is_some() || target.column.is_some())
+            && let Some(i) = d.cards.iter().position(|c| target.matches(&c.table))
+        {
+            d.mark_column = target.column.filter(|name| d.cards[i].table.columns.iter().flatten().any(|c| &c.name == name));
+            d.fit_next = false;
+            return self.db_focus(i, cx);
+        }
         let q = d.query.clone();
         d.fit_next = q.trim().is_empty();
         if !q.trim().is_empty() {
@@ -688,6 +724,7 @@ pub trait DatabasesOps: ResCore {
                         let (entity, value) = (entity.clone(), value.clone());
                         menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
                             let _ = entity.update(cx, |this, cx| {
+                                if let Some(d) = this.views_mut().databases.as_mut() { d.target = None; }
                                 match kind {
                                     0 => this.db_pick_server(i, cx),
                                     1 => this.db_load(&value, cx),

@@ -378,6 +378,7 @@ impl Record {
         let open_pages: Vec<String> = self.notebook().map(|n| n.pages.keys().cloned().collect()).unwrap_or_default();
         self.tabs.retain(|t| !matches!(t, super::Tab::Note(n) if gone.contains(&n.page) && !open_pages.contains(&n.page)));
         self.selected = self.selected.min(self.tabs.len().saturating_sub(1));
+        self.remember_reading(cx);
         self.reread_all = true;
         self.keep_open(cx);
     }
@@ -471,11 +472,8 @@ impl Record {
         };
         let current = page.as_ref().and_then(|p| self.notebook()?.pages.get(p))
             .is_some_and(|body| self.meta.passages.picks.first().is_some_and(|s| body.contains(s)));
-        let names = if page.is_none() && !self.meta.passages.picks.is_empty() {
-            self.chat_read().map(|chat| chat.cwd.as_str()).filter(|folder| !folder.is_empty())
-                .map(|folder| client_core::ref_search::name_items(folder, &self.store.host)).unwrap_or_default()
-        } else { Vec::new() };
-        let text = self.meta.passages.message(&question, &file, current, &names);
+        let names = if page.is_none() { self.reading.names.as_slice() } else { &[] };
+        let text = self.meta.passages.message(&question, &file, current, names);
         let start = if chat.is_none() {
             let (told, brief) = self.meta_told();
             let settings = &self.res_settings;
@@ -571,7 +569,7 @@ impl Record {
             .find(|(k, _, _)| *k == self.store.host)
             .map(|(_, n, _)| n)
             .unwrap_or_else(|| HERE_HOST.to_owned());
-        let folder = self.chat_read().map(|c| c.cwd.clone()).filter(|c| !c.is_empty());
+        let folder = self.reading.folder.clone();
         let folder = folder.as_deref().ok_or("no chat is read beside the notes");
         let here = self.here();
         let id = self.current.clone();

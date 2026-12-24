@@ -24,7 +24,7 @@ const val LEEWAY_MS = 30_000L // (a host not reached this long, the app on scree
 const val HOLD_MS = 10_000L   // (a request made while its link's being made: held this long for it, then not connected)
 const val PROBE_MS = 1_500L   // (the app brought back: a link that's up has this long to answer, or it's made again)
 const val STUCK_MS = 2_000L   // (a try that's heard nothing this long is cut short by a kick, and made again at once)
-/** msg as it goes, as wire.py's Channel.send has it: its nulls left out where its fields can't be null
+/** msg as it goes: its nulls left out where its fields can't be null
  * (WireCheck.unnulled). One the wire's schema hasn't (an op, a field: WireCheck.problem) is said in the log and not
  * sent (null); a host's answer (answer true) goes as its request's INVALID refusal instead, if it has a req. */
 fun checked(msg: JSONObject, answer: Boolean = false): JSONObject? {
@@ -35,7 +35,7 @@ fun checked(msg: JSONObject, answer: Boolean = false): JSONObject? {
     return if (answer) WireCheck.refused(WireCheck.INVALID, req, bad) else null
 }
 
-/** Traces, as wire.py's: a request's W3C ids (a trace id for what set it going, a span of its own, the span of the
+/** Traces: a request's W3C ids (a trace id for what set it going, a span of its own, the span of the
  * request it was made handling, if any) and who sent it, carried to a host whose hello says it takes them (Info's
  * traces); one that doesn't is sent none. */
 object Traces {
@@ -73,7 +73,7 @@ fun ownRefusal(msg: JSONObject): JSONObject? {
 }
 
 /** Every message sent and read type-checked against the schema (WireCheck.problems), what's wrong logged under the
- * wire tag, each once, as $BAUDE_WIRE_STRICT has wire.py do: on if the app's external files folder has a file
+ * wire tag, each once, as $BAUDE_WIRE_STRICT has the hosts do: on if the app's external files folder has a file
  * wire-strict in it as it starts (adb shell touch /sdcard/Android/data/dev.baude.android/files/wire-strict). */
 object WireStrict {
     @Volatile var on = false
@@ -113,7 +113,7 @@ val Msg.Error.said: String? get() = error?.let { e -> detail?.ifBlank { null }?.
  * (own) says; "" for neither. */
 fun said(r: JSONObject, own: String?): String = (if (r.optString("op") == Op.ERROR) Msg.Error.from(r).said else own).orEmpty()
 
-/** Is it an id a host may give (its own, a session's), as wire.is_id has it: a plain word, no path in it? */
+/** Is it an id a host may give (its own, a session's): a plain word, no path in it? */
 fun isId(value: String?): Boolean = value != null && Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}").matches(value)
 
 const val RELAY_RETRY_MS = 10_000L // (a member that's dropped, tried again this often while it's listed: Baude's 10 s)
@@ -194,10 +194,10 @@ class Sockets(private val heard: () -> Unit) : com.jcraft.jsch.SocketFactory {
 /** What ssh runs on a host for its host process: the command Baude installs on every machine, then connect. */
 const val CONNECT = "${WireConstants.HOST_COMMAND} connect"
 
-/** A connection to a host's process, as Baude's own (wire.connect_ssh): ssh to the host, CONNECT run there
+/** A connection to a host's process, as Baude's own: ssh to the host, CONNECT run there
  * (~/.local/bin/baude-headless connect), and the host process's JSON lines over its stdin and stdout. A member of the
  * mesh is reached the same way through a host that's up and lists it (route): another CONNECT on that host's ssh, told to relay to the
- * member, and from then on a tunnel to it, hello first as ever (wire.through). Made again whenever it drops, a little
+ * member, and from then on a tunnel to it, hello first as ever. Made again whenever it drops, a little
  * later each time (a member: every RELAY_RETRY_MS while a host lists it, else once one does); not while the host's key
  * isn't one you've trusted (shown, for you to say). */
 open class Connection(
@@ -543,7 +543,7 @@ open class Connection(
         }
         val member = (place as? Place.Member)?.member
         if (member == null) hello()
-        else ask(Msg.Relay(to = member).json()) { reply -> // (wire.through)
+        else ask(Msg.Relay(to = member).json()) { reply ->
             if (reply.optString("op") == Op.RELAYED) hello()
             else {
                 said = Msg.Error.from(reply).said ?: "${via?.host?.label ?: "its host"} couldn't reach it"

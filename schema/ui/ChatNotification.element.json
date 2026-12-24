@@ -2,7 +2,7 @@
   "description": "The system notification an app posts when a chat finishes a turn or asks you something while you're elsewhere (the system's own banner, not drawn in the window): the picture on the left, the chat's name as its first line, what happened under it.",
   "apps": ["baude", "record", "phone"],
   "opens": ["a chat's turn ends or it asks a question or needs a permission answer, while its window is not in front or another chat is open, and the chat isn't in front of you on any machine of the mesh"],
-  "code": ["windowsignal.py:WindowSignal.tell_desktop", "windowsignal.py:WindowSignal.in_front_anywhere", "baudelib/client.py:Network.in_front", "telemetryview.py:Recorder.look", "baudelib/telemetry.py:Telemetry.front", "TelemetryStore.kt:TelemetryStore.fronts", "Mesh.kt:Mesh.inFront", "windowsignal.py:WindowSignal.tell_seen", "windowsignal.py:withdraw_seen", "recordreader.py:Reader.tell_seen", "Mesh.kt:Mesh.withdrawSeen", "Mesh.kt:Mesh.tellSeen", "SeenJob.kt:SeenJob", "baudelib/serversessions.py:ServerSessions.saw", "PhoneHost.kt:PhoneHost.saw", "windowproc.py:WindowProc.watch_left_remote", "widgets.py:desktop_notify", "widgets.py:notification_picture", "baudelib/notifier.py:Client", "baudelib/notifier.py:build", "tools/notifier/main.swift", "tools/macos-sign.sh", "Mesh.kt:Mesh.post", "NotificationPicture.kt:notificationPicture"],
+  "code": ["TelemetryStore.kt:TelemetryStore.fronts", "Mesh.kt:Mesh.inFront", "Mesh.kt:Mesh.withdrawSeen", "Mesh.kt:Mesh.tellSeen", "SeenJob.kt:SeenJob", "PhoneHost.kt:PhoneHost.saw", "tools/notifier/main.swift", "tools/macos-sign.sh", "Mesh.kt:Mesh.post", "NotificationPicture.kt:notificationPicture"],
   "copy": ["asks", "meta"],
   "parts": [
     {

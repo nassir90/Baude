@@ -1,7 +1,7 @@
-//! A chat's row's right-click menu, Python's whole (sidebarmenu.SidebarMenu.show_menu, bot_menu, group_submenu), for any
+//! A chat's row's right-click menu, whole, for any
 //! head: what's in it for the row right-clicked (its sections, each item's action and whether it's offered or greyed),
 //! the groups Move to Group lists, and the chats picked with Ctrl/⌘ or Shift and cut, to be pasted under a Bot
-//! (sessionsidebar's chosen and cut, #525). The heads draw it and do what's picked.
+//! (#525). The heads draw it and do what's picked.
 //!
 //! A chat on a host that's there, in sections: New session, Rename…, Promote | Move to Group ▸, Access…, Stop (at a
 //! turn) | Persist (a Bot's finished child on its archive clock), Archive or Unarchive (greyed at a turn), Move to
@@ -96,7 +96,7 @@ impl RowFacts {
             child_clock: chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some),
             taken_up: chat.taken_up != Some(false),
             top: depth == 0,
-            // (claude's, codex's: not Apple's or a local MLX model, which Python's program() named apart)
+            // (claude's, codex's: not Apple's or a local MLX model)
             model_can_be_bot: match model.as_deref() {
                 None => true,
                 Some(m) if m == "apple" || m.starts_with("mlx") => false,
@@ -288,8 +288,8 @@ pub fn group_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
 }
 
-/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it, as
-/// sessionsidebar.restore_group_state (a chat moved meanwhile, another group made, left as they are).
+/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it
+/// (a chat moved meanwhile, another group made, left as they are).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupsBefore {
     name: String,

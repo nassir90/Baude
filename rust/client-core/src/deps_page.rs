@@ -1,4 +1,4 @@
-//! Settings → Dependencies as both desktop frontends draw it (depsview.Page, decidersview.Group): for each host
+//! Settings → Dependencies as both desktop frontends draw it: for each host
 //! picked, what its features and its machine's apps need and whether it's there, a group for each thing that needs
 //! them, as its deps op says them; then the first host's Deciders. Asked again each time the page is shown.
 

@@ -1,4 +1,4 @@
-//! The window's ☰ menu (baudewindow.py's main menu): on the web, adding a host to the server this page came
+//! The window's ☰ menu: on the web, adding a host to the server this page came
 //! from, and signing out of it.
 
 use client_core::copy::say;

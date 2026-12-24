@@ -683,7 +683,7 @@ impl Mesh {
         }
     }
 
-    /// (Python's Mesh.reroute, once a minute) Records of members out of reach for an hour let go of; members linked
+    /// (once a minute) Records of members out of reach for an hour let go of; members linked
     /// to straight before kept while in reach (seen again, an hour at a time), let go of after KEEP_FOUND_S out of
     /// it; and links straight to members no longer wanted told to look again. Pins of members gone for KEEP_FOUND_S forgotten
     /// (forget_gone).
@@ -724,7 +724,7 @@ impl Mesh {
         }
     }
 
-    /// Is a link straight to member still wanted (Python's Mesh.wants): it's known (its record here, or it's been
+    /// Is a link straight to member still wanted: it's known (its record here, or it's been
     /// linked to straight within KEEP_FOUND_S), not deactivated or unlinked here, hasn't refused one, isn't this host,
     /// and isn't linked to otherwise (by a link other than except's own, or another being made from here).
     fn wants(&self, local: &str, member: &str, except: Option<u64>) -> bool {
@@ -857,7 +857,7 @@ impl Mesh {
         self.straight_to(member).into_iter().chain(by_name).collect()
     }
 
-    /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
+    /// The members reached now, nearest first (by hops, then id).
     pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
         let mut members: Vec<(usize, String)> = self
             .routes(local)
@@ -898,7 +898,7 @@ impl Mesh {
             .find(|m| self.name(local, own, m).to_lowercase() == low)
     }
 
-    /// Are there links made from here (Python's mesh.outs)?
+    /// Are there links made from here?
     pub(crate) fn has_outs(&self) -> bool {
         !self.configured.is_empty()
     }
@@ -1257,9 +1257,8 @@ impl Mesh {
         }
     }
 
-    /// The mesh has changed (Python's Mesh.changed): what runs here told of other members' providers, if that's news:
-    /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents
-    /// (agentproxy).
+    /// The mesh has changed: what runs here told of other members' providers, if that's news:
+    /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents.
     pub fn changed(server: &mut Server) {
         server.mesh.moved.notify_waiters();
         let mut view = server.mesh.view(server);
@@ -2509,8 +2508,8 @@ impl Mesh {
         }
     }
 
-    /// Requests to member to's host, sent in turn on one tunnel past hello, as Python's mesh.channel and
-    /// Shared._ask_all have it: their answers in order (an error answer's text as Err in its place); Err if it can't
+    /// Requests to member to's host, sent in turn on one tunnel past
+    /// hello: their answers in order (an error answer's text as Err in its place); Err if it can't
     /// be reached, or the tunnel's lost before they're answered.
     pub(crate) async fn ask_all<M: baude_wire::Message + Clone>(
         host: &Host,
@@ -2945,7 +2944,7 @@ static SSH_SAID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
 
 use crate::backoff::unresolved;
 
-/// Where a host process is, as people say it: user@host, through the mesh, or local (Python's wire.said_where).
+/// Where a host process is, as people say it: user@host, through the mesh, or local.
 pub(crate) fn said_where(place: &Where) -> String {
     match place.via {
         WhereVia::Mesh => say("senders.through_mesh", &[]),
@@ -2956,7 +2955,7 @@ pub(crate) fn said_where(place: &Where) -> String {
 
 /// Of a pass's failures ((place, error, reached), in the order tried; reached: a host process answered, and turned
 /// it down), the error that says most of why there's no link: a host's own word; else a name that resolved and
-/// answered (refused, keys, timed out); else that none resolved. Said with the name it was (Python's mesh.telling).
+/// answered (refused, keys, timed out); else that none resolved. Said with the name it was.
 fn telling(failed: &[(Place, String, bool)]) -> Option<String> {
     if failed.is_empty() {
         return None;

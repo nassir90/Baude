@@ -1,6 +1,6 @@
-//! A notebook of docs shown and edited as a Bot's Memory page shows a Bot's (botmemory.BotMemory), as its own entity,
+//! A notebook of docs shown and edited as a Bot's Memory page shows a Bot's, as its own entity,
 //! for any notebook client_core::docs::DocsView shows: a Bot's (the side panel's Memory page) or the host's Shared
-//! notebook (#596's Shared page, as shareddocs.SharedPage wraps BotMemory). Make one with
+//! notebook (#596's Shared page). Make one with
 //! `cx.new(|cx| DocsPane::new(network, runtime, cx))`, render the entity where it goes, and call
 //! `pane.update(cx, |p, cx| p.show(Some(DocsTarget { host, session }), cx))` (session: the Bot's id, or
 //! client_core::docs::SHARED); refresh(cx) as its agent's turn ends; show_pages(true, cx) for its list of pages.

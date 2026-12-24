@@ -9,11 +9,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /** Two boxes for one Inbox ask (this phone's, and another head's), each a HostDraft, on a host that keeps the box's
- * draft as baudelib/drafts.py does: what one writes comes into the other, the same text every time and never a copy
+ * draft: what one writes comes into the other, the same text every time and never a copy
  * after another, and a send empties it once, nothing from before it written back. */
 @RunWith(RobolectricTestRunner::class)
 class HostDraftTest {
-    /** The host: one ask's draft, kept and told the other box (draft_changed) as drafts.save keeps it. */
+    /** The host: one ask's draft, kept and told the other box (draft_changed). */
     private class Host {
         var draft: JSONObject? = null
         val boxes = mutableListOf<HostDraft>()

@@ -1,4 +1,4 @@
-//! The Inbox (Python's inbox.py): what a Bot's task, or a chat's model, asks of a person, kept by its host. A chat
+//! The Inbox: what a Bot's task, or a chat's model, asks of a person, kept by its host. A chat
 //! raises an ask with its own tools (inbox_raise with its session, on its tools' connection: `as`), or its model's
 //! AskUserQuestion call puts its questions in one; a task's script raises one with its run's token (the tasks port's).
 //! Every head that may manage the asking chat is told it, and told again as it changes (inbox_changed). A person
@@ -350,7 +350,7 @@ pub(crate) struct Inbox {
     untold: BTreeMap<String, String>,
     /// An ask changed: waits look again.
     changed: Arc<Notify>,
-    /// Asks answered to tell their chats: deliver soon (Python's woken).
+    /// Asks answered to tell their chats: deliver soon.
     pub woken: bool,
 }
 

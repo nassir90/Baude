@@ -1,5 +1,5 @@
-//! A tool call's card and a run of calls folded into a line, as the Python chat draws them (toolcards.ToolCard,
-//! ToolGroup, tool_input_view): what each kind of input and output reads as is client_core::tool_view's; this draws it.
+//! A tool call's card and a run of calls folded into a line:
+//! what each kind of input and output reads as is client_core::tool_view's; this draws it.
 
 use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
@@ -48,7 +48,7 @@ pub(super) struct Asks {
     pub background: bool,
     pub moving: BTreeSet<String>,
     /// The Inbox's asks waiting on the person, the hosts whose Inbox has come, and the asks' views kept: an
-    /// ask_user call's ask shown under it (inboxview.AskInChat).
+    /// ask_user call's ask shown under it.
     pub inbox: std::rc::Rc<InChat>,
     /// A permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): the chat's host takes circumvent
     /// and lists Codex models, and the chat isn't on Codex itself.
@@ -70,7 +70,7 @@ pub(super) fn trust_key(host: &str, folder: &str) -> String {
     format!("{host}\n{folder}")
 }
 
-/// How a card's ask is answered (windowremote's decide).
+/// How a card's ask is answered.
 #[derive(Clone)]
 pub(super) enum AskHow {
     Allow,
@@ -85,7 +85,7 @@ pub(super) enum AskHow {
     Circumvent,
 }
 
-/// An AskUserQuestion's form as it's being filled (toolcards.QuestionForm): each question's picks (its options' places)
+/// An AskUserQuestion's form as it's being filled: each question's picks (its options' places)
 /// and whether Other's picked, and Other's box for one's own answer.
 pub(super) struct QuestionForm {
     pub picks: RefCell<Vec<(BTreeSet<usize>, bool)>>,
@@ -278,7 +278,7 @@ pub(super) fn disclosure_head(
         .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
 }
 
-/// A run of calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it while one
+/// A run of calls folded into one line: "› 5 tool calls, 1 failed", a spinner after it while one
 /// runs; opened (⌄), the calls' cards under it. No shading, open or pointed at: an arrow and its words.
 pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
@@ -321,7 +321,7 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
     )
 }
 
-/// A call's card (toolcards.ToolCard): its name in bold, its Input and Output toggles, the line on what it's for; a
+/// A call's card: its name in bold, its Input and Output toggles, the line on what it's for; a
 /// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
 /// carried under it, no toggle to open.
 pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -338,7 +338,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     let m = c.metrics;
     // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live in place of its line;
     // once it's answered or gone from the Inbox, Answered under its line; till its host's Inbox has come, its line
-    // alone: toolcards.show_ask, inboxview.AskInChat)
+    // alone)
     let made = c.asks.inbox.by_call.get(&tool.id)
         .filter(|_| client_core::inboxask::ASKS_PERSON.contains(&tool.name.as_str()))
         .cloned()
@@ -375,7 +375,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .child(div().flex_shrink_0().max_w(px(m.body * 22.)).truncate().font_weight(FontWeight::BOLD).child(label))
         .when(has_input, |el| el.child(pill(history::input_word(&tool.name), false, input_open)))
         // (a command or subagent running in the foreground, its agent Claude Code's: Background moves it there, as
-        // Claude Code's Ctrl+B; it goes on, and the turn takes in what's sent meanwhile: toolcards.offer_background)
+        // Claude Code's Ctrl+B; it goes on, and the turn takes in what's sent meanwhile)
         .when(c.asks.background && tool.backgroundable() && tool_view::ask_for(tool, &c.asks.list).is_none(), |el| {
             let moving = c.asks.moving.contains(&tool.id);
             let (shell, id, what) = (c.shell.clone(), tool.id.clone(), history::tool_label(&tool.name));
@@ -473,7 +473,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             None => el.child(line),
         })
         // (Meta's open_form: the form it brought up, in its place here once it's done (pinned over Meta's box till
-        // then): metachat.form_slot)
+        // then))
         .children(super::meta_forms::slot(tool, c.shell, cx))
         .when(answered_in_inbox, |el| {
             el.child(div().pt(px(UNDER_LINE)).text_color(theme.muted_foreground).child(say("inbox.answered_in_chat", &[])))
@@ -487,8 +487,8 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .into_any_element()
 }
 
-/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny and Allow; answered once, both
-/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny, Always allow Bash and Allow; a
+/// A permission asked in the call's own card: "Allow: Bash?", Deny and Allow; answered once, both
+/// A permission asked in the call's own card: "Allow: Bash?", Deny, Always allow Bash and Allow; a
 /// question claude asks (AskUserQuestion), its form. Answered once, each let go of as one's pressed, till the ask's
 /// gone from the chat.
 fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -509,8 +509,8 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
             }
         })
     };
-    // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
-    // card's header names the tool, so no line asks it again: windowremote.permission_card)
+    // (the ask in its card: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
+    // card's header names the tool, so no line asks it again)
     ask_actions()
         .pt(px(8.))
         .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, Some(true)))
@@ -522,7 +522,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
         .into_any_element()
 }
 
-/// claude's AskUserQuestion (toolcards.QuestionForm), drawn from the call's own input: each question, its header dim
+/// claude's AskUserQuestion, drawn from the call's own input: each question, its header dim
 /// before it, its options (one picked, or several if it says so) each with its description under it, and Other with a
 /// box for one's own answer. Answer sends {question: the labels picked, comma-joined} back in the call's input once
 /// every question has one; Skip declines them all.
@@ -796,7 +796,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
     }
 }
 
-/// A call's arguments as a table (toolcards._kv_rows): each name in words, dim, at the right of its column; its value
+/// A call's arguments as a table: each name in words, dim, at the right of its column; its value
 /// at the left of the other, monospaced if it wasn't text, a block of its own if it's long.
 fn kv_table(id: &str, rows: &[KvRow], m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
@@ -906,11 +906,11 @@ fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Rang
     (shown, runs)
 }
 
-/// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
+/// An edit's hunk: the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
 fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
     // (the theme's red and green at the diff.*-line alphas, light or dark, each line's the box's width: as GTK's
-    // .diff-del / .diff-add rows, Python's diff_block)
+    // .diff-del / .diff-add rows)
     let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
     let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
     let theme = cx.theme().clone();
@@ -1265,7 +1265,7 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     (blocks, open)
 }
 
-/// A call of the mesh's tools that starts a session on a host or messages a chat there (windowremote.MeshCard, GTK's
+/// A call of the mesh's tools that starts a session on a host or messages a chat there (GTK's
 /// mesh_card), else None. A start: a line as a subagent's row is, [mark] its title in bold over its host and model and
 /// what became of it, its Prompt toggle, ›, the whole line opening that chat as the sidebar does; a message: a grey
 /// bubble at the left, "to <chat> on <host>" at its top (the chat a link to it), its words cut at MESSAGE_CUT with Show

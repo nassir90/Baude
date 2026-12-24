@@ -1,4 +1,4 @@
-//! The edits a message box makes as it's typed in (composerview.py's ComposerMarkdown), as plain text, for every
+//! The edits a message box makes as it's typed in, as plain text, for every
 //! head's box (a chat's, an Inbox ask's, a reply's): Tab and Shift+Tab move list items in or out a level (a bullet
 //! two spaces, a number its marker's width) and a code block's lines four spaces; Enter on a list item starts the
 //! next one, or ends the list on an empty one. Positions are in characters.
@@ -10,7 +10,7 @@ use regex_lite::Regex;
 /// A list item's start: its indent, its marker (a bullet, or a number with . or )), then a space.
 static LIST_ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\s*)([-*+•◦]|\d+[.)])\s").expect("a regex"));
-/// A list item, its indent, marker and text (markdownview._ITEM).
+/// A list item, its indent, marker and text.
 static ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\s*)([-*+•◦]|\d+[.)])\s+(.*)$").expect("a regex"));
 static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*```").expect("a regex"));

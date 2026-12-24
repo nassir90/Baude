@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take. Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its items.",
+  "description": "A host's health: what's wrong on its machine now, and the memory it and its agents take. Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its items.",
   "properties": {
     "items": {
       "type": "array",

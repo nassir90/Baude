@@ -1,4 +1,4 @@
-//! A chat's pictures as it shows them (imageviews.FixedPicture): sized from the file's header at once, so the chat's
+//! A chat's pictures as it shows them: sized from the file's header at once, so the chat's
 //! laid out right away; decoded off the main thread at the size it's shown at, not the file's (a screenshot thousands of
 //! pixels wide, uploaded whole on its first paint, held a frame up for 80 ms). The large view decodes the original.
 

@@ -1,8 +1,7 @@
 {
-  "description": "The host process's item in macOS's menu bar (baude_headless.py serve): a few words of what it is doing, the sessions at a turn or asking, and Quit.",
+  "description": "The host process's item in macOS's menu bar (baude-daemon serve): a few words of what it is doing, the sessions at a turn or asking, and Quit.",
   "apps": ["baude"],
   "opens": ["click the item in the menu bar"],
-  "code": ["baudelib/menubar.py:say"],
   "copy": ["host_menu"],
   "parts": [
     {

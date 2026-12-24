@@ -1,5 +1,5 @@
 //! What a window does with a chat on its host: start one, attach to it and read its transcript, send it what's
-//! typed, change its model, effort, mode or fast mode (and ask its agent what they are), as windowremote.py does.
+//! typed, change its model, effort, mode or fast mode (and ask its agent what they are).
 
 use std::collections::BTreeMap;
 
@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The model, effort, mode and fast mode a chat is started with (or a draft's, till it's started).
-/// A new chat started as another's child (a chat's right-click → New session: windowremote.new_agent_session): told
+/// A new chat started as another's child (a chat's right-click → New session): told
 /// as started by it (spawned_by), so every head lists it under it; a Bot's, or a Bot's child's, started as that Bot's
 /// (bot_of); in its group.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +28,7 @@ pub struct ChildOf {
     pub spawned_by: String,
     pub bot_of: Option<crate::wire::types::StartBotOf>,
     pub group: Option<String>,
-    /// The parent's model, effort and subscription, taken by the child as Python's draft took them.
+    /// The parent's model, effort and subscription, taken by the child.
     pub model: Option<String>,
     pub effort: Option<String>,
     pub account: Option<String>,
@@ -298,7 +298,7 @@ impl ChatOptions {
 }
 
 /// The start of a new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
-/// windowremote.py starts one when a window opens (what's typed is sent once it's there: send_chat).
+/// one is started when a window opens (what's typed is sent once it's there: send_chat).
 /// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
 /// says is missed; None, the window attaches itself later. child: a child of another chat (ChildOf).
 /// Network::start_session makes it, on whichever host.
@@ -831,7 +831,7 @@ fn setting_reply_matches_the_agent_request_even_without_a_payload() {
     assert!(host.mode_requests.0.is_empty());
 }
 
-/// How a background_tasks request went, once the agent's answered (windowdrafts.send_to_background's done/refused):
+/// How a background_tasks request went, once the agent's answered:
 /// Ok, moved; Err(None), nothing to move (it ended, or isn't a task yet: `backgrounded: false`); Err(Some(why)),
 /// refused. None: no answer yet.
 pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> Option<Result<(), Option<String>>> {
@@ -863,7 +863,7 @@ pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> 
     })
 }
 
-/// What a window asks a chat's agent as it opens it (windowremote.h_control_response): initialize (its models and
+/// What a window asks a chat's agent as it opens it: initialize (its models and
 /// mode), get_settings (its effort) and get_context_usage (the context bar).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatAsked {
@@ -940,7 +940,7 @@ impl ChatAsked {
     }
 }
 
-/// A token count as the context bar says it (chatparts.fmt_tokens): 950, 24.5k, 1.2M.
+/// A token count as the context bar says it: 950, 24.5k, 1.2M.
 pub fn fmt_tokens(n: u64) -> String {
     let short = |v: f64| format!("{v:.1}").trim_end_matches(".0").to_owned();
     if n >= 1_000_000 {
@@ -978,7 +978,7 @@ pub fn context_count(usage: &ContextUsage) -> Option<(String, f64)> {
     Some((count, (used as f64 / total as f64).min(1.0)))
 }
 
-/// Whether a model's run on your own machines, which costs nothing a token (providers.runs_free): Apple's, MLX's,
+/// Whether a model's run on your own machines, which costs nothing a token: Apple's, MLX's,
 /// Ollama's, or one of those on another host of the mesh (as an agent there, or its mesh endpoint here).
 pub fn runs_free(model: &str) -> bool {
     let local = |p: &str| model == p || model.starts_with(&format!("{p}/"));
@@ -998,7 +998,7 @@ pub fn runs_free(model: &str) -> bool {
 }
 
 /// What a chat's spent, as the status bar says it: $0.0125; a model run on your own machines while it's spent nothing,
-/// "$0.00 (local)", so it reads as a price and not as one missing (windowproc.cost_said, P264-1).
+/// "$0.00 (local)", so it reads as a price and not as one missing (P264-1).
 pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
     if cost.is_none() && model.is_some_and(|m| m.starts_with("codex/")) {
         return say("status_bar.cost_unreported", &[]);
@@ -1010,11 +1010,11 @@ pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
     say("status_bar.cost", &[("cost", format!("{cost:.4}").into())])
 }
 
-/// The context bar as it's shown (chatparts.ContextUsage): its count, its fill and its tooltip. From get_context_usage's
+/// The context bar as it's shown: its count, its fill and its tooltip. From get_context_usage's
 /// answer: "24k / 200k", the share used, "Context window usage: 12%" and what the tokens are; the window it says is
 /// remembered for its model. Before a session's said: the window its model last had, "— / 200k" (P286-1); else "—".
-/// A line said at a chat's end, after its conversation, till something's sent to it (baudewindow.show_cut,
-/// show_resume).
+/// A line said at a chat's end, after its conversation, till something's
+/// sent to it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EndLine {
     /// A restart cut its last turn short: "Cut short by a restart", and Continue.
@@ -1037,7 +1037,7 @@ pub fn end_lines(chat: &crate::wire::types::Session) -> Vec<EndLine> {
 
 /// What's said of the subscription a chat runs on while it's out on its host (P765, P805): disabled, or exhausted
 /// (with when its limit resets, while that's ahead); None while it's usable. What's sent meanwhile waits in the
-/// chat's queue on its host and goes once it's back (hostqueue.py). As windowremote.banner_text's "disabled".
+/// chat's queue on its host and goes once it's back.
 /// (Said till its reset: next_reset says when to look again.)
 pub fn subscription_out(chat: &crate::wire::types::Session) -> Option<String> {
     let name = chat
@@ -1059,7 +1059,6 @@ pub fn subscription_out(chat: &crate::wire::types::Session) -> Option<String> {
 }
 
 /// When a chat's host resumes it: "Resumes at 3:20 PM", or "Resumes Tuesday at 3:20 PM" past today
-/// (subscriptionpage.resume_line).
 pub fn resume_line(at: f64) -> String {
     let time = crate::when::clock_time(at);
     if crate::when::is_today(at) {
@@ -1069,10 +1068,10 @@ pub fn resume_line(at: f64) -> String {
     }
 }
 
-/// Whether a chat's conversation is more than its model's window holds (chatparts.ContextUsage.over, Exhausted):
+/// Whether a chat's conversation is more than its model's window holds (Exhausted):
 /// "Context Exhausted" said over its box and its send button off, till a model with a bigger window's picked or the
 /// conversation's cleared. Not while a turn runs (its Stop stays), and never for Codex, which compacts the thread
-/// before its next turn (windowproc.show_context).
+/// before its next turn.
 pub fn context_exhausted(usage: Option<&ContextUsage>, model: Option<&str>, busy: bool) -> bool {
     let Some(usage) = usage.filter(|_| !busy) else { return false };
     if model.and_then(crate::account_picker::program_of) == Some("codex") {
@@ -1086,7 +1085,7 @@ pub fn context_exhausted(usage: Option<&ContextUsage>, model: Option<&str>, busy
 }
 
 pub fn context_shown(usage: Option<&ContextUsage>, model: Option<&str>) -> (String, f64, String) {
-    // (claude's own default, no model picked: "default", as models.said_window keys it)
+    // (claude's own default, no model picked: "default")
     let model = Some(model.filter(|m| !m.is_empty()).unwrap_or("default"));
     if let Some(usage) = usage
         && let Some((count, fill)) = context_count(usage)
@@ -1127,7 +1126,7 @@ pub fn context_shown(usage: Option<&ContextUsage>, model: Option<&str>) -> (Stri
 }
 
 /// The context window each model's sessions last said they had (get_context_usage's maxTokens), by the model's value,
-/// for its next session's bar before that one's said (models.said_window): kept in the cache's windows.json.
+/// for its next session's bar before that one's said: kept in the cache's windows.json.
 pub(crate) mod windows {
     use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
@@ -1270,7 +1269,7 @@ fn mode_program(model: Option<&str>) -> &'static str {
     }
 }
 
-/// The mode a new chat starts in, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
+/// The mode a new chat starts in, not the last one's: Codex's manual, else auto.
 pub fn default_mode(model: Option<&str>) -> &'static str {
     if mode_program(model) == "codex" {
         "default"
@@ -1332,7 +1331,7 @@ pub fn effort_label(effort: &str) -> String {
     }
 }
 
-/// What's done to a chat from its row's menu (sidebarmenu.SidebarMenu): renamed, archived or brought back, its turn
+/// What's done to a chat from its row's menu: renamed, archived or brought back, its turn
 /// stopped, or moved to the trash, by its host.
 impl Client {
     pub async fn rename_chat(&self, session: &str, title: &str) -> Result<(), Error> {
@@ -1507,7 +1506,7 @@ mod mode_tests {
 }
 
 /// The soonest a subscription's exhaustion among chats resets, ahead of now (seconds since 1970): when what
-/// subscription_out says of them changes by itself (windowremote's exhausted_timer).
+/// subscription_out says of them changes by itself.
 pub fn next_reset<'a>(chats: impl IntoIterator<Item = &'a crate::wire::types::Session>) -> Option<f64> {
     let now = crate::when::now();
     chats
@@ -1557,7 +1556,7 @@ mod subscription_out_tests {
             Some("Subscription Work is disabled")
         );
         assert!(subscription_out(&chat(serde_json::json!({"id": "a"}))).is_none());
-        // (disabled, its exhaustion's reset passed: disabled said, as windowremote's banner)
+        // (disabled, its exhaustion's reset passed: disabled said)
         assert_eq!(
             subscription_out(&chat(serde_json::json!({"id": "a", "account_disabled": true, "account_exhausted": true,
                 "account_resets": past}))).as_deref(),

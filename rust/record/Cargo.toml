@@ -16,10 +16,11 @@ required-features = ["gpui"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame saved once it's settled (frontend_gpui::snapshot)
 snapshot = ["gpui", "frontend-gpui/snapshot"]
-gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:futures-util"]
+gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:baude-nouns", "dep:futures-util"]
 
 [dependencies]
 baude-scene = { workspace = true, optional = true }
+baude-nouns = { workspace = true, optional = true }
 baude-theme.workspace = true
 client-core.workspace = true
 serde_json.workspace = true

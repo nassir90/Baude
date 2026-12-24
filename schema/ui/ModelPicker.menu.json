@@ -2,7 +2,6 @@
   "description": "The popover under the header's model button: a command palette over every model the chat can run, with a search box on top and the models listed under their family's name.",
   "apps": ["baude"],
   "opens": ["header model button"],
-  "code": ["pickers.py:ModelPicker", "pickers.py:model_family", "pickers.py:model_icon", "pickers.py:MODEL_PROGRAMS", "windowdrafts.py:WindowDrafts.sync_models", "windowdrafts.py:WindowDrafts.sync_providers", "windowdrafts.py:WindowDrafts.on_model_changed"],
   "copy": ["model_picker", "common"],
   "phone": {
     "does": "A pane over the page under the model button (a chat's, or Meta's), 280 wide, from just under the button down to the top of the bottom bar at most (the keyboard's top while it's up), scrolling past that; a tap outside it or Back closes it. Its search field and each model row are one height (34), the field's icon over the rows' logos",
@@ -56,6 +55,5 @@
   "decisions": [
     {"said": "So many models it's confusing: the list should be like the Cmd+K menu, a search bar on top and monotone icons per family, rows the same height across the provider, model, effort and mode dropdowns", "rule": "Every app's model picker is a command palette: a search box on top, models under their family's heading with the family's monochrome logo, and its rows the same height as the provider, effort and mode pickers' rows.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#100"}]},
     {"said": "Model selector pane on mobile doesn't need to be so long (right now it expands to fill the full screen vertically). Have it just fill the part below the model name and the part above hte bottom bar", "rule": "Every app's model picker hangs under the model button and never fills the screen: it is no taller than the room it has below the button (on the phone, down to the top of the bottom bar, or the keyboard's top), at most 420 px on the desktop, scrolling past that", "decided": "2026-11-22", "source": [{"session": "f24332de-9555-4279-8489-ffa7dbcf54c9", "message": "30af64bb-6804-4040-984b-d3fd2a444e53"}]}
-  ],
-  "scenes": ["60p-models-antigravity", "60n-models-mesh", "60m-models-any-case", "55h-network-models", "60-effort-unavailable"]
+  ]
 }

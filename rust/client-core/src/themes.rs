@@ -1,11 +1,11 @@
-//! The theme Settings has picked (themelook.picked): what every app draws in, unless it was started with
+//! The theme Settings has picked: what every app draws in, unless it was started with
 //! --no-theme (BAUDE_NO_THEME=1). Its package, or its folder for a theme without one.
 
 use std::path::PathBuf;
 
 use crate::state::Settings;
 
-/// A theme's name: 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit (themes.NAME).
+/// A theme's name: 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit.
 pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
@@ -13,7 +13,7 @@ pub fn is_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
 }
 
-/// Where installed themes are (themes.folder).
+/// Where installed themes are.
 pub fn folder() -> Option<PathBuf> {
     use etcetera::BaseStrategy;
     Some(

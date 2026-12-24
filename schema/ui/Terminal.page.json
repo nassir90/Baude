@@ -7,13 +7,6 @@
   "opens": [
     "☰ → Terminal"
   ],
-  "code": [
-    "terminalpane.py:TerminalView",
-    "terminalpane.py:TerminalPane",
-    "terminalpane.py:TerminalWindow",
-    "multiplexterm.py:HostedTerminal",
-    "baudelib/hostterminal.py:HostTerminal"
-  ],
   "copy": [
     "multiplex",
     "browser",
@@ -132,9 +125,5 @@
         "multiplex.host_gone"
       ]
     }
-  ],
-  "scenes": [
-    "38f-terminal",
-    "38f-terminal-window"
   ]
 }

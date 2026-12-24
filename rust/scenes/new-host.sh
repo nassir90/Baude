@@ -51,6 +51,11 @@ S
     for _ in $(seq 100); do [ -S "$box/desk/run/host.sock" ] && break; sleep 0.1; done
     serve studio Studio "$box/ssh" >"$box/studio.log" 2>&1 </dev/null & pids+=("$!")
     for _ in $(seq 100); do [ -S "$box/studio/run/host.sock" ] && break; sleep 0.1; done
+    # (a picture: a chat in the left bar, or it's never taken for drawn)
+    if [ -n "${OUT:-}" ]; then
+        echo '{"folders": {"home": ""}, "chats": [{"key": "tea", "folder": "home", "title": "Tea history", "prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/chats.json"
+        (as studio "$target/seed-scenes" "$box/studio/run/host.sock" "$box/chats.json") >/dev/null 2>"$box/seed.log" || cat "$box/seed.log"
+    fi
     args=(--light --scene "new-host:$case:Desk")
     if [ -n "${KEPT:-}" ]; then
         id=$(sed -nE 's/.*"id":"([^"]+)".*/\1/p' "$box/desk.log" | head -1)

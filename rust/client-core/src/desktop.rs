@@ -1,4 +1,4 @@
-//! What the desktop's sessions sidebar lists (sessionsidebar.py, sessionlist.py), and the names it gives chats and
+//! What the desktop's sessions sidebar lists, and the names it gives chats and
 //! folders.
 
 use std::{
@@ -28,7 +28,7 @@ pub struct SidebarGroup {
     /// The window's own folder: its heading in the accent.
     pub current: bool,
     /// Where its heading's + starts a chat: (host key, folder); None: no folder (Bots, Claude Desktop's, Archived), or
-    /// a host out of reach (sessionsidebar.header_row).
+    /// a host out of reach.
     pub start_in: Option<(String, String)>,
 }
 
@@ -62,7 +62,7 @@ impl SidebarRow {
     }
 }
 
-/// A working chat's dot pulsing (widgets.Ticker): its opacity eased from 1 to 0.25 and back, each way
+/// A working chat's dot pulsing: its opacity eased from 1 to 0.25 and back, each way
 /// motion.pulse (0.9 s) long, `secs` into the pulse; 0.6 still while its window isn't the one looked at.
 pub fn pulse(secs: f64, looked_at: bool) -> f32 {
     if !looked_at {
@@ -77,10 +77,10 @@ pub fn pulse(secs: f64, looked_at: bool) -> f32 {
     (1. - 0.75 * ease) as f32
 }
 
-/// How often a pulsing dot is drawn again, a second (widgets.Ticker.PULSE_FPS: an opacity needs few to look smooth).
+/// How often a pulsing dot is drawn again, a second (an opacity needs few to look smooth).
 pub const PULSE_FPS: u64 = 10;
 
-/// A chat's dot in the sidebar (sessionsidebar.StatusDot).
+/// A chat's dot in the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dot {
     Working,
@@ -121,7 +121,7 @@ fn unseen(chat: &Session) -> bool {
     chat.ended.as_ref().and_then(Option::as_ref).is_some() && chat.ended != chat.seen
 }
 
-/// The open chat's last turn's end to tell its host as seen (wire's Seen, windowsignal.tell_seen): ended and not
+/// The open chat's last turn's end to tell its host as seen (wire's Seen): ended and not
 /// seen yet, and this head has its transcript up to that end. Some((the end's uuid, upto)): tell it, once per end;
 /// the host then tells every head, each taking back its dot and its notification. The head says when it's shown
 /// (its window in front, the chat on screen, scrolled to its end).
@@ -134,8 +134,7 @@ pub fn seen_to_tell(app: &crate::state::AppState, item: &crate::state::HostItem)
     let remote = app.hosts.remotes.get(&item.host)?;
     let transcript = remote.transcripts.get(&item.id)?;
     let need = end.size.as_i64().unwrap_or(i64::MAX);
-    // (as far as it's fetched; attached, every frame since come as it was said: up to the end, as windowsignal's
-    // shown_upto takes all that's mirrored)
+    // (as far as it's fetched; attached, every frame since come as it was said: up to the end)
     let fetched = transcript.chunks.values().map(|c| c.next).max().unwrap_or(0).max(transcript.size) as i64;
     let upto = if remote.attached.contains_key(&item.id) { fetched.max(need) } else { fetched };
     (upto >= need).then_some((end.uuid, upto))
@@ -149,7 +148,7 @@ pub fn last_used(chat: &Session) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// When a chat was made: its `created` timestamp, falling back to `last_used` (sessionlist.made_at).
+/// When a chat was made: its `created` timestamp, falling back to `last_used`.
 pub fn made_at(chat: &Session) -> f64 {
     chat.created
         .as_ref()
@@ -170,7 +169,7 @@ fn date_group_rank(key: &str) -> u32 {
     }
 }
 
-/// A folder as people say it: under home, with ~ (sessionlist.pretty_path).
+/// A folder as people say it: under home, with ~.
 pub fn pretty_path(path: &str, home: Option<&str>) -> String {
     match home.filter(|home| !home.is_empty()) {
         Some(home) if path == home => "~".into(),
@@ -190,7 +189,7 @@ pub fn folder_name(folder: &str) -> &str {
         .unwrap_or(folder)
 }
 
-/// Claude Desktop's per-chat scratch folders, a Mac's and Linux's: one "No folder" group (sessionlist.SCRATCH_MARKS).
+/// Claude Desktop's per-chat scratch folders, a Mac's and Linux's: one "No folder" group.
 const SCRATCH_MARKS: [&str; 2] = [
     "/.config/Claude/scratch-workspaces/",
     "/Library/Application Support/Claude/scratch-workspaces/",
@@ -200,8 +199,8 @@ pub fn is_scratch(path: &str) -> bool {
     SCRATCH_MARKS.iter().any(|mark| path.contains(mark))
 }
 
-/// A folder group's key, the name its heading shows and its tooltip (sessionlist.session_group,
-/// short_group_label): no folder known is "?", Claude Desktop's scratch folders are "scratch".
+/// A folder group's key, the name its heading shows and its tooltip:
+/// no folder known is "?", Claude Desktop's scratch folders are "scratch".
 pub fn folder_group(cwd: Option<&str>, home: Option<&str>) -> (String, String, String) {
     match cwd.filter(|cwd| !cwd.is_empty()) {
         None => {
@@ -332,7 +331,7 @@ pub fn health_item_label(item: &HealthItem) -> String {
     }
 }
 
-/// A row of the health light's list (healthlight.item_row): its icon, its title, and what's under it.
+/// A row of the health light's list: its icon, its title, and what's under it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthRow {
     pub icon: &'static str,
@@ -382,7 +381,7 @@ pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String>
     ))
 }
 
-/// The Groups filter's groups, as sessionsidebar.known_groups lists them: Desktop first while there are Claude
+/// The Groups filter's groups: Desktop first while there are Claude
 /// Desktop's chats (or the terminal's) here or on a host, then each group by name (those made, those chats are put
 /// in, those hosts' chats were started in), then No group ("").
 pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {
@@ -398,7 +397,7 @@ pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<S
     first.into_iter().chain(rest).chain([String::new()]).collect()
 }
 
-/// A chat's row's tooltip (sessionsidebar.session_row's and bot_row's): its name, its folder, the host it's on when
+/// A chat's row's tooltip: its name, its folder, the host it's on when
 /// that's another machine's (deactivated, or not reachable since when), the messages held for it, its group and the
 /// worktree it's in.
 pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {
@@ -445,7 +444,7 @@ pub fn row_tips(app: &AppState, view: &ViewState, groups: &[SidebarGroup]) -> st
 /// Where Claude Code and Claude Desktop make a chat's worktree, in its repository's folder.
 const WORKTREES: &str = "/.claude/worktrees/";
 
-/// What's in the way of the host New session's on (sidebarmenu.host_state), as a chat on it says it: None while
+/// What's in the way of the host New session's on, as a chat on it says it: None while
 /// it's there; deactivated; out of reach, and why; not known yet (forgotten, or a member not listed yet), looked for.
 /// name: what it was called when it was picked, for one not known.
 pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
@@ -500,7 +499,7 @@ fn group_of<'a>(app: &'a AppState, view: &'a ViewState, host: &str, chat: &'a Se
         .unwrap_or("")
 }
 
-/// The group a new chat's put in (sessionsidebar.new_group): the one group picked in the Groups filter; else, the
+/// The group a new chat's put in: the one group picked in the Groups filter; else, the
 /// chats listed all in one group, that one (not counting the open one not written in yet, an archived one, nor one a
 /// Bot or another chat started); none picked, no group (""); else the open chat's, if it's one of those picked.
 pub fn new_chat_group(app: &AppState, view: &ViewState, listed: &[SidebarGroup]) -> String {
@@ -526,7 +525,6 @@ pub fn new_chat_group(app: &AppState, view: &ViewState, listed: &[SidebarGroup])
 }
 
 /// A new chat's group (new_chat_group) picked in the Groups filter too, if it isn't, so the chat's listed
-/// (sessionsidebar.put_in).
 pub fn put_in(view: &mut ViewState, group: &str) {
     if !view.sidebar_groups.is_empty() {
         view.sidebar_groups.insert(group.to_owned());
@@ -589,7 +587,7 @@ pub fn sidebar_groups_at(
             .iter()
             .filter(|chat| !remote.chats.iter().any(|listed| listed.id == chat.id));
         // (a new chat not written in yet: left out, but the open one once it's begun, typed into or sent, as
-        // "New session" first in its folder before its host has it as a chat: sessionsidebar's unsaved row)
+        // "New session" first in its folder before its host has it as a chat)
         let begun = |chat: &Session| {
             view.selected_chat.as_ref().is_some_and(|s| s.host == *key && s.id == chat.id)
                 && (remote
@@ -627,7 +625,7 @@ pub fn sidebar_groups_at(
 
     let listed: BTreeSet<&str> = entries.iter().map(|e| e.chat.id.as_str()).collect();
     // (the open chat, archived, and those up its spawned_by chain that are too: listed where they'd be, greyed, till
-    // another chat's opened (sessionsidebar.open_archived, BaudeInternal#406))
+    // another chat's opened (BaudeInternal#406))
     let kept: BTreeSet<&str> = {
         let find = |id: &str| entries.iter().find(|e| e.chat.id == id);
         let open = view.selected_chat.as_ref().and_then(|s| entries.iter().find(|e| e.host == s.host && e.chat.id == s.id));

@@ -1,4 +1,4 @@
-//! A chat's transcript kept on this machine, its end as it was last read (client.py's mirror, P644): a chat opened
+//! A chat's transcript kept on this machine, its end as it was last read (P644): a chat opened
 //! again after the app's started anew shows what it had at once, from here, and only what's newer is fetched from its
 //! host (chat::first_read reads on from where what's held ends). Kept by its host's own id and the chat's, with when
 //! it was last rotated: a Bot rotated since (a new conversation) or a transcript shorter than what's kept (another

@@ -1,8 +1,8 @@
-//! A notebook of docs on a host, shown and edited as a Bot's Memory page shows a Bot's (botmemory.BotMemory): its
+//! A notebook of docs on a host, shown and edited as a Bot's Memory page shows a Bot's: its
 //! Home (the memory op: Home.md) and its other pages (bot_docs), each in the page editor, what an agent wrote there
 //! since you last decided shown as tracked changes decided from the review bar, what's written, accepted or rejected
 //! saved to its host a moment after (merged with what the agent wrote meanwhile). Which notebook is the caller's
-//! (DocsView::show): a Bot's (its session), or the host's Shared notebook (session "shared": shareddocs.SharedPage).
+//! (DocsView::show): a Bot's (its session), or the host's Shared notebook (session "shared").
 //!
 //! The view is a state machine both frontends drive: what it asks of its host comes out as [`Ask`]s, each sent with
 //! [`DocsRequest::send`] and its reply handed back to [`DocsView::took`]; [`DocsView::tick`] sends a save that's due.
@@ -26,13 +26,13 @@ use crate::{
     review::{Bar, Whole},
 };
 
-/// What's typed, saved this long after the last key (botmemory.SAVE_MS).
+/// What's typed, saved this long after the last key.
 pub const SAVE_MS: u64 = 600;
 /// A save the agent's writing came before: sent again on what it wrote, this many times in all.
 const TRIES: u32 = 3;
 /// The page a link to the memory may name (Memory or Home: Home).
 pub const ALIASES: [(&str, &str); 1] = [("Memory", HOME)];
-/// The Shared notebook's session (baudelib/shared.py SESSION): no chat's or Bot's.
+/// The Shared notebook's session: no chat's or Bot's.
 pub const SHARED: &str = "shared";
 
 /// The notebook shown: the host it's on, and its session (a Bot's id, or SHARED).
@@ -1358,7 +1358,7 @@ pub async fn shared_has_pages(client: &Client) -> bool {
         Ok(DocsReply::BotDocs(home)) if home.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
 }
 
-/// The host whose Shared notebook to show (shareddocs.SharedPage.show): this machine's if its own has pages, else the
+/// The host whose Shared notebook to show: this machine's if its own has pages, else the
 /// first host's that has, else this machine's (where what's written starts it). hosts: the hosts there, this
 /// machine's first; has: which of them have pages.
 pub fn shared_keeper<'a>(hosts: &'a [String], has: &[bool]) -> Option<&'a String> {

@@ -1,4 +1,4 @@
-//! What the app tells this machine's host for Telemetry while it collects (telemetryview.Recorder): its process
+//! What the app tells this machine's host for Telemetry while it collects: its process
 //! (hello, so the host samples it), and each chat event as it happens, timestamped — a chat opened in a window, the
 //! chat in front (someone at the machine), left, a turn sent — queued while the host isn't there.
 

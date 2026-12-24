@@ -1,4 +1,4 @@
-//! The Files page (codeview.FilesPage, schema/ui/Files.panel.json): the chat's folder as a tree (closed and open folder
+//! The Files page (schema/ui/Files.panel.json): the chat's folder as a tree (closed and open folder
 //! icons, no expanders; joined tree lines from each open folder to its last row; what git ignores dimmed; the system's
 //! thumbnails), or one folder at a time as a gallery (its folders as buttons, then its pictures in justified rows).
 //! What's read and laid out is client_core::side_panel::files'. A view of its own (FilesPage), given the folder of the
@@ -167,6 +167,11 @@ impl FilesPage {
         if self.scene.as_slice() != scene {
             self.scene = scene.to_vec();
         }
+    }
+
+    /// One clicked waits to be opened by the window's next draw (take_lightbox, take_elsewhere).
+    pub fn opening(&self) -> bool {
+        self.state.lightbox.is_some() || self.state.elsewhere.is_some()
     }
 
     /// A picture clicked, for the window's large view: its folder's pictures and the one clicked.

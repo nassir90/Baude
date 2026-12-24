@@ -53,7 +53,7 @@ private const val WIDEST = 320 // (a column no wider than this, of its widest ce
 private val FIXED = mapOf("Message" to 420, "Rules" to 320, "Involved Object" to 260) // (the desktop's, by title)
 private val GROWS = setOf("Message", "Rules")
 
-/** Two sort keys compared (-1, 0, 1), as kubeview.kube_order does: numbers (and lists of them) before text, nothing last;
+/** Two sort keys compared (-1, 0, 1): numbers (and lists of them) before text, nothing last;
  * a list against a number by their texts. */
 fun kubeOrder(a: Any?, b: Any?): Int {
     val x = norm(a)
@@ -197,7 +197,7 @@ private fun PodButtons(st: KubeState, row: Msg.KubeRow) {
     }
 }
 
-/** The table of a kind's objects (the ColumnView of kubeview): a header to sort by and resize, a row to select (twice:
+/** The table of a kind's objects: a header to sort by and resize, a row to select (twice:
  * a namespace's pods, a definition's objects); the columns scroll sideways together. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

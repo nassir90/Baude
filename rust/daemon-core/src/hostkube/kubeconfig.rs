@@ -1,5 +1,5 @@
-//! The kubeconfig as the host reads it itself, and kubectl run (lookupkube.py's part hostkube reaches): the files
-//! kubectl would read and their contexts, clusters and current context, read line by line as Python reads them (no
+//! The kubeconfig as the host reads it itself, and kubectl run: the files
+//! kubectl would read and their contexts, clusters and current context, read line by line (no
 //! YAML parser: a file caught half written is told by how it ends); the contexts kept per the files' stamp, and what's
 //! kept of a cluster let go of as its context goes (forget); one thread watching the files for every watcher; whether
 //! a context has gone; kubectl's arguments and runs, with BAUDE_KUBE_FAULT's injected failures; a watch's events.
@@ -786,7 +786,7 @@ pub(crate) fn kube_run(
     kube_run_opt(tool, &args, timeout, input)
 }
 
-/// kube_run with an argv that may hold None (Python's TypeError once subprocess is reached, after the fault check).
+/// kube_run with an argv that may hold None (an error, after the fault check).
 pub(crate) fn kube_run_opt(
     tool: &str,
     args: &[Option<&str>],
@@ -871,7 +871,7 @@ pub(crate) fn kube_get_t(context: &str, args: &[&str], timeout: f64) -> Result<S
     kube_get_opt(context, &args, timeout)
 }
 
-/// kube_get with arguments that may be None (a TypeError, as Python's subprocess raises).
+/// kube_get with arguments that may be None (an error).
 pub(crate) fn kube_get_opt(
     context: &str,
     args: &[Option<&str>],

@@ -76,7 +76,7 @@ class OwnRevert(val can: () -> Boolean, val commit: (Reverting, String) -> Unit)
 
 private val CLAUDE_TOOLS = listOf("Read", "Grep", "Glob", "Bash", "Edit", "Write", "WebFetch", "WebSearch")
 
-/** A call's name as its card says it (meta.tool_title): Claude Code's as they are, Meta's own in words, another MCP
+/** A call's name as its card says it: Claude Code's as they are, Meta's own in words, another MCP
  * server's as every chat's cards say it (Mesh / Start session). */
 fun metaToolTitle(name: String): String {
     val n = name.removePrefix("mcp__meta__")
@@ -93,7 +93,7 @@ private fun pythonStr(v: Any?): String = when (v) {
 
 private fun firstLine(text: String) = text.lines().firstOrNull { it.isNotBlank() }.orEmpty()
 
-/** What a call was for, in a line (meta.tool_summary). */
+/** What a call was for, in a line. */
 fun metaToolSummary(name: String, input: JSONObject): String {
     val n = name.removePrefix("mcp__meta__")
     fun s(k: String) = if (input.isNull(k)) "" else input.opt(k)?.toString().orEmpty()
@@ -112,7 +112,7 @@ fun metaToolSummary(name: String, input: JSONObject): String {
     }
 }
 
-/** A mark's colour (metalook.MARK_COLORS; highlight: the accent's). */
+/** A mark's colour (highlight: the accent's). */
 @Composable
 fun markColor(how: String): Color = when (how) {
     "added" -> Tokens.light.diff.added
@@ -127,7 +127,7 @@ fun markColor(how: String): Color = when (how) {
 val LocalSearched = androidx.compose.runtime.compositionLocalOf { "" }
 
 /** A row's name with each place home's search is found in it shaded, as a match found is on the desktop
- * (chatfind.shade_found, the tokens' found colours): BaudeInternal#489. */
+ * (the tokens' found colours): BaudeInternal#489. */
 @Composable
 fun foundIn(name: AnnotatedString): AnnotatedString {
     val q = LocalSearched.current

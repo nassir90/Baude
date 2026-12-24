@@ -118,7 +118,7 @@ class DockerShell(val context: String, val row: Msg.DockerRow) {
     var state by mutableStateOf("")
 }
 
-/** The state of the Docker view (dockerview.DockerView's): what the host says of its Docker, the page shown, what's
+/** The state of the Docker view: what the host says of its Docker, the page shown, what's
  * filtered, sorted and selected, the object inspected, the dock's tabs. All of it asked of the host. */
 class DockerState(val hostId: String) {
     var contexts by mutableStateOf<List<Msg.DockerContext>>(emptyList())
@@ -352,7 +352,7 @@ class DockerState(val hostId: String) {
 }
 
 /** What a column's filter goes by for a row's cell: the row's own word for it where it gives one (a container's state
- * for its Status), else the cell's text (kubeview.kube_filter_value). */
+ * for its Status), else the cell's text. */
 fun dockerValue(r: Msg.DockerRow, i: Int): String =
     r.filters.orEmpty().getOrElse(i) { "" }.ifEmpty { r.cells.orEmpty().getOrElse(i) { "" } }
 
@@ -378,7 +378,7 @@ fun dockerRows(st: DockerState): List<Msg.DockerRow> {
     }
 }
 
-/** ☰ → Docker (dockerview.DockerView): the host's Docker, laid out as the Kubernetes page is. The title bar, then the
+/** ☰ → Docker: the host's Docker, laid out as the Kubernetes page is. The title bar, then the
  * context and the filter; the table of the page shown (back: the categories to pick from); a row's inspect in the
  * table's place; logs and shells docked under, a tab each. Back closes the picked tab, then the inspect, then goes to
  * the categories, then leaves. */

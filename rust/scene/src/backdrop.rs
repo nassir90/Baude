@@ -1,8 +1,8 @@
-//! A theme's 3D scene behind a desktop window (themescene.py's Backdrop), for both desktop frontends: drawn on a
+//! A theme's 3D scene behind a desktop window, for both desktop frontends: drawn on a
 //! thread of its own, where its GL context lives, frame after frame on a real clock, with what the window shows sent
 //! to it (its size, the shot, the stage the shot's framed in, the glass panes over it, the chats for its presents).
 //! Each frame comes back as a picture for the window's backdrop; the pointer over it picks presents (hovered: one
-//! hops; clicked: its chat's opened), as themescene's.
+//! hops; clicked: its chat's opened).
 
 use std::{
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
@@ -123,7 +123,7 @@ fn run(
     };
     let mut items = None;
     let mut hovered: Option<String> = None;
-    // (still where the GL's the CPU's or animations are off, or once five frames in a row took over SLOW: themescene)
+    // (still where the GL's the CPU's or animations are off, or once five frames in a row took over SLOW)
     let calm = !animations();
     scene.set_still(scene.software() || calm);
     let mut took: Vec<Duration> = Vec::new();
@@ -214,7 +214,7 @@ fn run(
     }
 }
 
-/// A frame taking longer than this, five in a row: still frames instead (themescene's SLOW_S).
+/// A frame taking longer than this, five in a row: still frames instead.
 const SLOW: Duration = Duration::from_millis(60);
 
 /// Whether the desktop animates (GNOME's enable-animations, as GTK's gtk-enable-animations): yes where it can't say.

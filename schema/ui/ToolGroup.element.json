@@ -6,11 +6,6 @@
   "opens": [
     "A second tool call arriving right after another (nothing but tool calls between them)"
   ],
-  "code": [
-    "toolcards.py:ToolGroup",
-    "windowview.py:WindowView.add_activity",
-    "widgets.py:Disclosure"
-  ],
   "copy": [
     "tool_calls",
     "linked_media"
@@ -83,10 +78,5 @@
       "name": "how runs form",
       "shows": "Only consecutive tool calls group; Claude's text or thinking between calls ends the run (the next calls start a new group, or stay a lone card). A lone call is a bare card, not a group. Mesh calls (MeshCard) never join a group and split a run."
     }
-  ],
-  "scenes": [
-    "28-tool-group",
-    "29-tool-group-open",
-    "24-output-collapsed"
   ]
 }

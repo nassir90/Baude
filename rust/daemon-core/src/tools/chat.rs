@@ -1,4 +1,4 @@
-//! A chat's own tools (baudelib/chattools.py): every chat's agent has them, for what's the chat's alone: Auto-fix for
+//! A chat's own tools: every chat's agent has them, for what's the chat's alone: Auto-fix for
 //! its pull request, the Inbox's asks it raises itself (ask_user, revise_ask, reply_ask, withdraw_ask, read_ask), and
 //! the Shared docs. Each call is a request of the chat's host process, which does the work; an ask's pictures given as
 //! files are read here, on the chat's host, as its agent would. Each is called as mcp__chat__<tool>.
@@ -183,7 +183,7 @@ struct PageSaid {
     text: Option<String>,
 }
 
-/// Has a Shared notebook anything in it: a page besides Home, or Home with words in it (shared.has_pages).
+/// Has a Shared notebook anything in it: a page besides Home, or Home with words in it.
 fn has_pages(entries: &[wire::BotDocsReplyEntriesItem], home: &str) -> bool {
     entries
         .iter()

@@ -286,6 +286,14 @@ impl Hands<'_> {
     }
 }
 
+/// The beds a copied stretch of select-edge's chat names: the first, the last, and how many, each once and in order.
+fn copied(text: &str) -> (usize, usize, usize) {
+    let mut beds: Vec<usize> = text.split(['\n', ' ']).filter_map(|w| w.trim_end_matches('?').parse().ok()).collect();
+    beds.dedup();
+    assert!(beds.is_sorted(), "copied out of order: {beds:?}");
+    (beds.first().copied().unwrap_or(0), beds.last().copied().unwrap_or(0), beds.len())
+}
+
 /// Your messages as the open chat draws them, those on their way too: their words, and the pictures sent with any.
 fn said(shell: &mut Shell, cx: &mut Context<Shell>) -> (Vec<String>, usize) {
     let open = shell.view.selected_chat.clone();
@@ -420,6 +428,86 @@ impl Shell {
             eprintln!("voice:frame-keys passed");
             let app: &mut gpui::AsyncApp = hands.cx;
             app.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `select-edge` and `select-edge:frame` (#753), in a long chat, in the Baude window or one of its own: a selection
+    /// dragged to the chat's top, then its bottom, and held still there: the chat scrolls on that way, the selection with
+    /// it, till it's let go of. What'd be copied then is every message it runs over, those out of sight too (#755), and
+    /// with Select All the whole chat. The Baude window's pointer is in the middle of its own all the while.
+    pub(in crate::shell) fn scene_select_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let main = self.window;
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the long chat", |shell, _, _| shell.shown.len() > 100 && shell.list.viewport_bounds().size.height > px(300.)).await;
+            hands.cx.background_executor().timer(Duration::from_secs(1)).await;
+            let mut view = gpui::Bounds::default();
+            hands.until("halfway down it", |shell, _, _| {
+                shell.list.set_follow_mode(gpui::FollowMode::Normal);
+                shell.list.scroll_to(gpui::ListOffset { item_ix: 60, offset_in_item: px(0.) });
+                view = shell.list.viewport_bounds();
+                true
+            }).await;
+            if hands.framed(main) {
+                let _ = hands.cx.update(|_, cx| {
+                    main.update(cx, |_, window, cx| {
+                        let position = gpui::point(window.viewport_size().width / 2., window.viewport_size().height / 2.);
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                    })
+                });
+            }
+            let button = MouseButton::Left;
+            let held = |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() });
+            for (edge, y, up) in [("top", view.top() + px(10.), true), ("bottom", view.bottom() - px(10.), false)] {
+                let middle = view.center();
+                hands.event(PlatformInput::MouseMove(MouseMoveEvent { position: middle, ..Default::default() }));
+                hands.event(PlatformInput::MouseDown(MouseDownEvent { position: middle, button, click_count: 1, ..Default::default() }));
+                hands.event(held(gpui::point(middle.x, middle.y + if up { px(-40.) } else { px(40.) })));
+                let mut from = 0;
+                hands.until("the drag selecting", |shell, _, _| {
+                    from = shell.list.logical_scroll_top().item_ix;
+                    shell.chat_sel.as_ref().is_some_and(|s| s.selects())
+                }).await;
+                hands.event(held(gpui::point(middle.x, y)));
+                hands
+                    .until(&format!("held at the {edge}, the chat scrolls on"), |shell, _, _| {
+                        let now = shell.list.logical_scroll_top().item_ix;
+                        if up { now + 8 <= from } else { now >= from + 8 }
+                    })
+                    .await;
+                hands.until("what's scrolled past selected too", |shell, _, _| shell.sel_span().is_some_and(|(a, b)| a.0.abs_diff(b.0) > 12)).await;
+                if up {
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                hands.event(PlatformInput::MouseUp(MouseUpEvent { position: gpui::point(middle.x, y), button, click_count: 1, ..Default::default() }));
+                let mut stopped = 0.;
+                hands.until("let go of", |shell, _, _| { stopped = f32::from(shell.list.scroll_px_offset_for_scrollbar().y); true }).await;
+                hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                hands.until("the scrolling stopped", |shell, _, _| (f32::from(shell.list.scroll_px_offset_for_scrollbar().y) - stopped).abs() < 1.).await;
+                let mut read = (0, 0, 0);
+                hands
+                    .until(&format!("dragged to the {edge}, every message in it copied"), |shell, _, _| {
+                        let Some((a, b)) = shell.sel_span() else { return false };
+                        read = copied(&shell.chat_sel_text().unwrap_or_default());
+                        // (a question and its answer each a block; at an end, maybe only the words after its number)
+                        let (first, last) = (a.0.min(b.0) / 2 + 1, a.0.max(b.0) / 2 + 1);
+                        read.0.abs_diff(first) <= 1 && read.1.abs_diff(last) <= 1 && read.2 == read.1 + 1 - read.0
+                    })
+                    .await;
+                eprintln!("select-edge: the {edge}, beds {} to {} copied", read.0, read.1);
+            }
+            for at in [0, 60, 119] {
+                hands.until("the whole chat selected", |shell, _, cx| {
+                    shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                    shell.chat_select_all(cx);
+                    true
+                }).await;
+                hands.until(&format!("all of it copied from block {at}"), |shell, _, _| copied(&shell.chat_sel_text().unwrap_or_default()) == (1, 60, 60)).await;
+            }
+            eprintln!("select-edge passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();
     }

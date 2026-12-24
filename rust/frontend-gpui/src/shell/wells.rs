@@ -58,7 +58,7 @@ pub(super) struct Well {
     arcs: Vec<Arc<ChatBlock>>,
     shown: Rc<Vec<Arc<ChatBlock>>>,
     shown_keys: Rc<Vec<usize>>,
-    attached: Option<HostItem>,
+    pub(super) attached: Option<HostItem>,
     composer: Entity<InputState>,
     host_draft: Option<host_draft::HostDraft>,
     draft_put: Option<String>,
@@ -395,13 +395,8 @@ impl Shell {
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };
         let mut well = self.wells.remove(at);
         let _ = self.well_ids.remove(id);
-        if let Some(chat) = well.attached.take()
-            && super::held_attach(&chat, -1) == 0
-            && let Some(client) = self.network.client(&chat.host)
-        {
-            self.runtime.spawn(async move {
-                let _ = client.detach_chat(&chat.id).await;
-            });
+        if let Some(chat) = well.attached.take() {
+            super::leave_chat(&chat, &self.network, self.runtime.handle());
         }
         self.refresh(cx);
     }

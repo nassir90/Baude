@@ -61,6 +61,7 @@ pub mod find;
 pub mod fonts;
 pub mod glow;
 pub mod history;
+pub mod left;
 pub mod mirror;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notify;

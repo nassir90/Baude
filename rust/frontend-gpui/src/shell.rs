@@ -435,7 +435,7 @@ fn open_shell(
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     // (measured, not looked at: never put in front of whoever's at the screen)
-    let hidden = cycle_probe::rounds(&launch.scene).is_some() || frontend_gpui::snapshot::hidden(launch.snapshot.is_some());
+    let hidden = cycle_probe::hidden(&launch.scene) || frontend_gpui::snapshot::hidden(launch.snapshot.is_some());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
@@ -1467,7 +1467,7 @@ impl Shell {
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
-            Self::cycle_chats(rounds, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+            Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
@@ -2143,17 +2143,13 @@ impl Shell {
         // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
         // one connection)
         held_attach(&chat, 1);
-        // (the chat left: what's held of its transcript kept here, for the next time it's opened (P644))
-        if let Some(previous) = self.attached.as_ref().filter(|p| **p != chat) {
-            client_core::mirror::keep(&self.network, previous);
+        self.network.chat_opened(&chat);
+        // (none of it held: its older pages, asked for before it was let go of, asked for again as it's scrolled up)
+        if self.network.read(|app| app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.held()).is_none() {
+            self.fetching_older.retain(|(of, _)| *of != chat);
         }
-        if let Some(previous) = self.attached.replace(chat.clone())
-            && held_attach(&previous, -1) == 0
-            && let Some(old) = self.network.client(&previous.host)
-        {
-            self.runtime.spawn(async move {
-                let _ = old.detach_chat(&previous.id).await;
-            });
+        if let Some(previous) = self.attached.replace(chat.clone()) {
+            leave_chat(&previous, &self.network, self.runtime.handle());
         }
         let id = chat.id.clone();
         // (none of it held yet, opened before (an earlier run): what was kept of it shown at once, only what's newer
@@ -4292,11 +4288,27 @@ fn held_attach(chat: &HostItem, by: isize) -> usize {
     })
 }
 
+/// A window's (a well's, a call's) hold on chat let go of. The last one's: the chat's host told, and its transcript
+/// held only for a while (Network::chat_left).
+fn leave_chat(chat: &HostItem, network: &Network, runtime: &tokio::runtime::Handle) {
+    if held_attach(chat, -1) > 0 {
+        return;
+    }
+    network.chat_left(chat);
+    if let Some(client) = network.client(&chat.host) {
+        let id = chat.id.clone();
+        runtime.spawn(async move {
+            let _ = client.detach_chat(&id).await;
+        });
+    }
+}
+
 impl Drop for Shell {
-    /// A window closed: its hold on its chat's attach let go of, its Signal state too.
+    /// A window closed: its hold on its chat's attach let go of, its other wells' too, and its Signal state.
     fn drop(&mut self) {
-        if let Some(chat) = self.attached.take() {
-            held_attach(&chat, -1);
+        let others = self.wells.iter_mut().filter_map(|well| well.attached.take());
+        for chat in self.attached.take().into_iter().chain(others) {
+            leave_chat(&chat, &self.network, self.runtime.handle());
         }
         if let Some(id) = self.me {
             side_panel::signal::forget(id);

@@ -17,14 +17,7 @@ struct VoiceLease(
 );
 impl Drop for VoiceLease {
     fn drop(&mut self) {
-        if held_attach(&self.0, -1) == 0
-            && let Some(client) = self.1.client(&self.0.host)
-        {
-            let id = self.0.id.clone();
-            self.2.spawn(async move {
-                let _ = client.detach_chat(&id).await;
-            });
-        }
+        leave_chat(&self.0, &self.1, &self.2);
     }
 }
 
@@ -789,6 +782,7 @@ impl Shell {
                             && let Some(owner) = this.voice.owner.clone()
                         {
                             held_attach(&owner, 1);
+                            this.network.chat_opened(&owner);
                             this.voice.lease = Some(VoiceLease(
                                 owner,
                                 this.network.clone(),

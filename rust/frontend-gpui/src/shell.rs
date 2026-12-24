@@ -3423,9 +3423,9 @@ impl Shell {
             return true;
         }
         let chat = self.current();
-        let usage = chat.and_then(|c| c.context.clone().flatten());
+        let usage = chat.and_then(|c| c.context.as_ref()?.as_ref());
         let model = self.requested_model();
-        client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), self.chat_busy())
+        client_core::chat::context_exhausted(usage, model.as_deref(), self.chat_busy())
     }
 
     /// The open chat's context usage asked of its agent again, after `after` (a model picked, the conversation

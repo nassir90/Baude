@@ -314,6 +314,7 @@ impl ImageCacheProvider for EachFrame {
         }
         let window_id = window.window_handle().window_id();
         let open: Vec<WindowId> = cx.windows().iter().map(gpui::AnyWindowHandle::window_id).collect();
+        gpui_kit::thumbnail::frame(window_id, &open, cx);
         let left = PICTURES.with_borrow_mut(|p| {
             p.next_frame(window_id, &open);
             p.left_undecoded()
@@ -554,4 +555,23 @@ mod tests {
         assert!(!playing(&path));
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// Fixed-size slot for a thumbnail whose encoded bytes are already in the transcript.
+pub fn thumbnail(data:&Arc<[u8]>, tall:Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
+    use gpui::{Styled as _, IntoElement as _, StyledImage as _};
+    let data=data.clone();
+    gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64,move |_,cx| {
+        let loading=loading(cx);
+        gpui::img(source_in(&data,tall)).size_full().object_fit(gpui::ObjectFit::Contain)
+            .with_loading(move || loading()).into_any_element()
+    })
+}
+
+pub fn loading(cx:&App)->impl Fn()->gpui::AnyElement + use<> {
+    use gpui::{Styled as _, IntoElement as _, ParentElement as _};
+    use gpui_kit::ActiveTheme as _;
+    let color=cx.theme().muted_foreground;
+    move || gpui::div().size_full().flex().items_center().justify_center()
+        .bg(color.opacity(0.08)).text_color(color).child("…").into_any_element()
 }

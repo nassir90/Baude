@@ -310,21 +310,8 @@ pub struct Tile {
     pub thumbnailed: bool,
 }
 
-/// A file's shape (width over height) for the gallery: a picture's from its header (0.25 to 4), 1 for anything else.
-pub fn shape(path: &str) -> f32 {
-    if !thumbs::wanted(path) {
-        return 1.;
-    }
-    match imagesize::size(path) {
-        Ok(size) if size.width > 0 && size.height > 0 => {
-            (size.width as f32 / size.height as f32).clamp(0.25, 4.)
-        }
-        _ => 1.,
-    }
-}
-
-/// A folder's gallery, read (shapes from the pictures' headers: call off the main loop): its folders, then its
-/// thumbnailed files, then the rest, each by name.
+/// Reserve square cells without opening any picture for its dimensions.
+/// The image fits the cell, so loading can't move a row under the pointer.
 pub fn gallery_entries(folder: &str) -> (Vec<Entry>, Vec<(Entry, f32, bool)>) {
     let entries = children(folder);
     let folders = entries.iter().filter(|e| e.is_dir).cloned().collect();
@@ -333,7 +320,7 @@ pub fn gallery_entries(folder: &str) -> (Vec<Entry>, Vec<(Entry, f32, bool)>) {
         .filter(|e| !e.is_dir)
         .map(|e| {
             let wanted = thumbs::wanted(&e.path);
-            let s = shape(&e.path);
+            let s = 1.;
             (e, s, wanted)
         })
         .collect();

@@ -984,7 +984,7 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
         .h(px(h * scale))
-        .child(img(frontend_gpui::picture::source_in(&image.data, px(PICTURE_MAX_H))).size_full());
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
@@ -1014,7 +1014,7 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
                     .h(px(h * scale))
-                    .child(img(frontend_gpui::picture::source_in(&image.data, px(PICTURE_MAX_H))).size_full());
+                    .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()

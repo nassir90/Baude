@@ -335,14 +335,17 @@ fn remote_preview(state: &State, path: &str) -> bool {
         && state.items.get(path).is_some_and(|i| i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.))
 }
 
-fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &mut Context<FilesPage>) {
-    let mut spare = 16 * 1024 * 1024usize;
-    page.state.thumbs.retain(|_, (ticket, data)| ticket.current() || data.as_ref().is_some_and(|d| {
+fn trim_thumbnails(state: &mut State, mut spare: usize) {
+    state.thumbs.retain(|_, (ticket, data)| ticket.current() || data.as_ref().is_some_and(|d| {
         let cost = d.len() + 256;
         if cost > spare { return false; }
         spare -= cost;
         true
     }));
+}
+
+fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &mut Context<FilesPage>) {
+    trim_thumbnails(&mut page.state, 16 * 1024 * 1024);
     if !visit.current() || page.state.thumbs.contains_key(&key) {
         return;
     }
@@ -1289,15 +1292,27 @@ fn menu(
 }
 
 
+#[cfg(test)]
+fn files_window(cx: &mut gpui::TestAppContext, page: FilesPage) -> (gpui::Entity<FilesPage>, &mut gpui::VisualTestContext) {
+    cx.update(crate::picture::init);
+    let mut view = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let entity = cx.new(|_| page);
+        view = Some(entity.clone());
+        gpui_kit::Root::new(entity, window, cx)
+    });
+    (view.unwrap(), cx)
+}
+
 /// Exercise the same list, prepaint measurement, scale and thumbnail slots as a real Files window.
-#[cfg(all(test, feature = "snapshot"))]
+#[cfg(test)]
 #[gpui::test]
 fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);
     let entry = |name: &str, is_dir| Entry { path: format!("/fixture/{name}"), name: name.into(), is_dir };
     let photo = entry("pano.png", false);
     let path = photo.path.clone();
-    let (page, cx) = cx.add_window_view(|_, _| {
+    let (page, cx) = files_window(cx, {
         let mut page = FilesPage::new(false);
         page.width = 528.;
         page.metrics = Some(Metrics::of(&crate::theme::load(None).unwrap()));
@@ -1330,6 +1345,11 @@ fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx
         assert!(!first.same(pinned), "the 2x slot must pin the 1x result after the 2x job fails");
         assert!(pinned.current());
     });
+    assert!(!first.current(), "the old visit must actually have ended");
+    page.update(cx, |page, _| {
+        trim_thumbnails(&mut page.state, 0);
+        assert!(page.state.thumbs.contains_key(&key), "trim evicted the visible fallback");
+    });
     // Resize back down with only a higher-resolution preview available.
     page.update(cx, |page, cx| {
         let ready = page.state.thumbs.remove(&key).unwrap();
@@ -1340,18 +1360,19 @@ fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx
     cx.simulate_scale_factor_change(1.);
     cx.run_until_parked();
     page.read_with(cx, |page, _| {
-        assert!(first.same(&page.state.thumbs[&(path, 960)].0), "the 1x slot must pin the larger result");
+        let fallback = &page.state.thumbs[&(path, 960)].0;
+        assert!(fallback.current() && !first.same(fallback), "the 1x slot must pin the larger result");
     });
 }
 
 
-#[cfg(all(test, feature = "snapshot"))]
+#[cfg(test)]
 #[gpui::test]
 fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);
     let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
     let got = requests.clone();
-    let (page, cx) = cx.add_window_view(|_, _| {
+    let (page, cx) = files_window(cx, {
         let mut page = FilesPage::new(false);
         page.width = 528.;
         page.metrics = Some(Metrics::of(&crate::theme::load(None).unwrap()));

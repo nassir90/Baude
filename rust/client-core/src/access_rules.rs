@@ -480,3 +480,16 @@ mod tests {
         assert!(split("kube") && !split("shell"));
     }
 }
+
+#[test]
+fn a_hosts_group_edit_leaves_other_hosts_and_capability_rules_alone() {
+    let original = BTreeMap::from([("Team".to_owned(), vec!["a".to_owned()])]);
+    let changed = edited_groups(&original, Some("Team"), Some(("Build", vec!["b".into()])));
+    let request = groups_msg(changed);
+    assert_eq!(request.groups.unwrap()["Build"], ["b"]);
+    assert!(request.rule.is_none() && request.capability.is_none());
+    assert_eq!(original["Team"], ["a"]);
+    for keys in [vec![], vec![EVERYBODY.to_owned()], vec!["a".into(), "b".into()]] {
+        assert_eq!(keys_of(rule_of(&keys).as_ref(), false), keys);
+    }
+}

@@ -131,16 +131,7 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
     start_checks(cx);
     start_asks(cx);
     gpui_kit::text::set_plain_code_fonts(frontend_gpui::fonts::plain_without_ligatures);
-    gpui_kit::text::set_code_colours(|code, lang, dark| {
-        // (a huge block left plain, as GTK's: coloured whole it held the window up)
-        if code.len() > 100_000 {
-            return Vec::new();
-        }
-        client_core::side_panel::code::spans(code, lang, dark)
-            .into_iter()
-            .map(|(a, b, [r, g, bl])| (a..b, gpui::rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(bl)).into()))
-            .collect()
-    });
+    frontend_gpui::markdown_style::colour_code();
     gpui_kit::text::set_link_finder(find);
     // (a table's wrap button's tooltips)
     gpui_kit::text::set_table_words(

@@ -69,6 +69,7 @@ pub(super) struct MetaPanel {
     scroll: gpui::ScrollHandle,
     /// The host picked when the conversation began: the notebooks it's about (its tools change no other host's).
     about: Option<String>,
+    notebook: record_meta::NotebookContext,
 }
 
 impl MetaPanel {
@@ -105,6 +106,7 @@ impl MetaPanel {
             lit: Vec::new(),
             scroll: gpui::ScrollHandle::new(),
             about: None,
+            notebook: Default::default(),
         }
     }
 
@@ -257,7 +259,7 @@ impl Record {
             if here {
                 books.extend(self.store.notebooks.iter_mut());
             }
-            record_meta::run(tool, args, &mut books, open.as_deref(), &action)?
+            record_meta::run(tool, args, &mut books, self.meta.notebook.target(open.as_deref()), &action)?
         };
         // (a turn's changes undone as one; a new turn begins with the next message)
         match ran {
@@ -428,6 +430,7 @@ impl Record {
             self.meta.turn.clear();
             self.meta.undone = false;
             self.meta.about = None;
+            self.meta.notebook = Default::default();
             self.meta.lit.clear();
             self.meta.note = None;
             return cx.notify();
@@ -472,12 +475,26 @@ impl Record {
         } else {
             self.meta.blocks.push(ChatBlock::User(text.clone()));
         }
+        let previous_notebook = self.meta.notebook.clone();
+        let same_host = self.meta.about.as_ref() == Some(&self.store.host);
+        let text = if start.is_none() && same_host && self.meta.notebook.changed(self.current.as_deref()) {
+            let (full, brief) = self.meta_told();
+            record_meta::first_message(&self.res_settings, &text, &full, &brief)
+        } else {
+            text
+        };
+        if same_host {
+            self.meta.notebook.sent(self.current.clone());
+        }
         let network = self.network.clone();
         let task = bots_runtime().spawn(client_core::meta::say_to(client, network, start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
                 this.meta.starting = false;
+                if !matches!(&done, Ok(Ok(_))) {
+                    this.meta.notebook = previous_notebook;
+                }
                 if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
                     this.meta.turn = previous;
                     this.meta.undone = was_undone;
@@ -548,8 +565,7 @@ impl Record {
             .blocks
             .into_iter()
             .map(|b| match b {
-                // (what Meta's told of the notebook with the first message isn't yours to see: what you said, before it)
-                ChatBlock::User(t) => ChatBlock::User(t.split("\n\n<notebook ").next().unwrap_or(&t).split("\n\n<no-notebook-open ").next().unwrap_or(&t).to_owned()),
+                ChatBlock::User(t) => ChatBlock::User(record_meta::said_of(&t)),
                 other => other,
             })
             .collect();

@@ -43,10 +43,10 @@ struct Service {
     _socket: lines::Server,
     _requests: gpui::Task<()>,
     _idle: gpui::Task<()>,
-    _closed: gpui::Subscription,
 }
 
 struct Shell {
+    _closed: gpui::Subscription,
     handle: AnyWindowHandle,
     ours: Box<dyn Fn(&str) -> bool>,
     // Background profile probes hold only a weak reference across blocking I/O.
@@ -90,16 +90,8 @@ pub fn hide_in(window: WindowId, cx: &App) {
 /// Emission), pages made in window; ours says which Bots are this Mac's own host's. Idle ones out of sight let go of
 /// every minute.
 pub fn start(window: AnyWindowHandle, ours: impl Fn(&str) -> bool + 'static, cx: &mut App) {
-    let shell = Shell { handle: window, ours: Box::new(ours), lifetime: Arc::new(()) };
-    WINDOWS.with_borrow_mut(|windows| windows.register(shell, || serve(cx)));
-}
-
-fn serve(cx: &mut App) -> Option<Service> {
-    let path = profile_socket("home").ok()?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
-    let socket = lines::Server::listen(path, "baude-home", tx)
-        .map_err(|why| eprintln!("baude: Emission's home socket: {why}")).ok()?;
-    let closed = cx.on_window_closed(|cx, id| {
+    let closed = cx.on_window_closed(move |cx, id| {
+        if id != window.window_id() { return; }
         if WINDOWS.with_borrow_mut(|windows| windows.close(|shell| shell.handle.window_id() == id)) {
             let views: Vec<_> = HERE.with_borrow(|h| h.values().filter(|v| v.window == id).cloned().collect());
             for here in views {
@@ -109,6 +101,15 @@ fn serve(cx: &mut App) -> Option<Service> {
             cx.refresh_windows();
         }
     });
+    let shell = Shell { _closed: closed, handle: window, ours: Box::new(ours), lifetime: Arc::new(()) };
+    WINDOWS.with_borrow_mut(|windows| windows.register(shell, || serve(cx)));
+}
+
+fn serve(cx: &mut App) -> Option<Service> {
+    let path = profile_socket("home").ok()?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
+    let socket = lines::Server::listen(path, "baude-home", tx)
+        .map_err(|why| eprintln!("baude: Emission's home socket: {why}")).ok()?;
     let requests = cx.spawn(async move |cx| {
         while let Some(asked) = rx.recv().await {
             take(asked, cx);
@@ -128,7 +129,7 @@ fn serve(cx: &mut App) -> Option<Service> {
             });
         }
     });
-    Some(Service { _socket: socket, _requests: requests, _idle: idle, _closed: closed })
+    Some(Service { _socket: socket, _requests: requests, _idle: idle })
 }
 
 /// host {bot, name}: the Bot's browser taken over and hosted here; answered once it's ready (or why it isn't).
@@ -207,7 +208,7 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     if !TAKING.with_borrow_mut(|t| t.insert(pid.clone())) {
         return Err("the Bot's browser is being taken over already".into());
     }
-    let took = take_over(&pid, target, cx).await;
+    let took = take_over(&pid, bot, target, cx).await;
     TAKING.with_borrow_mut(|t| t.remove(&pid));
     if took.is_err() {
         cool(&pid);
@@ -215,7 +216,7 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
     took
 }
 
-async fn take_over(pid: &str, target: std::sync::Weak<()>, cx: &mut AsyncApp) -> Result<(), String> {
+async fn take_over(pid: &str, bot: &str, target: std::sync::Weak<()>, cx: &mut AsyncApp) -> Result<(), String> {
     // (off the main thread: asking its Emission and waiting for its lock)
     let p = pid.to_owned();
     let probe = target.clone();
@@ -245,7 +246,7 @@ async fn take_over(pid: &str, target: std::sync::Weak<()>, cx: &mut AsyncApp) ->
         return Ok(());
     }
     let profile = profiles().into_iter().find(|p| p.id == pid).map_or_else(|| "Bot".to_owned(), |p| p.name);
-    let Some(handle) = WINDOWS.with_borrow(|w| w.first().map(|shell| shell.handle)).filter(|_| target.upgrade().is_some()) else {
+    let Some(handle) = WINDOWS.with_borrow(|w| w.first().filter(|shell| (shell.ours)(bot)).map(|shell| shell.handle)) else {
         unlock_profile(pid);
         return Err("Baude has no window to show it in".into());
     };

@@ -371,18 +371,6 @@ pub fn fmt_cores(n: Option<f64>) -> String {
     n.map_or_else(|| "N/A".to_owned(), |n| format!("{n:.2}"))
 }
 
-/// Bytes as Home shows them (1.2GiB), N/A without a number.
-pub fn fmt_bytes(n: Option<f64>) -> String {
-    let Some(n) = n else { return "N/A".to_owned() };
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let (mut v, mut i) = (n.max(0.), 0);
-    while i < units.len() - 1 && v >= 1024. {
-        v /= 1024.;
-        i += 1;
-    }
-    if i == 0 { format!("{v:.0}{}", units[i]) } else { format!("{v:.1}{}", units[i]) }
-}
-
 /// A Home table's number as its column shows it: none where there's none (no limit set; N/A for what's used without
 /// a metrics API).
 pub fn fmt_cell(kind: &KubeShareColumnKind, n: Option<f64>, none: &str) -> String {
@@ -390,7 +378,7 @@ pub fn fmt_cell(kind: &KubeShareColumnKind, n: Option<f64>, none: &str) -> Strin
         KubeShareColumnKind::Share => n.map_or_else(|| "–".to_owned(), |n| format!("{}%", n.round())),
         KubeShareColumnKind::Count => format!("{}", n.unwrap_or(0.) as i64),
         _ if n.is_none() => none.to_owned(),
-        KubeShareColumnKind::Bytes => fmt_bytes(n),
+        KubeShareColumnKind::Bytes => crate::size::iec(n),
         _ => fmt_cores(n),
     }
 }
@@ -590,7 +578,6 @@ mod tests {
 
     #[test]
     fn home_numbers_as_shown() {
-        assert_eq!(fmt_bytes(Some(134217728.)), "128.0MiB");
         assert_eq!(fmt_cores(Some(0.5)), "0.50");
         assert_eq!(fmt_cell(&KubeShareColumnKind::Share, Some(82.4), "–"), "82%");
         assert_eq!(spark_top(10., Some(100.), false), (11.5, false));

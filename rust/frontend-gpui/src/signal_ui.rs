@@ -716,15 +716,15 @@ pub fn reply<H: SignalHost>(
     let mut raws = 0usize;
     for (event, range) in parser {
         if let Some((start, depth)) = raw_from {
-            // (a code block, a table or a rule: by the markdown view, as written)
+            // (a code block, a table or a block of HTML: by the markdown view, as written)
             match &event {
-                Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+                Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
                     raw_from = Some((start, depth + 1))
                 }
-                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) if depth > 1 => {
+                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) if depth > 1 => {
                     raw_from = Some((start, depth - 1))
                 }
-                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) => {
+                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) => {
                     raw_from = None;
                     // (spaced from what's before it as any block)
                     let gap = prev_depth.is_some();
@@ -740,7 +740,7 @@ pub fn reply<H: SignalHost>(
             continue;
         }
         match event {
-            Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
                 flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 raw_from = Some((range.start, 1));
             }
@@ -849,11 +849,40 @@ pub fn reply<H: SignalHost>(
                     b.0.push('\n');
                 }
             }
+            // (<module>, Vec<String>: seen as they are in the chat's Markdown)
+            Event::InlineHtml(t) => {
+                let words = between_brackets(&t);
+                if !words.is_empty() {
+                    let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
+                    let at = b.0.len();
+                    b.0.push_str(words);
+                    let span = at..b.0.len();
+                    b.1.extend(styles.iter().map(|s| (span.clone(), *s)));
+                }
+            }
             _ => {}
         }
     }
     flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
     Some(out.into_any_element())
+}
+
+/// What's drawn of what Markdown takes for a tag: as it's written where it isn't one of HTML's, a <br>'s new line.
+fn between_brackets(raw: &str) -> &str {
+    if !gpui_kit::text::is_html(raw) {
+        return raw;
+    }
+    let name = raw.trim_start_matches('<').split([' ', '/', '>', '\n']).next().unwrap_or_default();
+    if name.eq_ignore_ascii_case("br") { "\n" } else { "" }
+}
+
+#[cfg(test)]
+mod bracket_tests {
+    #[test]
+    fn only_tags_of_htmls_go_unseen() {
+        let shown = ["<T>", "<module>", "<path/to>", "<br>", "<br />", "<br class=\"x\">", "<sub>", "</sub>", "<!-- note -->"].map(super::between_brackets);
+        assert_eq!(shown, ["<T>", "<module>", "<path/to>", "\n", "\n", "\n", "", "", ""]);
+    }
 }
 
 /// A link in a reply under the pointer: an address, or one of Signal's names, as what it copies.

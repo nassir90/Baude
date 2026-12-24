@@ -902,12 +902,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
 
     /** What the host answered is told to the composition, and drawn. */
     private fun flush(frame: Boolean = false) {
-        if (frame) { // (a picture taken draws a frame, which is what lays out a list's rows)
-            val scratch = File(out, "scratch.png")
-            out.mkdirs()
-            captureScreenRoboImage(scratch.path)
-            scratch.delete()
-        }
+        if (frame) drawn() // (what lays out a list's rows)
         repeat(3) {
             Thread.sleep(100) // (the fixture host answers on a thread of its own)
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -987,12 +982,18 @@ abstract class Parity(private val theme: String, private val scene: String) {
         settle()
     }
 
+    /** A frame of each window, popups' too. (Not by a picture taken of the screen, thrown away: Roborazzi's waits on
+     * Espresso, which in some scenes waits on this thread for good, and no scene after it is drawn.) */
+    private fun drawn() {
+        for (v in windows()) if (v.width > 0 && v.height > 0)
+            v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+    }
+
     /** Each window drawn (what lays it out here), and what that changed composed again. */
     private fun laidOut() = repeat(3) {
         val screen = activity.window.decorView
         for (v in windows()) if (v !== screen) Measure.dialogWidth(v)
-        for (v in windows()) if (v.width > 0 && v.height > 0)
-            v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+        drawn()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         settle()
         pinDialogs()

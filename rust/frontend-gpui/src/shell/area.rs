@@ -80,7 +80,7 @@ pub enum Overlay {
     /// An Add account, Rename, Replace Token or Sign In Again form.
     /// Add/Replace/Remove OpenRouter on a host (BaudeInternal#655).
     /// An update's confirmation (BaudeInternal#701): the version Update to offered.
-    Update(client_core::app_update::Ready),
+    Update(client_core::app_update::Ready, bool),
     /// Bookmark… on a chat's selection (BaudeInternal#621): the passage, the note, the Bot it goes to.
     Bookmark(super::bookmarks::Bookmarking),
     /// Circumvent's model picker (BaudeInternal#632): the chat whose permission (request) is handed to a chat on the

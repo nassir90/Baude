@@ -80,6 +80,7 @@ pub fn render(
         .map(|g| (hsla(g.edge), g.pane));
     let state = &mut shell.side.memory;
     let (changed, turn_ended) = (state.shown != target, state.busy && !busy);
+    let first = state.shown.is_none();
     state.busy = busy;
     state.shown = target.clone();
     let scene = shell.side.scene.clone();

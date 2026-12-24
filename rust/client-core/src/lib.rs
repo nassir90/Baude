@@ -77,6 +77,7 @@ pub mod left;
 pub mod mirror;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notify;
+pub mod size;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod slash;
 pub mod host_ask;
@@ -116,6 +117,8 @@ pub mod markdown_page;
 pub mod mesh_versions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod meta_access;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
 pub mod meta_settings;

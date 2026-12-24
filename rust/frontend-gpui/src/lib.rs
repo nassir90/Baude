@@ -88,6 +88,8 @@ pub mod settings_ui;
 pub mod model_palette;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+
+pub mod meta_forms;
 /// ⌘K, Baude's and Record's.
 pub mod palette;
 /// What the apps' pictures from the web are fetched with.

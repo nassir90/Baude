@@ -24,7 +24,8 @@ use crate::{
     copy::{has, say},
     host_ask,
     models::RawModel,
-    when,
+    size::{self, Bytes},
+    when::{self, span},
 };
 
 pub const REFRESH_S: u64 = 5;
@@ -230,68 +231,9 @@ fn app_name(app: &str) -> String {
         .map_or_else(|| app.to_owned(), |(_, key, _)| say(key, &[]))
 }
 
-/// A size as memory's said: 1.2 GB, 340 MB (signed: with kB under a MB).
-pub fn said_size(n: Option<f64>, signed: bool) -> String {
-    let Some(n) = n else { return "–".into() };
-    let sign = if signed {
-        if n > 0.0 {
-            "+"
-        } else if n < 0.0 {
-            "−"
-        } else {
-            ""
-        }
-    } else {
-        ""
-    };
-    let v = if signed { n.abs() } else { n.max(0.0) };
-    let said = if signed && v < f64::from(1 << 20) {
-        let kb = v / 1024.0;
-        say(
-            "images.size_kb",
-            &[(
-                "kb",
-                if v < 10240.0 {
-                    format!("{kb:.1}")
-                } else {
-                    format!("{kb:.0}")
-                }
-                .into(),
-            )],
-        )
-    } else if v >= f64::from(1 << 30) {
-        say(
-            "telemetry.size_gb",
-            &[("gb", format!("{:.1}", v / f64::from(1 << 30)).into())],
-        )
-    } else {
-        say(
-            "images.size_mb",
-            &[("mb", format!("{:.0}", v / f64::from(1 << 20)).into())],
-        )
-    };
-    format!("{sign}{said}")
-}
-
-/// A length of time said short: 45s, 2m 5s, 1h 12m.
-pub fn span(seconds: f64) -> String {
-    let s = seconds.round() as i64;
-    if s >= 3600 {
-        say(
-            "time.hours_minutes",
-            &[
-                ("hours", (s / 3600).into()),
-                ("minutes", (s % 3600 / 60).into()),
-            ],
-        )
-    } else if s >= 60 {
-        say(
-            "time.minutes_seconds",
-            &[("minutes", (s / 60).into()), ("seconds", (s % 60).into())],
-        )
-    } else {
-        say("time.seconds", &[("seconds", s.into())])
-    }
+/// A size as memory's said: 1.2 GB, 340 MB.
+fn said_size(n: Option<f64>) -> String {
+    size::said(n, Bytes::Memory)
 }
 
 fn tokens(n: f64) -> String {
@@ -812,7 +754,7 @@ impl Telemetry {
     /// the largest first, with how many files.
     fn took_disk(&mut self, disk: &baude_wire::types::TelemetryDisk) {
         let bytes = |n: &baude_wire::Integer| n.as_i64().map(|b| b as f64);
-        let mut total = plain(say("telemetry.disk_total", &[]), vec![said_size(bytes(&disk.total), false)]);
+        let mut total = plain(say("telemetry.disk_total", &[]), vec![said_size(bytes(&disk.total))]);
         if let Row::Plain { tip, .. } = &mut total {
             *tip = Some(say("telemetry.disk_total_tip", &[]));
         }
@@ -823,7 +765,7 @@ impl Telemetry {
             // (its size and files in one, as the phone has them)
             let said = say(
                 "telemetry.disk_files",
-                &[("size", said_size(bytes(&part.bytes), false).into()), ("n", files.into())],
+                &[("size", said_size(bytes(&part.bytes)).into()), ("n", files.into())],
             );
             let mut row = plain(title, vec![said]);
             if let Row::Plain { mono, .. } = &mut row {
@@ -970,8 +912,8 @@ impl Telemetry {
                     vec![say(
                         "telemetry.memory_of",
                         &[
-                            ("used", said_size(used, false).into()),
-                            ("total", said_size(total, false).into()),
+                            ("used", said_size(used).into()),
+                            ("total", said_size(total).into()),
                         ],
                     )],
                 ));
@@ -1002,8 +944,8 @@ impl Telemetry {
                 vec![say(
                     "telemetry.memory_of",
                     &[
-                        ("used", said_size(opt_int_f64(&s.disk_used), false).into()),
-                        ("total", said_size(Some(disk_total), false).into()),
+                        ("used", said_size(opt_int_f64(&s.disk_used)).into()),
+                        ("total", said_size(Some(disk_total)).into()),
                     ],
                 )],
             ));
@@ -1016,8 +958,8 @@ impl Telemetry {
                 vec![say(
                     "telemetry.disk_rates",
                     &[
-                        ("read", said_size(Some(disk_read), false).into()),
-                        ("written", said_size(Some(disk_write), false).into()),
+                        ("read", said_size(Some(disk_read)).into()),
+                        ("written", said_size(Some(disk_write)).into()),
                     ],
                 )],
             ));
@@ -1154,7 +1096,7 @@ impl Telemetry {
                     cpu_points: points(&hist, |x| x.1, top_cpu),
                     rss_points: points(&hist, |x| x.2, top_rss),
                     cpu: said_cpu(cpu),
-                    rss: said_size(rss, false),
+                    rss: said_size(rss),
                 }
             })
             .collect();
@@ -1177,7 +1119,7 @@ impl Telemetry {
             sort: key,
             lines,
             total_cpu: said_cpu((!cpus.is_empty()).then(|| cpus.iter().sum())),
-            total_rss: said_size((!rsses.is_empty()).then(|| rsses.iter().sum()), false),
+            total_rss: said_size((!rsses.is_empty()).then(|| rsses.iter().sum())),
         };
         self.group(
             "processes",
@@ -1210,13 +1152,13 @@ impl Telemetry {
             .map(|m| {
                 let bytes = opt_int_f64(&m.bytes);
                 let vram = opt_int_f64(&m.vram);
-                let size = said_size(bytes, false);
+                let size = said_size(bytes);
                 let size = match (vram, bytes) {
                     (Some(v), Some(b)) if v < b => say(
                         "telemetry.model_gpu",
                         &[
                             ("size", size.into()),
-                            ("gpu", said_size(Some(v), false).into()),
+                            ("gpu", said_size(Some(v)).into()),
                         ],
                     ),
                     _ => size,
@@ -1264,7 +1206,7 @@ impl Telemetry {
                                         ),
                                         (
                                             "cache",
-                                            said_size(opt_int_f64(&c.cache), false).into(),
+                                            said_size(opt_int_f64(&c.cache)).into(),
                                         ),
                                     ],
                                 )],
@@ -1430,9 +1372,7 @@ impl Telemetry {
                 .collect();
             let total = |k: &str| totals.iter().find(|(n, _)| n == k).map(|(_, b)| *b);
             let size = said_size(
-                total("pss_total").or(total("rss")).or(total("footprint")),
-                false,
-            );
+                total("pss_total").or(total("rss")).or(total("footprint")));
             let subtitle = match (opt_int_f64(&p.objects), opt_int_i64(&p.trim)) {
                 (Some(objects), _) => say(
                     "telemetry.memory_objects",
@@ -1470,7 +1410,7 @@ impl Telemetry {
                                     ),
                                     (
                                         "size",
-                                        said_size(opt_int_f64(&s.bytes_change), true).into(),
+                                        size::change(opt_int_f64(&s.bytes_change)).into(),
                                     ),
                                 ],
                             )],
@@ -1489,7 +1429,7 @@ impl Telemetry {
                 with(
                     plain(
                         k.clone(),
-                        vec![said_size(Some(*v), true).trim_start_matches('+').to_owned()],
+                        vec![size::change(Some(*v)).trim_start_matches('+').to_owned()],
                     ),
                     |mono, _, _, _| *mono = true,
                 )
@@ -2040,7 +1980,7 @@ mod tests {
         };
         assert_eq!(table.lines[0].name, app_name("baude"));
         assert_eq!(table.total_cpu, said_cpu(Some(7.0)));
-        assert_eq!(table.total_rss, said_size(Some(300_000_000.0), false));
+        assert_eq!(table.total_rss, said_size(Some(300_000_000.0)));
         assert_eq!(table.lines[0].logo, logo("baude"));
         let machine_has = |t: &Telemetry, key: &str| {
             t.shown().iter().any(|(group, _, rows)| {
@@ -2071,7 +2011,7 @@ mod tests {
         assert_eq!(sorted.lines[0].name, app_name("host"));
         assert_eq!(sorted.lines[0].cpu_points.len(), 2);
         assert_eq!(sorted.lines[0].rss_points.len(), 2);
-        assert_eq!(sorted.total_rss, said_size(Some(600_000_000.0), false));
+        assert_eq!(sorted.total_rss, said_size(Some(600_000_000.0)));
         next.state.on = false;
         next.state.machine = Some(true);
         sample.procs = None;

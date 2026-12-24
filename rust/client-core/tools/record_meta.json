@@ -180,6 +180,49 @@
   }
  },
  {
+  "name": "open_form",
+  "description": "Bring up one of Record's forms in your page, over the box, for the user to finish and submit: new_page (name, under: the page it goes under, text), in the notebook open; new_notebook (name). When asked to help make one, or its name or place isn't settled, bring the form up rather than asking for each thing in words. values fills what you know. You never submit it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "form"
+   ],
+   "properties": {
+    "form": {
+     "type": "string"
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "fill_form",
+  "description": "Put values in a form you brought up (its id, from open_form), as the user tells you them; it says what's still wrong. You never submit it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "id",
+    "values"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
   "name": "edit_page",
   "description": "Change a page's text at once, as part of the change you're making to the pages this turn (fixing what refers to pages you moved, say): undone with the rest of it, as one. old_text is the text it replaces, copied exactly and found once in the page; empty, new_text goes at the page's end. For writing the user should review first: propose_edit. notebook and host: where the page is (left out: the one open).",
   "inputSchema": {

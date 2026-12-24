@@ -1266,6 +1266,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-units"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+]
+
+[[package]]
 name = "baude-voice"
 version = "0.1.0"
 dependencies = [
@@ -1956,6 +1963,7 @@ dependencies = [
  "baude-sitefeed",
  "baude-tokens",
  "baude-toolnames",
+ "baude-units",
  "baude-wire",
  "cbc 0.1.2",
  "crc32fast",
@@ -2739,6 +2747,7 @@ dependencies = [
  "baude-plaintext",
  "baude-sitefeed",
  "baude-toolnames",
+ "baude-units",
  "baude-voice",
  "baude-wire",
  "bytes",

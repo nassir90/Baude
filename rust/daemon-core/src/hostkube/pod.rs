@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    kubeconfig::{kube_fmt_age, kube_seconds_at},
+    kubeconfig::kube_seconds_at,
     kubedata::kube_status_tone,
     py,
 };
@@ -193,7 +193,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
                 "restarted",
                 times(say(
                     "kube.running_restarted",
-                    &[("ago", json!(kube_fmt_age(Some(ended)))), ("at", json!(py::full_time(now - ended)))],
+                    &[("ago", json!(baude_units::age(ended))), ("at", json!(py::full_time(now - ended)))],
                 )),
             );
         }

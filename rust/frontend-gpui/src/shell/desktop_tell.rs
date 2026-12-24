@@ -1,10 +1,11 @@
 //! Desktop notifications (widgets.desktop_notify, windowsignal.tell_desktop, GTK's Shell::tell_desktop): a chat
 //! opened in this window whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the
 //! desktop. client_core::notify watches and words them; this posts them: macOS's Notification Center through
-//! osascript (as Python's fallback), elsewhere notify-send, a click on its Open bringing the window up with the chat.
+//! osascript (as Python's fallback), Windows' toasts through gpui (desktop_toast), elsewhere notify-send; a click on
+//! its Open brings the window up with the chat (not macOS's).
 
 use client_core::{copy::say, notify, prefs::GeneralSettings, state::HostItem};
-use gpui::{AppContext, Context};
+use gpui::{AnyWindowHandle, App, AppContext, Context, WeakEntity};
 
 use super::Shell;
 
@@ -71,6 +72,12 @@ impl Shell {
             }
             return;
         }
+        if cfg!(windows) {
+            let (weak, handle) = (cx.weak_entity(), self.window);
+            let key = notify::Watch::key(&item);
+            super::desktop_toast::post(title, body, key, cx, move |cx| Self::open_told(&weak, handle, item.clone(), cx));
+            return;
+        }
         let stamp = self.network.read(|app| {
             let bot = app.session(&item)?.bot.as_ref()?.as_ref()?;
             Some(bot.picture.as_ref()?.as_ref()?.to_string())
@@ -121,19 +128,24 @@ impl Shell {
             if !clicked {
                 return;
             }
-            let _ = cx.update_window(handle, |_, window, cx| {
-                window.activate_window();
-                let _ = weak.update(cx, |this, cx| {
-                    if this.meta.chat().as_ref() == Some(&item) {
-                        this.show_aside(super::Aside::Meta, cx);
-                        return;
-                    }
-                    this.view.inbox_open = false;
-                    this.aside = None;
-                    this.open_chat(item, window, cx);
-                });
-            });
+            cx.update(|cx| Self::open_told(&weak, handle, item, cx));
         })
         .detach();
+    }
+
+    /// A notification clicked: the window brought up with its chat.
+    fn open_told(weak: &WeakEntity<Self>, handle: AnyWindowHandle, item: HostItem, cx: &mut App) {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.activate_window();
+            let _ = weak.update(cx, |this, cx| {
+                if this.meta.chat().as_ref() == Some(&item) {
+                    this.show_aside(super::Aside::Meta, cx);
+                    return;
+                }
+                this.view.inbox_open = false;
+                this.aside = None;
+                this.open_chat(item, window, cx);
+            });
+        });
     }
 }

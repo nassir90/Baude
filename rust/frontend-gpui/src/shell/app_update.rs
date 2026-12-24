@@ -193,7 +193,7 @@ impl Shell {
 
     /// The update's confirmation (BaudeInternal#701): the build running, the version offered (its commits, when it was
     /// published), that its download's checksum was checked (and its size), what's new with a link to its release, and,
-    /// off a checkout's own build, that it moves off it; Later and Restart & Update.
+    /// off a checkout's own build, that it moves off it. Manual restart can still relaunch the current build.
     pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         use super::prefs_kit::{self as kit, Response};
         let Some(super::area::Overlay::Update(ready, manual)) = self.area.overlays.get(i) else {

@@ -635,6 +635,8 @@ struct Shell {
     quad_scene:Option<String>,
     /// split-main:VIEW:SIDE[:CHAT]: the window split as Meta's frame tool splits it, once there's a host (and the chat).
     split_scene:Option<String>,
+    /// meta-tool:TOOL:ARGS, as many as given: Meta's own tools run in turn as its calls are, once the chats are listed.
+    tool_scenes: Vec<(String, serde_json::Value)>,
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
@@ -1174,6 +1176,10 @@ impl Shell {
             pick_frame:false,
             quad:None,
             split_scene:launch.scene.iter().find_map(|s|s.strip_prefix("split-main:")).map(str::to_owned),
+            tool_scenes: launch.scene.iter().filter_map(|s| {
+                let (tool, args) = s.strip_prefix("meta-tool:")?.split_once(':')?;
+                Some((tool.to_owned(), serde_json::from_str(args).inspect_err(|e| eprintln!("meta-tool: {e}")).ok()?))
+            }).collect(),
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),

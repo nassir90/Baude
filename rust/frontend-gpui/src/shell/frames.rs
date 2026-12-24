@@ -972,7 +972,8 @@ impl Shell {
             return self.frame.local.clone().or_else(|| self.host_for_new()).ok_or_else(|| "Choose a connected host first".into());
         };
         let hosts = self.pane_hosts();
-        match hosts.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)) {
+        // (by the name a pane's said with, or the key the app knows it by: this machine's is "local")
+        match hosts.iter().find(|(key, n)| n.eq_ignore_ascii_case(name) || key.eq_ignore_ascii_case(name)) {
             Some((key, _)) => Ok(key.clone()),
             None => Err(format!("No host {name:?} is reached now: they're {}.", hosts.iter().map(|h| h.1.as_str()).collect::<Vec<_>>().join(", "))),
         }
@@ -980,13 +981,8 @@ impl Shell {
 
     /// The hosts a pane can be on: key and name, this machine first.
     fn pane_hosts(&self) -> Vec<(String, String)> {
-        self.network.read(|app| {
-            client_core::host_filter::host_list(app, client_core::host_filter::Listed::Reached)
-                .into_iter()
-                .filter(|h| h.alive)
-                .map(|h| (h.remote, h.name))
-                .collect()
-        })
+        let reached = self.network.read(|app| client_core::host_filter::host_list(app, client_core::host_filter::Listed::Reached));
+        reached.into_iter().filter(|h| h.alive).map(|h| (h.remote.clone(), self.res_host_name(&h.remote))).collect()
     }
 
     /// A browser or a terminal opened on a host (by key; none: this machine), not laid out yet: its pane's id.
@@ -1003,7 +999,15 @@ impl Shell {
                         (Some(_), 1) => "GPUI frame preview".to_owned(),
                         _ => format!("Frame {} · {n}", window.window_handle().window_id().as_u64()),
                     };
-                    let view = EmissionView::hosted(profile, url, window, cx)?;
+                    // (another Baude's window has that one: a profile of its own)
+                    let mut view = EmissionView::hosted(profile.clone(), url.clone(), window, cx);
+                    for more in 2..=9 {
+                        if view.is_ok() {
+                            break;
+                        }
+                        view = EmissionView::hosted(format!("{profile} · {more}"), url.clone(), window, cx);
+                    }
+                    let view = view?;
                     let picked = cx.subscribe(&view, move |this, _, _: &Selected, cx| this.pane_active(PaneId::Browser(n), cx));
                     Browser::Here(view, picked)
                 } else {
@@ -1069,7 +1073,7 @@ impl Shell {
         let Some(q) = self.quad.as_mut() else { return };
         q.hovered = None;
         if !q.tree.has(q.active) {
-            q.active = PaneId::MAIN;
+            q.active = Some(PaneId::Chat(self.well_ids.active())).filter(|id| q.tree.has(*id)).unwrap_or(PaneId::MAIN);
         }
         if q.tree == Node::Pane(PaneId::MAIN) {
             self.panes_end(cx);
@@ -1097,8 +1101,10 @@ impl Shell {
             PaneId::Chat(n) => {
                 let chat = self.well_chat(n);
                 let title = chat.as_ref().and_then(|c| self.network.read(|app| app.session(c).map(client_core::desktop::chat_title)));
+                let chat_id = chat.as_ref().is_some_and(|c| !c.id.is_empty());
                 let host = chat.filter(|c| !c.host.is_empty()).map(|c| self.res_host_name(&c.host));
-                (title.filter(|t| !t.is_empty()).unwrap_or_else(|| say("common.untitled", &[])), host)
+                let none = if chat_id { "common.untitled" } else { "sidebar.new_session" };
+                (title.filter(|t| !t.is_empty()).unwrap_or_else(|| say(none, &[])), host)
             }
             PaneId::Browser(n) => {
                 let (page, key): (Option<String>, Option<String>) = match q.and_then(|q| q.browsers.get(&n)) {
@@ -1218,7 +1224,12 @@ impl Shell {
         };
         if let (Ok(new), Some(q)) = (&opened, self.quad.as_mut()) {
             q.tree = q.tree.clone().beside(base, *new, side);
-            q.active = *new;
+        }
+        // (the new pane has the keys: a chat's is the window's chat then)
+        match opened {
+            Ok(PaneId::Chat(n)) => self.activate_well(n, true, window, cx),
+            Ok(new) => self.pane_active(new, cx),
+            Err(_) => {}
         }
         self.panes_changed(cx);
         opened.map(|_| ())
@@ -1351,8 +1362,11 @@ impl Shell {
     fn pane_bar(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (title, host) = self.pane_title(id, cx);
+        // (this machine's own not said: only another's tells anything)
+        let here = self.frame.local.as_ref().map(|k| self.res_host_name(k));
+        let host = host.filter(|h| Some(h) != here.as_ref());
         let icon = match id {
-            PaneId::Chat(_) => "baude/baude-chat-symbolic.svg",
+            PaneId::Chat(_) => "baude/baude-app-baude-symbolic.svg",
             PaneId::Browser(_) => "adwaita/web-browser-symbolic.svg",
             PaneId::Terminal(_) => "adwaita/utilities-terminal-symbolic.svg",
         };

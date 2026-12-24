@@ -497,6 +497,10 @@ impl Render for Shell {
                 }
             }
         }
+        if !self.tool_scenes.is_empty() && self.frame.local.is_some() && self.network.read(|app| app.hosts.remotes.values().any(|r| !r.chats.is_empty())) {
+            let calls = std::mem::take(&mut self.tool_scenes);
+            self.meta_tools_run(calls, cx);
+        }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, top_gap, window);

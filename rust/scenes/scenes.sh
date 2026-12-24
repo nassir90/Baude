@@ -48,6 +48,9 @@ if [ -n "${VIDEO:-}" ]; then
 fi
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
+# (a terminal's prompt: never this machine's name)
+printf '%s\n' "PROMPT='%1~ %% '" >"$HOME/.zshrc"
+printf '%s\n' "PS1='\\W \$ '" >"$HOME/.bashrc"
 FAKE_ANSWERS=$("$seed" --answers "$here/fixture.json")
 export FAKE_ANSWERS
 
@@ -113,6 +116,7 @@ shot() {  # scene theme mode [args for the app]
 }
 
 package=
+drawing=()
 if [ -n "${SHOT:-}" ]; then
     # (one scene, light, for a fix round's before and after: chat, empty, long, or what --open takes; "{login}" the
     # seeded chat's id)
@@ -162,6 +166,25 @@ if [ "${SCENES:-}" = settings ]; then
             done
         done
     done
+    exit 0
+fi
+if [ "${SCENES:-}" = panes ]; then
+    # (the main area in panes, laid out by Meta's own set_layout: chat, browser, chat; rows in columns; one of them
+    # undone; a layout that can't be, refused; the left bar and side panel beside them. Each tool's answer's in the log)
+    row='{"layout": {"row": [{"pane": "chat"}, {"kind": "browser"}, {"kind": "chat", "chat": "Settings file format"}], "sizes": [2, 2, 1]}}'
+    tree='{"layout": {"row": [{"column": [{"kind": "terminal"}, {"pane": "chat"}], "sizes": [1, 2]}, {"column": [{"kind": "chat", "chat": "Settings file format"}, {"kind": "chat"}]}]}}'
+    for mode in ${MODES:-light dark}; do
+        {
+            shot panes-row default "$mode" --session "$(id login)" --scene "meta-tool:set_layout:$row" --scene "meta-tool:layout:{}"
+            shot panes-focus default "$mode" --session "$(id login)" --panel --scene "split-main:chat:right:Settings file format"
+            shot panes-tree default "$mode" --session "$(id login)" --panel --scene "meta-tool:set_layout:$tree"
+        } &
+        drawing+=($!)
+    done
+    shot panes-undone default light --session "$(id login)" --scene "meta-tool:set_layout:$tree" --scene 'meta-tool:undo:{"action": "last"}' \
+        --scene 'meta-tool:redo:{"action": "last"}' --scene 'meta-tool:set_layout:{"layout": {"row": [{"kind": "terminal"}]}}' \
+        --scene 'meta-tool:undo:{"action": "last"}' --scene "meta-tool:layout:{}"
+    wait "${drawing[@]}"
     exit 0
 fi
 if [ "${SCENES:-}" = themes ]; then

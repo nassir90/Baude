@@ -325,6 +325,21 @@ impl Shell {
         }
     }
 
+    /// Meta's tools run in turn as its calls are (a scene's: no agent asks for them), each result said on stderr.
+    pub(super) fn meta_tools_run(&mut self, calls: Vec<(String, serde_json::Value)>, cx: &mut Context<Self>) {
+        let (journal, network, runtime) = (Rc::clone(&self.meta.journal), self.network.clone(), self.runtime.clone());
+        cx.spawn(async move |weak, cx| {
+            let env = GpuiEnv { shell: weak.clone(), cx: cx.clone() };
+            for (tool, args) in calls {
+                let Ok(settings) = weak.update(cx, |this, _| this.area.settings.clone()) else { return };
+                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, &tool, args)).await;
+                eprintln!("{tool}: {}", serde_json::to_string(&result).unwrap_or_default());
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
     /// Rotate (metachat's _clear(keep)): a new conversation begun with the next message; this one kept (listed in
     /// Meta's past conversations, never taken up again unasked), what's shown for it let go of.
     pub(super) fn meta_rotate(&mut self, cx: &mut Context<Self>) {

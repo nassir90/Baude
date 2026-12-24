@@ -98,6 +98,7 @@ pub struct TextView {
     /// Selected by the shared selection (hooks::set_shared_selection), across views, not by a drag of its own.
     shared: bool,
     selection_height: Option<Pixels>,
+    passages: Option<super::PassageMarks>,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
@@ -232,6 +233,7 @@ pub(crate) struct TextViewState {
     is_selecting: bool,
     is_selectable: bool,
     pub(crate) is_shared: bool,
+    pub(super) reading: Option<super::passages::Reading>,
     pub(super) selection_bounds: Option<Bounds<Pixels>>,
     list_state: ListState,
 }
@@ -258,6 +260,7 @@ impl TextViewState {
             is_selecting: false,
             is_selectable: false,
             is_shared: false,
+            reading: None,
             selection_bounds: None,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)),
         }
@@ -447,6 +450,7 @@ impl TextView {
             selectable: false,
             shared: false,
             selection_height: None,
+            passages: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -480,6 +484,7 @@ impl TextView {
             selectable: false,
             shared: false,
             selection_height: None,
+            passages: None,
             scrollable: false,
             code_block_actions: None,
         }
@@ -524,6 +529,12 @@ impl TextView {
     pub fn select_across_scroll(mut self, height: Pixels) -> Self {
         self.shared = true;
         self.selection_height = Some(height);
+        self
+    }
+
+    /// Display retained passage ranges without taking over live selection.
+    pub fn passage_marks(mut self, marks: Option<super::PassageMarks>) -> Self {
+        self.passages = marks;
         self
     }
 
@@ -740,6 +751,7 @@ impl Element for TextView {
             state.update_bounds(bounds);
             state.is_selectable = is_selectable;
             state.is_shared = is_shared;
+            state.reading = self.passages.as_ref().map(|marks| marks.reading(self.id.to_string()));
             state.selection_bounds = self.selection_height.map(|limit| {
                 let mut clip = bounds;
                 clip.size.height = clip.size.height.min(limit);
@@ -776,7 +788,7 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseMoveEvent, phase, _, cx| {
-                        if !phase.bubble() {
+                        if !phase.bubble() || !event.dragging() || !state.read(cx).is_selecting {
                             return;
                         }
 

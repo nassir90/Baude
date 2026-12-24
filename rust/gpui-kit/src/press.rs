@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, ClickEvent, Div, InteractiveElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    App, Bounds, ClickEvent, Div, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent,
     ParentElement, Pixels, PlatformInput, Point, Stateful, StatefulInteractiveElement, Styled, Window, WindowId, canvas, px, size,
 };
 
@@ -74,20 +74,41 @@ fn now(window: &Window) -> Option<Press> {
     PRESS.with_borrow(|p| *p).filter(|p| !p.over && p.window == window.window_handle().window_id())
 }
 
-/// The window's button went up: whatever menu it opened or didn't, its press is over once this release has been heard.
-pub(crate) fn went_up(window: &mut Window, cx: &mut App) {
-    if let Some(press) = now(window) {
-        window.defer(cx, move |_, _| mark(press.began, |p| p.over = true));
-    }
+/// A window's own part, whatever its buttons go down and up over: a press is over once its release has been heard, or
+/// as the next begins (let go of outside the app, its release never heard).
+pub(crate) fn ends_presses() -> impl IntoElement {
+    canvas(|_, _, _| (), |_, _, window, _| {
+        window.on_mouse_event(|_: &MouseDownEvent, phase, _, _| {
+            if phase.capture() {
+                PRESS.with_borrow_mut(|p| {
+                    if let Some(p) = p {
+                        p.over = true;
+                    }
+                });
+            }
+        });
+        window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
+            if phase.capture() && let Some(press) = now(window) {
+                window.defer(cx, move |_, _| mark(press.began, |p| p.over = true));
+            }
+        });
+    })
+    .absolute()
+    .size_0()
 }
 
-/// A button's going down: any press before it is over (let go of outside the app, its release never heard).
-pub(crate) fn goes_down() {
-    PRESS.with_borrow_mut(|p| {
-        if let Some(p) = p {
-            p.over = true;
-        }
-    });
+/// heard told of every release in the window it's drawn in, before anything else is and whatever's over the window: an
+/// element under an open menu hears none.
+pub fn any_release(heard: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(|_, _, _| (), move |_, _, window, _| {
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+            if phase.capture() {
+                heard(window, cx);
+            }
+        });
+    })
+    .absolute()
+    .size_0()
 }
 
 /// As if the button had been down for HOLD already.
@@ -191,7 +212,8 @@ impl OpensOnPress for Stateful<Div> {
                 if !open {
                     begin_button(ev.position, on.get(), window);
                 }
-                press(&ClickEvent::default(), window, cx);
+                let up = MouseUpEvent { button: ev.button, position: ev.position, modifiers: ev.modifiers, click_count: ev.click_count };
+                press(&ClickEvent::Mouse(MouseClickEvent { down: ev.clone(), up }), window, cx);
             })
             .on_mouse_up(MouseButton::Left, |ev, window, cx| {
                 let_go(ev, window, cx);

@@ -427,9 +427,6 @@ impl Render for Root {
             div()
                 .when_some(images, |el, images| el.image_cache(images))
                 .id("root")
-                // (a menu's press ends with its release, whatever that's over: press)
-                .capture_any_mouse_down(|_, _, _| crate::press::goes_down())
-                .capture_any_mouse_up(|_, window, cx| crate::press::went_up(window, cx))
                 .key_context(CONTEXT)
                 .on_action(cx.listener(Self::on_action_tab))
                 .on_action(cx.listener(Self::on_action_tab_prev))
@@ -438,6 +435,7 @@ impl Render for Root {
                 .font_family(cx.theme().font_family.clone())
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
+                .child(crate::press::ends_presses())
                 .child(self.view.clone()),
         )
     }

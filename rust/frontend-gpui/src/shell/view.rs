@@ -713,7 +713,7 @@ impl Render for Shell {
                 super::side_panel::signal::enter(cx.entity_id());
                 this.press_began(window, cx);
             }))
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.press_ended(window, cx)))
+            .child(Self::press_ended(cx.entity().downgrade()))
             .capture_action(cx.listener(|this, _: &gpui_kit::actions::Cancel, _, cx| {
                 if this.escape_spent {
                     cx.stop_propagation();

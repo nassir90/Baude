@@ -634,8 +634,13 @@ impl Shell {
     }
 
     /// Let go of: forgotten once what the click opens has read it, never left for one a key, or a file come later, opens.
-    pub(super) fn press_ended(&mut self, window: &Window, cx: &mut Context<Self>) {
-        cx.defer_in(window, |this, _, _| this.pressed_from = None);
+    pub(super) fn press_ended(shell: gpui::WeakEntity<Self>) -> impl gpui::IntoElement {
+        gpui_kit::press::any_release(move |_, cx| {
+            let shell = shell.clone();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |this, _| this.pressed_from = None);
+            });
+        })
     }
 
     /// What's shown and how far it's got (the voice:click-media scene).

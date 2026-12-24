@@ -390,9 +390,7 @@ impl Render for Frame {
                 frontend_gpui::keys_to_gpui(window);
                 let _ = this.owner.update(cx, |shell, cx| shell.press_began(window, cx));
             }))
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| {
-                let _ = this.owner.update(cx, |shell, cx| shell.press_ended(window, cx));
-            }))
+            .child(Shell::press_ended(self.owner.clone()))
             .track_focus(&self.focus)
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
                 let _ = this.owner.update(cx, |shell, cx| shell.voice_key_up(event, cx));

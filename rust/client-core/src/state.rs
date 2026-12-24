@@ -60,6 +60,7 @@ pub struct HostState {
     pub queue_adding: BTreeMap<String, Vec<baude_wire::types::QueuedMessage>>,
     pub attached: BTreeMap<String, Attached>,
     pub transcripts: BTreeMap<String, Transcript>,
+    pub mode_requests: crate::chat::ModeRequests,
     pub tasks: BTreeMap<String, TasksReply>,
     pub task_runs: BTreeMap<(String, String), TaskRunReply>,
     pub stopping: Option<Stopping>,
@@ -398,10 +399,15 @@ impl HostState {
             }
             DesktopUpdate::Claude(frame) => {
                 if let Some(message) = frame.msg {
+                    let kind = message.get("type").and_then(Value::as_str);
+                    let session = (kind == Some("control_response")).then(|| frame.session.clone());
                     let transcript = self.transcripts.entry(frame.session).or_default();
                     // Schema Claude.event.json `msg` is an open agent stream-json object.
-                    let whole = message.get("type").and_then(Value::as_str) == Some("assistant");
+                    let whole = kind == Some("assistant");
                     transcript.push_live(Value::Object(message.into_iter().collect()));
+                    if let (Some(session), Some(message)) = (session, transcript.live.last()) {
+                        self.mode_requests.deliver(&session, message);
+                    }
                     if whole {
                         transcript.settle();
                     }

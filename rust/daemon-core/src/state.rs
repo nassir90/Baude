@@ -402,6 +402,9 @@ pub(crate) struct Session {
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
     pub answerer_left: Option<Instant>,
+    /// Live permission changes in submission order, independent of whether the
+    /// requesting window remains connected to receive the answer.
+    pub pending_modes: Vec<crate::sessions::PendingMode>,
     pub routes: BTreeMap<String, (u64, Value)>,
     pub init: Vec<(u64, Value)>,
     pub attached: bool,
@@ -697,6 +700,7 @@ impl ListingSnapshot {
             fast: Some(meta.fast),
             effort: Some(meta.effort.clone()),
             mode: Some(meta.mode.clone()),
+            next_permission_mode: meta.next_permission_mode.clone(),
             group: Some(meta.group.clone()),
             created: Some(Some(number(born))),
             said: Some(Some(number(match info.said.or(meta.said) {

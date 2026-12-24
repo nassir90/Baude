@@ -132,8 +132,23 @@ impl PartialEq for ToolRun {
     }
 }
 
-/// Tools that ask you something: never folded into a run, and they end one (toolcards.ASKS_PERSON).
-const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
+/// The latest visible call for each Inbox ask, indexed by call ID so
+/// drawing a card never has to parse its output a second time. Grouping
+/// leaves these calls standalone, so skip folded runs entirely.
+pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collections::HashMap<String, String> {
+    let mut latest = std::collections::HashMap::new();
+    for block in blocks {
+        if let ChatBlock::Tool(tool) = block.as_ref()
+            && !tool.id.is_empty()
+            && !tool.failed
+            && crate::inboxask::ASKS_PERSON.contains(&tool.name.as_str())
+            && let Some(id) = tool.output.as_deref().and_then(crate::inboxask::ask_made)
+        {
+            latest.insert(id, &tool.id);
+        }
+    }
+    latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
+}
 
 /// blocks as they're drawn (windowview.add_activity): two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
@@ -162,7 +177,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     for block in blocks {
         match block.as_ref() {
             // (an ask of the person's, and Meta's open_form, whose form is in its place under it: never in a run)
-            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) && !matches!(t.name.rsplit("__").next(), Some("open_form" | "Artifact")) => {
+            ChatBlock::Tool(t) if !crate::inboxask::ASKS_PERSON.contains(&t.name.as_str()) && !matches!(t.name.rsplit("__").next(), Some("open_form" | "Artifact")) => {
                 run.push(std::sync::Arc::clone(block))
             }
             _ => {
@@ -2544,6 +2559,31 @@ mod turn_tests {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::from_str(r#"{"type":"assistant","uuid":"e2","isApiErrorMessage":true,"message":{"id":"m2","content":[{"type":"text","text":"API Error: Request was aborted."}]}}"#).unwrap());
         assert_eq!(ChatHistory::read(&transcript).blocks, vec![ChatBlock::Interrupted], "a stop, not an error");
+    }
+
+    #[test]
+    fn inbox_calls_split_runs_and_only_the_latest_revision_owns_the_card() {
+        let call = |id: &str, name: &str, output: Option<&str>| {
+            let mut tool = ToolCall::new(id, name, &Value::Null);
+            tool.output = output.map(str::to_owned);
+            std::sync::Arc::new(ChatBlock::Tool(tool))
+        };
+        let bash = |id| call(id, "Bash", None);
+        let ask = call("original", "mcp__chat__ask_user", Some(r#"{"ask":"a"}"#));
+        let revision = call("revision", "mcp__chat__revise_ask",
+            Some(r#"{"content":[{"text":"{\"ask\":\"a\"}"}]}"#));
+        let blocks = [bash("1"), bash("2"), ask, bash("3"), bash("4"), revision, bash("5"), bash("6")];
+        let missing = call("", "mcp__chat__ask_user", Some(r#"{"ask":"a"}"#));
+        assert!(inbox_asks_by_call(&[missing]).is_empty());
+        let first = grouped(&blocks[..5], &[]);
+        assert_eq!(inbox_asks_by_call(&first)["original"], "a");
+        let shown = grouped(&blocks, &first);
+        assert_eq!(shown.len(), 5);
+        assert!(std::sync::Arc::ptr_eq(&shown[1], &blocks[2]));
+        assert!(std::sync::Arc::ptr_eq(&shown[3], &blocks[5]));
+        let asks = inbox_asks_by_call(&shown);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks["revision"], "a");
     }
 
     #[test]

@@ -253,14 +253,10 @@ pub trait KubeOps: ResCore {
         if let Some(e) = error {
             return k.frame.say(format!("{}: {e}", k.host_name));
         }
-        if let Some(context) = asked.as_ref().filter(|c| !k.contexts.iter().any(|x| &x.name == *c)) {
+        if let Some(reason) = kube_view::unavailable_context(&k.contexts, asked.as_deref(), &place, &mut k.rows) {
             k.scene = None;
-            self.kube_clear_context(context.clone(), cx);
-            return;
-        }
-        if names == 0 {
-            let place = if place.is_empty() { say("kube.no_kubeconfig", &[]) } else { place };
-            return k.frame.say(say("kube.no_context", &[("where", place.into())]));
+            let gone = if names == 0 { None } else { asked };
+            return self.kube_clear_context(gone, reason, cx);
         }
         // (the one shown was removed: no other is picked for you)
         if asked.is_none() && let Some(gone) = k.removed.clone() {
@@ -391,17 +387,18 @@ pub trait KubeOps: ResCore {
     fn kube_cluster_removed(&mut self, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
         let Some(name) = k.context.clone() else { return };
-        self.kube_clear_context(name, cx);
+        let reason = say("kube.removed_status", &[("context", name.as_str().into())]);
+        self.kube_clear_context(Some(name), reason, cx);
     }
 
-    fn kube_clear_context(&mut self, name: String, cx: &mut Context<Self>) {
+    fn kube_clear_context(&mut self, name: Option<String>, reason: String, cx: &mut Context<Self>) {
         let Some(k) = self.views_mut().kube.as_mut() else { return };
         k.stop_watch();
         k.page = None;
         k.custom.clear();
         k.namespaces.clear();
-        k.removed = Some(name.clone());
-        k.context = None;
+        let previous = k.context.take().or_else(|| name.clone());
+        k.removed = name;
         k.server.clear();
         k.sections.clear();
         k.generation += 1;
@@ -410,10 +407,10 @@ pub trait KubeOps: ResCore {
         k.frame.hide_details();
         k.frame.clear();
         // (its logs' and shells' tabs: what they ran is stopped, and they say so)
-        let terms = k.frame.dock.gone(&name, &say("kube.removed_state", &[]));
+        let terms = previous.map(|old| k.frame.dock.gone(&old, &say("kube.removed_state", &[]))).unwrap_or_default();
         k.frame.read();
         k.frame.body = Body::Own("removed");
-        k.frame.say(say("kube.removed_status", &[("context", name.as_str().into())]));
+        k.frame.say(reason);
         self.res_close_terms(terms, cx);
         cx.notify();
     }
@@ -1145,7 +1142,8 @@ pub trait KubeOps: ResCore {
                 let namespace = scene.namespace.take();
                 k.frame.clear_filter = false;
                 k.frame.filter.update(cx, |input, cx| input.set_value(name, window, cx));
-                if let Some(ns) = namespace { self.kube_show_namespaces(Some(vec![ns]), cx); }
+                let selected = kube_view::target_namespaces(namespace, k.ns_shown.clone());
+                if selected != k.ns_shown { self.kube_show_namespaces(selected, cx); }
                 self.res_refilter(Which::Kube, cx);
             } else {
                 self.res_note(Which::Kube, &say("kube.no_page", &[("kind", resource.into()), ("name", name.into())]), cx);

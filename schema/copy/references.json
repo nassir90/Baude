@@ -11,6 +11,11 @@
     "pr_changes_requested": "Changes requested",
     "pr_merged": "Merged",
     "pr_closed_unmerged": "Closed without being merged",
+    "choose_location": "@{$name} has several definitions. Turn on Signal links to choose one.",
+    "no_issue_link": "@{$name} has no saved web address. Turn on Signal links to see its details.",
+    "cluster_only": "@{$name} has no Kubernetes context.",
+    "show_detail": "Turn on Signal links to see details for @{$name}.",
+    "source_gone": "The saved file for @{$name} is no longer at that location.",
     "not_found_in": "@{$name}: not found in {$folders}",
     "not_found_no_folder": "@{$name}: open a chat to look it up in its folder"
   }

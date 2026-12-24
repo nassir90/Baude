@@ -115,12 +115,16 @@ impl Record {
                     let list = me.update_in(cx, |this, window, cx| {
                         let list = window.root::<Root>().unwrap().unwrap().read(cx).notification.clone();
                         list.update(cx, |list, cx| list.clear(window, cx));
+                        frontend_gpui::signal_ui::enter(cx.entity_id());
+                        frontend_gpui::signal_ui::set_signal(this, Some(false), Some(false), false, cx);
                         let item = this.palette_space().0.into_iter().find(|i| i.surface == "Sunflower").unwrap();
                         this.palette_open(&item, window, cx);
                         list
                     }).unwrap();
                     for _ in 0..200 {
-                        if cx.update(|_, cx| !list.read(cx).notifications().is_empty()).unwrap() {
+                        if cx.update(|_, cx| list.read(cx).notifications().iter().any(|n| {
+                            n.read(cx).message_text() == Some("The saved file for @Sunflower is no longer at that location.")
+                        })).unwrap() {
                             eprintln!("Reading check passed");
                             return;
                         }

@@ -33,8 +33,12 @@ impl Target {
 
     pub fn matches_parts<'a>(&self, schema: &str, name: &str, mut columns: impl Iterator<Item = &'a str>) -> bool {
         (self.schema.is_empty() || self.schema == schema)
-            && self.table.as_deref().is_none_or(|n| n == name)
-            && self.column.as_deref().is_none_or(|n| columns.any(|column| column == n))
+            && match self.table.as_deref() {
+                // A column is a highlight within a named table. Losing it
+                // should not prevent opening the table itself.
+                Some(table) => table == name,
+                None => self.column.as_deref().is_none_or(|n| columns.any(|column| column == n)),
+            }
     }
 }
 
@@ -379,6 +383,8 @@ mod tests {
         assert!(!target.matches(&table("public")));
         assert!(target.matches(&table("sales")));
         target.column = Some("missing".into());
+        assert!(target.matches(&table("sales")));
+        target.table = None;
         assert!(!target.matches(&table("sales")));
     }
 

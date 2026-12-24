@@ -53,7 +53,12 @@ pub trait SignalHost: Sized + 'static {
             git.update(cx, |git, cx| git.focus(rev, sha, folder, cx));
         }
     }
-    fn signal_unresolved(&mut self, surface: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    fn signal_unresolved(&mut self, surface: &str, detail: Option<core::Ref>, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = detail.filter(|r| r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column")))
+            && show_definition(self, &r, cx)
+        {
+            return;
+        }
         show_ref(self, surface, cx);
     }
     fn signal_place(&self) -> Option<core::glossary::Place> { None }
@@ -1259,8 +1264,10 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     let (chat, selection) = (shell.signal_chat(), shell.signal_selection());
     let surface = item.surface.clone();
     let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
+    let connection = host.as_deref().and_then(|h| shell.signal_client(h))
+        .map(|client| core::live::Host { client, runtime: shell.signal_runtime() });
     let lookup = cx.background_executor().spawn(async move {
-        let pick = page::destination(&folder, &surface);
+        let pick = page::destination_on(&folder, &surface, connection);
         (folder, surface, pick)
     });
     cx.spawn_in(window, async move |weak, cx| {
@@ -1285,11 +1292,29 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
                 Destination::Link(Click::Open { path, line }) => this.signal_open_code(&path, line, cx),
                 Destination::Link(Click::Git { rev, sha, folder }) => show_git(this, rev, sha, folder, cx),
                 Destination::Link(Click::Url(url)) if url.starts_with("https://") || url.starts_with("http://") => cx.open_url(&url),
-                _ => this.signal_unresolved(&surface, window, cx),
+                Destination::Link(Click::Explain(r)) => this.signal_unresolved(&surface, Some(r), window, cx),
+                _ => this.signal_unresolved(&surface, None, window, cx),
             }
             cx.notify();
         });
     }).detach();
+}
+
+/// Keep the usual location picker for ambiguous names. Cards and lost
+/// definitions can still use the saved reference before the reader catches up.
+pub fn show_definition<H: SignalHost>(shell: &mut H, r: &core::Ref, cx: &mut Context<H>) -> bool {
+    let Some(signal) = current() else { return false };
+    if signal.with(|state| state.refs.get(&r.surface).is_some_and(|known| known.status == "ambiguous"))
+        && matches!(page::click(&signal, &r.surface), Click::Popover)
+    {
+        open_name(shell, &r.surface, cx);
+    } else {
+        with(|w| w.pop = Some(Pop {
+            surface: r.surface.clone(), lookup: false, at: Point::default(), explain: Some(r.clone()),
+        }));
+        cx.notify();
+    }
+    true
 }
 
 /// A name opened where it is, as its link opens it (⌘K's pick in Record): its file on the Code page, a branch on Git, a

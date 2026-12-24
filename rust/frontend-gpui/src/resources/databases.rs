@@ -387,7 +387,7 @@ pub trait DatabasesOps: ResCore {
             && (target.table.is_some() || target.column.is_some())
             && let Some(i) = d.cards.iter().position(|c| target.matches(&c.table))
         {
-            d.mark_column = target.column;
+            d.mark_column = target.column.filter(|name| d.cards[i].table.columns.iter().flatten().any(|c| &c.name == name));
             d.fit_next = false;
             return self.db_focus(i, cx);
         }

@@ -178,6 +178,27 @@ pub fn ns_summary(shown: Option<&[String]>) -> String {
     }
 }
 
+/// An unavailable target invalidates the old list, even if the entire
+/// kubeconfig disappeared. Keep the two explanations distinct.
+pub fn unavailable_context(
+    contexts: &[KubeContext], asked: Option<&str>, place: &str, rows: &mut std::collections::HashMap<String, KubeRow>,
+) -> Option<String> {
+    let reason = if contexts.is_empty() {
+        let path = if place.is_empty() { say("kube.no_kubeconfig", &[]) } else { place.to_owned() };
+        say("kube.no_context", &[("where", path.into())])
+    } else {
+        let name = asked.filter(|name| !contexts.iter().any(|c| c.name == *name))?;
+        say("kube.removed_status", &[("context", name.into())])
+    };
+    rows.clear();
+    Some(reason)
+}
+
+/// A manifest without a namespace keeps the viewer's filter.
+pub fn target_namespaces(namespace: Option<String>, shown: Option<Vec<String>>) -> Option<Vec<String>> {
+    namespace.filter(|n| !n.is_empty()).map(|n| vec![n]).or(shown)
+}
+
 /// The context opened on: the one asked for, else the one shown last (only if it's still that cluster: its server
 /// too), else the kubeconfig's current one, else the first.
 pub fn pick_context(contexts: &[KubeContext], asked: Option<&str>, last: Option<&Key>, current_first: bool) -> Option<String> {

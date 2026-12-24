@@ -843,11 +843,18 @@ pub enum Destination {
 }
 
 pub fn destination(folder: &str, surface: &str) -> Destination {
+    destination_on(folder, surface, None)
+}
+
+/// Resolve on a worker. A saved table definition may be picked before
+/// the first catalogue load, even with both reader switches off.
+pub fn destination_on(folder: &str, surface: &str, host: Option<super::live::Host>) -> Destination {
     let place = super::glossary::place(folder);
     let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
     let signal = Signal::cached(&place);
     let mut context = None;
     let mut namespace = None;
+    let mut cluster_only = false;
     let live = signal.as_ref().and_then(|signal| {
         let state = signal.live.lock().unwrap();
         let entry = state.catalogue.as_ref()?.1.get(surface)?;
@@ -861,17 +868,21 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
                     context = (!cluster.is_empty()).then(|| cluster.to_owned());
                     namespace = (!ns.is_empty()).then(|| ns.to_owned());
                 }
-            } else if entry.hint.as_deref() == Some("context")
-                && !entry.sources.iter().any(|(what, _)| what == &crate::copy::say("lookup.kubeconfig_cluster", &[]))
-            {
-                context = Some(entry.sources.iter().find(|(_, at)| !at.is_empty())
-                    .map_or_else(|| surface.to_owned(), |(_, at)| at.clone()));
+            } else if entry.hint.as_deref() == Some("context") {
+                let key = entry.sources.iter().find(|(_, at)| !at.is_empty())
+                    .map_or(surface, |(_, at)| at.as_str());
+                let cluster = crate::copy::say("lookup.kubeconfig_cluster", &[]);
+                let is_cluster = |e: &super::live::Entry| e.sources.iter().any(|(what, _)| what == &cluster);
+                cluster_only = is_cluster(entry) || state.catalogue.as_ref()?.1.get(key).is_some_and(is_cluster);
+                if !cluster_only {
+                    context = Some(key.to_owned());
+                }
             }
         }
         let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
         Some(super::live::catalogue_ref(surface, entry, tables))
     });
-    let saved = super::glossary::Glossary::new(place).load(surface).filter(|r| r.found());
+    let saved = super::glossary::Glossary::new(place.clone()).load(surface).filter(|r| r.found());
     let selected = match live {
         Some(active) => Some(crate::ref_search::preferred_name(saved, active)),
         None => saved,
@@ -880,6 +891,12 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
         return Destination::Link(Click::Nothing);
     };
     if r.kind == "k8s" && r.status == "resolved" {
+        if cluster_only || r.data.cluster_only == Some(true) {
+            let mut r = r;
+            r.data.cluster_only = Some(true);
+            r.data.context = None;
+            return Destination::Link(Click::Explain(r));
+        }
         if r.data.catalogue == Some(true)
             && let Some(kind) = r.data.kind.as_deref().filter(|s| !s.is_empty())
             && let Some(name) = r.data.name.clone().filter(|s| !s.is_empty())
@@ -912,9 +929,11 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
             if target.container.is_empty() && target.database.is_empty() && target.schema.is_empty() {
                 // Definitions do not name a server. Search every database on the
                 // worker (including Arango edge collections), then try the source.
-                if let Some((table, column)) = signal.as_ref().and_then(|s|
-                    s.locate_db(target.table.as_deref(), target.column.as_deref()))
-                {
+                let reader = signal.unwrap_or_else(|| Signal::for_place(folder, place, true));
+                if let Some(host) = host {
+                    reader.set_host(Some(host));
+                }
+                if let Some((table, column)) = reader.locate_db(target.table.as_deref(), target.column.as_deref()) {
                     target.container = table.container;
                     target.database = table.database;
                     target.schema = table.schema;
@@ -927,7 +946,7 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
                             return Destination::Link(Click::Open { path, line });
                         }
                     }
-                    return Destination::Link(Click::Popover);
+                    return Destination::Link(Click::Explain(r));
                 }
             } else if let Some(signal) = signal {
                 let state = signal.live.lock().unwrap();
@@ -944,7 +963,26 @@ pub fn destination(folder: &str, surface: &str) -> Destination {
             return Destination::Database(target);
         }
     }
-    Destination::Link(click)
+    match click {
+        Click::Card | Click::Popover | Click::Schema => Destination::Link(Click::Explain(r)),
+        _ => Destination::Link(click),
+    }
+}
+
+/// A real result with no direct viewer is different from an unknown name.
+pub fn detail_notice(r: &Ref) -> String {
+    let key = if r.status == "ambiguous" && r.locations.len() > 1 {
+        "references.choose_location"
+    } else if r.data.cluster_only == Some(true) {
+        "references.cluster_only"
+    } else if r.kind == "pr" && r.data.url.as_deref().is_none_or(str::is_empty) {
+        "references.no_issue_link"
+    } else if r.kind == "file" && r.locations.len() == 1 {
+        "references.source_gone"
+    } else {
+        "references.show_detail"
+    };
+    crate::copy::say(key, &[("name", r.surface.as_str().into())])
 }
 
 fn click_ref(surface: &str, r: &Ref, location: impl FnOnce() -> Option<(String, Option<i64>)>) -> Click {
@@ -1224,7 +1262,7 @@ mod tests {
         assert!(matches!(destination(folder, "queue-worker"), Destination::Kubernetes { resource, name, context, namespace }
             if context.as_deref() == Some("cluster") && namespace.as_deref() == Some("shop") && resource == "deployments" && name == "queue-worker"));
         std::fs::remove_file(path).unwrap();
-        assert!(matches!(destination(folder, "run"), Destination::Link(Click::Popover)));
+        assert!(matches!(destination(folder, "run"), Destination::Link(Click::Explain(_))));
     }
 
     #[test]

@@ -5336,8 +5336,14 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
 
     fn signal_selection(&self) -> u64 { self.project.selection }
 
-    fn signal_unresolved(&mut self, surface: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
+    fn signal_unresolved(&mut self, surface: &str, detail: Option<client_core::side_panel::signal::Ref>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = detail {
+            if !frontend_gpui::signal_ui::show_definition(self, &r, cx) {
+                self.toast(client_core::side_panel::signal::page::detail_notice(&r), window, cx);
+            }
+        } else {
+            self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
+        }
     }
 
     fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {

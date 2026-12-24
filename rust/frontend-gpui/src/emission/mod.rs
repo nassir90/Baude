@@ -811,7 +811,15 @@ impl Model {
                 .take()
                 .flatten()
                 .unwrap_or_else(|| wry::WebContext::new(Some(data_home().join("profiles").join(&pid))));
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            // Wry defaults to a handler which claims decide-destination before
+            // our profile can distinguish a viewer PDF from a normal download.
+            let builder = wry::WebViewBuilder::new_with_attributes(wry::WebViewAttributes {
+                context: Some(&mut context),
+                download_started_handler: None,
+                ..Default::default()
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let builder = wry::WebViewBuilder::new_with_web_context(&mut context);
             #[cfg(target_os = "macos")]
             let builder = {

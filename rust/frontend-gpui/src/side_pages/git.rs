@@ -283,7 +283,9 @@ struct Look {
 
 impl Look {
     fn new(skin: &Rc<Skin>, metrics: Metrics, width: f32, cx: &App) -> Self {
-        let token = |path, fallback| crate::theme::token_or(path, hex(fallback), cx);
+        let theme = cx.theme();
+        let seen = |c| crate::theme::seen_on(c, theme.background, theme.foreground);
+        let token = |path, fallback| seen(crate::theme::token_or(path, hex(fallback), cx));
         let chat = hex(lanes::chat());
         Self {
             theme: cx.theme().clone(),
@@ -293,17 +295,18 @@ impl Look {
             end: widgets::inset_end(cx),
             wide: width >= WIDE,
             roomy: width >= ROOMY,
-            accent: crate::theme::accent_text(cx),
+            accent: seen(crate::theme::accent_text(cx)),
             added: token("diff.added", "#26a269"),
             removed: token("diff.removed", "#c01c28"),
             // (lighter in dark, for its words)
-            chat: if cx.theme().mode.is_dark() { crate::theme::accent_ink(chat, true) } else { chat },
+            chat: seen(if theme.mode.is_dark() { crate::theme::accent_ink(chat, true) } else { chat }),
         }
     }
 
     /// A colour the same in light and dark, as words can be read in it on either.
     fn ink(&self, color: &str) -> Hsla {
-        crate::theme::accent_ink(hex(color), self.theme.mode.is_dark())
+        let c = crate::theme::accent_ink(hex(color), self.theme.mode.is_dark());
+        crate::theme::seen_on(c, self.theme.background, self.theme.foreground)
     }
 
     fn tone(&self, tone: Tone) -> Hsla {

@@ -22,13 +22,27 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
     scene.iter().find_map(|s| s.strip_prefix("cycle-chats:")?.parse().ok())
 }
 
+/// Whether the scene only measures: its window's never shown.
+pub fn hidden(scene: &[String]) -> bool {
+    rounds(scene).is_some() || scene.iter().any(|s| s == OTHER)
+}
+
+/// What another window of the cycle-windows scene is opened with.
+const OTHER: &str = "cycle-window";
+
+/// The windows the cycle-windows:N scene opens after the rounds, if it's asked.
+fn windows(scene: &[String]) -> usize {
+    scene.iter().find_map(|s| s.strip_prefix("cycle-windows:")?.parse().ok()).unwrap_or(0)
+}
+
 /// How long what the window opened with is shown first.
 pub fn after(scene: &[String]) -> Duration {
     Duration::from_secs(scene.iter().find_map(|s| s.strip_prefix("cycle-after:")?.parse().ok()).unwrap_or(2))
 }
 
 impl Shell {
-    pub(super) fn cycle_chats(rounds: usize, after: Duration, window: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(super) fn cycle_chats(rounds: usize, scene: &[String], window: AnyWindowHandle, cx: &mut Context<Self>) {
+        let (after, windows) = (after(scene), windows(scene));
         cx.spawn(async move |weak, cx| {
             // (the hosts' listings in, the launch's own chat shown)
             cx.background_executor().timer(after).await;
@@ -42,6 +56,23 @@ impl Shell {
                     }
                 }
                 eprintln!("cycle-chats: round {round} of {rounds}, {listed} chats");
+            }
+            // (cycle-windows:N: ⌘N's window opened on a chat, drawn and closed, N times; what's left of each said)
+            for n in 1..=windows {
+                let Ok(Some((opening, chat))) = weak.update(cx, |this, cx| {
+                    let chat = this.listed_chats().into_iter().next()?;
+                    let launch = super::Launch { scene: vec![OTHER.into()], ..Default::default() };
+                    let bounds = gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1250.), px(760.))));
+                    let package = super::load_theme(None).ok()?;
+                    Some((super::open_shell(launch, package, this.runtime.clone(), this.network.clone(), bounds, cx), chat))
+                }) else { return };
+                let Ok(other) = opening.await else { return };
+                let Ok(shell) = other.update(cx, |root, _, _| root.view().clone().downcast::<Shell>().ok().map(|s| s.downgrade())) else { return };
+                let Some(shell) = shell else { return };
+                through(&shell, other.into(), chat, cx).await;
+                let _ = other.update(cx, |_, window, _| window.remove_window());
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                eprintln!("cycle-windows: {n} of {windows} closed, its shell {}", if shell.upgrade().is_some() { "still held" } else { "gone" });
             }
         })
         .detach();

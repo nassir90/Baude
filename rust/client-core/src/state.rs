@@ -580,6 +580,17 @@ impl Transcript {
         end
     }
 
+    /// About how much memory it takes: its bytes, and its live frames at a KB each.
+    pub fn weight(&self) -> usize {
+        self.chunks.values().map(|c| c.bytes.len()).sum::<usize>() + self.live.len() * 1024
+    }
+
+    /// All of it let go of but the messages said here that the transcript hasn't yet (clear_live).
+    pub fn let_go(&mut self) {
+        self.clear_live();
+        *self = Self { live: std::mem::take(&mut self.live), ..Self::default() };
+    }
+
     /// What's held of it, if anything: from the first byte of its first page to the end of its last.
     pub fn held(&self) -> Option<(u64, u64)> {
         Some((*self.chunks.keys().next()?, self.chunks.values().next_back()?.next))

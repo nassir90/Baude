@@ -60,6 +60,8 @@ struct Inner {
     running: HashMap<u64, Task>,
     saved_at: Option<Instant>,
     looked_at: Option<Instant>,
+    /// The chats no window shows any more, their transcripts still held (chat_left).
+    left: crate::left::Left,
 }
 
 struct Shared {
@@ -135,6 +137,7 @@ impl Network {
                 running: HashMap::new(),
                 saved_at: None,
                 looked_at: None,
+                left: Default::default(),
             }),
             revision,
             file,
@@ -281,6 +284,25 @@ impl Network {
                 self.shared.changed(&mut inner);
             }
         }
+    }
+
+    /// The chat at item left, no window showing it any more: its end kept for its next opening (mirror), and its
+    /// transcript held on to only while the chats left most lately hold little enough between them (left::MOST).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn chat_left(&self, item: &crate::state::HostItem) {
+        crate::mirror::keep(self, item);
+        let mut inner = self.shared.lock();
+        let Inner { state, left, .. } = &mut *inner;
+        left.leave(item, &mut state.hosts);
+    }
+
+    /// The chat at item opened in a window: held on to again. One let go of since it was left is read as one never
+    /// opened (a page of it that came after put aside: from it on would be read as what's new).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn chat_opened(&self, item: &crate::state::HostItem) {
+        let mut inner = self.shared.lock();
+        let Inner { state, left, .. } = &mut *inner;
+        left.open(item, &mut state.hosts);
     }
 
     /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the

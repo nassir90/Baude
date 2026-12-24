@@ -1,6 +1,6 @@
 //! Multiplex's terminals on this machine: a Bot's terminal tools' requests (the wire's
-//! multiplex op) taken to the process that has the terminal asked about, or to Multiplex's window (started, as
-//! Python, if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
+//! multiplex op) taken to the process that has the terminal asked about, or to Multiplex's window (started,
+//! if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
 //! a line of JSON each, its answer a line of JSON; a terminal's id is its process's pid and its number there.
 
 use std::{

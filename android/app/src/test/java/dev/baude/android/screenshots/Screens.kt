@@ -728,7 +728,7 @@ abstract class Screens(private val theme: String) {
         screen("40i-telemetry-links")
     }
 
-    // (the same page's Memory: each process's memory and Python objects as its latest snapshot has them, Baude's
+    // (the same page's Memory: each process's memory and objects as its latest snapshot has them, Baude's
     // opened to what grew most over the last 10 minutes, then its totals; Trace Memory off)
     @Test fun telemetryMemory() {
         telemetryFixture(memory = true)

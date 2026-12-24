@@ -402,7 +402,7 @@ private fun valueRow(title: String, value: String?, slug: String? = null, ago: S
 internal fun saidBytes(n: Long): String = formatBytes(n, ByteStyle.MEMORY, signed = true)
 
 /** A process's Memory row's subtitle: its memory (the phone's total PSS, else its
- * resident) and its Python objects, or the last trim level its phone asked for. */
+ * resident) and its objects, or the last trim level its phone asked for. */
 internal fun memorySaid(p: MemorySnap.Shown): String {
     val size = saidSize(p.totals["pss_total"] ?: p.totals["rss"] ?: p.totals["footprint"])
     return when {

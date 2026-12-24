@@ -1,5 +1,4 @@
-//! This machine's inference providers (Apple's, MLX's, Ollama's, an OpenAI-compatible endpoint's)
-//! baudelib/providers.py finds them.
+//! This machine's inference providers (Apple's, MLX's, Ollama's, an OpenAI-compatible endpoint's).
 
 use std::path::Path;
 

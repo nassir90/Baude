@@ -3713,7 +3713,6 @@ impl Shell {
                 }
                 return;
             }
-            // (/login, /logout: sent on as before, till GPUI has the sign-in card GTK has: C-519)
             // (/login: claude auth login on the open chat's host, the card at its end; /logout: signed out here)
             Some(client_core::slash::Local::Login(args)) => {
                 let composer = self.composer.clone();

@@ -167,6 +167,14 @@ mod tests {
     fn what_the_card_says_for_each_state() {
         let needed = card_of(&login(ChatLoginState::Needed), Some("naza-cache"));
         assert!(needed.title.contains("naza-cache") && needed.again);
+        let mut expired = login(ChatLoginState::Needed);
+        expired.expired = Some(true);
+        let expired = card_of(&expired, Some("Studio"));
+        assert!(expired.title.contains("Studio") && expired.again && !expired.done);
+        let starting = card_of(&login(ChatLoginState::SigningIn), None);
+        assert!(!starting.again && !starting.done);
+        let failed = card_of(&login(ChatLoginState::Failed), None);
+        assert!(failed.again && !failed.done);
         let done = card_of(&login(ChatLoginState::SignedIn), None);
         assert!(done.done && done.body.unwrap().0.contains("naza@example.com"));
     }

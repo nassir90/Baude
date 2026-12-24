@@ -25,6 +25,9 @@ use super::Shell;
 pub(super) struct Running {
     item: HostItem,
     sign_in: Option<Arc<chat_login::ChatSignIn>>,
+    // Cancel callbacks when this attempt is cancelled or replaced, even
+    // when the next attempt belongs to the same chat.
+    _watch: gpui::Task<()>,
     card: SignInCard,
     /// The page opened in this machine's browser already (once).
     opened: bool,
@@ -61,12 +64,10 @@ impl Shell {
             .network
             .read(|app| chat_login::login_of(app, &item))
             .is_some_and(|l| l.state == client_core::wire::types::ChatLoginState::Needed);
-        self.login.running = Some(Running { item: item.clone(), sign_in: None, card: SignInCard::code("sign_in.signing_in"), opened: false, retry });
-        self.login.clear_code = true;
-        cx.notify();
+        let owner = item.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let started = self.runtime.spawn(chat_login::ChatSignIn::start(address, Some(item.id.clone()), args, tx));
-        cx.spawn(async move |weak, cx| {
+        let watch = cx.spawn(async move |weak, cx| {
             let got = started.await;
             let kept = weak.update(cx, |this, cx| {
                 match got {
@@ -110,8 +111,17 @@ impl Shell {
                     return;
                 }
             }
-        })
-        .detach();
+        });
+        self.login.running = Some(Running {
+            item: owner,
+            sign_in: None,
+            _watch: watch,
+            card: SignInCard::code("sign_in.signing_in"),
+            opened: false,
+            retry,
+        });
+        self.login.clear_code = true;
+        cx.notify();
     }
 
     fn login_ended(&mut self, item: &HostItem, got: Result<Option<String>, String>) {
@@ -197,7 +207,7 @@ impl Shell {
     /// host's say from then on); the code's box made once one asks for it.
     pub(super) fn login_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.view.selected_chat.clone();
-        if self.login.running.as_ref().is_some_and(|r| r.sign_in.is_none() && Some(&r.item) != item.as_ref()) {
+        if self.login.running.as_ref().is_some_and(|r| (r.card.done || r.card.again) && Some(&r.item) != item.as_ref()) {
             self.login.running = None;
         }
         let wants_code = self.login.scene.as_deref() == Some("page") || self.login.running.as_ref().is_some_and(|r| r.card.code_box);

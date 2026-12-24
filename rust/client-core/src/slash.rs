@@ -168,6 +168,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chat_sign_in_and_sign_out_are_local_commands() {
+        assert_eq!(local("/login"), Some(Local::Login(Vec::new())));
+        assert_eq!(
+            local(" /login --sso  --email person@example.com "),
+            Some(Local::Login(vec!["--sso".into(), "--email".into(), "person@example.com".into()]))
+        );
+        assert_eq!(local("/logout  "), Some(Local::Logout));
+        assert_eq!(local("/logout later"), None);
+        assert_eq!(local("explain /login"), None);
+    }
+
+    #[test]
     fn completion_requires_a_typed_slash_and_tracks_the_same_word() {
         for prefix in ["", "hi ", "文\n", "🙂 "] {
             let at = prefix.len();

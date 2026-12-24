@@ -27,7 +27,15 @@
     "no_commands": "{$host} has no Baude commands yet: run `baude-daemon install` there",
     "reconnecting": "Reconnecting…",
     "waits_for": "Sent once {$host} is back",
-    "pending_notes": "Record kept unsent notebook changes on this device and will retry when connected.",
+    "pending_notes": "Changes for {$host} are saved on this device. Record will retry. Review unsent notes in the menu.",
+    "pending_bad": "Record moved unreadable unsent notes to {$file}.",
+    "pending_in_use": "Another copy of unsent notes exists. Record left it intact.",
+    "review_pending": "Review unsent notes · {$name} ({$host})",
+    "discard_pending": "Discard unsent changes · {$name} ({$host})…",
+    "stop_retry": "Discard these unsent changes?",
+    "stop_detail": "Record will remove this local draft and stop trying to send it to {$host}.",
+    "discard_retry": "Discard draft",
+    "review_again": "The notebook changed or is still saving. Review it again before discarding.",
     "not_saved": "{$host} didn't save the change: {$why}"
   }
 }

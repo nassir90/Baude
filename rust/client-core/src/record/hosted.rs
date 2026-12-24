@@ -274,6 +274,13 @@ impl Books {
         true
     }
 
+    pub fn changed_page(&self, id: &str) -> Option<String> {
+        let original = self.was.get(id);
+        self.find(id)?.pages.iter().find(|(page, text)| {
+            original.and_then(|(_, pages)| pages.get(*page)) != Some(*text)
+        }).map(|(page, _)| page.clone())
+    }
+
     pub fn pending_ids(&self) -> impl Iterator<Item = &String> {
         self.dropping.iter().chain(self.books.iter().filter(|n| self.dirty(&n.id)).map(|n| &n.id))
     }

@@ -403,12 +403,9 @@ impl Record {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = Store::open();
-        let mut parked: Vec<hosted::Books> = match std::fs::read(Self::pending_path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!("Record: unreadable pending notebooks: {e}");
-                Vec::new()
-            }),
-            Err(_) => Vec::new(),
+        let (mut parked, unreadable) = match hosted::Books::restore(&Self::pending_path()) {
+            Ok((books, aside)) => (books, aside.map(|p| say("hosts.pending_bad", &[("file", p.display().to_string().into())]))),
+            Err(error) => (vec![], Some(error.to_string())),
         };
         let recovering = !parked.is_empty();
         let hosted = parked.iter().position(|b| b.key == store.host)
@@ -560,10 +557,14 @@ impl Record {
             .detach();
         }
         me.watch_edits(cx);
+        if let Some(text) = unreadable {
+            window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
+        }
         if recovering {
-            window.defer(cx, |window, cx| {
-                window.push_notification(toast_of(say("hosts.pending_notes", &[])), cx);
-            });
+            let names = std::iter::once(&me.hosted).chain(&me.parked)
+                .filter(|b| b.unsent()).map(|b| me.host_name(&b.key)).collect::<Vec<_>>().join(", ");
+            let text = say("hosts.pending_notes", &[("host", names.into())]);
+            window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
         }
         cx.on_app_quit(|this, _| {
             this.finish_saves();
@@ -1140,6 +1141,15 @@ impl Record {
         for b in &mut self.parked {
             all.push((b.key.clone(), b.outgoing()));
         }
+        // The debounce is the durability boundary, including when there is no connection.
+        for (key, outgoing) in &all {
+            if self.client_of(key).is_some() && let Some(b) = self.books_of(key) {
+                for o in outgoing { b.attempting(o); }
+            }
+        }
+        if let Err(e) = self.keep_pending() {
+            eprintln!("Record: {e}");
+        }
         for (key, outgoing) in all {
             if outgoing.is_empty() {
                 continue;
@@ -1154,7 +1164,13 @@ impl Record {
             for o in outgoing {
                 let (client, key, back) = (client.clone(), key.clone(), self.wrote_tx.clone());
                 bots_runtime().spawn(async move {
-                    let wrote = hosted::write(&client, o.change).await;
+                    let wrote = async {
+                        let mut change = o.change;
+                        if let Some(previous) = o.previous {
+                            hosted::retry_base(&client, &mut change, &previous).await?;
+                        }
+                        hosted::write(&client, change).await
+                    }.await;
                     let _ = back.send((key, o.id, o.now, wrote));
                 });
             }
@@ -1303,6 +1319,45 @@ impl Record {
         }
     }
 
+    fn host_name(&self, key: &str) -> String {
+        self.note_hosts().into_iter().find(|(k, ..)| k == key)
+            .map_or_else(|| key.to_owned(), |(_, n, _)| n)
+    }
+
+    fn review_pending(&mut self, key: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_host(key.to_owned(), window, cx);
+        if self.hosted.has(id) {
+            self.show(Some(id), window, cx);
+            if let Some(page) = self.hosted.changed_page(id) {
+                self.open_note(&page, true, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn ask_discard(&mut self, key: String, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host_name(&key);
+        let before = self.hosted.find(&id).cloned();
+        Self::ask_sure(
+            say("hosts.stop_retry", &[]),
+            say("hosts.stop_detail", &[("host", host.into())]),
+            say("hosts.discard_retry", &[]), window, cx,
+            move |this, window, cx| {
+                if this.hosted.key != key || this.hosted.find(&id) != before.as_ref()
+                    || !this.hosted.dirty(&id) || !this.hosted.discard(&id) {
+                    return this.toast(say("hosts.review_again", &[]), window, cx);
+                }
+                if this.current.as_ref() == Some(&id) {
+                    this.show(None, window, cx);
+                }
+                this.read_once = false;
+                this.save_failed.entry(key.clone()).or_default().remove(&id);
+                if let Err(e) = this.keep_pending() { this.toast(e.to_string(), window, cx); }
+                cx.notify();
+            },
+        );
+    }
+
     fn pending_path() -> std::path::PathBuf {
         client_core::record::data_dir().join("pending-notebooks.json")
     }
@@ -1310,7 +1365,7 @@ impl Record {
     fn keep_pending(&mut self) -> std::io::Result<()> {
         let hosts = std::iter::once(&self.hosted).chain(&self.parked);
         if !self.recovering && Self::pending_path().exists() {
-            return Err(std::io::Error::other("Record could not load earlier unsent notes. Keeping their file intact."));
+            return Err(std::io::Error::other(say("hosts.pending_in_use", &[])));
         }
         self.recovering = hosted::Books::keep(&Self::pending_path(), hosts)?;
         Ok(())
@@ -1318,6 +1373,7 @@ impl Record {
 
     fn finish_saves(&mut self) {
         if self.flushed { return; }
+        self.flushed = true;
         if let Err(e) = self.flush_saves() {
             eprintln!("Record: could not keep notebook edits: {e}");
         }
@@ -1340,9 +1396,7 @@ impl Record {
             }
         }
         self.keep_pending()?;
-        if self.recovering {
-            eprintln!("{}", say("hosts.pending_notes", &[]));
-        }
+
         local?;
         self.flushed = true;
         Ok(())
@@ -4392,6 +4446,24 @@ impl Record {
                 ),
             ],
         ];
+        let mut pending = Vec::new();
+        for b in std::iter::once(&self.hosted).chain(&self.parked) {
+            for id in b.pending_ids() {
+                let key = b.key.clone();
+                let host = self.host_name(&key);
+                let name = b.find(id).map_or(id.as_str(), |n| n.name.as_str());
+                let args = [("host", host.into()), ("name", name.into())];
+                let id = id.clone();
+                let discard = self.hosted.key == key && (self.current.as_ref() == Some(&id) || !b.has(&id));
+                let label = say(if discard { "hosts.discard_pending" } else { "hosts.review_pending" }, &args);
+                pending.push(menu_ui::item_row(format!("retry-{}", pending.len()), label, None, None, true, look, cx,
+                    move |r: &mut Record, w, cx| {
+                        if discard { r.ask_discard(key.clone(), id.clone(), w, cx); }
+                        else { r.review_pending(&key, &id, w, cx); }
+                    }));
+            }
+        }
+        sections.insert(0, pending);
         // (no terminals on Windows)
         let views = [Action::Kubernetes, Action::Docker, Action::Databases, Action::Terminal, Action::Browser];
         sections.push(

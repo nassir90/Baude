@@ -57,6 +57,7 @@ mod inbox;
 mod jump;
 mod task_field;
 mod lightbox;
+mod linked_media;
 mod main_tabs;
 pub(crate) mod docs_pane;
 mod host_pages;
@@ -1122,7 +1123,7 @@ impl Shell {
                 })
             }.or_else(|| launch.scene.iter().any(|s| s == "ask-question").then(|| Rc::new(vec![std::sync::Arc::new(tool_cards::question_block())]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("ask-user:")).map(|id| Rc::new(vec![std::sync::Arc::new(tool_cards::ask_user_block(id))]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+            }).or_else(|| linked_media::scene_blocks(&launch.scene).map(Rc::new)).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
                 let (blocks, open) = match which.as_str() {
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
@@ -1626,7 +1627,8 @@ impl Shell {
             if self.frame.local.as_deref() == Some(c.host.as_str()) {
                 folder.clone().map(md_links::Base::Here)
             } else {
-                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone() })
+                let home = self.network.read(|app| app.hosts.remotes.get(&c.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
+                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
             }
         })
     }

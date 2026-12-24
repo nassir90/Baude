@@ -12,7 +12,8 @@
     "widgets.py:Disclosure"
   ],
   "copy": [
-    "tool_calls"
+    "tool_calls",
+    "linked_media"
   ],
   "parts": [
     {
@@ -27,6 +28,36 @@
         {
           "by": "click the arrow or label",
           "does": "Slides the list of calls open (120ms) or closed. The line stays put on screen; what's under it moves. Pointer: a hand."
+        }
+      ]
+    },
+    {
+      "name": "thumbnails",
+      "shows": "At the line's right end while it's folded, when its calls read pictures, videos or audio: up to three 36px square thumbnails, 4px apart, 5px corners, in the order they were read, each file once; a video with a play mark, audio as its icon. More than three: \"+N\" for the rest after the third.",
+      "copy": [
+        "linked_media.more",
+        "linked_media.more_tip"
+      ],
+      "actions": [
+        {
+          "by": "click a thumbnail",
+          "does": "Opens the large view (ImageViewer) on it, with the run's others to step through."
+        },
+        {
+          "by": "click +N",
+          "does": "Opens the large view on the first of the rest, with them all to step through."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "While were at it, in elided tool calls, where thera re image raeads in between, right aligned, there is supposed to be those image thumbnails and such, maybe up to three with the then +N for the remainder that the user acan click to expand on and pan through, that is, when there are images, videos, or audi ofiles read during the tool callss.",
+          "rule": "Every app shows what a folded run read at the right of its line, at most three and +N",
+          "decided": "2026-12-24",
+          "source": [
+            {
+              "brief": "the owner's message to the linked files chat (2026-12-24)"
+            }
+          ]
         }
       ]
     },
@@ -46,7 +77,7 @@
     },
     {
       "name": "opens by itself",
-      "shows": "When any call in it has images to show, or is asking for permission, the group opens so you see it."
+      "shows": "When any call in it is asking for permission, the group opens so you see it. Pictures don't open it: they're the line's thumbnails."
     },
     {
       "name": "how runs form",

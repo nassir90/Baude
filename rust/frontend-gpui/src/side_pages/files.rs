@@ -2,16 +2,23 @@
 //! icons, no expanders; joined tree lines from each open folder to its last row; what git ignores dimmed; the system's
 //! thumbnails), or one folder at a time as a gallery (its folders as buttons, then its pictures in justified rows).
 //! What's read and laid out is client_core::side_panel::files'. A view of its own (FilesPage), given the folder of the
-//! chat it's for: Baude's side panel shows the open chat's, Record's right panel the chat read beside the notes.
+//! chat it's for: Baude's side panel shows the open chat's, Record's right panel the chat read beside the notes. A chat
+//! on another host's folder is read through that host (Elsewhere), its files brought here to be shown.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
     sync::Arc,
 };
 
-use client_core::side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs};
+use client_core::{
+    host_files::Item,
+    linked_media::{Kind, token},
+    side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs},
+};
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext as _, Task, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
     div, img, prelude::FluentBuilder, px,
 };
@@ -21,6 +28,17 @@ use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};
 
 use crate::sidebar_tree as tree;
+
+/// Another host's files, as the window's way there reads them.
+#[derive(Clone)]
+pub struct Elsewhere {
+    pub host: String,
+    pub home: Option<String>,
+    /// A folder's entries there.
+    pub list: Rc<dyn Fn(&str, &mut App) -> Task<Result<Arc<Vec<Item>>, String>>>,
+    /// A file there brought here: where it is.
+    pub fetch: Rc<dyn Fn(&str, &Item, &mut App) -> Task<Result<PathBuf, String>>>,
+}
 
 /// What the page keeps while another is shown: each chat's place, what's been read of the folders, the thumbnails.
 #[derive(Default)]
@@ -50,6 +68,13 @@ struct State {
     /// A file clicked to read in the window's code view (its window has one: FilesPage::with_code), taken by it next
     /// drawn (take_code).
     code: Option<(String, Option<usize>)>,
+    /// The host whose files were last read (None: this machine's), and what each of them there is.
+    host: Option<String>,
+    items: HashMap<String, Item>,
+    /// A host's file clicked, for its window to open: with those beside it, if the large view shows it.
+    elsewhere: Option<(String, Vec<(String, Item)>)>,
+    /// Where the page's to go once it shows its chat (go_to): a path, and whether it's a folder.
+    go: Option<(String, bool)>,
     scened: BTreeSet<String>,
 }
 
@@ -61,6 +86,8 @@ pub struct FilesPage {
     /// empty, as Record's while no chat's been read beside its notes).
     chat: Option<String>,
     folder: Option<String>,
+    /// How its files are read, if they're another host's.
+    elsewhere: Option<Elsewhere>,
     width: f32,
     metrics: Option<Metrics>,
     scene: Vec<String>,
@@ -78,6 +105,7 @@ impl FilesPage {
             state: State::default(),
             chat: None,
             folder: None,
+            elsewhere: None,
             width: PANEL_WIDTH,
             metrics: None,
             scene: Vec::new(),
@@ -101,6 +129,21 @@ impl FilesPage {
     /// path shown in its folder, selected, the folders down to it open (a code tab's Show in Files).
     pub fn reveal(&mut self, path: &str) {
         reveal(&mut self.state, path);
+    }
+
+    /// path shown as the page next shows its chat's (a link's, in it): a file selected in its folder, a folder open.
+    pub fn go_to(&mut self, path: &str, folder: bool) {
+        self.state.go = Some((path.to_owned(), folder));
+    }
+
+    /// How its chat's files are read: through another host (None: they're this machine's).
+    pub fn elsewhere(&mut self, elsewhere: Option<Elsewhere>) {
+        self.elsewhere = elsewhere;
+    }
+
+    /// A host's file clicked: its path, and those the large view goes through with it (none: it isn't one it shows).
+    pub fn take_elsewhere(&mut self) -> Option<(String, Vec<(String, Item)>)> {
+        self.state.elsewhere.take()
     }
 
     /// What it's drawn for next: the chat (its window's key for it) and its folder, the panel's width, the sizes, the
@@ -189,6 +232,24 @@ fn thumb(
         return hit.clone();
     }
     page.state.thumbs.insert(key.clone(), None);
+    if let Some(there) = page.elsewhere.clone() {
+        // (a picture there, brought here if it isn't large; a tree's rows show their icons)
+        let item = page.state.items.get(path).filter(|i| px > core::THUMB * 2 && i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.));
+        let (Some(item), Some(Kind::Image)) = (item, Kind::of(path)) else { return None };
+        let brought = (there.fetch)(path, item, cx);
+        cx.spawn(async move |weak, cx| {
+            let Ok(here) = brought.await else { return };
+            let made = cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, px) }).await;
+            if let Ok(image) = made.map(|p| p.picture) {
+                let _ = weak.update(cx, |this, cx| {
+                    this.state.thumbs.insert(key, image);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        return None;
+    }
     let (tx, rx) = futures::channel::oneshot::channel();
     thumbs::thumbnail(
         path,
@@ -218,6 +279,10 @@ fn list_wanted(page: &mut FilesPage, cx: &mut Context<FilesPage>) {
         if !state.listing.insert(folder.clone()) {
             continue;
         }
+        if let Some(there) = page.elsewhere.clone() {
+            read_there(&there, folder, |_, _, _, _| {}, cx);
+            continue;
+        }
         cx.spawn(async move |weak, cx| {
             let read = folder.clone();
             let entries = cx
@@ -236,8 +301,51 @@ fn list_wanted(page: &mut FilesPage, cx: &mut Context<FilesPage>) {
     }
 }
 
+/// A host's folder read through it (what it ignores with it), then done with its entries, the page drawn again.
+fn read_there(
+    there: &Elsewhere,
+    folder: String,
+    done: impl FnOnce(&mut State, String, Vec<Entry>, &HashMap<String, Item>) + 'static,
+    cx: &mut Context<FilesPage>,
+) {
+    let (host, listed) = (there.host.clone(), (there.list)(&folder, cx));
+    cx.spawn(async move |weak, cx| {
+        let items = listed.await.unwrap_or_else(|why| {
+            eprintln!("{folder}: not listed: {why}");
+            Arc::default()
+        });
+        let _ = weak.update(cx, |this, cx| {
+            let state = &mut this.state;
+            // (another host's by now: not this one's to keep)
+            if state.host.as_ref() != Some(&host) {
+                return;
+            }
+            let mut entries = Vec::new();
+            for item in items.iter().filter(|i| i.name != ".git") {
+                let path = core::join(&folder, &item.name);
+                if item.ignored {
+                    state.ignored.insert(path.clone());
+                }
+                state.items.insert(path.clone(), item.clone());
+                entries.push(Entry { path, name: item.name.clone(), is_dir: item.dir });
+            }
+            state.listing.remove(&folder);
+            state.fresh.insert(folder.clone());
+            state.listed.insert(folder.clone(), entries.clone());
+            let items = std::mem::take(&mut state.items);
+            done(state, folder, entries, &items);
+            state.items = items;
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 /// The folders listed now asked about git's ignores, off the main loop.
 fn mark_ignored(page: &mut FilesPage, folders: Vec<String>, cx: &mut Context<FilesPage>) {
+    if page.elsewhere.is_some() {
+        return;
+    }
     let state = &mut page.state;
     let mut paths = Vec::new();
     for folder in folders {
@@ -273,6 +381,22 @@ fn read_gallery(page: &mut FilesPage, folder: &str, cx: &mut Context<FilesPage>)
     }
     page.state.reading = Some(folder.to_owned());
     let folder = folder.to_owned();
+    if let Some(there) = page.elsewhere.clone() {
+        let read = |state: &mut State, folder: String, entries: Vec<Entry>, _: &HashMap<String, Item>| {
+            state.reading = None;
+            let (folders, files): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| e.is_dir);
+            let mut files: Vec<(Entry, f32, bool)> = files
+                .into_iter()
+                .map(|e| {
+                    let picture = Kind::of(&e.path) == Some(Kind::Image);
+                    (e, if picture { 4. / 3. } else { 1. }, picture)
+                })
+                .collect();
+            files.sort_by_key(|(_, _, picture)| !*picture);
+            state.gallery_entries = Some((folder, folders, files));
+        };
+        return read_there(&there, folder, read, cx);
+    }
     cx.spawn(async move |weak, cx| {
         let f = folder.clone();
         let (folders, files) = cx
@@ -325,6 +449,37 @@ fn reveal(state: &mut State, path: &str) {
     keep(state);
 }
 
+/// path under root's tree, or None where it's outside it.
+fn under(root: Option<&str>, path: &str) -> bool {
+    root.map(|r| r.trim_end_matches('/')).is_some_and(|r| path == r || path.strip_prefix(r).is_some_and(|p| p.starts_with('/')))
+}
+
+/// The page gone to path: a file selected in its folder, a folder open (in its chat's tree if it's there, else as a tree
+/// of its own).
+fn go(page: &mut FilesPage, path: &str, folder: bool) {
+    let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+    let state = &mut page.state;
+    if !under(state.now.root.as_deref(), path) && (folder || page.elsewhere.is_some()) {
+        state.now.root = Some(if folder { path.to_owned() } else { core::parent(path) });
+        state.now.open.clear();
+    }
+    if page.elsewhere.is_some() {
+        state.now.gallery = None;
+        for folder in core::reveal(state.now.root.as_deref().unwrap_or("/"), path) {
+            if !state.now.open.contains(&folder) {
+                state.now.open.push(folder);
+            }
+        }
+        state.now.selected = Some(path.to_owned());
+    } else {
+        reveal(state, path);
+    }
+    if folder && !state.now.open.iter().any(|o| o == path) {
+        state.now.open.push(path.to_owned());
+    }
+    keep(state);
+}
+
 /// A file clicked: a picture large with its folder's others; one to read in the window's code view, if it has one;
 /// anything else in its app.
 fn open_file(page: &mut FilesPage, path: &str) {
@@ -334,8 +489,22 @@ fn open_file(page: &mut FilesPage, path: &str) {
 /// A file clicked in the page: a picture large (if the large view's on), a Markdown file rendered (BaudeInternal#642),
 /// anything else in its own app.
 fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &mut gpui::App)>) {
+    if page.elsewhere.is_some() {
+        let state = &mut page.state;
+        let mut beside = Vec::new();
+        if Kind::of(path).is_some() {
+            let folder = state.listed.get(&core::parent(path)).cloned().unwrap_or_default();
+            beside = folder
+                .iter()
+                .filter(|e| !e.is_dir && Kind::of(&e.path).is_some())
+                .filter_map(|e| Some((e.path.clone(), state.items.get(&e.path)?.clone())))
+                .collect();
+        }
+        state.elsewhere = Some((path.to_owned(), beside));
+        return;
+    }
     if let Some((window, cx)) = window
-        && !(page.large_view && core::is_picture(path))
+        && !(page.large_view && core::is_shown_large(path))
         && client_core::side_panel::files::is_markdown(path)
     {
         let editor = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
@@ -343,9 +512,9 @@ fn open_file_in(page: &mut FilesPage, path: &str, window: Option<(&mut Window, &
             return;
         }
     }
-    if page.large_view && core::is_picture(path) {
+    if page.large_view && core::is_shown_large(path) {
         page.state.lightbox = Some(core::pictures_beside(path));
-    } else if page.code_view && !core::is_picture(path) && !client_core::side_panel::files::is_markdown(path) {
+    } else if page.code_view && !core::is_shown_large(path) && !client_core::side_panel::files::is_markdown(path) {
         page.state.code = Some((path.to_owned(), None));
     } else {
         core::launch(path, false);
@@ -359,7 +528,23 @@ fn render(
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let home = std::env::var("HOME").ok();
+    let home = page.elsewhere.as_ref().map_or_else(|| std::env::var("HOME").ok(), |e| e.home.clone());
+    // (another machine's files: what was read of the one before's isn't theirs)
+    let host = page.elsewhere.as_ref().map(|e| e.host.clone());
+    if page.state.host != host {
+        let state = &mut page.state;
+        state.host = host;
+        state.listed.clear();
+        state.fresh.clear();
+        state.listing.clear();
+        state.wanted.clear();
+        state.ignored.clear();
+        state.asked_ignored.clear();
+        state.thumbs.clear();
+        state.items.clear();
+        state.gallery_entries = None;
+        state.reading = None;
+    }
     // (the chat before's place kept, this one's shown as it was left, or its folder the first time)
     let item = page.chat.clone();
     if page.state.chat != item || page.state.now.root.is_none() {
@@ -372,12 +557,16 @@ fn render(
             .and_then(|i| state.chats.get(i).cloned())
             .unwrap_or_default();
         if kept.root.is_none() {
-            kept.root = Some(core::root_for_chat(&cwd));
+            // (a host's: its chat's folder, as it is)
+            kept.root = Some(if page.elsewhere.is_some() { cwd } else { core::root_for_chat(&cwd) });
             if core::gallery_on() {
                 kept.gallery = kept.root.clone();
             }
         }
         state.now = kept;
+    }
+    if let Some((path, folder)) = page.state.go.take() {
+        go(page, &path, folder);
     }
     let root = page.state.now.root.clone().unwrap_or_default();
     // (the scenes' asks: files-open:PATH, files-gallery, files-gallery:PATH)
@@ -483,7 +672,7 @@ fn render(
                     cx.notify();
                 })),
         )
-        .child(
+        .children(page.elsewhere.is_none().then(|| {
             flat("files-manager")
                 .tooltip(Copy::file_manager())
                 .child(icon("adwaita/folder-open-symbolic.svg").text_color(theme.foreground))
@@ -497,8 +686,8 @@ fn render(
                     {
                         core::launch(&p, true);
                     }
-                })),
-        );
+                }))
+        }));
     let body = match gallery {
         Some(folder) => gallery_view(page, &folder, metrics, window, cx),
         None => tree_view(page, &root, metrics, cx),
@@ -557,7 +746,7 @@ fn tree_view(
     let line = theme.foreground.opacity(0.3);
     let selected = page.state.now.selected.clone();
     let mut list = column().py(px(tree::END));
-    let home = std::env::var("HOME").ok();
+    let home = page.elsewhere.as_ref().map_or_else(|| std::env::var("HOME").ok(), |e| e.home.clone());
     for (i, r) in rows.iter().enumerate() {
         let path = r.entry.path.clone();
         let lines = tree::Geometry::branch(&r.passing, r.last, r.open && r.has_open_children, core::THUMB as f32 / 2.)
@@ -799,14 +988,15 @@ fn menu(
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let is_dir = std::path::Path::new(path).is_dir();
+    let is_dir = if page.elsewhere.is_some() { page.state.items.get(path).is_some_and(|i| i.dir) } else { std::path::Path::new(path).is_dir() };
     let mut items: Vec<(String, u8)> = Vec::new();
     if is_dir {
         items.push((Copy::show_gallery(), 0));
     }
     items.push((Copy::copy_path(), 1));
-    items.push((Copy::file_manager(), 2));
-    let _ = page;
+    if page.elsewhere.is_none() {
+        items.push((Copy::file_manager(), 2));
+    }
     let mut column_ = column().p(px(4.));
     for (label, what) in items {
         let p = path.to_owned();

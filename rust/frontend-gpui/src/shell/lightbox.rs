@@ -3,26 +3,29 @@
 //! into it as it closes; a bar with its name, its size, Copy, Show in folder, Open and ✕; ← and → (and the side
 //! arrows) step through every picture in the conversation; zoomed by a mouse wheel, a pinch, a double click, + and −
 //! (0 fits it again), dragged or scrolled to go round it; a click off the picture, or Esc, closes it. And a picture's
-//! own right-click menu: View, Copy image, Open with default app, Open in folder.
+//! own right-click menu: View, Copy image, Open with default app, Open in folder. A video, a sound or a PDF a reply links
+//! (linked_media.rs) is one of them too: played or read there, brought here first if it's another host's.
 
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::Arc,
+    path::PathBuf,
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 
-use client_core::copy::say;
+use client_core::{copy::say, linked_media::Kind};
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Point, ScrollDelta, StatefulInteractiveElement, Styled, Window, canvas, div, img,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, ScrollDelta, StatefulInteractiveElement, Styled, Task, Window, canvas, div, img,
     prelude::FluentBuilder, px,
 };
 
 pub(super) use frontend_gpui::picture::format_of;
-use frontend_gpui::picture::is_svg;
+use frontend_gpui::{media::{self, pdf::PdfView, play::{self, Playing}}, picture::is_svg};
 use super::{
     Shell,
+    linked_media::{self, File},
     view::{column, icon, row},
 };
 
@@ -35,6 +38,43 @@ pub struct Shown {
     pub path: Option<String>,
     /// The web address it was fetched from (a picture a reply names on the web): Open in Browser.
     pub url: Option<String>,
+    /// A file a reply links, or one of Files' that isn't a picture: data's its preview, drawn till it's open.
+    pub media: Option<File>,
+}
+
+impl Shown {
+    fn same(&self, other: &Self) -> bool {
+        match (&self.media, &other.media) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => Arc::ptr_eq(&self.data, &other.data),
+            _ => false,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        self.media.as_ref().map_or(Kind::Image, |f| f.kind)
+    }
+
+    /// Its size as it's fitted in the view, in pixels.
+    fn size(&self) -> (f32, f32) {
+        match self.kind() {
+            Kind::Image => dims(&self.data),
+            _ if !self.data.is_empty() => dims(&self.data),
+            Kind::Pdf => (77., 100.),
+            _ => (1280., 720.),
+        }
+    }
+}
+
+/// What a linked file is in the view.
+enum Stage {
+    /// Being brought here (how much of it has come) and read.
+    Coming(Arc<AtomicU64>, Task<()>),
+    /// A picture: drawn as any other.
+    Picture,
+    Playing(Entity<Playing>),
+    Pages(Entity<PdfView>),
+    Failed(String),
 }
 
 const ZOOM_MOST: f32 = 8.;
@@ -98,13 +138,15 @@ pub struct Lightbox {
     /// A press on the stage: where, the pan then, and whether it's moved since (a drag, not a click).
     press: Option<(Point<Pixels>, Point<f32>, bool)>,
     focus: FocusHandle,
+    /// The linked file shown, as far as it's opened; None: a picture that isn't one.
+    stage: Option<Stage>,
 }
 
 impl Lightbox {
     /// The picture shown read from its file if it wasn't yet (Files' pictures: a folder's not read all at once).
     fn read_shown(&mut self) {
         let Some(shown) = self.items.get_mut(self.at) else { return };
-        if !shown.data.is_empty() {
+        if !shown.data.is_empty() || shown.media.is_some() {
             return;
         }
         let Some(bytes) = shown.path.as_ref().and_then(|p| std::fs::read(p).ok()) else { return };
@@ -115,11 +157,17 @@ impl Lightbox {
     }
 }
 
-/// A folder's pictures (paths) as the large view goes through them, each read as it's shown.
+/// A folder's pictures, videos, sounds and PDFs (paths) as the large view goes through them, each read as it's shown.
 pub(super) fn files(paths: &[String]) -> Vec<Shown> {
     paths
         .iter()
-        .map(|p| Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), url: None })
+        .map(|p| {
+            let other = Kind::of(p).filter(|k| *k != Kind::Image).and_then(|_| File::here(p.as_ref()));
+            other.map_or_else(
+                || Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), url: None, media: None },
+                |file| file.shown(),
+            )
+        })
         .collect()
 }
 
@@ -146,7 +194,7 @@ pub(super) fn dims(data: &Arc<[u8]>) -> (f32, f32) {
     frontend_gpui::picture::size(data).map_or((1., 1.), |(w, h)| (w.max(1) as f32, h.max(1) as f32))
 }
 
-fn size_said(n: usize) -> String {
+pub(super) fn size_said(n: usize) -> String {
     if n >= 1_000_000 {
         say("images.size_mb", &[("mb", format!("{:.1}", n as f64 / 1e6).as_str().into())])
     } else {
@@ -176,7 +224,20 @@ fn file_of(shown: &Shown) -> Option<std::path::PathBuf> {
 }
 
 pub fn copy(shown: &Shown, cx: &mut App) {
+    // (a linked picture's own file: what's held is its preview)
+    let whole = shown.media.as_ref().and_then(File::local).and_then(|p| std::fs::read(p).ok());
+    if let Some(data) = whole {
+        return cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format_of(&data), data)));
+    }
     cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format_of(&shown.data), shown.data.to_vec())));
+}
+
+/// It opened in the app the system opens it with.
+fn open_outside(shown: &Shown, shell: &gpui::WeakEntity<Shell>, cx: &mut App) {
+    match &shown.media {
+        Some(file) => drop(shell.update(cx, |this, cx| this.open_file_outside(file, cx))),
+        None => launch(shown, false, cx),
+    }
 }
 
 pub fn launch(shown: &Shown, folder: bool, cx: &mut App) {
@@ -215,12 +276,12 @@ pub fn interactive_among(
 ) -> AnyElement {
     // (the well's own: scope)
     let key = format!("{}:{key}", SCOPE.with(std::cell::Cell::get));
-    use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
     let tip = say("images.click_tip", &[("name", me.path.clone().unwrap_or_else(|| me.name.clone()).as_str().into())]);
     let flying = FLYING.with_borrow(|f| f.as_deref() == Some(key.as_str()));
     let (k, m, s, a) = (key.clone(), me.clone(), shell.clone(), among.clone());
     let place = key.clone();
-    el.relative()
+    let el = el
+        .relative()
         .cursor(gpui_kit::text::PICTURE_CURSOR)
         .when(flying, |el| el.opacity(0.))
         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -237,40 +298,77 @@ pub fn interactive_among(
             .size_full(),
         )
         .on_click(move |ev, window, cx| {
+            // (one in a line that opens on a click too: only it)
+            cx.stop_propagation();
             if ev.click_count() <= 1 {
                 // (a pointer's click: where it was; a key's (no pointer): none, its picture's drawn place used)
                 let at = (!matches!(ev, gpui::ClickEvent::Keyboard(_))).then(|| ev.position());
                 CLICKED.with_borrow_mut(|c| *c = at.map(|at| (k.clone(), at)));
                 let _ = s.update(cx, |this, cx| this.open_picture_among(&m, a.clone(), Some(k.clone()), window, cx));
             }
-        })
-        .context_menu(move |menu, _, _| {
-            let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
-            let (s1, k1, a1) = (shell.clone(), key.clone(), among.clone());
-            menu.item(PopupMenuItem::new(say("common.view", &[])).on_click(move |_, window, cx| {
-                let _ = s1.update(cx, |this, cx| this.open_picture_among(&m1, a1.clone(), Some(k1.clone()), window, cx));
+        });
+    with_menu(el, me, among, Some(key), shell).into_any_element()
+}
+
+/// el right-clicked: me's menu. View (a video or a sound: Play), Copy image, Open with default app, Open in folder (one
+/// of this machine's), a linked file's Open in Files and Copy Path, a web picture's Open in Browser.
+pub(super) fn with_menu(
+    el: gpui::Stateful<gpui::Div>,
+    me: Shown,
+    among: Option<Vec<Shown>>,
+    key: Option<String>,
+    shell: gpui::WeakEntity<Shell>,
+) -> impl IntoElement {
+    use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
+    el.context_menu(move |menu, _, _| {
+        let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
+        let (s1, s3, k1, a1) = (shell.clone(), shell.clone(), key.clone(), among.clone());
+        let plays = matches!(me.kind(), Kind::Video | Kind::Audio);
+        let view = if plays { say("linked_media.play", &[]) } else { say("common.view", &[]) };
+        let menu = menu
+            .item(PopupMenuItem::new(view).on_click(move |_, window, cx| {
+                let _ = s1.update(cx, |this, cx| this.open_picture_among(&m1, a1.clone(), k1.clone(), window, cx));
             }))
-            .item(PopupMenuItem::new(say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&m2, cx)))
-            .item(PopupMenuItem::new(say("images.open_with_default_app", &[])).on_click(move |_, _, cx| launch(&m3, false, cx)))
-            .item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
-            // (a web picture's: the original where it came from (imageviews.image_menu))
-            .when_some(me.url.clone(), |menu, url| {
-                menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
+            // (a linked picture's, once its preview's come: what's copied is read then)
+            .when(me.kind() == Kind::Image && me.media.as_ref().is_none_or(|f| f.local().is_some()), |menu| {
+                menu.item(PopupMenuItem::new(say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&m2, cx)))
             })
+            .item(PopupMenuItem::new(say("images.open_with_default_app", &[])).on_click(move |_, _, cx| open_outside(&m3, &s3, cx)))
+            .when(me.media.as_ref().is_none_or(|f| f.from.is_none()), |menu| {
+                menu.item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
+            });
+        // (a web picture's: the original where it came from (imageviews.image_menu))
+        let menu = menu.when_some(me.url.clone(), |menu, url| {
+            menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
+        });
+        menu.when_some(me.media.clone(), |menu, file| {
+            let (shell, path) = (shell.clone(), file.path.clone());
+            menu.item(PopupMenuItem::new(say("linked_media.open_in_files", &[])).on_click(move |_, _, cx| {
+                let _ = shell.update(cx, |this, cx| this.open_in_files(&path, false, cx));
+            }))
+            .item(PopupMenuItem::new(say("code_view.copy_path", &[])).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(file.path.to_string_lossy().into_owned()));
+            }))
         })
-        .into_any_element()
+    })
 }
 
 impl Shell {
-    /// Every picture of what's drawn, in order (the large view steps through them).
+    /// Every picture of what's drawn, in order, and the files its replies link (the large view steps through them).
     pub(super) fn pictures(&self) -> Vec<Shown> {
         let mut out = Vec::new();
-        client_core::pictures::visit_chat_images(&self.shown, |tool, image| {
-            out.push(match tool {
-                Some(tool) => shown_of(tool, image),
-                None => shown_sent(image),
+        for block in self.shown.iter() {
+            if let client_core::history::ChatBlock::Reply(text) = block.as_ref() {
+                // (a reply's linked files among them, where it links them)
+                out.extend(linked_media::of_reply(text).iter().map(File::shown));
+            }
+            client_core::pictures::visit_chat_images(std::slice::from_ref(block), |tool, image| {
+                out.push(match tool {
+                    Some(tool) => shown_of(tool, image),
+                    None => shown_sent(image),
+                });
             });
-        });
+        }
         out
     }
 
@@ -298,7 +396,7 @@ impl Shell {
                 let _ = weak.update(cx, |this, cx| match got {
                     Ok(data) => {
                         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).map(|n| n.split(['?', '#']).next().unwrap_or(n).to_owned()).unwrap_or_else(|| say("images.untitled", &[]));
-                        let shown = Shown { data: Arc::from(data), name, path: None, url: Some(url.clone()) };
+                        let shown = Shown { data: Arc::from(data), name, path: None, url: Some(url.clone()), media: None };
                         this.open_picture_among(&shown, None, None, window, cx);
                     }
                     Err(why) => {
@@ -326,7 +424,7 @@ impl Shell {
             return;
         }
         let all = among.unwrap_or_else(|| self.pictures());
-        let (items, at) = match all.iter().position(|s| Arc::ptr_eq(&s.data, &me.data)) {
+        let (items, at) = match all.iter().position(|s| s.same(me)) {
             Some(at) => (all, at),
             None => (vec![me.clone()], 0),
         };
@@ -346,7 +444,7 @@ impl Shell {
         };
         let mut lightbox = Lightbox {
             from,
-            sizes: items.iter().map(|s| dims(&s.data)).collect(),
+            sizes: items.iter().map(Shown::size).collect(),
             before,
             generation,
             items,
@@ -359,10 +457,81 @@ impl Shell {
             closing: None,
             press: None,
             focus,
+            stage: None,
         };
         lightbox.read_shown();
         self.lightbox = Some(lightbox);
+        self.lightbox_enter(cx);
         cx.notify();
+    }
+
+    /// The file now shown opened, if it's a linked one: brought here, then a picture drawn whole, a video or a sound
+    /// played, a PDF's pages.
+    fn lightbox_enter(&mut self, cx: &mut Context<Self>) {
+        play::hush(cx);
+        let Some(l) = self.lightbox.as_mut() else { return };
+        l.stage = None;
+        let Some(file) = l.items.get(l.at).and_then(|s| s.media.clone()) else { return };
+        let (generation, at) = (l.generation, l.at);
+        let got = Arc::new(AtomicU64::new(0));
+        let brought = self.bring(&file, Arc::clone(&got), cx);
+        let kind = file.kind;
+        let task = cx.spawn(async move |weak, cx| {
+            let read = |path: PathBuf| async move { std::fs::read(path).map(Arc::<[u8]>::from).map_err(|e| e.to_string()) };
+            let ready = match brought.await {
+                Ok(path) if kind == Kind::Image => cx.background_spawn(read(path.clone())).await.map(|data| (path, Some(data))),
+                Ok(path) => Ok((path, None)),
+                Err(why) => Err(why),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                let shell = cx.entity().downgrade();
+                let Some(l) = this.lightbox.as_mut().filter(|l| l.generation == generation && l.at == at && l.closing.is_none()) else { return };
+                l.stage = Some(match ready {
+                    Err(why) => Stage::Failed(linked_media::not_fetched(&file.name(), &why)),
+                    Ok((_, Some(data))) => {
+                        l.sizes[at] = dims(&data);
+                        l.items[at].data = data;
+                        Stage::Picture
+                    }
+                    Ok((path, None)) if kind == Kind::Pdf => Stage::Pages(cx.new(|cx| PdfView::new(&path, cx))),
+                    Ok(_) => {
+                        // (a sound's the same one its card plays: it goes on from there)
+                        let playing = if kind == Kind::Audio { linked_media::sound(&file, &shell, cx) } else { linked_media::playing(&file, &shell, cx) };
+                        playing.update(cx, |p, cx| p.play(cx));
+                        cx.observe(&playing, |_, _, cx| cx.notify()).detach();
+                        Stage::Playing(playing)
+                    }
+                });
+                cx.notify();
+            });
+        });
+        if let Some(l) = self.lightbox.as_mut() {
+            l.stage = Some(Stage::Coming(got, task));
+        }
+        // (how much of it has come, a few times a second)
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let coming = weak.update(cx, |this, cx| {
+                    let coming = this.lightbox.as_ref().is_some_and(|l| {
+                        l.generation == generation && l.at == at && l.closing.is_none() && matches!(l.stage, Some(Stage::Coming(..)))
+                    });
+                    if coming {
+                        cx.notify();
+                    }
+                    coming
+                });
+                if !coming.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What's shown is a picture: zoomed and gone round.
+    fn lightbox_zooms(&self) -> bool {
+        self.lightbox.as_ref().and_then(|l| l.items.get(l.at)).is_some_and(|s| s.kind() == Kind::Image)
     }
 
     fn lightbox_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -372,6 +541,9 @@ impl Shell {
         }
         l.zoom = 1.;
         l.pan = Point::default();
+        l.stage = None;
+        play::hush(cx);
+        let Some(l) = self.lightbox.as_mut() else { return };
         // (the focus given back at once: typing goes to where it was as the view flies home)
         if let Some(before) = l.before.take() {
             window.focus(&before, cx);
@@ -402,6 +574,7 @@ impl Shell {
                 l.read_shown();
                 l.zoom = 1.;
                 l.pan = Point::default();
+                self.lightbox_enter(cx);
             }
         }
         cx.notify();
@@ -410,6 +583,9 @@ impl Shell {
     /// Zoomed to z about the point at (in window coordinates), as much of the picture under it kept there.
     fn lightbox_zoom(&mut self, z: f32, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
         let stage = stage(window);
+        if !self.lightbox_zooms() {
+            return;
+        }
         let Some(l) = self.lightbox.as_mut().filter(|l| l.closing.is_none()) else { return };
         let z = z.clamp(1., ZOOM_MOST);
         let k = z / l.zoom;
@@ -431,6 +607,14 @@ impl Shell {
             if let Some(me) = items.get(at).cloned() {
                 self.open_picture_among(&me, Some(items), None, window, cx);
             }
+        }
+        // (a host's file clicked there: opened among its folder's, or brought here to be read)
+        if let Some((path, beside)) = self.side.files.update(cx, |files, _| files.take_elsewhere())
+            && let Some(chat) = self.view.selected_chat.clone()
+        {
+            let from = (chat.host, chat.id);
+            let beside = beside.iter().filter_map(|(path, item)| linked_media::there(&from, path, item)).collect();
+            self.open_there(from, path.into(), beside, cx);
         }
         let l = self.lightbox.as_ref()?;
         let shown = l.items.get(l.at)?.clone();
@@ -488,7 +672,13 @@ impl Shell {
             _ => (to, 1.),
         };
         let title = shown.path.clone().unwrap_or_else(|| shown.name.clone());
-        let info = format!("{}×{} · {}", iw as u32, ih as u32, size_said(shown.data.len()));
+        let kind = shown.kind();
+        let bytes = shown.media.as_ref().map_or(shown.data.len(), |f| f.size as usize);
+        let whole = matches!(l.stage, None | Some(Stage::Picture));
+        let info = if kind == Kind::Image && whole { format!("{}×{} · {}", iw as u32, ih as u32, size_said(bytes)) } else { size_said(bytes) };
+        let title = shown.media.as_ref().filter(|f| f.from.is_some()).map_or(title, |f| f.path.to_string_lossy().into_owned());
+        let here = shown.media.as_ref().is_none_or(|f| f.from.is_none());
+        let shell = cx.entity().downgrade();
         let focus = l.focus.clone();
         let button = |id: &'static str, label: String, tip: String| {
             // (as tall as Close beside them, 34, as Adwaita's buttons are: in line (BaudeInternal#683))
@@ -517,14 +707,16 @@ impl Shell {
             .opacity(e)
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::BOLD).child(title))
             .child(div().text_color(gpui::white().opacity(0.7)).child(info))
-            .child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, cx)))
-            .child(
-                button("lightbox-folder", say("images.show_in_folder", &[]), say("images.open_its_folder", &[]))
-                    .on_click(move |_, _, cx| launch(&s2, true, cx)),
-            )
+            .when(kind == Kind::Image && whole, |bar| bar.child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, cx))))
+            .when(here, |bar| {
+                bar.child(
+                    button("lightbox-folder", say("images.show_in_folder", &[]), say("images.open_its_folder", &[]))
+                        .on_click(move |_, _, cx| launch(&s2, true, cx)),
+                )
+            })
             .child(
                 button("lightbox-open", say("common.open", &[]), say("images.open_with_the_default_app", &[]))
-                    .on_click(move |_, _, cx| launch(&s3, false, cx)),
+                    .on_click(move |_, _, cx| open_outside(&s3, &shell, cx)),
             )
             // (one fetched from the web: Open in Browser, its original there (lightbox.py's browser button))
             .when_some(shown.url.clone(), |bar, url| {
@@ -578,6 +770,8 @@ impl Shell {
         let inner = if flying { Point::default() } else { stage_box.origin };
         // (a video's looping GIF by its path: played a frame at a time, as in the ask behind it)
         let looping = shown.path.as_deref().map(std::path::Path::new).filter(|p| frontend_gpui::looping_video::is_looping(p));
+        let opened = if flying { None } else { self.lightbox_opened(&shown, to, stage_box, window, cx) };
+        let controls = opened.as_ref().is_some_and(|(_, controls)| controls.is_some());
         let picture = img(looping.map_or_else(|| frontend_gpui::picture::source(&shown.data), |gif| gif.to_owned().into()))
             .absolute()
             .left(rect.origin.x - inner.x)
@@ -585,6 +779,23 @@ impl Shell {
             .w(rect.size.width)
             .h(rect.size.height)
             .opacity(opacity);
+        // (one with no preview: its icon, till it's open)
+        let picture = if shown.data.is_empty() && looping.is_none() {
+            div()
+                .absolute()
+                .left(rect.origin.x - inner.x)
+                .top(rect.origin.y - inner.y)
+                .w(rect.size.width)
+                .h(rect.size.height)
+                .opacity(opacity)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(media::icon(kind)).size(px(96.)).text_color(gpui::white().opacity(0.8)))
+                .into_any_element()
+        } else {
+            picture.into_any_element()
+        };
         Some(
             div()
                 .id("chat-lightbox")
@@ -598,7 +809,16 @@ impl Shell {
                 .bg(gpui::black().opacity(0.94 * e))
                 .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                     let zoom = this.lightbox.as_ref().map_or(1., |l| l.zoom);
-                    match ev.keystroke.key.as_str() {
+                    let key = ev.keystroke.key.as_str();
+                    match this.lightbox.as_ref().and_then(|l| l.stage.as_ref()) {
+                        Some(Stage::Playing(p)) if key == "space" => {
+                            p.clone().update(cx, |p, cx| p.toggle(cx));
+                            return cx.stop_propagation();
+                        }
+                        Some(Stage::Pages(pages)) if pages.clone().update(cx, |p, cx| p.key(key, cx)) => return cx.stop_propagation(),
+                        _ => {}
+                    }
+                    match key {
                         "escape" => this.lightbox_close(window, cx),
                         "left" if zoom <= 1. => this.lightbox_step(-1, cx),
                         "right" if zoom <= 1. => this.lightbox_step(1, cx),
@@ -620,7 +840,7 @@ impl Shell {
                         ScrollDelta::Pixels(d) if zoom <= 1. && d.y != px(0.) => {
                             this.lightbox_zoom(zoom * (1. + f32::from(d.y) / 200.).max(0.5), Some(ev.position), window, cx)
                         }
-                        ScrollDelta::Pixels(d) if zoom > 1. => {
+                        ScrollDelta::Pixels(d) if zoom > 1. && this.lightbox_zooms() => {
                             let stage = stage(window);
                             if let Some(l) = this.lightbox.as_mut().filter(|l| l.closing.is_none()) {
                                 l.pan.x += f32::from(d.x);
@@ -641,7 +861,9 @@ impl Shell {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, _| {
                     if let Some(l) = this.lightbox.as_mut().filter(|l| l.closing.is_none()) {
                         // (one on the bar or a side arrow is theirs: no drag, no click on the stage)
-                        let on_control = ev.position.y < px(BAR) || arrows.iter().any(|a| a.contains(&ev.position));
+                        let on_control = ev.position.y < px(BAR)
+                            || controls && ev.position.y > px(f32::from(viewport.height) - BELOW)
+                            || arrows.iter().any(|a| a.contains(&ev.position));
                         l.press = (!on_control).then_some((ev.position, l.pan, false));
                     }
                 }))
@@ -671,6 +893,13 @@ impl Shell {
                         return;
                     }
                     let on_picture = l.zoom > 1. || to.contains(&ev.position);
+                    match &l.stage {
+                        // (a click on a video, or a sound's picture: played, or paused)
+                        Some(Stage::Playing(p)) if on_picture => return p.clone().update(cx, |p, cx| p.toggle(cx)),
+                        // (among a PDF's pages: theirs)
+                        Some(Stage::Pages(_)) if pages_box(window).contains(&ev.position) => return,
+                        _ => {}
+                    }
                     if ev.click_count == 2 && on_picture {
                         let z = if l.zoom > 1. { 1. } else { 2.5 };
                         this.lightbox_zoom(z, Some(ev.position), window, cx);
@@ -682,6 +911,8 @@ impl Shell {
                 .map(|el| {
                     if flying {
                         el.child(picture)
+                    } else if let Some((opened, controls)) = opened {
+                        el.child(opened).children(controls)
                     } else {
                         el.child(
                             div()
@@ -702,11 +933,88 @@ impl Shell {
                 .into_any_element(),
         )
     }
+
+    /// The linked file shown, as far as it's opened (over the picture it's shown by, to), and what's under it: a video's
+    /// or a sound's bar. None: a picture, drawn as any other.
+    fn lightbox_opened(
+        &self,
+        shown: &Shown,
+        to: Bounds<Pixels>,
+        stage: Bounds<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<(AnyElement, Option<AnyElement>)> {
+        let at = |b: Bounds<Pixels>| div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height);
+        let poster = |b: Bounds<Pixels>, faint: f32| {
+            at(b).flex().items_center().justify_center().map(|el| {
+                if shown.data.is_empty() {
+                    el.child(icon(media::icon(shown.kind())).size(px(96.)).text_color(gpui::white().opacity(0.8 * faint)))
+                } else {
+                    el.child(img(frontend_gpui::picture::source(&shown.data)).absolute().size_full().opacity(faint))
+                }
+            })
+        };
+        // (said over it, a word in the middle)
+        let note = |words: String| {
+            at(stage).flex().items_center().justify_center().child(
+                div().max_w(px(520.)).px(px(16.)).py(px(8.)).rounded(px(10.)).bg(gpui::black().opacity(0.7)).text_center().child(words),
+            )
+        };
+        let layer = |els: Vec<gpui::Div>| div().absolute().inset_0().children(els).into_any_element();
+        let l = self.lightbox.as_ref()?;
+        let name = shown.name.as_str();
+        match l.stage.as_ref()? {
+            Stage::Picture => None,
+            Stage::Failed(why) => Some((layer(vec![poster(to, 0.35), note(why.clone())]), None)),
+            Stage::Coming(got, _) => {
+                // (said once it's taken a moment: one that's here opens at once)
+                let slow = l.opened.elapsed() > Duration::from_millis(600);
+                let total = shown.media.as_ref().map_or(0, |f| f.size as usize);
+                let done = got.load(Ordering::Relaxed) as usize;
+                let mut els = vec![poster(to, 1.)];
+                if slow && total > 0 && shown.media.as_ref().is_some_and(|f| f.from.is_some()) {
+                    els.push(note(say("linked_media.fetching", &[
+                        ("name", name.into()),
+                        ("done", size_said(done).as_str().into()),
+                        ("total", size_said(total).as_str().into()),
+                    ])));
+                }
+                Some((layer(els), None))
+            }
+            Stage::Pages(pages) => {
+                if pages.read(cx).failed() {
+                    return Some((layer(vec![note(say("linked_media.not_a_pdf", &[("name", name.into())]))]), None));
+                }
+                Some((at(pages_box(window)).child(pages.clone()).into_any_element(), None))
+            }
+            Stage::Playing(playing) => {
+                if playing.read(cx).failed() {
+                    return Some((layer(vec![poster(to, 0.35), note(say("linked_media.not_played", &[("name", name.into())]))]), None));
+                }
+                let peaks = linked_media::peaks(shown.media.as_ref()?);
+                let body = match playing.read(cx).drawn() {
+                    Some(frame) => at(to).child(frame),
+                    None => poster(to, 1.),
+                };
+                let wide = (f32::from(window.viewport_size().width) - 32.).min(if peaks.is_empty() { 820. } else { 560. });
+                let accent = gpui_kit::ActiveTheme::theme(&**cx).primary;
+                let bar = div()
+                    .absolute()
+                    .bottom(px(8.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(wide)).child(play::bar(playing, name, &peaks, gpui::white(), accent, cx)));
+                Some((layer(vec![body]), Some(bar.into_any_element())))
+            }
+        }
+    }
 }
 
 /// A picture the person sent, as it's shown (it came with no file's name).
 pub fn shown_sent(image: &client_core::history::ToolImage) -> Shown {
-    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None, url: None }
+    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None, url: None, media: None }
 }
 
 /// A tool's picture as the large view shows it: named for the file it read, if it read one.
@@ -720,6 +1028,7 @@ pub fn shown_of(tool: &client_core::history::ToolCall, image: &client_core::hist
             .unwrap_or_else(|| say("images.untitled", &[])),
         path,
         url: None,
+        media: None,
     }
 }
 
@@ -732,6 +1041,15 @@ fn stage(window: &Window) -> Bounds<Pixels> {
             (size.width - px(2. * SIDE)).max(px(40.)),
             (size.height - px(BAR + ABOVE + BELOW)).max(px(40.)),
         ),
+    }
+}
+
+/// Where a PDF's pages are: all under the bar, between the arrows.
+fn pages_box(window: &Window) -> Bounds<Pixels> {
+    let size = window.viewport_size();
+    Bounds {
+        origin: Point { x: px(SIDE), y: px(BAR + ABOVE) },
+        size: gpui::size((size.width - px(2. * SIDE)).max(px(40.)), (size.height - px(BAR + ABOVE)).max(px(40.))),
     }
 }
 

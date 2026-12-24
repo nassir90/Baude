@@ -156,11 +156,6 @@ mod serve {
         sync::{Arc, LazyLock, Mutex},
     };
 
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use baude_wire::{
-        Integer,
-        types::{File, ReadFile, ReadFileOp},
-    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
@@ -171,8 +166,6 @@ mod serve {
 
     /// The most a page or one of its files is read (larger: refused).
     const MOST: u64 = 64 * 1024 * 1024;
-    /// Read through its host this much at a time.
-    const CHUNK: u64 = 4 * 1024 * 1024;
 
     /// A folder served: what reads it (its host's client, the newest one asked with, and the chat that links it) and
     /// where (its port, and the secret its URLs start with: no other program here guesses them).
@@ -261,34 +254,15 @@ mod serve {
         stream.shutdown().await
     }
 
-    /// A file on the host, whole (read_file, a chunk at a time), or why it can't be.
+    /// A file on the host, whole, or why it can't be.
     async fn read(client: &Client, session: &str, path: &Path) -> Result<Vec<u8>, String> {
         let mut data = Vec::new();
-        loop {
-            let ask = ReadFile {
-                op: ReadFileOp::Value,
-                req: None,
-                trace: None,
-                path: Some(path.to_string_lossy().into_owned()),
-                limit: Some(Integer::from(CHUNK as i64)),
-                offset: Some(Integer::from(data.len() as i64)),
-                session: (!session.is_empty()).then(|| session.to_owned()),
-            };
-            let got: File = client.call(&ask).await.map_err(|e| e.to_string())?;
-            if let Some(why) = got.error {
-                return Err(why);
-            }
-            let chunk = STANDARD.decode(got.data.as_deref().unwrap_or_default()).map_err(|e| e.to_string())?;
-            let size = got.size.as_ref().and_then(|n| n.as_i64()).unwrap_or(0).max(0) as u64;
-            if size > MOST {
-                return Err(format!("{} is too big to open here", path.display()));
-            }
-            let read = chunk.len();
-            data.extend_from_slice(&chunk);
-            if read == 0 || data.len() as u64 >= size || got.truncated != Some(true) && read < CHUNK as usize {
-                return Ok(data);
-            }
-        }
+        crate::host_files::read(client, session, path, MOST, |part, _| {
+            data.extend_from_slice(part);
+            Ok(())
+        })
+        .await?;
+        Ok(data)
     }
 }
 

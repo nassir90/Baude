@@ -1402,7 +1402,7 @@ object PhoneHost {
             .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
         val entries = JSONArray(all.take(DIR_LIMIT).map { f ->
             JSONObject().put("name", f.name).put("dir", f.isDirectory).put("ignored", false)
-                .apply { if (!f.isDirectory) put("size", f.length()) }
+                .apply { if (!f.isDirectory) put("size", f.length()).put("modified", f.lastModified() / 1000.0) }
         })
         return arrayOf("path" to path, "entries" to entries, "more" to (all.size > DIR_LIMIT))
     }

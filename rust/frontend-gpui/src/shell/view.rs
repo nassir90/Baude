@@ -224,6 +224,8 @@ impl Render for Shell {
             self.scene_lightbox = false;
             self.open_picture(&last, None, window, cx);
         }
+        #[cfg(feature = "snapshot")]
+        self.scene_linked(window, cx);
         self.scene_row_menu(window, cx);
         self.older_if_near_top(cx);
         self.put_draft(window, cx);
@@ -2852,12 +2854,16 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             });
         }
         let link_base = self.link_base();
+        // (the reply still being written: the last block, while its agent works)
+        let writing = self.current().is_some_and(|c| c.state == Some(SessionState::Working)).then(|| shown.len().saturating_sub(1));
+        let place = client_core::linked_media::Place::picked(self.area.settings.rest.get("linked_media").and_then(serde_json::Value::as_str));
         let (login_card, replaces_error) = self.login_card(cx)
             .map_or((None, false), |(card, replaces)| (Some(card), replaces));
         let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
             // Each tiled transcript is laid out after the shell has traded
             // its active well back. Use the folder captured for this list.
             super::md_links::set_base(link_base.clone());
+            super::linked_media::enter(writing, place);
             if hidden_from.is_some_and(|from| index >= from) {
                 return div().into_any_element();
             }
@@ -3847,9 +3853,29 @@ pub(super) fn transcript_item_beside(
             };
             // (in the skin's reply font where it names one: Claude's replies in its serif, as claude.ai sets them)
             let reply_font = skin.font("reply");
-            match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
-                Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
-                None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
+            // (the files it links shown with it, its text then drawn a piece at a time: linked_media)
+            let pieces = super::linked_media::reply(
+                text,
+                index,
+                key,
+                shell,
+                &mut |n, piece, cx| {
+                    let key = frontend_gpui::ui::hash(&(key, n)) as usize;
+                    let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
+                        markdown_as((id, key).into(), md, window, cx).into_any_element()
+                    };
+                    super::side_panel::signal::reply(piece, key, shell, metrics, &draw, window, cx)
+                        .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
+                },
+                cx,
+            );
+            if let Some(pieces) = pieces {
+                column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
+            } else {
+                match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
+                    Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
+                    None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
+                }
             }
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)

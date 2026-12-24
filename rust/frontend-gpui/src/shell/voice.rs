@@ -600,7 +600,7 @@ impl Shell {
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert_eq!(composer.read(cx).value().as_ref(), "Still");
-                assert!(shell.lightbox_focus().is_some_and(|f| f.is_focused(window)));
+                assert!(shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window)));
                 frontend_gpui::palette::PaletteOps::open_palette(shell, "", window, cx);
             });
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -610,7 +610,7 @@ impl Shell {
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, _| {
                 assert!(shell.area.overlays.is_empty());
-                assert!(shell.lightbox_focus().is_some_and(|f| f.is_focused(window)));
+                assert!(shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window)));
             });
             let _ = cx.update(|window, cx| {
                 window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);

@@ -12,16 +12,19 @@ use crate::shell::{lightbox, linked_media};
 
 const MOST: Duration = Duration::from_secs(15);
 
-/// Said, the window as it is then drawn where the snapshot was to go, and the app ended.
+/// The window as it is now, drawn where the snapshot was to go (named after it, with suffix).
+fn shoot(suffix: &str, window: &mut Window, cx: &mut gpui::App) {
+    window.draw(cx).clear(cx);
+    let to = std::env::args().skip_while(|a| a != "--snapshot").nth(1);
+    if let (Some(to), Ok(image)) = (to, crate::shell::snapshot_image(window)) {
+        let _ = image.save(to.replace(".png", &format!("{suffix}.png")));
+    }
+}
+
+/// Said, the window as it is then drawn, and the app ended.
 fn fail(why: &str, cx: &mut AsyncWindowContext) -> ! {
     eprintln!("voice:click-media FAILED: {why}");
-    let _ = cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        let to = std::env::args().skip_while(|a| a != "--snapshot").nth(1);
-        if let (Some(to), Ok(image)) = (to, crate::shell::snapshot_image(window)) {
-            let _ = image.save(to);
-        }
-    });
+    let _ = cx.update(|window, cx| shoot("", window, cx));
     std::process::exit(1)
 }
 
@@ -67,6 +70,63 @@ impl Hands<'_> {
         self.event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held, prefer_character_input: false }));
     }
 
+    /// The view just opened shot; and in a frame, the Baude window (main) not drawing it, and its Escape leaving it be.
+    async fn apart(&mut self, main: gpui::AnyWindowHandle) {
+        self.cx.background_executor().timer(Duration::from_millis(400)).await;
+        let _ = self.cx.update(|window, cx| shoot("", window, cx));
+        if !self.framed(main) {
+            return;
+        }
+        let _ = self.cx.update(|_, cx| {
+            main.update(cx, |_, window, cx| {
+                shoot("-main", window, cx);
+                window.dispatch_keystroke(Keystroke::parse("escape").expect("a key"), cx);
+            })
+        });
+        self.until("the Baude window's Escape leaves a frame's picture be", |shell, window, _| shell.lightbox_focus(window).is_some()).await;
+    }
+
+    /// One open here, then one in the Baude window (main): only that one, the box here with its keys again. Then the
+    /// frame closed under its own: gone, for the next to open.
+    async fn moved(&mut self, main: gpui::AnyWindowHandle, key: &str, more: bool) {
+        for last in [false, true] {
+            self.write().await;
+            let Some(at) = spot(key, more) else { fail("the picture went", self.cx) };
+            self.click(at).await;
+            self.until("open here again", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+            let owner = self.owner.clone();
+            if last {
+                let _ = self.cx.update(|window, _| window.remove_window());
+                self.cx.background_executor().timer(Duration::from_millis(300)).await;
+                if !owner.update(&mut **self.cx, |shell, _| shell.lightbox.is_none()).unwrap_or(false) {
+                    eprintln!("voice:click-media FAILED: the frame closed, its picture still open");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            let _ = self.cx.update(|_, cx| {
+                main.update(cx, |_, window, cx| {
+                    owner.update(cx, |shell, cx| {
+                        let me = shell.pictures().remove(0);
+                        shell.open_picture(&me, None, window, cx);
+                        assert!(shell.lightbox_over(window), "opened in the Baude window");
+                    })
+                })
+            });
+            let composer = self.composer.clone();
+            self.until("the box here with its keys again", |shell, window, cx| {
+                !shell.lightbox_over(window) && gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
+            })
+            .await;
+            let _ = self.cx.update(|_, cx| main.update(cx, |_, window, cx| owner.update(cx, |shell, cx| shell.lightbox_close(window, cx))));
+        }
+    }
+
+    /// Whether this is a frame's window, not the Baude window (main).
+    fn framed(&mut self, main: gpui::AnyWindowHandle) -> bool {
+        self.cx.update(|window, _| window.window_handle() != main).unwrap_or(false)
+    }
+
     async fn write(&mut self) {
         let composer = self.composer.clone();
         self.until("the box takes the focus", |_, window, cx| {
@@ -106,16 +166,52 @@ fn spot(key: &str, more: bool) -> Option<Point<gpui::Pixels>> {
 }
 
 impl Shell {
+    /// `voice:click-media:frame`: the same in a window of its own (a frame's chat pane), the Baude window behind it.
+    pub(in crate::shell) fn scene_click_media_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut asked = false;
+            let start = Instant::now();
+            loop {
+                if start.elapsed() > MOST {
+                    fail("a frame with a chat in it", cx);
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let ready = owner.update_in(cx, |shell, window, cx| {
+                    if shell.shown.is_empty() || shell.box_key().is_none() {
+                        return false;
+                    }
+                    if !std::mem::replace(&mut asked, true) {
+                        shell.open_frame("docker", None, window, cx).expect("a frame");
+                    }
+                    true
+                });
+                if !ready.unwrap_or(false) {
+                    continue;
+                }
+                let Ok(Some(frame)) = cx.update(|_, cx| crate::shell::frames::scene_chat(cx)) else { continue };
+                let _ = cx.update(|_, cx| frame.update(cx, |_, window, cx| owner.update(cx, |shell, cx| shell.scene_click_media(window, cx))));
+                return;
+            }
+        })
+        .detach();
+    }
+
     pub(in crate::shell) fn scene_click_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         assert!(frontend_gpui::media::silent(), "voice:click-media plays what it opens: BAUDE_SNAPSHOT_RENDER=1 mutes it");
         let composer = self.composer.clone();
+        // (its own well's pictures: the same chat's in the Baude window are drawn too)
+        let mine = format!("{}:", self.active_well());
+        let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
             let mut hands = Hands { owner, composer: composer.clone(), cx };
+            let framed = hands.framed(main);
             // (the chat read, its files found and their previews made: as many drawn for a while)
             let (mut last, mut since) = (0, Instant::now());
             hands
                 .until("media drawn in the chat", |shell, _, _| {
-                    let drawn = lightbox::places().len() + linked_media::sounds().len();
+                    let pictures = lightbox::places().iter().filter(|(k, _)| k.starts_with(&mine)).count();
+                    // (a frame's sounds are the Baude window's too: its own pictures waited for)
+                    let drawn = if framed && pictures == 0 { 0 } else { pictures + linked_media::sounds().len() };
                     if drawn != last {
                         (last, since) = (drawn, Instant::now());
                     }
@@ -137,7 +233,7 @@ impl Shell {
                 .until("the pictures in sight", |shell, _, _| {
                     let sight = shell.list.viewport_bounds();
                     let most = client_core::linked_media::token("run-most") as usize;
-                    for (key, _) in lightbox::places() {
+                    for (key, _) in lightbox::places().into_iter().filter(|(k, _)| k.starts_with(&mine)) {
                         let last = key.contains(":run:") && key.ends_with(&format!(":{}", most - 1));
                         for more in [false, true].into_iter().take(1 + usize::from(last)) {
                             if spot(&key, more).is_some_and(|at| sight.contains(&at)) {
@@ -163,11 +259,14 @@ impl Shell {
                     .until(&format!("{label} opened large"), |shell, window, cx| {
                         let Some(now) = shell.lightbox_scene(cx) else { return false };
                         shown = now;
-                        shown.1 != "opening" && shell.lightbox_focus().is_some_and(|f| f.is_focused(window))
+                        shown.1 != "opening" && shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))
                     })
                     .await;
                 if shown.1 == "failed" {
                     fail(&format!("{} didn't open", shown.0), hands.cx);
+                }
+                if n == 0 {
+                    hands.apart(main).await;
                 }
                 hands.hear(format!("{n} before during")).await;
                 if shown.1 == "playing" {
@@ -204,11 +303,21 @@ impl Shell {
                     eprintln!("voice:click-media: sound {how}");
                 }
             }
-            hands.key("escape", false);
-            hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            // (a frame's box has no Escape of its own: only the Baude window's ends it)
+            if framed {
+                hands.until("the dictation let go", |shell, _, _| { shell.voice.clear_dictation(); true }).await;
+                if let Some((key, more)) = targets.first() {
+                    hands.moved(main, key, *more).await;
+                }
+            } else {
+                hands.key("escape", false);
+                hands.until("Escape with nothing over the box ends it", |shell, _, _| shell.voice.dictation.is_none()).await;
+            }
             eprintln!("voice:click-media passed: {} opened, {} sounds", targets.len(), sounds.len());
             // (done: no wait for the snapshot's)
-            let _ = hands.cx.update(|_, cx| cx.quit());
+            hands.cx.background_executor().timer(Duration::from_millis(1)).await;
+            let app: &mut gpui::AsyncApp = hands.cx;
+            app.update(|cx| cx.quit());
         })
         .detach();
     }

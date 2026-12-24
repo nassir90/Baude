@@ -1,6 +1,6 @@
 # Run from the checkout root with the snapshot-enabled Record executable.
 set -eu
-sandbox=$(mktemp -d /private/tmp/record-page.XXXXXXXX)
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/record-page.XXXXXXXX")
 echo "$sandbox"
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
@@ -33,9 +33,13 @@ p.write_text(json.dumps(dict(records=[dict(id="log",name="Field notes",pages={"H
 PY
 
 cp "$RECORD_DATA/records.json" "$sandbox/baseline.json"
-for mode in view selection drag edit zoom change anchor proposal; do
+for mode in ${PAGE_CASES:-view selection dark long links reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
+    action=${mode%[123]}
+    steps=${mode#"$action"}
+    theme=light
+    if test "$mode" = dark; then theme=dark; fi
     cp "$sandbox/baseline.json" "$RECORD_DATA/records.json"
-    if test "$mode" = anchor; then
+    if test "$action" = anchor || test "$mode" = wheel; then
         python3 - <<'LONG'
 import os,json,pathlib
 p=pathlib.Path(os.environ["RECORD_DATA"])/'records.json'
@@ -44,11 +48,56 @@ data['records'][0]['pages']['Home'] += ''.join(f'\nStation {i} — Water levels 
 p.write_text(json.dumps(data))
 LONG
     fi
-    if test "$mode" = view; then
-        "$1" --snapshot "$sandbox/view.png" --size 1100x720 --scene light --scene right-shut
-        continue
+    if test "$mode" = long || test "$mode" = links; then
+        MODE=$mode python3 - <<'URL'
+import os,json,pathlib
+p=pathlib.Path(os.environ["RECORD_DATA"])/'records.json'
+data=json.loads(p.read_text())
+pages=data['records'][0]['pages']
+if os.environ['MODE']=='links':
+    pages['Maps']='North trail map'
+    pages['Home']=pages['Home'].replace('| North |','| [[Maps]] |').replace('| Valley |','| @Rain |')
+else:
+    pages['Home']=pages['Home'].replace('| North |','| [North](https://example.org/'+'street/'*200+') |')
+p.write_text(json.dumps(data))
+URL
     fi
     log="$sandbox/$mode.log"
-    RECORD_ACT="page-check-$mode" "$1" --snapshot "$sandbox/$mode.png" --size 1100x720 --scene light --scene right-shut >"$log" 2>&1 || { tail "$log";exit 1; }
-    grep "Page check passed $mode" "$log" || { tail "$log"; exit 1; }
+    RECORD_PAGE_STEPS="$steps" RECORD_ACT="page-check-$action" "$1" --snapshot "$sandbox/$mode.png" --size 1100x720 --scene "$theme" --scene right-shut >"$log" 2>&1 || { tail "$log";exit 1; }
+    grep "Page check passed $action" "$log" || { tail "$log"; exit 1; }
 done
+# Verify the painted result, independently of InputState's selection range.
+if test -f "$sandbox/selection.png"; then
+python3 - "$sandbox/selection.png" <<'PIXELS'
+import subprocess,sys
+data=subprocess.check_output(["ffmpeg","-v","error","-i",sys.argv[1],"-vf","scale=1100:720","-pix_fmt","rgb24","-f","rawvideo","-"])
+# Find blue highlight runs in the note, between its title and the next heading.
+bands=[]
+for y in range(117,258):
+    xs=[]
+    for x in range(250,660):
+        i=(1100*y+x)*3
+        r,g,b=data[i:i+3]
+        if b-r>32 and g-r>12:
+            xs.append(x)
+    if len(xs)<4:
+        continue
+    if not bands or bands[-1][1]+1<y:
+        bands.append([y,y,min(xs),max(xs)])
+    band=bands[-1]
+    band[1]=y
+    band[2]=min(band[2],min(xs))
+    band[3]=max(band[3],max(xs))
+print("Painted selection bands",bands)
+assert len(bands)==5, bands
+heading,body,blank,first,last=bands
+assert heading[1]-heading[0]>body[1]-body[0] and heading[2]>body[2]
+assert blank[3]-blank[2]<10 and blank[2]==body[2]
+assert first[2]==last[2] and 12<=first[2]-body[2]<=14
+assert 95<last[3]-last[2]<120 and last[3]<first[3]<body[3]
+for top,bottom,left,right in (first,last):
+    ink=min(x for y in range(top,bottom+1) for x in range(left,right)
+            if data[(1100*y+x)*3]<130)
+    assert ink-left<=3, (left, ink)
+PIXELS
+fi

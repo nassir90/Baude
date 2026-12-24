@@ -255,6 +255,7 @@ pub(crate) struct TableRow {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableCell {
+    pub source: Range<usize>,
     pub children: Paragraph,
     pub width: Option<DefiniteLength>,
 }
@@ -644,6 +645,7 @@ impl Paragraph {
         &self,
         node_cx: &NodeContext,
         in_table: bool,
+        cell: Option<(Range<usize>, super::TableCells)>,
         _window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -898,7 +900,7 @@ impl Paragraph {
         if text.len() > 0 {
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).table_cell(in_table).mono(monos).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).table_cell(in_table).mono(monos).into_any_element());
         }
 
         div().id(span.unwrap_or_default())
@@ -1273,6 +1275,7 @@ impl Node {
             .clone();
         let overflows = scroll.max_offset().x > px(0.);
         let theme = cx.theme().clone();
+        if let Some(c) = &click { c.cells.borrow_mut().clear(); c.wrapped.set(wrapped); }
         let last = table.children.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(table.children.len());
         for (row_ix, row) in table.children.iter().enumerate() {
@@ -1282,7 +1285,7 @@ impl Node {
             let mut cells = Vec::with_capacity(widths.len());
             for (ix, width) in widths.iter().enumerate() {
                 let align = table.column_align(ix);
-                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, window, cx));
+                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, click.as_ref().map(|c| (cell.source.clone(), c.cells.clone())), window, cx));
                 // (its own width, given up in proportion to it where the chat's narrower, down to its least; where it's
                 // wider, the room left shared out by how long the column's text is: the table always the chat's width)
                 let mut cell = div().flex_basis(rems(*width)).flex_shrink(1.).min_w(rems(least[ix]));
@@ -1317,7 +1320,7 @@ impl Node {
                             if let gpui::ClickEvent::Mouse(m) = ev
                                 && (m.up.position - m.down.position).magnitude() < 3.0
                             {
-                                edit(row_ix, window, cx);
+                                (edit.edit)(row_ix, window, cx);
                             }
                         }).into_any_element(),
                     }),
@@ -1363,11 +1366,12 @@ impl Node {
                     .text_color(if wrapped { theme.foreground.opacity(0.6) } else { theme.primary }),
             )
             .on_click(move |_, window, cx| {
+                cx.stop_propagation();
                 toggle.update(cx, |w, _| *w = !*w);
                 window.refresh();
             });
         div()
-            .pb(rems(1.))
+            .when(click.is_none(), |el| el.pb(rems(1.)))
             .w_full()
             .relative()
             .group(group)
@@ -1386,7 +1390,7 @@ impl Node {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(rems(1.))
+                    .bottom(rems(if click.is_some() { 0. } else { 1. }))
                     .h(px(10.))
                     .child(crate::scroll::Scrollbar::horizontal(&scroll).scrollbar_show(crate::scroll::ScrollbarShow::Always).id(ElementId::Name(SharedString::from(format!("md-table-bar-{:p}", table as *const Table))))),
             )
@@ -1470,7 +1474,7 @@ impl Node {
             Node::Paragraph(paragraph) => div()
                 .id("p")
                 .pb(mb)
-                .child(paragraph.render(node_cx, false, window, cx))
+                .child(paragraph.render(node_cx, false, None, window, cx))
                 .into_any_element(),
             Node::Heading { level, children } => {
                 let (text_size, font_weight) = match level {
@@ -1494,7 +1498,7 @@ impl Node {
                     .whitespace_normal()
                     .text_size(text_size)
                     .font_weight(font_weight)
-                    .child(children.render(node_cx, false, window, cx))
+                    .child(children.render(node_cx, false, None, window, cx))
                     .into_any_element()
             }
             Node::Blockquote { children } => div()
@@ -1505,10 +1509,11 @@ impl Node {
                         .id("blockquote")
                         .w_full()
                         .text_color(cx.theme().muted_foreground)
-                        .border_l(px(cx.theme().quote_width))
-                        .border_color(node_cx.style.quote_rule.unwrap_or_else(|| cx.theme().muted_foreground.opacity(0.7)))
-                        .pl(px(cx.theme().quote_padding))
-                        .pr_4()
+                        .map(|block| match node_cx.style.quote_rule {
+                            Some(rule) => block.border_l(px(cx.theme().quote_width)).border_color(rule)
+                                .pl(px(cx.theme().quote_padding)).pr_4(),
+                            None => block.border_l_3().border_color(cx.theme().secondary_active).px_4(),
+                        })
                         .children({
                             let children_len = children.len();
                             children.into_iter().enumerate().map(move |(index, c)| {

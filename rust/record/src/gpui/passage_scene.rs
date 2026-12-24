@@ -163,6 +163,7 @@ impl Record {
             }).detach();
             return;
         }
+        let steps = std::env::var("RECORD_PAGE_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
         if mode == "anchor" {
             let scroll = self.note_scroll.clone();
             cx.spawn_in(window, async move |weak, cx| {
@@ -178,7 +179,7 @@ impl Record {
                 };
                 let before = top(cx);
                 assert!((before - scroll.bounds().top()).abs() < px(40.));
-                for (key, expected) in [("=", 1.4), ("=", 1.5), ("-", 1.4)] {
+                for (key, expected) in [("=", 1.4), ("=", 1.5), ("-", 1.4)].into_iter().take(steps) {
                     let keystroke = gpui::Keystroke {
                         key: key.into(),
                         modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() },
@@ -204,11 +205,73 @@ impl Record {
             }).detach();
             return;
         }
+        let scroll = self.note_scroll.clone();
         let start = raw.find("| Station |").unwrap();
         cx.spawn_in(window, async move |weak, cx| {
             let at = cx.update(|_, cx| input.read(cx).bounds_for_offset(start).unwrap()).unwrap();
             let pos = at.origin + gpui::point(px(10.), at.size.height * 2.);
-            if mode == "drag" {
+            let (table,wrapped)=cx.update(|_, c| input.read(c).table_layout_at(start).unwrap()).unwrap();
+            let below=raw.find("Visit the two").unwrap();
+            let gap=cx.update(|_, c| input.read(c).bounds_for_offset(below).unwrap().top()).unwrap()-table.bottom();
+            eprintln!("table {table:?} gap {gap:?} line {:?}",at.size.height);
+            assert!(table.size.height > px(60.) && gap>=px(-1.) && gap<=at.size.height*1.6);
+            if mode=="links" {
+                let hit=|dy:f32, cx: &mut gpui::AsyncWindowContext| {
+                    let p=table.origin+gpui::point(px(26.),px(dy));
+                    cx.update(|_,c| input.read(c).index_for_mouse_position(p)).unwrap()
+                };
+                let home=hit(47., cx);
+                let name=hit(78., cx);
+                eprintln!("cell offsets {home} {name}");
+                assert!(frontend_gpui::page_editor::link_at(&raw,home).is_some());
+                assert_eq!(client_core::record::markdown::ref_at(&raw,name).as_deref(),Some("Rain"));
+                let position=table.origin+gpui::point(px(26.),px(47.));
+                let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position,modifiers,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position,modifiers,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position,modifiers,button:B::Left,click_count:1,..Default::default()})
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                weak.update(cx, |this,_|assert!(matches!(this.tabs.get(this.selected),Some(Tab::Note(n)) if n.page=="Maps"))).unwrap();
+            } else if mode=="reflow" {
+                let keystroke=gpui::Keystroke{key:"=".into(),modifiers:gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()},..Default::default()};
+                cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                for _ in 0..5 { frame(cx).await; }
+                weak.update(cx, |this,_|assert_eq!(this.reading_zoom(),1.4)).unwrap();
+                cx.update(|_,c| {
+                    let state=input.read(c);
+                    let (table,_)=state.table_layout_at(start).unwrap();
+                    let gap=state.bounds_for_offset(below).unwrap().top()-table.bottom();
+                    let h=state.bounds_for_offset(start).unwrap().size.height;
+                    assert!((gap-h).abs()<px(1.),"gap {gap:?} line {h:?}");
+                }).unwrap();
+            } else if mode=="wheel" {
+                let old=scroll.offset().y;
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position:pos,..Default::default()}),
+                    E::Scroll(gpui::ScrollEvent{position:pos,delta:gpui::ScrollDelta::Pixels(gpui::point(px(0.),px(-90.))),..Default::default()})
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                assert!(scroll.offset().y<old);
+            } else if mode=="wrap" {
+                let p=table.origin+gpui::point(table.size.width-px(17.),px(17.));
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position:p,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position:p,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position:p,button:B::Left,click_count:1,..Default::default()})
+                ] {
+                    cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                assert_ne!(cx.update(|_, c| input.read(c).table_layout_at(start).unwrap().1).unwrap(),wrapped);
+            } else if mode=="view" || mode=="dark" || mode=="long" {
+                assert!(table.contains(&pos));
+            } else if mode == "drag" {
                 let end = pos + gpui::point(px(50.), px(0.));
                 for event in [
                     E::MouseMove(gpui::MouseMoveEvent { position: pos, ..Default::default() }),
@@ -251,7 +314,7 @@ impl Record {
                     return;
                 }
                 if mode == "zoom" {
-                    for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)] {
+                    for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)].into_iter().take(steps) {
                         let keystroke = gpui::Keystroke { key: key.into(), modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() }, ..Default::default() };
                         cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
                         frame(cx).await;

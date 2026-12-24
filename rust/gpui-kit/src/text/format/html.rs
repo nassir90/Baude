@@ -204,6 +204,7 @@ fn parse_table_cell(
     }
     let width = attr_width_height(attrs).0;
     let table_cell = node::TableCell {
+        source: Default::default(),
         children: paragraph,
         width,
     };

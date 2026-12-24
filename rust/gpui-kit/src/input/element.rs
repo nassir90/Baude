@@ -493,7 +493,7 @@ impl TextElement {
             return (0..1, visible_top);
         }
 
-        let total_lines = state.text_wrapper.len();
+        let total_lines = state.text_wrapper.len().max(state.text_wrapper.lines.len());
         let scroll_top = if let Some(deferred_scroll_offset) = state.deferred_scroll_offset {
             deferred_scroll_offset.y
         } else {
@@ -704,6 +704,7 @@ impl TextElement {
             let block = text_wrapper.blocks.get(visible_range.start + ix).copied().unwrap_or_default();
             let mut line_layout = LineLayout::new();
             line_layout.inset = block.inset();
+            line_layout.preview = line_item.preview;
             let font_size = font_size * block.scale();
             let mut wrapped_lines = SmallVec::with_capacity(1);
 
@@ -729,6 +730,9 @@ impl TextElement {
                     .text_system()
                     .shape_line(sub_line, font_size, &line_runs, None);
 
+                if range.start == 0 && line_layout.inset > px(0.) {
+                    line_layout.marker = shaped_line.x_for_index(if line.starts_with("> ") { 2 } else { 1 });
+                }
                 wrapped_lines.push(shaped_line);
             }
 
@@ -939,7 +943,11 @@ impl Element for TextElement {
             if state.mode.is_auto_grow() {
                 // Auto grow to let height match to rows, but not exceed max rows.
                 let rows = state.mode.max_rows().min(state.mode.rows());
-                style.min_size.height = (rows * line_height).into();
+                style.min_size.height = if state.text_wrapper.tables.is_empty() {
+                    (rows * line_height).into()
+                } else {
+                    state.text_wrapper.page_height(line_height).max(line_height).into()
+                };
             } else {
                 style.min_size.height = line_height.into();
             }
@@ -1151,7 +1159,9 @@ impl Element for TextElement {
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
-        let total_wrapped_lines = state.text_wrapper.len();
+        let content_height = if state.text_wrapper.tables.is_empty() {
+            state.text_wrapper.len() as f32 * line_height
+        } else { state.text_wrapper.page_height(line_height) };
         let empty_bottom_height = if state.mode.is_code_editor() {
             bounds
                 .size
@@ -1168,7 +1178,7 @@ impl Element for TextElement {
             } else {
                 longest_line_width
             },
-            (total_wrapped_lines as f32 * line_height + empty_bottom_height + ghost_lines_height)
+            (content_height + empty_bottom_height + ghost_lines_height)
                 .max(bounds.size.height),
         );
 
@@ -1409,7 +1419,7 @@ impl Element for TextElement {
         let page_selection = (state.text_wrapper.page_layout.is_some() && state.has_selection()
             && state.ime_marked_range.is_none()).then(|| state.selection_range());
         let mut byte = prepaint.last_layout.visible_range_offset.start;
-        let rule = cx.theme().muted_foreground.opacity(0.7);
+        let rule = cx.theme().foreground.opacity(cx.theme().quote_rule_opacity);
         let shade = cx.theme().selection;
         // Paint text with inline completion ghost line support
         let mut offset_y = mask_offset_y + invisible_top_padding;
@@ -1439,12 +1449,12 @@ impl Element for TextElement {
                     let end = byte + run.len;
                     let newline = i + 1 == line.wrapped_lines.len() && selection.end > end;
                     if selection.start <= end && selection.end > byte && (selection.start < end || newline) {
-                        let x = run.x_for_index(selection.start.saturating_sub(byte));
-                        let mut right = run.x_for_index((selection.end - byte).min(run.len));
+                        let x = (line.left(i) + run.x_for_index(selection.start.saturating_sub(byte))).max(line.inset);
+                        let mut right = line.left(i) + run.x_for_index((selection.end - byte).min(run.len));
                         let h = (run.font_size * 1.15).min(line_height);
                         if newline { right += h * 0.35; }
                         if right > x {
-                            let at = p + point(line.inset + x, i * line_height + (line_height - h) * 0.5);
+                            let at = p + point(x, i * line_height + (line_height - h) * 0.5);
                             window.paint_quad(fill(Bounds::new(at, size(right - x, h)), shade));
                         }
                     }

@@ -350,7 +350,7 @@ pub struct InputState {
 /// drawn plain.
 pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum PageLine {
     #[default]
     Body,
@@ -1715,6 +1715,7 @@ impl InputState {
     }
 
     pub fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+        if let Some(offset) = self.cell_offset(position) { return offset; }
         // If the text is empty, always return 0
         if self.text.len() == 0 {
             return 0;

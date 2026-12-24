@@ -72,6 +72,7 @@ pub struct Theme {
     pub scrollbar_classic: bool,
     /// Markdown blockquote rule width and space before its text, in points.
     pub quote_width: f32,
+    pub quote_rule_opacity: f32,
     pub quote_padding: f32,
     /// Tile grid size, default is 4px.
     pub tile_grid_size: Pixels,
@@ -207,6 +208,7 @@ impl From<&ThemeColor> for Theme {
             scrollbar_show: ScrollbarShow::default(),
             scrollbar_classic: false,
             quote_width: 3.,
+            quote_rule_opacity: 0.25,
             quote_padding: 10.,
             tile_grid_size: px(8.),
             tile_shadow: true,

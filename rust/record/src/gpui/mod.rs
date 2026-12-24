@@ -2904,6 +2904,16 @@ impl Record {
         });
     }
 
+    fn reading_focused(&self, window: &Window, cx: &App) -> bool {
+        let focused = |input: &Entity<InputState>| gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window);
+        if self.right_open && self.right_page == 0 && focused(&self.meta.input) { return true; }
+        match self.tabs.get(self.selected) {
+            Some(Tab::Note(note)) => focused(&note.text) || self.focus.is_focused(window),
+            Some(Tab::Chat(_)) => self.focus.is_focused(window),
+            _ => false,
+        }
+    }
+
     fn reading_zoom(&self) -> f32 {
         self.store.reading_zoom(self.res_settings.zoom_default()) as f32
     }
@@ -3816,6 +3826,8 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
+                let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
+                let quote_style = || gpui_kit::text::TextViewStyle { quote_rule: Some(quote_rule), ..Default::default() };
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
@@ -3836,7 +3848,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                            .selectable(true).passage_marks(marks.clone()),
+                                            .style(quote_style()).selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
@@ -3846,11 +3858,11 @@ impl Record {
                             let message = said_id(c, i);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .selectable(true).passage_marks(marks.clone())
+                                    .style(quote_style()).selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).style(quote_style()).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3860,7 +3872,7 @@ impl Record {
                             .child(
                                 TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                     .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .selectable(true).passage_marks(marks.clone()),
+                                    .style(quote_style()).selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -4335,13 +4347,16 @@ impl Render for Record {
             ),
             None => (theme.list, theme.border),
         };
+        let reading_visible = kube.is_none() && databases.is_none() && docker.is_none()
+            && settings.is_none() && app_dialog.is_none() && palette.is_none()
+            && feedback.is_none() && capture_bar.is_none() && main_menu.is_none();
         right_panel::rule_listeners(div().id("record-root"), cx)
             .size_full()
             .relative()
             .track_focus(&self.focus)
             // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
             // +W the tab closed)
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                 // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
@@ -4387,7 +4402,8 @@ impl Render for Record {
                     return;
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
-                    ("=" | "+" | "-" | "_" | "0", _) if !matches!(this.tabs.get(this.selected), Some(Tab::Code(_)))
+                    ("=" | "+" | "-" | "_" | "0", _) if reading_visible
+                        && this.reading_focused(window, cx)
                         && !gpui_kit::WindowExt::has_active_dialog(window, cx) => {
                         let step = match ev.keystroke.key.as_str() {
                             "0" => None,

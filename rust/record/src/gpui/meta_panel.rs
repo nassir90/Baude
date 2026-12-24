@@ -50,7 +50,7 @@ impl Done {
 /// Meta's conversation in Record: its chat (the link's), what's shown of it, the box, this turn's changes.
 pub(super) struct MetaPanel {
     link: Rc<Link>,
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     pub(super) passages: record_meta::Passages,
     pub(super) reading: Option<gpui::Point<gpui::Pixels>>,
     pub(super) marks: gpui_kit::text::PassageMarks,
@@ -674,7 +674,7 @@ impl Record {
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
         let theme = cx.theme().clone();
-        let quote_rule = theme.muted_foreground.opacity(0.7);
+        let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
         let reading_size = px(self.body * self.reading_zoom());
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         let shown: Vec<ChatBlock> = match &self.meta.first_said {

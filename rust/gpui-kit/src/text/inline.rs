@@ -32,6 +32,7 @@ fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pix
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
 pub(super) struct Inline {
+    cell: Option<(Range<usize>, super::TableCells)>,
     id: ElementId,
     text: SharedString,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
@@ -77,6 +78,7 @@ impl Inline {
         Self {
             id: id.into(),
             links: Rc::new(links),
+            cell: None,
             highlights,
             mono: Vec::new(),
             in_table: false,
@@ -84,6 +86,11 @@ impl Inline {
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
+        self.cell = cell;
+        self
     }
 
     pub(super) fn table_cell(mut self, in_table: bool) -> Self {
@@ -441,6 +448,9 @@ impl Element for Inline {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
 
+        if let Some((range, cells)) = &self.cell {
+            cells.borrow_mut().push((range.clone(), self.text.clone(), self.styled_text.layout().clone()));
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         hitbox
     }

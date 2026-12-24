@@ -1050,4 +1050,10 @@ pub fn selected_text_view(window: gpui::WindowId, cx: &App) -> Option<(String, S
     (!text.is_empty()).then_some((id, text))
 }
 
-pub(crate) type TableClick = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+#[derive(Clone)]
+pub(crate) struct TableClick {
+    pub edit: std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub cells: TableCells,
+    pub wrapped: std::rc::Rc<std::cell::Cell<bool>>,
+}
+pub(crate) type TableCells = std::rc::Rc<std::cell::RefCell<Vec<(std::ops::Range<usize>, gpui::SharedString, gpui::TextLayout)>>>;

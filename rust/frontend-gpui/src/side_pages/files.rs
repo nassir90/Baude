@@ -22,7 +22,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
     div, img, prelude::FluentBuilder, px,
 };
-use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, thumbnail::{Visit, visible}, tooltip::Tooltip};
 
 use super::PANEL_WIDTH;
 use crate::ui::{Metrics, column, flat, icon, row};

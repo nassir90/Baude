@@ -400,8 +400,11 @@ impl Shell {
                 Some((ix, text, line))
             })
             .collect();
+        // (one below what's shown keeps the place it was last measured at, nothing of it drawn there: its text too)
+        let view = self.pane_list().viewport_bounds();
+        let seen = |ix: usize| drawn.iter().any(|(i, b)| *i == ix && b.bottom() > view.top() && b.top() < view.bottom());
         for ix in from..=to {
-            if drawn.iter().any(|(i, _)| *i == ix) {
+            if seen(ix) || parts.iter().any(|(i, ..)| *i == ix) {
                 continue;
             }
             let text = match self.pane_blocks().get(ix).map(|b| b.as_ref()) {

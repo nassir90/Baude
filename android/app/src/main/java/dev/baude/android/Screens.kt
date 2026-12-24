@@ -376,7 +376,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
                 Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
             }
-            if (taken == null) items(chat.stream.parts.filter { it.text.isNotBlank() }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
+            if (taken == null) items(chat.stream.parts.filter { it.shown }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
                 if (part.kind == "text") SelectionContainer { Prose(part.text) }
                 else SelectionContainer { Thinking(part.text) }
             }

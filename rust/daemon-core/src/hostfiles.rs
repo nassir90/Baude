@@ -427,9 +427,13 @@ fn card(top: &str, sha: &str) -> Result<Said, Failure> {
         ct: Some(d.ct.into()),
         committer: Some(d.committer),
         message: Some(d.message),
-        // (the wire's rows: [path, added, removed], any JSON in the schema)
+        // (the wire's rows: [path, added, removed, its old name], any JSON in the schema)
         files: Some(
-            d.files.into_iter().take(FILES_LIMIT).map(|(path, a, r)| vec![json!(path), json!(a), json!(r)]).collect(),
+            d.files
+                .into_iter()
+                .take(FILES_LIMIT)
+                .map(|f| vec![json!(f.path), json!(f.added), json!(f.removed), json!(f.was)])
+                .collect(),
         ),
         more_files: Some(more_files),
         login: Some(d.login),
@@ -521,9 +525,14 @@ pub(crate) fn git(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
     }
     let path = g.path.clone();
     // (a merge's against its first parent, as its card counts it)
-    let mut args = vec!["show", "--format=", "-m", "--first-parent", sha, "--"];
-    args.extend(path.as_deref().filter(|p| !p.is_empty()));
-    let diff = match host_git(&cwd, &args, 20, DIFF_LIMIT + 1) {
+    // (names as they are, never patterns or in escapes; one renamed by its old name too, else it's all new)
+    let mut args =
+        vec!["--literal-pathspecs", "-c", "core.quotePath=false", "show", "--format=", "-M", "-m", "--first-parent", sha, "--"];
+    let one = path.as_deref().filter(|p| !p.is_empty());
+    let was = one.and_then(|p| gitread::renamed_from(&top, sha, p));
+    args.extend(was.as_deref());
+    args.extend(one);
+    let diff = match host_git(&top, &args, 20, DIFF_LIMIT + 1) {
         Ok(diff) => diff,
         Err(err) => return Ok(Said { error: Some(err), ..said(&name) }),
     };

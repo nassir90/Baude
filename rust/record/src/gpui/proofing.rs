@@ -87,10 +87,13 @@ fn masked(text: &str) -> String {
 }
 
 /// Is a finding about the words written, and not about the spaces masked put in their place? Harper marks those (nine
-/// spaces where there should be one), and a word said twice with code or a link between.
+/// spaces where there should be one), and a word said twice with code or a link between. One about a whole sentence (too
+/// long, say) stands, whatever's in it.
 fn about_whats_written(masked: &str, found: Range<usize>, written: &str) -> bool {
-    let said = masked.get(found.clone());
-    said.is_some_and(|s| !s.trim().is_empty()) && said == written.get(found)
+    const SENTENCE: usize = 8;
+    let (Some(said), Some(wrote)) = (masked.get(found.clone()), written.get(found)) else { return false };
+    let words = said.split_whitespace().count();
+    words > 0 && (said == wrote || words >= SENTENCE)
 }
 
 type ResultSet = (Vec<Finding>, Option<&'static str>);
@@ -382,6 +385,7 @@ mod tests {
         assert!(!shown(at(" \x60code")..at("the end")));
         assert!(!shown(at("the")..at(" end")));
         assert!(shown(at("is is")..at(" here")));
+        assert!(shown(0..source.len()), "the whole sentence");
     }
 }
 
@@ -429,6 +433,9 @@ impl Record {
                         .iter()
                         .all(|h| h.range.start < p.checked.find("Skip").unwrap())
                 );
+                // (nor the heading, in sentence case)
+                #[cfg(target_os = "linux")]
+                assert!(p.hits.iter().all(|h| h.range.start >= typo), "{:?}", p.hits);
                 typo + 2
             };
             if mode == "off" {

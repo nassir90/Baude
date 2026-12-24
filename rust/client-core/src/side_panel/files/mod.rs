@@ -310,8 +310,16 @@ pub struct Tile {
     pub thumbnailed: bool,
 }
 
-/// Reserve square cells without opening any picture for its dimensions.
-/// The image fits the cell, so loading can't move a row under the pointer.
+/// Only the worker for a requested thumbnail may read the original header.
+pub fn shape(path: &str) -> f32 {
+    match imagesize::size(path) {
+        Ok(s) if s.width > 0 && s.height > 0 => (s.width as f32 / s.height as f32).clamp(0.25, 4.),
+        _ => 1.,
+    }
+}
+
+/// Keep the original grouping. Unknown dimensions are square until the
+/// worker reports them, without opening files while listing the folder.
 pub fn gallery_entries(folder: &str) -> (Vec<Entry>, Vec<(Entry, f32, bool)>) {
     let entries = children(folder);
     let folders = entries.iter().filter(|e| e.is_dir).cloned().collect();
@@ -557,6 +565,19 @@ mod tests {
         sort(&mut v);
         let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["a", "Zed", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn gallery_settles_from_square_placeholders_to_justified_shapes() {
+        let mut files = vec![(e("wide.png",false),1.,true), (e("tall.png",false),1.,true)];
+        let GalleryRow::Tiles(before) = &justify(&[], &files, 280.)[0] else { panic!() };
+        assert_eq!(before[0].width, before[1].width);
+        files[0].1 = 2.;
+        files[1].1 = 0.5;
+        let GalleryRow::Tiles(after) = &justify(&[], &files, 280.)[0] else { panic!() };
+        assert_eq!(after[0].height, after[1].height);
+        assert_eq!(after[0].width, 4. * after[1].width);
+        assert!((after[0].width + after[1].width + GAP - 280.).abs() < 0.01);
     }
 
     #[test]

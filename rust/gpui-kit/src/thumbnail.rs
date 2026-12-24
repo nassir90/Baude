@@ -130,9 +130,13 @@ pub fn unavailable(label: &str, cx: &App) -> AnyElement {
 
 /// GPUI delays with_loading by 200ms. Keep the placeholder through decode as well as fetch.
 pub fn image(source: gpui::ImageSource, label: &str, fit: gpui::ObjectFit, radius: Pixels, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
-    use gpui::{InteractiveElement as _, StyledImage as _};
+    use gpui::{InteractiveElement as _, ParentElement as _, StyledImage as _};
     match resolve(source, window, cx) {
-        Some(Ok(data)) => gpui::img(data).id("thumbnail-image").size_full().object_fit(fit).rounded(radius).into_any_element(),
+        // An in-flow image contributes its intrinsic aspect to layout. Fit
+        // against the reserved rectangle instead, including its four corners.
+        Some(Ok(data)) => gpui::div().relative().size_full().overflow_hidden().child(
+            gpui::img(data).id("thumbnail-image").absolute().inset_0().size_full().object_fit(fit).rounded(radius)
+        ).into_any_element(),
         Some(Err(_)) => unavailable(label, cx),
         None => loading(cx)(),
     }

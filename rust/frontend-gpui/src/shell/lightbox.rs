@@ -814,7 +814,11 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(media::icon(kind)).size(px(96.)).text_color(gpui::white().opacity(0.8)))
+                .child(if shown.media.is_none() && shown.path.is_some() {
+                    frontend_gpui::picture::loading(cx)()
+                } else {
+                    icon(media::icon(kind)).size(px(96.)).text_color(gpui::white().opacity(0.8)).into_any_element()
+                })
                 .into_any_element()
         } else {
             picture.into_any_element()

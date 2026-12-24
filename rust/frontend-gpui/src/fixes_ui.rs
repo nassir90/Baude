@@ -28,7 +28,7 @@ use crate::ui::{column, icon, row};
 /// An image of a round's (read from the host) or a note's capture (read here), as it's come.
 enum Slot {
     Loading(gpui_kit::thumbnail::Visit),
-    Ready(Arc<[u8]>, gpui_kit::thumbnail::Visit),
+    Ready(Arc<[u8]>, std::rc::Rc<std::cell::RefCell<gpui_kit::thumbnail::Visit>>),
     Failed,
 }
 
@@ -313,7 +313,7 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, visit: gpui_kit::thumbna
     let mut spare = 32 * 1024 * 1024usize;
     this.fixes().images.retain(|_, slot| match slot {
         Slot::Loading(v) => v.current(),
-        Slot::Ready(d,v) if !v.current() => {
+        Slot::Ready(d,v) if !v.borrow().current() => {
             if d.len() > spare { return false; }
             spare -= d.len();
             true
@@ -349,7 +349,7 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, visit: gpui_kit::thumbna
                 return;
             }
             let slot = match data {
-                Some(data) if !data.is_empty() => Slot::Ready(Arc::from(data), visit),
+                Some(data) if !data.is_empty() => Slot::Ready(Arc::from(data), std::rc::Rc::new(std::cell::RefCell::new(visit))),
                 _ => Slot::Failed,
             };
             this.fixes().images.insert(key, slot);
@@ -674,13 +674,13 @@ fn fixes_note<H: FixesHost>(this: &mut H, item: &FixItem, n: usize, note: &fp::L
 fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Option<String>, id: &str, cx: &mut Context<H>) -> AnyElement {
     let weak = cx.entity().downgrade();
     let data = match this.fixes_ref().images.get(&key) {
-        Some(Slot::Ready(data, _)) => Some(Arc::clone(data)),
+        Some(Slot::Ready(data, ticket)) => Some((Arc::clone(data), ticket.clone())),
         _ => None,
     };
     let failed = matches!(this.fixes_ref().images.get(&key), Some(Slot::Failed));
-    let open = data.clone();
+    let open = data.as_ref().map(|(data, _)| data.clone());
     let label = name.clone();
-    let size = data.as_ref().and_then(crate::picture::size);
+    let size = open.as_ref().and_then(crate::picture::size);
     let image = gpui_kit::thumbnail::visible(crate::ui::hash(("fix", &key)), move |visit, window, cx| {
         if failed {
             return div()
@@ -689,7 +689,8 @@ fn fixes_picture<H: FixesHost>(this: &mut H, key: String, name: String, path: Op
                 .child(say("fixes.image_unreadable", &[]))
                 .into_any_element();
         }
-        if let Some(data) = data {
+        if let Some((data, ticket)) = data {
+            ticket.replace(visit);
             return gpui_kit::thumbnail::image(crate::picture::source_in(&data, px(360.)), &label, gpui::ObjectFit::Contain, px(0.), window, cx);
         }
         cx.defer(move |cx| {

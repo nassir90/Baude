@@ -131,7 +131,9 @@ pub(super) struct InboxInputs {
     shown_whole: std::collections::BTreeSet<String>,
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
+    registered: BTreeMap<(gpui::WindowId, String, String), usize>,
     sources: BTreeMap<String, (String, String, usize, String)>,
+    picture_paths: BTreeMap<(String, String, usize, String), std::path::PathBuf>,
     ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
@@ -885,9 +887,13 @@ impl Shell {
             Some(path)
         });
         // Register every address, including those behind +N. Navigation fetches only its neighbours.
-        let kept = version.pictures.iter().map(|p| self.register_picture(&host, &id, number, &p.name)
-            .to_string_lossy().into_owned()).collect();
-        ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
+        let registration = (window.window_handle().window_id(), host.clone(), id.clone());
+        if self.inbox_inputs.registered.get(&registration) != Some(&number) {
+            let kept = version.pictures.iter().map(|p| self.register_picture(&host, &id, number, &p.name)
+                .to_string_lossy().into_owned()).collect();
+            ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
+            self.inbox_inputs.registered.insert(registration, number);
+        }
         let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx);
         if cutting {
             // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
@@ -1887,10 +1893,12 @@ impl Shell {
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
     /// each asked once.
     fn register_picture(&mut self, host: &str, ask: &str, number: usize, name: &str) -> std::path::PathBuf {
+        let key = (host.to_owned(), ask.to_owned(), number, name.to_owned());
+        if let Some(path) = self.inbox_inputs.picture_paths.get(&key) { return path.clone(); }
         let path = inboxask::kept_picture(host, ask, number, name);
         let path = if frontend_gpui::looping_video::is_video(&path) { frontend_gpui::looping_video::looping_path(&path) } else { path };
-        self.inbox_inputs.sources.entry(path.to_string_lossy().into_owned())
-            .or_insert_with(|| (host.to_owned(), ask.to_owned(), number, name.to_owned()));
+        self.inbox_inputs.sources.insert(path.to_string_lossy().into_owned(), key.clone());
+        self.inbox_inputs.picture_paths.insert(key, path.clone());
         path
     }
 

@@ -722,7 +722,7 @@ impl Paragraph {
                 }
                 let label = image.alt.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string().into());
                 let src = url.clone();
-                let known = IMAGE_SIZES.with_borrow(|sizes| sizes.get(&src).copied());
+                let known = remembered_size(&src);
                 child_nodes.push(
                     div()
                         .id(ix)
@@ -731,7 +731,7 @@ impl Paragraph {
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
                         .child(
-                            crate::thumbnail::visible(ix as u64, move |_, window, cx| {
+                            crate::thumbnail::visible(std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(), &src), move |visit, window, cx| {
                                 if let Some(ask) = pending {
                                     if ask(cx) { return crate::thumbnail::unavailable(&label, cx); }
                                     return crate::thumbnail::loading(cx)();
@@ -739,7 +739,10 @@ impl Paragraph {
                                 if let Some(path) = local {
                                     match window.use_asset::<AllowedPicture>(&path, cx) {
                                         None => return crate::thumbnail::loading(cx)(),
-                                        Some(false) => return crate::thumbnail::unavailable(&label, cx),
+                                        Some(false) => {
+                                            retry_missing(path, visit, window.current_view(), cx);
+                                            return crate::thumbnail::unavailable(&label, cx);
+                                        }
                                         Some(true) => {}
                                     }
                                 }
@@ -751,10 +754,7 @@ impl Paragraph {
                                         let mut probe = gpui::img(data.clone()).into_any_element();
                                         let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MaxContent,gpui::AvailableSpace::MaxContent),window,cx);
                                         if known != Some(size) && size.height > px(0.) {
-                                            IMAGE_SIZES.with_borrow_mut(|sizes| {
-                                                if sizes.len() >= 4096 { sizes.clear(); }
-                                                sizes.insert(src, size);
-                                            });
+                                            remember_size(src, size);
                                             let view = window.current_view();
                                             cx.defer(move |cx| cx.notify(view));
                                         }
@@ -1543,6 +1543,56 @@ static LOCAL_IMAGE_OK: std::sync::OnceLock<fn(&std::path::Path) -> bool> = std::
 
 /// Whether a Markdown picture may read path, the answer kept per path (asked as every frame's drawn).
 thread_local!(static IMAGE_SIZES: std::cell::RefCell<HashMap<String,gpui::Size<gpui::Pixels>>> = Default::default());
+fn remembered_size(src: &str) -> Option<gpui::Size<gpui::Pixels>> {
+    IMAGE_SIZES.with_borrow(|sizes| sizes.get(src).copied())
+}
+fn remember_size(src: String, size: gpui::Size<gpui::Pixels>) {
+    IMAGE_SIZES.with_borrow_mut(|sizes| {
+        if sizes.len() >= 4096 { sizes.clear(); }
+        sizes.insert(src, size);
+    });
+}
+
+#[test]
+fn markdown_badges_keep_their_own_intrinsic_size_on_revisit() {
+    for w in [44., 74.] {
+        remember_size(format!("badge-{w}"), gpui::size(px(w), px(20.)));
+    }
+    assert_eq!(remembered_size("badge-44"), Some(gpui::size(px(44.), px(20.))));
+    assert_eq!(remembered_size("badge-74"), Some(gpui::size(px(74.), px(20.))));
+}
+
+// Only a visible slot can start a check. Retire a negative result on
+// timeout, or immediately if the previous visit has already ended.
+fn retry_missing(path: std::path::PathBuf, visit: crate::thumbnail::Visit, view: gpui::EntityId, cx: &mut App) {
+    thread_local!(static RETRY: std::cell::RefCell<HashMap<std::path::PathBuf, crate::thumbnail::Visit>> = Default::default());
+    let previous = RETRY.with_borrow_mut(|pending| pending.insert(path.clone(), visit.clone()));
+    if let Some(old) = previous {
+        if old.current() {
+            RETRY.with_borrow_mut(|pending| pending.insert(path, old));
+        } else {
+            RETRY.with_borrow_mut(|pending| pending.remove(&path));
+            cx.remove_asset::<AllowedPicture>(&path);
+            cx.defer(move |cx| cx.notify(view));
+        }
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+        let due = RETRY.with_borrow_mut(|pending| {
+            if !pending.get(&path).is_some_and(|ticket| ticket.same(&visit)) { return false; }
+            pending.remove(&path);
+            true
+        });
+        if due {
+            cx.update(|cx| {
+                cx.remove_asset::<AllowedPicture>(&path);
+                if visit.current() { cx.notify(view); }
+            });
+        }
+    }).detach();
+}
+
 struct AllowedPicture;
 impl gpui::Asset for AllowedPicture {
     type Source = std::path::PathBuf;

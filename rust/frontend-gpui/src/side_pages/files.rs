@@ -56,6 +56,7 @@ struct State {
     ignored: BTreeSet<String>,
     asked_ignored: HashSet<String>,
     thumbs: HashMap<(String, u32), (Visit, Option<Arc<[u8]>>)>,
+    shapes: HashMap<String, f32>,
     gallery_entries: Option<(String, Vec<Entry>, Vec<(Entry, f32, bool)>)>,
     reading: Option<String>,
     /// A row's menu open: its path, where it was asked for.
@@ -220,9 +221,19 @@ impl State {
     }
 }
 
-/// The tooltip asks only while it is actually on screen. The page holds
-/// compressed bytes only for current visits. The shared worker cache handles revisits.
-fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32, h: f32) -> AnyElement {
+/// Preserve each file's own icon when a preview isn't appropriate.
+fn picture_file(path: &str) -> bool {
+    thumbs::wanted(path) && thumbs::mime_of(path).starts_with("image/")
+}
+
+#[test]
+fn files_without_picture_content_keep_their_icon() {
+    for name in ["music.mp3", "book.docx", "letter.txt", "archive.zip"] {
+        assert!(!picture_file(name), "{name}");
+    }
+    assert!(picture_file("photo.png"));
+}
+fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32, h: f32, gallery: bool) -> AnyElement {
     let key = crate::ui::hash((&path, size));
     visible(key, move |visit, window, cx| {
         let key = (path, size);
@@ -236,9 +247,15 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
                 .cloned()
         });
         match hit {
-            Some((_, Some(bytes))) if bytes.is_empty() => gpui_kit::thumbnail::unavailable(&key.0, cx),
+            Some((_, Some(bytes))) if bytes.is_empty() => {
+                if gallery {
+                    gpui_kit::thumbnail::unavailable(&core::base(&key.0), cx)
+                } else {
+                    icon(icon_asset(core::file_icon(&key.0))).into_any_element()
+                }
+            }
             Some((_, Some(bytes))) => gpui_kit::thumbnail::image(crate::picture::source(&bytes), &key.0,
-                if size == core::PREVIEW { gpui::ObjectFit::ScaleDown } else { gpui::ObjectFit::Contain },
+                if gallery { gpui::ObjectFit::Cover } else { gpui::ObjectFit::ScaleDown },
                 px(if size == core::THUMB * 2 { 3. } else { 6. }), window, cx),
             Some((_, None)) => crate::picture::loading(cx)(),
             None => {
@@ -267,6 +284,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
     }
     let (path, size) = key.clone();
     page.state.thumbs.insert(key.clone(), (visit.clone(), None));
+    let read_shape = page.elsewhere.is_none() && !page.state.shapes.contains_key(&path);
     let remote = page.elsewhere.as_ref().map(|there| {
         page.state
             .items
@@ -279,6 +297,10 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
             .map(|item| (there.fetch)(&path, item, cx))
     });
     cx.spawn(async move |weak, cx| {
+        let shape = if read_shape && visit.current() {
+            let path = path.clone();
+            Some(cx.background_spawn(async move { core::shape(&path) }).await)
+        } else { None };
         let active = visit.clone();
         let image: Option<Arc<[u8]>> = match remote {
             Some(Some(fetch)) => match fetch.await {
@@ -314,6 +336,9 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                 && visit.current()
             {
                 *data = Some(image.unwrap_or_default());
+                if let Some(shape) = shape {
+                    this.state.shapes.insert(key.0.clone(), shape);
+                }
                 cx.notify();
             }
         });
@@ -590,6 +615,7 @@ fn render(
         state.ignored.clear();
         state.asked_ignored.clear();
         state.thumbs.clear();
+        state.shapes.clear();
         state.items.clear();
         state.gallery_entries = None;
         state.reading = None;
@@ -805,13 +831,14 @@ fn tree_view(
             icon(icon_asset(core::folder_icon(r.open)))
                 .text_color(theme.foreground)
                 .into_any_element()
-        } else if thumbs::wanted(&path) && page.elsewhere.is_none() {
+        } else if picture_file(&path) && page.elsewhere.is_none() {
             thumbnail(
                 cx.entity().downgrade(),
                 path.clone(),
                 core::THUMB * 2,
                 core::THUMB as f32,
                 core::THUMB as f32,
+                false,
             )
         } else {
             icon(icon_asset(core::file_icon(&name)))
@@ -821,7 +848,9 @@ fn tree_view(
         let dimmed = page.state.ignored.contains(&path);
         let picked = selected.as_deref() == Some(path.as_str());
         let tip = client_core::desktop::pretty_path(&path, home.as_deref());
-        let big = (!r.entry.is_dir && thumbs::wanted(&path)).then(|| (cx.entity().downgrade(), path.clone()));
+        let big = page.state.thumbs.get(&(path.clone(), core::THUMB * 2))
+            .and_then(|(_, data)| data.as_ref()).filter(|data| !data.is_empty())
+            .map(|_| (cx.entity().downgrade(), path.clone()));
         let (p1, p2, is_dir) = (path.clone(), path.clone(), r.entry.is_dir);
         list = list.child(tree::wrap(
             div()
@@ -850,7 +879,7 @@ fn tree_view(
                         column()
                             .gap(px(6.))
                             .when_some(big.clone(), |el, (page, path)| {
-                                el.child(thumbnail(page, path, core::PREVIEW, core::PREVIEW as f32, core::PREVIEW as f32))
+                                el.child(thumbnail(page, path, core::PREVIEW, core::PREVIEW as f32, core::PREVIEW as f32, false))
                             })
                             .child(tip.clone())
                     })
@@ -907,10 +936,13 @@ fn gallery_view(
         .as_ref()
         .filter(|(f, _, _)| f == folder)
         .map(|(_, d, f)| (d.clone(), f.clone()));
-    let Some((folders, files)) = read else {
+    let Some((folders, mut files)) = read else {
         read_gallery(page, folder, cx);
         return div().flex_1().into_any_element();
     };
+    for (entry, shape, _) in &mut files {
+        if let Some(known) = page.state.shapes.get(&entry.path) { *shape = *known; }
+    }
     let width = page.width - 16. - 16. - 16.;
     let mut grid = column().gap(px(core::GAP)).px(px(8.)).py(px(6.));
     if folders.is_empty() && files.is_empty() {
@@ -965,9 +997,12 @@ fn gallery_view(
                     let file_icon = icon(icon_asset(core::file_icon(&tile.entry.name)))
                         .size(px(32.))
                         .text_color(theme.muted_foreground);
-                    let face: AnyElement = match tile.thumbnailed {
-                        true => thumbnail(cx.entity().downgrade(), path.clone(), px_want, tile.width, tile.height),
-                        false => column()
+                    let picture = tile.thumbnailed && picture_file(&path) && (page.elsewhere.is_none() ||
+                        page.state.items.get(&path).is_some_and(|item| item.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.)));
+                    let face: AnyElement = match (picture, tile.thumbnailed) {
+                        (true, _) => thumbnail(cx.entity().downgrade(), path.clone(), px_want, tile.width, tile.height, true),
+                        (false, true) => file_icon.into_any_element(),
+                        (false, false) => column()
                             .items_center()
                             .gap(px(4.))
                             .child(file_icon)

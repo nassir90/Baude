@@ -448,20 +448,9 @@ const WORKTREES: &str = "/.claude/worktrees/";
 /// it's there; deactivated; out of reach, and why; not known yet (forgotten, or a member not listed yet), looked for.
 /// name: what it was called when it was picked, for one not known.
 pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
-    use crate::state::LinkState;
-    let Some(r) = app.hosts.remotes.get(key) else {
-        return Some(say("hosts.looking", &[("host", name.into())]));
-    };
-    let host = r.label().unwrap_or(name).to_owned();
-    match &r.link {
-        _ if r.deactivated => Some(say("hosts.deactivated", &[("host", host.into())])),
-        LinkState::Connected => None,
-        LinkState::Deactivated => Some(say("hosts.deactivated", &[("host", host.into())])),
-        LinkState::Disconnected(why) if !why.is_empty() => {
-            Some(say("hosts.down_because", &[("host", host.into()), ("why", why.as_str().into())]))
-        }
-        LinkState::Disconnected(_) => Some(say("hosts.down", &[("host", host.into())])),
-        LinkState::Connecting => Some(say("hosts.looking", &[("host", host.into())])),
+    match app.hosts.remotes.get(key) {
+        Some(r) => r.in_the_way(r.label().unwrap_or(name)),
+        None => Some(say("hosts.looking", &[("host", name.into())])),
     }
 }
 

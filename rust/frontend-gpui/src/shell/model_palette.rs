@@ -128,7 +128,7 @@ impl Shell {
 
     /// The draft open (or child's, one under its parent) begun again on host.
     /// Keep the original usable until the destination accepts the start.
-    fn replace_draft(
+    pub(super) fn replace_draft(
         &mut self,
         child: Option<(client_core::state::HostItem, client_core::chat::ChildDraft)>,
         cwd: Option<String>,
@@ -147,7 +147,7 @@ impl Shell {
         self.failure = None;
         // (moved for another reason, a model's say: no longer to the host picked for it)
         self.draft_to.take_if(|p| p.state != super::Moving::Going);
-        let well = self.active_well();
+        let well = if self.drawing_inactive { self.drawing_well } else { self.active_well() };
         let window = self.window.clone();
         let task = self.runtime.spawn(async move {
             let retry = request.cwd.is_some() && request.cwd != at_home.cwd;

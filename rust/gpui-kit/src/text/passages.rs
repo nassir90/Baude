@@ -10,6 +10,8 @@ struct Piece {
     run: usize,
     bytes: Range<usize>,
     words: SharedString,
+    /// What copying it gives, where that isn't its words (a link drawn as a pill).
+    copied: Option<SharedString>,
 }
 
 #[derive(Clone)]
@@ -80,6 +82,11 @@ impl PassageMarks {
         *self.0.borrow_mut() = Marks::default();
     }
 
+    #[cfg(test)]
+    pub(super) fn marked_at(&self, at: Point<Pixels>) -> bool {
+        self.0.borrow().hits.iter().any(|(_, layout, range)| layout.index_for_position(at).is_ok_and(|byte| range.contains(&byte)))
+    }
+
     pub fn remove_at(&self, at: Point<Pixels>) -> Option<usize> {
         let mut state = self.0.borrow_mut();
         let index = state.hits.iter().find_map(|(i, layout, range)| {
@@ -121,6 +128,17 @@ impl PassageMarks {
         let mut rest = sent;
         pick.pieces.retain_mut(|piece| {
             if rest.is_empty() { return false; }
+            if let Some(copied) = &piece.copied {
+                let copied = copied.trim();
+                if let Some(start) = rest.find(copied) {
+                    rest = &rest[start + copied.len()..];
+                    return true;
+                }
+                // (cut short in it: marked whole)
+                let prefix = rest.trim_start_matches('\n');
+                rest = "";
+                return !prefix.is_empty() && copied.starts_with(prefix);
+            }
             if let Some(start) = rest.find(piece.words.as_ref()) {
                 rest = &rest[start + piece.words.len()..];
                 return true;
@@ -142,31 +160,35 @@ impl PassageMarks {
 }
 
 impl Reading {
-    pub(super) fn line(&self, text: &str, layout: &TextLayout, selected: Option<Range<usize>>,
+    /// A line's text as it's drawn (moves: its links' own words written over, kept by those: a pill comes and goes).
+    pub(super) fn line(&self, text: &str, moves: Option<&super::Moves>, layout: &TextLayout, selected: Option<(Range<usize>, String)>,
         mut shade: impl FnMut(Range<usize>)) {
         let run = self.run.get();
         self.run.set(run + 1);
         let mut state = self.marks.0.borrow_mut();
-        if let Some(bytes) = selected.clone()
-            && let Some(words) = text.get(bytes.clone()).filter(|s| !s.is_empty())
+        let kept = moves.map_or(text, |m| m.was().as_ref());
+        if let Some((bytes, copied)) = selected
+            && let bytes = moves.map_or(bytes.clone(), |m| m.back(&bytes))
+            && let Some(words) = kept.get(bytes.clone()).filter(|s| !s.is_empty())
         {
             let live = state.live.get_or_insert_with(|| Pick { view: self.view.clone(), pieces: Vec::new() });
             if live.view == self.view {
-                live.pieces.push(Piece { run, bytes, words: words.to_owned().into() });
+                live.pieces.push(Piece { run, bytes, copied: (copied != words).then(|| copied.into()), words: words.to_owned().into() });
             }
         }
         let Marks { saved, hits, labels, .. } = &mut *state;
         for (index, pick) in saved.iter().enumerate().filter(|(_, p)| p.view == self.view) {
             let Some(piece) = pick.pieces.iter().find(|p| p.run == run) else { continue };
-            if text.get(piece.bytes.clone()) != Some(piece.words.as_ref()) { continue; }
-            hits.push((index, layout.clone(), piece.bytes.clone()));
+            if kept.get(piece.bytes.clone()) != Some(piece.words.as_ref()) { continue; }
+            let shown = moves.map_or(piece.bytes.clone(), |m| m.range(&piece.bytes));
+            hits.push((index, layout.clone(), shown.clone()));
             if saved.len() > 1 && pick.pieces.first() == Some(piece)
-                && let Some(ch) = piece.words.chars().next()
-                && let Some(at) = super::inline::glyph_start(layout, piece.bytes.start, ch)
+                && let Some(ch) = text.get(shown.clone()).and_then(|s| s.chars().next())
+                && let Some(at) = super::inline::glyph_start(layout, shown.start, ch)
             {
                 labels.push((at.y + layout.line_height().half(), index + 1));
             }
-            shade(piece.bytes.clone());
+            shade(shown);
         }
     }
 }
@@ -182,7 +204,7 @@ mod tests {
             marks.begin_frame();
             marks.0.borrow_mut().live = Some(Pick {
                 view: view.into(),
-                pieces: vec![Piece { run: 0, bytes, words: "sample".into() }],
+                pieces: vec![Piece { run: 0, bytes, words: "sample".into(), copied: None }],
             });
             let removed = marks.replace_intersections(view, true).unwrap();
             if !removed.is_empty() { assert_eq!(removed, [0]); }

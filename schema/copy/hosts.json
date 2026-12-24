@@ -2,6 +2,7 @@
   "description": "The hosts of the mesh as Baude's, Record's and the phone's windows show them: each one's state, its right-click menu, and its daemon's restart (the toast while one is pending, and what it waits for).",
   "messages": {
     "looking": "Looking for {$host} on the network…",
+    "looking_here": "Looking for daemon…",
     "down": "Can't connect to {$host} at the moment",
     "down_because": "Can't connect to {$host} at the moment: {$why}",
     "not_a_host": "it answered, but not as a Baude host",
@@ -19,7 +20,7 @@
     "restart_agent": "Running {$model} for a chat on {$host}",
     "restart_failed": "Couldn't restart the daemon: {$why}",
     "daemon_restarted": "Daemon restarted",
-    "wedged": "{$host}'s host process (pid {$pid}) is running but not answering",
+    "wedged": "{$host} (pid {$pid}) is running but not answering",
     "restart_wedged": "Restart It",
     "now_deactivated": "{$host} deactivated",
     "now_activated": "{$host} activated",

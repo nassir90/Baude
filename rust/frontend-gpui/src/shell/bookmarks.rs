@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_kit::{input::{Input, InputState}, menu::PopupMenuItem};
+use gpui_kit::{input::{Input, InputState}, menu::{PopupMenu, PopupMenuItem}};
 
 use super::{
     Shell,
@@ -49,26 +49,30 @@ impl Shell {
         if self.chat_sel_text().is_none() {
             return false;
         }
-        let (copy, mark) = (cx.entity(), cx.entity());
-        let (bot, from) = (target(self).is_some(), window.window_handle());
-        self.show_popup(at, None, window, cx, move |menu, _, _| {
-            menu.item(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
-                copy.update(cx, |this, cx| this.chat_sel_copy(cx));
-            }))
-                .when(bot, |menu| {
-                    menu.item(PopupMenuItem::new(say("bookmarks.bookmark", &[])).on_click(move |_, _, cx| {
-                        mark.update(cx, |this, cx| {
-                            // (its box is the Baude window's, wherever the passage was)
-                            this.main_in_front(Some(from), cx);
-                            let (weak, main) = (cx.entity().downgrade(), this.window);
-                            cx.defer(move |cx| {
-                                let _ = main.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.ask_bookmark(window, cx)));
-                            });
-                        });
-                    }))
-                })
-        });
+        let items = self.selection_items(window.window_handle(), cx);
+        self.show_popup(at, None, window, cx, |menu, _, _| items.into_iter().fold(menu, PopupMenu::item));
         true
+    }
+
+    /// What a selected passage's right-click offers in a window (from): Copy, and Bookmark… in a Bot's chats.
+    pub(super) fn selection_items(&self, from: gpui::AnyWindowHandle, cx: &mut Context<Self>) -> Vec<PopupMenuItem> {
+        let (copy, mark) = (cx.entity(), cx.entity());
+        let mut items = vec![PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
+            copy.update(cx, |this, cx| this.chat_sel_copy(cx));
+        })];
+        if target(self).is_some() {
+            items.push(PopupMenuItem::new(say("bookmarks.bookmark", &[])).on_click(move |_, _, cx| {
+                mark.update(cx, |this, cx| {
+                    // (its box is the Baude window's, wherever the passage was)
+                    this.main_in_front(Some(from), cx);
+                    let (weak, main) = (cx.entity().downgrade(), this.window);
+                    cx.defer(move |cx| {
+                        let _ = main.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.ask_bookmark(window, cx)));
+                    });
+                });
+            }));
+        }
+        items
     }
 
     /// Bookmark…: the selected passage in a box with a note to write, for the chat's Bot.

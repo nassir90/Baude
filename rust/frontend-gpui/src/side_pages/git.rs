@@ -92,6 +92,7 @@ pub type Link = Rc<dyn Fn(String, core::GitRequest) -> BoxFuture<'static, core::
 /// history read again then), whether Auto-fix is on for it, whether it's a Claude Desktop chat, its host's home folder.
 #[derive(Clone, Default)]
 pub struct GitChat {
+    pub revision: Option<core::Revision>,
     pub target: Option<Target>,
     pub went_on: Option<u64>,
     pub autofix: bool,
@@ -129,7 +130,7 @@ impl GitPage {
     /// for a chat it wasn't showing or that's gone on.
     pub fn show(
         &mut self,
-        chat: GitChat,
+        mut chat: GitChat,
         width: f32,
         skin: &Rc<Skin>,
         metrics: Metrics,
@@ -139,14 +140,7 @@ impl GitPage {
         if self.state.scene.is_none() {
             self.state.scene = Some(scene.iter().filter(|a| a.starts_with("git-")).cloned().collect());
         }
-        let mut asks = if self.state.view.target() != chat.target.as_ref() {
-            self.state.view.show(chat.target.clone())
-        } else {
-            Vec::new()
-        };
-        if let Some(on) = chat.went_on {
-            asks.extend(self.state.view.went_on(on));
-        }
+        let asks = self.state.view.show_requested(chat.target.as_ref(), chat.went_on, chat.revision.take());
         self.chat = chat;
         self.width = width;
         self.skin = Some(skin.clone());
@@ -161,20 +155,6 @@ impl GitPage {
         if self.state.view.hover(r) {
             cx.notify();
         }
-    }
-
-    /// Signal's links and Show in Git: a branch (rev), or a commit (sha) in the history of a branch that has it,
-    /// highlighted; folder: another repository's.
-    pub fn focus(
-        &mut self,
-        rev: Option<String>,
-        sha: Option<String>,
-        folder: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let asks = self.state.view.focus(rev, sha, folder);
-        send(self, asks, cx);
-        cx.notify();
     }
 }
 

@@ -176,12 +176,6 @@ struct Chat {
     records: Records,
 }
 
-struct GitFocus {
-    rev: Option<String>,
-    sha: Option<String>,
-    folder: Option<String>,
-}
-
 enum SignalView {
     Cluster(frontend_gpui::resources::kube::KubeScene),
     Diagram(client_core::db_view::Target),
@@ -270,7 +264,6 @@ pub struct Record {
     /// view a name's link asked for, opened as the window's next drawn (it needs the window).
     signal: frontend_gpui::signal_ui::State,
     signal_view: Option<SignalView>,
-    git_focus: Option<GitFocus>,
     /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
     /// they're being asked for (asked once a # asks).
     issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
@@ -484,7 +477,6 @@ impl Record {
             at_last: None,
             signal: Default::default(),
             signal_view: None,
-            git_focus: None,
             issues: None,
             issues_asked: None,
             name_card: None,
@@ -3444,7 +3436,6 @@ impl Record {
         self.issues_asked = None;
         self.issues = None;
         self.panel_probe = None;
-        self.git_focus = None;
         self.reload_project(cx);
     }
 
@@ -4488,20 +4479,14 @@ impl Record {
                 // (read again as the chat goes on: its transcript grown)
                 let went_on = chat.as_ref().map(|c| frontend_gpui::side_pages::git::went_on((&c.path, length)));
                 let shown = GitChat {
+                    revision: frontend_gpui::signal_ui::take_git_pick(self),
                     target,
                     went_on,
                     autofix: false,
                     desktop: false,
                     home: std::env::var("HOME").ok(),
                 };
-                // Showing a new target resets its revision. Apply the requested branch afterwards.
-                let focus = self.git_focus.take();
-                self.git.update(cx, |git, cx| {
-                    git.show(shown, width, &skin, metrics, &scene, cx);
-                    if let Some(focus) = focus {
-                        git.focus(focus.rev, focus.sha, focus.folder, cx);
-                    }
-                });
+                self.git.update(cx, |git, cx| git.show(shown, width, &skin, metrics, &scene, cx));
                 self.git.clone().into_any_element()
             }
             _ => {
@@ -5362,11 +5347,6 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     fn signal_open_code(&mut self, path: &str, line: Option<i64>, cx: &mut Context<Self>) {
         // (a name's file, at its line, in a code tab (recordwindow.show_code), as the window's next drawn)
         self.code_wanted = Some((path.to_owned(), line.and_then(|l| usize::try_from(l).ok())));
-        cx.notify();
-    }
-
-    fn signal_focus_git(&mut self, rev: Option<String>, sha: Option<String>, folder: Option<String>, cx: &mut Context<Self>) {
-        self.git_focus = Some(GitFocus { rev, sha, folder });
         cx.notify();
     }
 

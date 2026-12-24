@@ -48,6 +48,26 @@ impl Load {
 }
 
 impl Reading {
+    pub fn existing_tab<'a>(
+        mut tabs: impl Iterator<Item = Option<&'a OpenChat>>,
+        path: &str,
+    ) -> Option<usize> {
+        tabs.position(|chat| chat.is_some_and(|c| c.path == path))
+    }
+
+    /// The same list remains open as the query grows.
+    pub fn at_open(
+        &mut self,
+        before: Option<(char, usize)>,
+        now: Option<(char, usize)>,
+    ) -> Option<Load> {
+        if before != now && matches!(now, Some(('@', _))) {
+            self.open()
+        } else {
+            None
+        }
+    }
+
     pub fn select(&mut self, visible: Option<&OpenChat>, last: &mut Option<OpenChat>) -> bool {
         if let Some(chat) = visible {
             *last = Some(chat.clone());
@@ -139,7 +159,11 @@ mod tests {
         assert!(r.loaded(g, result));
         assert!(r.names.is_empty());
         save(dir.path());
-        let reload = r.open().unwrap();
+        let at = Some(('@', 0));
+        let reload = r.at_open(None, at).unwrap();
+        for _ in "Light".chars() {
+            assert!(r.at_open(at, at).is_none());
+        }
         let mut p = Passages::default();
         p.pick("Review Lamp", false);
         assert!(r.defer("why", &p));
@@ -147,7 +171,9 @@ mod tests {
         assert!(r.names.is_empty());
         let (g, result) = reload.run("");
         assert!(r.loaded(g, result));
-        assert_eq!(r.names[0].surface, "Lamp");
+        let (shown, count) = ref_search::search(&r.names, "Lam", 10, "");
+        assert_eq!(count, 1);
+        assert_eq!(shown[0].surface, "Lamp");
         assert!(r.resume("why", &p));
         assert!(
             p.message("why", "", false, &r.names)
@@ -164,7 +190,8 @@ mod tests {
     #[test]
     fn existing_chat_then_note_rejects_late_project_and_older_open() {
         let dir = tempfile::tempdir().unwrap();
-        let a = chat(dir.path());
+        let mut a = chat(dir.path());
+        a.path = "A".into();
         let b = chat(&dir.path().join("missing"));
         let mut r = Reading::default();
         let mut last = None;
@@ -172,7 +199,10 @@ mod tests {
             assert!(r.select(Some(c), &mut last));
         }
         let stale = r.open().unwrap();
-        assert!(r.select(Some(&a), &mut last));
+        let tabs = [None, Some(&a), Some(&b)];
+        let existing = Reading::existing_tab(tabs.into_iter(), "A").unwrap();
+        assert_eq!(existing, 1);
+        assert!(r.select(tabs[existing], &mut last));
         assert!(!r.select(None, &mut last));
         assert_eq!(last, Some(a));
         let earlier = r.open().unwrap();

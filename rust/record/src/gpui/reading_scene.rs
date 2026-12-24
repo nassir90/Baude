@@ -38,7 +38,7 @@ impl Record {
                     assert!(matches!(this.tabs[this.selected], Tab::Note(_)));
                     if step == 1 {
                         this.names_loaded(old, Loaded::default(), cx);
-                        assert_ne!(this.project.github.as_deref(), Some("stale"));
+                        assert!(!this.project.names.is_empty());
                     }
                     let folder = if step == 1 { "Studio" } else { "Garden" };
                     assert_eq!(
@@ -61,7 +61,11 @@ impl Record {
                     );
                     match step {
                         0 => {
-                            this.open_chat(dir.join("Studio/sample.jsonl").to_str().unwrap(), true, cx);
+                            this.open_chat(
+                                dir.join("Studio/sample.jsonl").to_str().unwrap(),
+                                true,
+                                cx,
+                            );
                             this.pick_tab(note, cx);
                         }
                         1 => {
@@ -69,11 +73,50 @@ impl Record {
                             assert_eq!(this.selected, garden);
                             this.open_note("Plan", true, window, cx);
                         }
-                        _ => eprintln!("Reading check passed"),
+                        _ => {
+                            // Model names saved after an empty initial load. Use the actual note input
+                            // to test that the asynchronous reply updates the already-open list.
+                            this.project.names.clear();
+                            this.at_list = None;
+                            this.at_last = None;
+                            let Tab::Note(n) = &this.tabs[this.selected] else {
+                                panic!()
+                            };
+                            let input = n.text.clone();
+                            input.update(cx, |t, cx| t.set_value("", window, cx));
+                            this.at_follow(&input, "Plan", cx);
+                            for part in ["@", "Sun"] {
+                                input.update(cx, |t, cx| {
+                                    let at = t.cursor();
+                                    t.replace_range(at..at, part.to_owned(), window, cx);
+                                });
+                                this.at_follow(&input, "Plan", cx);
+                            }
+                            assert!(this.project.loading);
+                        }
                     }
                 })
                 .unwrap();
             }
+            for _ in 0..100 {
+                if me
+                    .update(cx, |this, _| {
+                        !this.project.loading
+                            && this.at_list.as_ref().is_some_and(|l| {
+                                l.shown.iter().any(|r| r.item.surface == "Sunflower")
+                            })
+                    })
+                    .unwrap()
+                {
+                    eprintln!("Reading check passed");
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|w, c| w.draw(c).clear(c)).unwrap();
+            }
+            panic!("The open @ list did not pick up Sunflower");
         })
         .detach();
     }

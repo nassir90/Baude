@@ -2109,14 +2109,19 @@ impl Record {
     /// An @name clicked in the notes (recordhosts.open_ref): opened where it is (a page or a notebook, a chat, a name as
     /// its link opens it), as ⌘K opens it; one not found said, with the folder it was looked for in.
     fn open_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.reading.is_some() {
+            self.project.pending = Some(name.to_owned());
+            if !self.project.loading { self.reload_project(cx); }
+        } else {
+            self.resolve_ref(name, window, cx);
+        }
+    }
+
+    fn resolve_ref(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         use frontend_gpui::palette::PaletteHost;
         let (items, _) = self.palette_space();
         if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(name)) {
             return self.palette_open(&item, window, cx);
-        }
-        if self.project.loading {
-            self.project.pending = Some(name.to_owned());
-            return;
         }
         let folder = self.project.folder.clone();
         // (owner/name#12 of the read folder's repository, not listed now: its page is still there (lookupgit.github_url))
@@ -2157,11 +2162,11 @@ impl Record {
         let path = std::fs::canonicalize(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string());
-        if let Some(at) = self
-            .tabs
-            .iter()
-            .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
-        {
+        let existing = Reading::existing_tab(self.tabs.iter().map(|t| match t {
+            Tab::Chat(c) => Some(&c.chat),
+            _ => None,
+        }), &path);
+        if let Some(at) = existing {
             if select {
                 return self.pick_tab(at, cx);
             }
@@ -2583,8 +2588,9 @@ impl Record {
     fn follow_reference(&mut self, value: &str, caret: usize, before: Option<&str>, cx: &mut Context<Self>) {
         let was = self.at_list.as_ref().map(|l| (l.mark, l.at));
         frontend_gpui::ref_list::follow(self, value, caret, before, None);
-        if self.at_list.as_ref().is_some_and(|l| l.mark == '@' && was != Some((l.mark, l.at))) {
-            self.reload_project(cx);
+        let now = self.at_list.as_ref().map(|l| (l.mark, l.at));
+        if let Some(request) = self.project.at_open(was, now) {
+            self.load_project(request, cx);
         }
         if self.at_list.as_ref().is_some_and(|l| l.mark == '#') {
             self.ask_issues(cx);
@@ -3389,7 +3395,12 @@ impl Record {
     }
 
     fn reload_project(&mut self, cx: &mut Context<Self>) {
-        let Some(request) = self.project.open() else { return };
+        if let Some(request) = self.project.open() {
+            self.load_project(request, cx);
+        }
+    }
+
+    fn load_project(&mut self, request: client_core::record::reading::Load, cx: &mut Context<Self>) {
         let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default());
         let load = cx.background_executor().spawn(async move { request.run(&host) });
         cx.spawn(async move |weak, cx| {
@@ -3837,7 +3848,7 @@ impl Render for Record {
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         self.resume_meta_send(window, cx);
         if !self.project.loading && let Some(name) = self.project.pending.take() {
-            self.open_ref(&name, window, cx);
+            self.resolve_ref(&name, window, cx);
         }
         // (a file clicked on the Files page, or a name's in Signal: its code in a tab; one that isn't to read here
         // (a binary, a very big file) in its app)

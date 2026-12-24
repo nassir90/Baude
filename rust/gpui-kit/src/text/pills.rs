@@ -121,7 +121,7 @@ pub fn place_pills(
         let Some(said) = text.get(range.clone()).filter(|s| !s.is_empty() && range.start >= at) else { continue };
         out.push_str(&text[at..range.start]);
         let start = out.len();
-        out.push_str(&room(pill.room.before + logo_size(font) + pill.room.gap));
+        out.push_str(&room(px(1.) + pill.room.before + logo_size(font) + pill.room.gap));
         let words = out.len();
         // (what's shortened, and the spaces its words are kept together by)
         let mut cuts = pill.edits.clone();
@@ -153,6 +153,10 @@ pub fn place_pills(
 }
 
 impl PlacedPill {
+    pub(super) fn words(&self) -> Range<usize> {
+        self.words..self.end
+    }
+
     pub(super) fn copies(&self) -> Copies {
         Copies { range: self.range.clone(), copied: self.pill.copied.clone(), written: self.written.clone() }
     }
@@ -163,7 +167,7 @@ impl PlacedPill {
         let tall = (font * 1.3).round().min(line);
         let mut lines: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
         let mut from = None;
-        for (i, ch) in text[self.words..self.end].char_indices() {
+        for (i, ch) in text[self.words()].char_indices() {
             let Some((at, next)) = super::inline::glyph_span(layout, self.words + i, ch) else { continue };
             let right = next.filter(|n| n.y == at.y).map_or(at.x + font * 0.5, |n| n.x);
             from.get_or_insert(at.x);
@@ -301,5 +305,54 @@ mod tests {
             assert_eq!(copied(&out, placed[1].range.start..out.len(), &copies), "https://example.org/12, done");
             assert_eq!(as_written(|| copied(&out, 0..out.len(), &copies)), text);
         });
+    }
+
+    /// A pill clicked and right-clicked is its link, over its logo too; selected and copied, what it stands for.
+    #[gpui::test]
+    fn a_pill_is_its_link(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, MouseButton, Render};
+        use std::{cell::RefCell, rc::Rc};
+        const URL: &str = "https://example.org/12";
+        struct Reply;
+        impl Render for Reply {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                crate::text::TextView::markdown("reply", "[**PR** #12](https://example.org/12) is in", w, cx)
+                    .selectable(true)
+                    .shared_selection(true)
+            }
+        }
+        cx.update(crate::init);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (opened, menued) = (log.clone(), log.clone());
+        crate::text::set_link_opener(move |url, _, _| {
+            opened.borrow_mut().push(format!("open {url}"));
+            true
+        });
+        crate::text::set_link_menu(move |url, _, _, _| {
+            menued.borrow_mut().push(format!("menu {url}"));
+            true
+        });
+        crate::text::set_link_pills(|url, said, found, _| {
+            assert_eq!((said, found), ("PR #12", false));
+            (url == URL).then(|| pill(vec![(0..6, "12".into())]))
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Reply);
+        cx.run_until_parked();
+        // (over its logo)
+        let at = point(px(12.), px(9.));
+        for button in [MouseButton::Left, MouseButton::Right] {
+            cx.simulate_mouse_down(at, button, Default::default());
+            cx.simulate_mouse_up(at, button, Default::default());
+        }
+        assert_eq!(*log.borrow(), [format!("open {URL}"), format!("menu {URL}")]);
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        crate::text::set_shared_selection(window, Some((point(px(0.), px(2.)), point(px(600.), px(12.)))));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let pieces = crate::text::shared_pieces(window);
+        assert_eq!(pieces.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["https://example.org/12 is in"]);
+        crate::text::set_shared_selection(window, None);
     }
 }

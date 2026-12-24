@@ -168,17 +168,32 @@ impl Inline {
             self.probes.iter_mut().for_each(|p| p.range = moves.range(&p.range));
             self.placed = placed;
         }
-        let looks = self.placed.iter().map(|p| {
-            let line = p.pill.struck.then_some(gpui::StrikethroughStyle { thickness: px(1.), color: None });
-            (p.range.clone(), p.pill.ink, line)
-        });
-        // (in its own colour: not underlined, and struck through only where its words are)
-        for (range, ink, line) in looks {
-            for (r, h) in self.highlights.iter_mut().filter(|(r, _)| r.start < range.end && range.start < r.end) {
-                debug_assert!(range.start <= r.start && r.end <= range.end, "{r:?} over the end of {range:?}");
-                *h = HighlightStyle { color: Some(ink), background_color: None, underline: None, strikethrough: line, ..*h };
+        // (each in its own ink and the text's own letters, whatever its link's in; struck through only where its words are)
+        for pill in &self.placed {
+            let struck = pill.pill.struck.then_some(gpui::StrikethroughStyle { thickness: px(1.), color: None });
+            let (range, words) = (&pill.range, pill.words());
+            let mut looks = Vec::with_capacity(self.highlights.len() + 2);
+            for (r, h) in self.highlights.drain(..) {
+                if r.end <= range.start || range.end <= r.start {
+                    looks.push((r, h));
+                    continue;
+                }
+                let mut from = r.start;
+                for to in [range.start, words.start, words.end, range.end, r.end] {
+                    let to = to.clamp(from, r.end);
+                    if to > from {
+                        let look = if from < range.start || from >= range.end {
+                            h
+                        } else {
+                            let strikethrough = struck.filter(|_| words.contains(&from));
+                            HighlightStyle { color: Some(pill.pill.ink), background_color: None, underline: None, strikethrough, ..h }
+                        };
+                        looks.push((from..to, look));
+                        from = to;
+                    }
+                }
             }
-            // (in the text's own letters, whatever its link's in)
+            self.highlights = looks;
             self.mono.retain(|r| r.end <= range.start || range.end <= r.start);
         }
         let mut state = self.state.lock().unwrap();

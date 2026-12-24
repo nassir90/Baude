@@ -174,7 +174,7 @@ pub(super) enum Menu {
 }
 
 impl Menu {
-    fn of(url: &str) -> Self {
+    pub(super) fn of(url: &str) -> Self {
         Linked::of(url).map_or_else(|| Self::Copy(client_core::links::Copied::Link(url.to_owned())), Self::File)
     }
 }

@@ -488,6 +488,10 @@ pub fn unplaced_asks<'a>(
     asks: &'a [crate::wire::types::Ask],
 ) -> Vec<&'a crate::wire::types::Ask> {
     use crate::history::ChatBlock;
+    // (none waiting, nearly always: a long chat's every call isn't looked through at each draw)
+    if asks.is_empty() {
+        return Vec::new();
+    }
     let mut placed: Vec<&str> = Vec::new();
     for block in blocks {
         let calls: Vec<&ToolCall> = match block.as_ref() {

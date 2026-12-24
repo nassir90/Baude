@@ -288,6 +288,70 @@ impl Inline {
     }
 }
 
+/// The text's runs: its highlights, and what's between them as text_style has it. White space between two is drawn as one
+/// of them if that only colours it: nobody sees a space's colour, and a run each time the colour changes is shaped by
+/// itself, so highlighted code took about twice the shaping it needed.
+fn text_runs(text: &str, highlights: &[(Range<usize>, HighlightStyle)], text_style: &gpui::TextStyle) -> Vec<gpui::TextRun> {
+    let only_colours = |h: &HighlightStyle| HighlightStyle { color: None, ..*h } == HighlightStyle::default();
+    // (as many as there can be: grown a run at a time, long code's list was copied over and over at every draw)
+    let mut ix = 0;
+    let gaps = highlights.iter().filter(|(range, _)| std::mem::replace(&mut ix, range.end) < range.start).count();
+    let mut runs: Vec<gpui::TextRun> = Vec::with_capacity(highlights.len() + gaps + usize::from(ix < text.len()));
+    let mut ix = 0;
+    let mut before: Option<&HighlightStyle> = None;
+    for (range, highlight) in highlights {
+        let mut len = range.len();
+        if ix < range.start {
+            let gap = &text[ix..range.start];
+            let blank = gap.chars().all(char::is_whitespace);
+            // (a line's indent with what follows it, a space in a line with what it follows)
+            if blank && only_colours(highlight) && (gap.contains('\n') || before.is_none()) {
+                len += gap.len();
+            } else if blank && before.is_some_and(only_colours) && let Some(last) = runs.last_mut() {
+                last.len += gap.len();
+            } else {
+                runs.push(text_style.to_run(gap.len()));
+            }
+        }
+        runs.push(text_style.clone().highlight(*highlight).to_run(len));
+        before = Some(highlight);
+        ix = range.end;
+    }
+    if ix < text.len() {
+        runs.push(text_style.to_run(text.len() - ix));
+    }
+    runs
+}
+
+/// Code with no ligature in it shaped without looking for one. macOS sets up a font's every contextual lookup afresh for each
+/// run, and a line of highlighted code is a run for each colour: that was most of the time a message with code took to come
+/// into sight.
+fn plain_shaping(text: &str, runs: &mut [gpui::TextRun]) {
+    thread_local! {
+        static PLAIN: gpui::FontFeatures = gpui::FontFeatures::disable_ligatures();
+    }
+    if !runs.iter().any(|run| super::hooks::plain_code_font(&run.font.family)) {
+        return;
+    }
+    let mut at = 0;
+    let mut before: Option<gpui::Hsla> = None;
+    for i in 0..runs.len() {
+        let (end, colour) = (at + runs[i].len, runs[i].color);
+        // (beside a run of its own colour, the letter next to it there too: the two are shaped as one)
+        let from = if before == Some(colour) { at.saturating_sub(1) } else { at };
+        let to = if runs.get(i + 1).is_some_and(|next| next.color == colour) { end + 1 } else { end };
+        let run = &mut runs[i];
+        if run.font.features == gpui::FontFeatures::default()
+            && super::hooks::plain_code_font(&run.font.family)
+            && text.get(from..to).is_some_and(super::hooks::without_ligatures)
+        {
+            run.font.features = PLAIN.with(Clone::clone);
+        }
+        before = Some(colour);
+        at = end;
+    }
+}
+
 impl Element for Inline {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -309,18 +373,7 @@ impl Element for Inline {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
 
-        let mut runs = Vec::new();
-        let mut ix = 0;
-        for (range, highlight) in self.highlights.iter() {
-            if ix < range.start {
-                runs.push(text_style.clone().to_run(range.start - ix));
-            }
-            runs.push(text_style.clone().highlight(*highlight).to_run(range.len()));
-            ix = range.end;
-        }
-        if ix < self.text.len() {
-            runs.push(text_style.to_run(self.text.len() - ix));
-        }
+        let mut runs = text_runs(&self.text, &self.highlights, &text_style);
         // (inline code in the code font: its runs split where a code range starts or ends, those inside it given it)
         if !self.mono.is_empty() {
             let family = cx.theme().mono_font_family.clone();
@@ -351,6 +404,7 @@ impl Element for Inline {
             runs = split;
         }
 
+        plain_shaping(&self.text, &mut runs);
         self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
         let (layout_id, _) =
             self.styled_text
@@ -626,6 +680,48 @@ fn point_in_text_selection(
 mod tests {
     use super::point_in_text_selection;
     use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn a_space_between_two_colours_is_no_run_of_its_own() {
+        use gpui::{red, blue, FontWeight, HighlightStyle, TextStyle};
+        let colour = |c| HighlightStyle { color: Some(c), ..Default::default() };
+        let base = TextStyle::default();
+        let runs = |text: &str, highlights: &[_]| {
+            let runs = super::text_runs(text, highlights, &base);
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+            runs.iter().map(|r| (r.len, r.color)).collect::<Vec<_>>()
+        };
+        // (a space with what it follows, a new line and its indent with what follows it; one beside a sign with that)
+        let code = "let x = 1;\n    if y";
+        assert_eq!(
+            runs(code, &[(0..3, colour(red())), (4..5, colour(blue())), (8..9, colour(red())), (15..17, colour(blue()))]),
+            [(4, red()), (1, blue()), (3, base.color), (1, red()), (6, base.color), (2, blue()), (2, base.color)]
+        );
+        assert_eq!(runs("{\n  if", &[(0..1, colour(red())), (4..6, colour(blue()))]), [(1, red()), (5, blue())]);
+        // (seen in a space: a line under it, or shading. Left as it was)
+        let code = HighlightStyle { background_color: Some(red()), ..Default::default() };
+        let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        assert_eq!(runs("a b c", &[(0..1, code), (2..3, bold)]).iter().map(|r| r.0).collect::<Vec<_>>(), [1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn only_code_without_a_ligature_is_shaped_plainly() {
+        crate::text::set_plain_code_fonts(|family| family == "Code");
+        let mut style = gpui::TextStyle::default();
+        let plain = |style: &gpui::TextStyle, parts: &[(&str, gpui::Hsla)]| {
+            let text: String = parts.iter().map(|p| p.0).collect();
+            let mut runs: Vec<_> = parts.iter().map(|(t, c)| gpui::TextRun { color: *c, ..style.to_run(t.len()) }).collect();
+            super::plain_shaping(&text, &mut runs);
+            runs.iter().map(|r| r.font.features != gpui::FontFeatures::default()).collect::<Vec<_>>()
+        };
+        let (a, b) = (gpui::red(), gpui::blue());
+        assert_eq!(plain(&style, &[("let", a)]), [false], "another font");
+        style.font_family = "Code".into();
+        assert_eq!(plain(&style, &[("let ", a), ("x = ", b), ("a->b", a), ("0x1f", b), ("www", a), ("é", b)]), [true, true, false, false, false, false]);
+        // (- and > of one colour are one arrow; of two, each its own)
+        assert_eq!(plain(&style, &[("-", a), (">", a)]), [false, false]);
+        assert_eq!(plain(&style, &[("-", a), (">", b)]), [true, true]);
+    }
 
     #[test]
     fn pressing_in_the_first_column_is_not_a_margin_press_in_the_second() {

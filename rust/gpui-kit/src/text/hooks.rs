@@ -13,6 +13,7 @@ type Menu = Box<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool>;
 
 thread_local! {
     static COLOURS: RefCell<Option<Colours>> = const { RefCell::new(None) };
+    static PLAIN_FONTS: std::cell::Cell<Option<fn(&str) -> bool>> = const { std::cell::Cell::new(None) };
     static FINDER: RefCell<Option<Finder>> = const { RefCell::new(None) };
     static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
@@ -52,6 +53,30 @@ pub(super) fn open_picture(url: &str, window: &mut Window, cx: &mut App) -> bool
 /// A code block's colours: (code, its language, dark) → each coloured span's byte range and colour.
 pub fn set_code_colours(colours: Colours) {
     COLOURS.with_borrow_mut(|c| *c = Some(colours));
+}
+
+/// Code fonts whose contextual forms are only ligatures of signs, www and 0x, so that text without_ligatures looks the same
+/// drawn without them: true for a family that's one.
+pub fn set_plain_code_fonts(plain: fn(&str) -> bool) {
+    PLAIN_FONTS.set(Some(plain));
+}
+
+pub(super) fn plain_code_font(family: &str) -> bool {
+    PLAIN_FONTS.get().is_some_and(|plain| plain(family))
+}
+
+/// Whether a code font has no ligature for anything in text: no two signs side by side, no www, no x beside a digit (0x,
+/// 10x20), and nothing but ASCII.
+pub fn without_ligatures(text: &str) -> bool {
+    let sign = |b: u8| b.is_ascii_punctuation();
+    let bytes = text.as_bytes();
+    text.is_ascii()
+        && !bytes.windows(2).any(|w| {
+            sign(w[0]) && sign(w[1])
+                || w[0].eq_ignore_ascii_case(&b'x') && w[1].is_ascii_digit()
+                || w[1].eq_ignore_ascii_case(&b'x') && w[0].is_ascii_digit()
+                || w[0].eq_ignore_ascii_case(&b'w') && w[1].eq_ignore_ascii_case(&b'w')
+        })
 }
 
 /// Links in plain text (not code, not a link already): text → each link's byte range and its address.

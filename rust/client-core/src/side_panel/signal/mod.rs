@@ -252,7 +252,8 @@ impl Signal {
             cands.entry(s).or_insert(c);
         }
         cands.retain(|s, _| !names::cloud_provider(s));
-        self.update(|st| remember_shown(&mut st.shown_texts, text));
+        // (nothing drawn is of these, so nobody's told: a redraw for each reply scrolled into sight otherwise)
+        remember_shown(&mut self.state.lock().unwrap().shown_texts, text);
         if self
             .live
             .lock()
@@ -300,7 +301,7 @@ impl Signal {
             }
         });
         if !todo.is_empty() || (look && !halted) {
-            self.update(|st| st.looked.extend(todo.iter().map(|(s, _, _)| s.clone())));
+            self.state.lock().unwrap().looked.extend(todo.iter().map(|(s, _, _)| s.clone()));
             self.post(Job::Resolve {
                 names: todo,
                 mention: Some(mention),

@@ -99,6 +99,8 @@ struct Win {
     signal: Option<Arc<Signal>>,
     watched: Option<usize>,
     queued: BTreeSet<String>,
+    /// The chat's replies' links, as last found.
+    found: links::Kept,
     hovered: Option<String>,
     pop: Option<Pop>,
     menu: bool,
@@ -225,6 +227,7 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
             w.chat = item.clone();
             w.cwd = cwd.clone();
             w.queued.clear();
+            w.found.clear();
             w.replies.clear();
             let (on, links) = core::chat_switches(item.as_ref().map(|i| i.id.as_str()));
             w.on = on;
@@ -386,6 +389,7 @@ pub fn set_signal<H: SignalHost>(
     }
     let old = with(|w| {
         w.queued.clear(); // (the replies queued again, as they're drawn: set_signal)
+        w.found.clear();
         std::mem::replace(&mut w.signal, signal.clone())
     });
     if let Some(old) = old
@@ -578,9 +582,9 @@ pub fn header_button<H: SignalHost>(shell: &H, cx: &mut Context<H>) -> AnyElemen
 // ----------------------------------------------------------------------------------------- links in replies --
 
 /// A reply's Signal links, queueing it for Signal (once): empty with links hidden or none found.
-fn reply_links(text: &str) -> Vec<Link> {
+fn reply_links(text: &str) -> Rc<Vec<Link>> {
     let Some(signal) = current() else {
-        return Vec::new();
+        return Rc::default();
     };
     let message = links::message_key(text);
     let (on, show, first) = with(|w| (w.on, w.links, w.queued.insert(message.clone())));
@@ -589,7 +593,7 @@ fn reply_links(text: &str) -> Vec<Link> {
             text,
             Mention {
                 session: chat_id(),
-                message,
+                message: message.clone(),
                 written_at: None,
             },
             Vec::new(),
@@ -597,9 +601,9 @@ fn reply_links(text: &str) -> Vec<Link> {
         );
     }
     if !show {
-        return Vec::new();
+        return Rc::default();
     }
-    signal.with(|s| links::links(s, text))
+    signal.with(|s| with(|w| w.found.links(s, text, &message)))
 }
 
 /// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its

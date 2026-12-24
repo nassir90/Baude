@@ -9,6 +9,7 @@ mod display_scale;
 pub use display_scale::{icon_pixels, set_display_scale, scaled_code_size};
 mod index_path;
 mod root;
+mod spare_surfaces;
 mod styled;
 mod title_bar;
 mod virtual_list;

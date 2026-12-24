@@ -83,7 +83,7 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
         }, cx);
         // (room for a long name, in the panel)
         let list = host_list::dropdown("git-branches", list, crate::prefs_kit::Look::of(cx), across.max((page.width - 24.).min(340.)));
-        popover(point(px(0.), px(4.)), gpui::Anchor::TopLeft, list, window, cx)
+        popover(None, point(px(0.), px(4.)), gpui::Anchor::TopLeft, list, window, cx)
     });
     div().relative().flex_none().w(px(across)).child(button).children(list.into_iter().flatten()).into_any_element()
 }

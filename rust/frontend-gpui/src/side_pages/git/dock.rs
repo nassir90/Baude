@@ -133,17 +133,17 @@ fn top(lead: Option<AnyElement>, title: String, url: Option<&str>, under: impl I
 }
 
 /// Who made it, pictured, and what's said of it beside them.
-fn people(page: &mut GitPage, author: (&str, &str), co: &[Who], said: String, look: &Look) -> gpui::Div {
+fn people(page: &mut GitPage, who: Vec<Who>, said: String, look: &Look, cx: &mut Context<GitPage>) -> gpui::Div {
     let size = (look.metrics.caption * 1.6).round();
-    row().min_w_0().gap(px(7.)).child(faces_of(&mut page.state, author, co, size, look.theme.list)).child(div().min_w_0().child(said))
+    row().min_w_0().gap(px(7.)).child(faces_of("git-dock-faces", &mut page.state, who, size, look.theme.list, cx)).child(div().min_w_0().child(said))
 }
 
 fn pull_title(page: &mut GitPage, view: &PullView, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let number = look.pull("git-dock-pull", &view.pull, text::pr_title(&view.pull, view.repo.as_deref()), cx).into_any_element();
     let under = match &view.page {
         Some(Ok(said)) if !said.author.is_empty() => {
-            let by = said.opener();
-            people(page, (&by.name, &by.email), &said.co, view.about(), look)
+            let who = std::iter::once(said.opener()).chain(said.co.iter().cloned()).collect();
+            people(page, who, view.about(), look, cx)
         }
         _ => div().child(view.about()),
     };
@@ -152,8 +152,7 @@ fn pull_title(page: &mut GitPage, view: &PullView, look: &Look, cx: &mut Context
 
 fn commit_top(page: &mut GitPage, card: &Card, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let sha = &card.sha[..card.sha.len().min(7)];
-    let by = format!("{} · {}", text::together(&card.author, &card.co), text::time_ago(card.at, text::now()));
-    let people = people(page, (&card.author, &card.email), &card.co, by, look);
+    let people = people(page, GitView::card_people(card), text::time_ago(card.at, text::now()), look, cx);
     let sha = look.wide.then(|| div().flex_none().font_family(look.theme.mono_font_family.clone()).child(sha.to_owned()));
     let under = row().flex_1().min_w_0().child(people.flex_1()).children(sha);
     top(None, GitView::card_title(card).0, card.url.as_deref(), under, look, cx)

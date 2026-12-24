@@ -46,9 +46,11 @@ const WIDE: f32 = 720.;
 const ROOMY: f32 = 560.;
 
 /// The list open over the page.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 enum Menu {
     Branches,
+    /// Who's pictured, and where they were clicked.
+    People(Point<Pixels>, Vec<core::Who>),
 }
 
 /// What the page keeps while another is shown.
@@ -204,7 +206,7 @@ fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
 
 /// The scenes' asks, one at a time once what the one before read is in: --scene git-open:SHA (a commit in the dock,
 /// what it says and changed), git-whole:SHA (its whole diff), git-diff:SHA[:PATH] (a file's diff, its first's if none's said), git-pull:N (a pull request), git-close,
-/// git-share:DIVIDER:SHARE (a divider as if dragged: pulls_over_log, column, pulls_in_column, dock), git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
+/// git-people:X:Y (its people's names, as if clicked there), git-share:DIVIDER:SHARE (a divider as if dragged: pulls_over_log, column, pulls_in_column, dock), git-merge:SHA, git-more:N (Show more pressed N times), git-every, git-pick:A,B, git-branches (the branch list open).
 fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     loop {
         let state = &mut page.state;
@@ -229,6 +231,17 @@ fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
                     scene.insert(0, "git-first-file".into());
                 }
                 asks
+            }
+            "git-people" => {
+                let who = state.view.card.as_ref().and_then(|c| c.card.as_ref()).map(GitView::card_people);
+                let Some(who) = who else {
+                    state.scene.get_or_insert_default().insert(0, next);
+                    return;
+                };
+                let (x, y) = arg.split_once(':').unwrap_or_default();
+                let at = |v: &str| px(v.parse().unwrap_or(0.));
+                state.menu = Some(Menu::People(point(at(x), at(y)), who));
+                Vec::new()
             }
             "git-share" => {
                 if let Some((which, share)) = arg.split_once(':') {
@@ -456,8 +469,8 @@ fn open_pull(pull: &Pull, cx: &mut Context<GitPage>) -> impl Fn(&gpui::ClickEven
     act(cx, move |view| view.open_pull(&pull))
 }
 
-/// A list open over the page, from a place in the window; a click anywhere else closes it.
-fn popover(at: Point<Pixels>, corner: gpui::Anchor, list: impl IntoElement, window: &Window, cx: &mut Context<GitPage>) -> [AnyElement; 2] {
+/// A list open over the page, from a place in the window (None: where it's drawn); a click anywhere else closes it.
+fn popover(from: Option<Point<Pixels>>, at: Point<Pixels>, corner: gpui::Anchor, list: impl IntoElement, window: &Window, cx: &mut Context<GitPage>) -> [AnyElement; 2] {
     let all = window.viewport_size();
     let close = cx.listener(|page, _: &gpui::ClickEvent, _, cx| {
         page.state.menu = None;
@@ -473,7 +486,7 @@ fn popover(at: Point<Pixels>, corner: gpui::Anchor, list: impl IntoElement, wind
     }));
     [
         deferred(anchored().position(point(px(0.), px(0.))).child(behind)).with_priority(1).into_any_element(),
-        deferred(anchored().anchor(corner).offset(at).snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element(),
+        deferred(anchored().when_some(from, |el, from| el.position(from)).anchor(corner).offset(at).snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element(),
     ]
 }
 
@@ -551,7 +564,8 @@ fn workbench(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Cont
     };
     let main = split::shared(main, Split::Dock, cx);
     let side = (look.wide && repo).then(|| [branches::side(page, &lists, look, window, cx), split::grip(Split::Side, look).into_any_element()]);
-    split::shared(div().size_full().flex().children(side.into_iter().flatten()).child(main), Split::Side, cx).into_any_element()
+    let people = people_said(page, look, window, cx);
+    split::shared(div().size_full().flex().children(people.into_iter().flatten()).children(side.into_iter().flatten()).child(main), Split::Side, cx).into_any_element()
 }
 
 /// Where the branch shown stands beside the one it came from, and what it tracks where they differ.
@@ -632,23 +646,44 @@ pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElemen
     }
 }
 
-/// An author's picture, and beside it, half behind it, those they made it with (PICTURED of them), as GitHub has them;
-/// ground: what's under them, seen between one and the next.
-fn faces_of(state: &mut State, author: (&str, &str), co: &[core::Who], size_px: f32, ground: Hsla) -> Div {
+/// People's pictures, the first (the author) in front and the others (PICTURED of them) half behind, as GitHub has them;
+/// ground: what's under them, seen between one and the next. A click says who they are.
+fn faces_of(id: impl Into<gpui::ElementId>, state: &mut State, who: Vec<core::Who>, size_px: f32, ground: Hsla, cx: &mut Context<GitPage>) -> Stateful<Div> {
     let (step, ring) = ((size_px * 0.6).round(), 1.5);
-    let co = &co[..co.len().min(core::PICTURED)];
-    let all = std::iter::once(author).chain(co.iter().map(|w| (w.name.as_str(), w.email.as_str())));
-    let mut faces: Vec<_> = all
+    let shown = who.len().min(1 + core::PICTURED);
+    let mut faces: Vec<_> = who[..shown]
+        .iter()
         .enumerate()
-        .map(|(n, (name, email))| {
-            let face = avatar(name, picture(state, email), size_px);
+        .map(|(n, w)| {
+            let face = avatar(&w.name, picture(state, &w.email), size_px);
             let face = div().absolute().top(px(-ring)).left(px(n as f32 * step - ring)).p(px(ring)).rounded_full().child(div().size(px(size_px)).child(face));
-            face.when(!co.is_empty(), |el| el.bg(ground))
+            face.when(shown > 1, |el| el.bg(ground))
         })
         .collect();
-    // (the author's in front)
     faces.reverse();
-    div().relative().flex_none().h(px(size_px)).w(px(faces_wide(co.len(), size_px))).children(faces)
+    let at = div().id(id).relative().flex_none().h(px(size_px)).w(px(faces_wide(shown.saturating_sub(1), size_px)));
+    at.cursor_pointer().children(faces).on_click(cx.listener(move |page, e: &gpui::ClickEvent, _, cx| {
+        // (the row under it isn't opened)
+        cx.stop_propagation();
+        page.state.menu = Some(Menu::People(e.position(), who.clone()));
+        cx.notify();
+    }))
+}
+
+/// Who the pictures clicked are, by them: each one's picture and name, their page on GitHub a click away where their
+/// account's known.
+fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Context<GitPage>) -> Option<[AnyElement; 2]> {
+    let Some(Menu::People(at, who)) = page.state.menu.clone() else { return None };
+    let rows = who.into_iter().enumerate().map(|(n, w)| {
+        let face = avatar(&w.name, picture(&mut page.state, &w.email), 22.);
+        let row = row().id(("git-person", n)).px(px(8.)).py(px(5.)).gap(px(8.)).rounded(px(6.)).child(face).child(w.name.clone());
+        let hovered = look.hovered();
+        row.when_some(w.profile(), |el, url| {
+            el.cursor_pointer().hover(move |el| el.bg(hovered)).tooltip(tip_of(url.clone())).on_click(move |_, _, cx| cx.open_url(&url))
+        })
+    });
+    let list = column().p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows);
+    Some(popover(Some(at), point(px(0.), px(12.)), gpui::Anchor::TopRight, list, window, cx))
 }
 
 fn faces_wide(co: usize, size_px: f32) -> f32 {

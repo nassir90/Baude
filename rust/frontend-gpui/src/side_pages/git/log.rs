@@ -25,8 +25,6 @@ use crate::{
 
 /// A commit's marks drawn before its title, at most (its tooltip has them all).
 const MARKS: usize = 4;
-/// With this much room a commit's author is named, not only pictured.
-const NAMED: f32 = 610.;
 /// The least a title's left beside its marks: with less they go over it.
 const TITLE: f32 = 220.;
 
@@ -96,7 +94,7 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
     let marks: Vec<AnyElement> = r.refs.iter().take(MARKS).enumerate().map(|(i, m)| mark(m, n * 16 + i, look, cx)).collect();
     // (a commit whose marks would squeeze its title has them over it, and the title the row's width to itself)
     let fits = || {
-        let end = look.metrics.caption * 2.6 + look.line + 90. + if across(page, look) >= NAMED { look.metrics.body * 6.5 } else { 0. };
+        let end = look.metrics.caption * 2.6 + look.line + 90.;
         let taken: f32 = r.refs.iter().take(MARKS).map(|m| mark_wide(m, look, window) + 5.).sum();
         across(page, look) - lanes::width(log.cols) - end - taken >= TITLE
     };
@@ -131,9 +129,9 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
             })
     });
     let face = (look.line * 0.72).round();
-    let who = faces_of(&mut page.state, (&r.commit.author, &r.commit.email), &r.commit.co, face, theme.background);
-    // (its author's name too, where there's room)
-    let named = (across(page, look) >= NAMED).then(|| div().w(px(look.metrics.body * 6.5)).truncate().text_size(px(small)).text_color(muted).child(r.commit.author.clone()));
+    let author = core::Who { name: r.commit.author.clone(), email: r.commit.email.clone() };
+    let people = std::iter::once(author).chain(r.commit.co.iter().cloned()).collect();
+    let who = faces_of(("git-row-faces", n), &mut page.state, people, face, theme.background, cx);
     let when = div().flex_none().w(px(small * 2.6)).flex().justify_end().text_size(px(small)).text_color(muted).child(r.when.clone());
     let hovered = look.hovered();
     let dock = act(cx, move |view| view.open_card(&sha));
@@ -143,7 +141,6 @@ fn log_row(page: &mut GitPage, n: usize, look: &Look, window: &mut Window, cx: &
         .children(merge)
         .child(look.delta(r.commit.added, r.commit.removed).text_size(px(small)))
         .child(div().flex_none().w(px(faces_wide(log.beside, face))).child(who))
-        .children(named)
         .child(when);
     let wide = lanes::width(log.cols);
     div()

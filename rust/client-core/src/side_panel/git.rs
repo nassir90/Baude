@@ -73,6 +73,11 @@ pub struct Who {
 }
 
 impl Who {
+    /// Their page on GitHub, where their account's known.
+    pub fn profile(&self) -> Option<String> {
+        avatars::github_login(&self.email).map(|login| format!("https://github.com/{login}"))
+    }
+
     fn all(from: Option<&[GitWho]>) -> Vec<Self> {
         let one = |w: &GitWho| Self { name: w.name.clone().unwrap_or_default(), email: w.email.clone().unwrap_or_default() };
         from.unwrap_or_default().iter().map(one).collect()
@@ -632,18 +637,17 @@ pub struct PullView {
 }
 
 impl PullView {
-    /// Under its title: where it stands, who opened it and how long ago, the branch it's from and the one it's to go
+    /// Under its title: where it stands, how long ago it was opened, the branch it's from and the one it's to go
     /// into.
     pub fn about(&self) -> String {
         let page = self.page.as_ref().and_then(|p| p.as_ref().ok());
-        let by = page.map(|p| text::together(&p.author, &p.co));
         let opened = page.filter(|p| p.at > 0).map(|p| text::time_ago(p.at, text::now()));
         // (a fork's has no branch of this repository's to name)
         let into = page.filter(|p| !p.base.is_empty()).map(|p| match self.pull.head.as_deref() {
             Some(head) => say("git.pull_into", &[("head", head.into()), ("base", p.base.as_str().into())]),
             None => say("git.pull_into_base", &[("base", p.base.as_str().into())]),
         });
-        let all = [text::pr_state(self.pull.state.as_deref()), by, opened, into];
+        let all = [text::pr_state(self.pull.state.as_deref()), opened, into];
         all.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 }
@@ -1941,9 +1945,7 @@ impl GitView {
     /// Who made a commit (their GitHub profile, once known) · when in full, and who committed it if that's someone else
     /// or later (GitPage.when_markup).
     pub fn card_when(card: &Card) -> Vec<Line> {
-        let link = card.login.as_ref().map(|login| format!("https://github.com/{login}"));
-        let mut lines =
-            vec![vec![Text { link, ..plain(&card.author) }, plain(" · "), plain(text::full_time(card.at))]];
+        let mut lines = vec![vec![plain(text::full_time(card.at))]];
         if card.committer != card.author || (card.ct - card.at).abs() > 60 {
             let args = [("committer", card.committer.as_str().into()), ("when", text::full_time(card.ct).into())];
             lines.push(vec![Text { faint: true, ..plain(say("git.committed_by", &args)) }]);
@@ -1962,6 +1964,11 @@ impl GitView {
         } else {
             (named, rest.trim().to_owned())
         }
+    }
+
+    /// Who made a commit: its author, and those they made it with.
+    pub fn card_people(card: &Card) -> Vec<Who> {
+        std::iter::once(Who { name: card.author.clone(), email: card.email.clone() }).chain(card.co.iter().cloned()).collect()
     }
 
     /// The card's total: "N files" (bold) +a −r, and against which parent for a merge.
@@ -2278,7 +2285,7 @@ mod tests {
         assert_eq!(shown.page.as_ref().unwrap().as_ref().unwrap().body, "**Why**");
         assert_eq!(shown.pull.state.as_deref(), Some("merged"), "as GitHub has it now");
         let about = shown.about();
-        assert!(about.starts_with("Merged · ada · ") && about.ends_with(" · totals into main"), "{about}");
+        assert!(about.starts_with("Merged · ") && !about.contains("ada") && about.ends_with(" · totals into main"), "{about}");
         // (kept for a while: opened again, nothing's asked)
         v.open_card("m");
         assert!(v.pull.is_none());

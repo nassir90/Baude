@@ -3,7 +3,6 @@
   "messages": {
     "error": "Error: {$answer}",
     "interrupted": "Interrupted: its host restarted as it worked.",
-    "unreadable": "Couldn’t read the answer from the finished chat.",
     "expired": "The wait ran out.",
     "still_working": "It was still working when the wait ran out.",
     "exited": "Its agent exited ({$code}).",

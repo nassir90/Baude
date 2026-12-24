@@ -1240,8 +1240,9 @@ impl Mesh {
                     let read = || self.chat(place, session, text.as_deref(), offset);
                     let mut chat = read();
                     if recover_finished && !working && !stopped {
-                        // A replacement may attach just after the result, before
-                        // its transcript is readable. Never consume a later turn.
+                        // A result may still be reaching the transcript. A
+                        // missing message may also be held or queued, so
+                        // retain the live subscription after these reads.
                         for delay in [50, 100, 200, 400, 800] {
                             let pause = Duration::from_millis(delay);
                             if chat.next || (chat.asked && !chat.answer.is_empty())
@@ -1252,10 +1253,6 @@ impl Mesh {
                             }
                             std::thread::sleep(pause);
                             chat = read();
-                        }
-                        if !chat.asked {
-                            c.close();
-                            return Err(Error::value(crate::wording::say("held_answer.unreadable", &[])));
                         }
                     }
                     if chat.asked {
@@ -1276,7 +1273,7 @@ impl Mesh {
                             c.close();
                             return Ok(Answered { superseded: true, ..Answered::of(session) });
                         }
-                        if chat.next || !working {
+                        if chat.next || (!working && (!recover_finished || !chat.answer.is_empty())) {
                             c.close();
                             return Ok(Answered::answer(session, &chat.answer, false));
                         }

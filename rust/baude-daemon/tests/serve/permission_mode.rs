@@ -1381,7 +1381,10 @@ fn finished_wait(restart: bool) {
         for _ in 0..100 {
             let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
             if let Some(held) = session["held"].as_array().filter(|items| !items.is_empty()) {
-                assert_eq!(held.len(), 1);
+                std::thread::sleep(Duration::from_millis(650));
+                let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+                assert_eq!(session["held"].as_array().unwrap().len(), 1);
+                assert_eq!(session["held"][0]["id"], held[0]["id"]);
                 assert_eq!(held[0]["shown"], "finished-result");
                 assert!(session["waits_on"][0].is_null());
                 assert!(!delivered.exists());
@@ -1403,8 +1406,49 @@ fn finished_wait(restart: bool) {
     // and that file is missing at the replacement's first attachment.
     std::thread::sleep(Duration::from_millis(250));
     fs::write(&transcript, turn).unwrap();
-    let log = received(&delivered, &["finished-result"]);
+    received(&delivered, &["finished-result"]);
+    std::thread::sleep(Duration::from_millis(650));
+    let log = fs::read_to_string(&delivered).unwrap();
     assert_eq!(log.matches("finished-result").count(), 1);
     let session: Value = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
     assert!(session["waits_on"][0].is_null());
+}
+
+#[test]
+fn replacement_keeps_waiting_for_a_held_target_to_start() {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let target = "44444444-4444-4444-8444-444444444444";
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    let cli = home.path().join("claude");
+    let script = fs::read_to_string(&cli).unwrap().replace("    *user*)", r#"    *held-target*)
+      echo '{"type":"result","subtype":"success","result":"released-result"}' ;;
+    *user*)"#);
+    fs::write(cli, script).unwrap();
+    let sessions = home.path().join("state/sessions");
+    let saved = sessions.join(format!("{sid}.json"));
+    fs::write(&saved, json!({"id":sid,"cwd":home.path()}).to_string()).unwrap();
+    fs::write(sessions.join(format!("{target}.json")), json!({
+        "id":target, "cwd":home.path(), "held":[{"id":"note","text":"held-target"}]
+    }).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let mut wait = wait_for(sid, target);
+    wait["on"]["until"] = json!(epoch()+30.0);
+    wait["on"]["text"] = json!("held-target");
+    allowed(&mut owner, wait.clone());
+    std::thread::sleep(Duration::from_millis(200));
+    wait["on"]["title"] = json!("Replacement");
+    allowed(&mut owner, wait);
+    std::thread::sleep(Duration::from_millis(2300));
+    let disk = || serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(disk()["waits_on"][0]["title"], "Replacement");
+    assert!(!log.exists());
+    allowed(&mut owner, json!({"op":"held","session":target,"id":"note","send":true}));
+    received(&log, &["released-result"]);
+    std::thread::sleep(Duration::from_millis(650));
+    assert_eq!(fs::read_to_string(log).unwrap().matches("released-result").count(), 1);
+    assert!(disk()["waits_on"][0].is_null());
 }

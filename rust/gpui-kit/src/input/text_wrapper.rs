@@ -93,10 +93,9 @@ pub(super) struct TextWrapper {
     /// The lines by split \n
     pub(super) lines: Vec<LineItem>,
 
-    // Inline controls only affect the last visual rows. Restore their normal
-    // ranges before an incremental edit moves them up the page.
-    corner: Option<(Pixels, usize, usize)>,
-    full_rows: Vec<(usize, Vec<Range<usize>>)>,
+    // Only the last visual line can be split around the controls.
+    corner: Option<(Pixels, usize)>,
+    split_tail: bool,
     pub(super) footer: bool,
     /// The font of the line being wrapped (update_wrapped's wrapper reads it).
     face: Rc<RefCell<Face>>,
@@ -121,7 +120,7 @@ impl TextWrapper {
             longest_row: LongestRow::default(),
             lines: Vec::new(),
             corner: None,
-            full_rows: Vec::new(),
+            split_tail: false,
             footer: false,
             face: Rc::default(),
             unshown: None,
@@ -146,7 +145,7 @@ impl TextWrapper {
         self.lines.iter().skip(row).next()
     }
 
-    pub(super) fn set_corner(&mut self, corner: Option<(Pixels, usize, usize)>, cx: &mut App) -> bool {
+    pub(super) fn set_corner(&mut self, corner: Option<(Pixels, usize)>, cx: &mut App) -> bool {
         if self.corner == corner {
             return false;
         }
@@ -170,9 +169,12 @@ impl TextWrapper {
         self.lines.iter().fold(px(0.), |h, row| h + row.height(line))
     }
 
-    fn restore_rows(&mut self) {
-        for (row, ranges) in self.full_rows.drain(..) {
-            self.lines[row].wrapped_lines = ranges;
+    fn restore_tail(&mut self) {
+        if self.split_tail {
+            let item = self.lines.last_mut().unwrap();
+            item.wrapped_lines.pop();
+            item.wrapped_lines.last_mut().unwrap().end = item.line.len();
+            self.split_tail = false;
         }
     }
 
@@ -184,42 +186,30 @@ impl TextWrapper {
         F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
     {
         self.footer = false;
-        let (Some((width, mut rows, max)), Some(full)) = (self.corner, self.wrap_width) else {
+        let (Some((width, max)), Some(full)) = (self.corner, self.wrap_width) else {
             return;
         };
         let narrow = full - width;
-        let count = self.soft_lines;
-        if count <= max && narrow >= self.font_size * 3. {
-            for (row, item) in self.lines.iter_mut().enumerate().rev() {
-                if rows == 0 { break; }
-                let lines = &mut item.wrapped_lines;
-                let start = lines.len().saturating_sub(rows);
-                let Some(tail) = lines.get(start) else { continue };
-                let offset = tail.start;
-                let text = item.line.slice(offset..).to_string();
-                let breaks = wrap(&text, narrow);
-                if !breaks.is_empty() {
-                    self.full_rows.push((row, lines.clone()));
-                    self.soft_lines -= lines.len() - start;
-                    lines.truncate(start);
-                    let mut from = offset;
-                    for boundary in breaks {
-                        let to = offset + boundary.ix;
-                        if to > from && to < item.line.len() {
-                            lines.push(from..to);
-                            from = to;
-                        }
-                    }
-                    lines.push(from..item.line.len());
-                    self.soft_lines += lines.len() - start;
-                }
-                rows = rows.saturating_sub(lines.len());
-            }
-            if self.soft_lines <= max { return; }
+        if self.soft_lines > max || narrow < self.font_size * 3. {
+            self.footer = true;
+            return;
         }
-        self.restore_rows();
-        self.soft_lines = count;
-        self.footer = true;
+        let Some(item) = self.lines.last_mut() else { return };
+        let Some(tail) = item.wrapped_lines.last_mut() else { return };
+        let text = item.line.slice(tail.start..).to_string();
+        // Keep a suffix that fits beside the controls. Everything preceding it
+        // already fits on one full-width line, even in a very narrow window.
+        let Some(boundary) = wrap(&text, narrow).into_iter().rev()
+            .find(|b| b.ix > 0 && b.ix < text.len()) else { return };
+        if self.soft_lines == max {
+            self.footer = true;
+            return;
+        }
+        let split = tail.start + boundary.ix;
+        tail.end = split;
+        item.wrapped_lines.push(split..item.line.len());
+        self.split_tail = true;
+        self.soft_lines += 1;
     }
 
     pub(super) fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
@@ -267,7 +257,7 @@ impl TextWrapper {
     ) {
         if let Some(layout) = self.page_layout.clone() {
             let raw = changed_text.to_string();
-            self.restore_rows();
+            self.restore_tail();
             // Reflowing an unchanged page does not need another Markdown parse.
             if self.blocks.is_empty() || &self.text != changed_text {
                 self.tables = super::page_tables::reparse(&raw, &self.tables);
@@ -363,7 +353,7 @@ impl TextWrapper {
     ) where
         F: FnMut(&str, Pixels) -> Vec<gpui::Boundary>,
     {
-        self.restore_rows();
+        self.restore_tail();
         // Remove the old changed lines.
         let start_row = self.text.offset_to_point(range.start).row;
         let start_row = start_row.min(self.lines.len().saturating_sub(1));
@@ -898,7 +888,7 @@ mod tests {
     #[test]
     fn inline_controls_follow_the_tail_and_clear_the_scrolling_viewport() {
         let mut wrapper = TextWrapper::new(gpui::font("Arial"), px(12.), Some(px(100.)));
-        wrapper.corner = Some((px(40.), 2, 5));
+        wrapper.corner = Some((px(40.), 5));
         let mut wrap = |text: &str, width: Pixels| {
             let count = (f32::from(width) / 10.) as usize;
             text.char_indices().enumerate()
@@ -906,21 +896,39 @@ mod tests {
                 .map(|(_, (ix, _))| Boundary { ix, next_indent: 0 })
                 .collect::<Vec<_>>()
         };
-        let mut text = Rope::from("first line\nabcdeféghi\nend");
+        let mut text = Rope::from("first line\n0123456789abcdeféghi");
         wrapper._update(&text, &(0..0), &text, &mut wrap);
         assert_eq!(wrapper.lines[0].wrapped_lines, vec![0..10]);
-        assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..6, 6..11]);
+        assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..10, 10..16, 16..21]);
         assert_eq!(wrapper.len(), 4);
         assert!(!wrapper.footer);
 
-        for extra in ["\nnew", "\nmore\nrows"] {
+        // A short final line frees all of the width immediately above it.
+        for extra in ["\nnew", "\nabcdefgh"] {
             let at = text.len();
             text = Rope::from(format!("{text}{extra}"));
             wrapper._update(&text, &(at..at), &Rope::from(extra), &mut wrap);
-            assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..11]);
+            assert_eq!(wrapper.lines[1].wrapped_lines, vec![0..10, 10..21]);
+            if extra == "\nnew" {
+                assert_eq!(wrapper.len(), 4);
+                assert!(!wrapper.footer);
+            }
         }
+        // Splitting the last line would overflow the five-line viewport.
         assert!(wrapper.footer);
-        assert_eq!(wrapper.len(), 6);
+        assert_eq!(wrapper.len(), 5);
+        assert_eq!(wrapper.lines[3].wrapped_lines, vec![0..8]);
+
+        // Editing earlier lines must restore and reapply the split just once.
+        let shorter = Rope::from(text.slice(11..));
+        wrapper._update(&shorter, &(0..11), &Rope::new(), &mut wrap);
+        assert!(!wrapper.footer);
+        assert_eq!(wrapper.len(), 5);
+        assert_eq!(wrapper.lines[2].wrapped_lines, vec![0..6, 6..8]);
+        wrapper._update(&text, &(0..0), &Rope::from("first line\n"), &mut wrap);
+        assert!(wrapper.footer);
+        assert_eq!(wrapper.len(), 5);
+        assert_eq!(wrapper.lines[3].wrapped_lines, vec![0..8]);
     }
 
     #[test]

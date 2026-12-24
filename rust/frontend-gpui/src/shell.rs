@@ -1455,6 +1455,8 @@ impl Shell {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
                 shell.scene_attached(window, cx);
+            } else if scene == "voice:files-picture" {
+                shell.scene_files_picture(window, cx);
             } else if scene == "voice:enter-sends" {
                 shell.scene_enter_sends(window, cx);
             } else if scene == "voice:enter-sends:frame" {

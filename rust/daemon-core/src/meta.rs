@@ -230,6 +230,7 @@ impl SessionMeta {
         self.bot_folder = None;
         self.bot_moving = None;
         self.queue = None;
+        self.queue_writers.clear();
     }
 
     /// The id its agent knows it by.

@@ -1418,7 +1418,7 @@ fn session_request(
             // a restart. Cancelling an existing wait never supplies text.
             if waits_on.done != Some(true) {
                 Writer::from_connection(server, conn).check(server, session, false)
-                    .map_err(|cap| Failure::Reply(agent_access::refusal(req, cap).into()))?;
+                    .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))?;
             }
             let key = on.key.as_deref().map(|s| shorten(s, 64)).filter(|k| !k.is_empty());
             let (on_session, on_host) = (on.session.as_str(), on.host.clone().flatten());
@@ -3037,6 +3037,7 @@ fn queue_change(
     let upto = send_now.as_deref().or(was_upto.as_deref());
     if was.turns != turns || was_upto.as_deref() != upto {
         write_queue(server, session, &turns, upto, Some(conn), Writer::from_connection(server, conn))?;
+        server.dirty = true;
     }
     let paused = !turns.is_empty() && queue_paused(&server.dir, session);
     if paused {
@@ -3102,7 +3103,6 @@ fn write_queue(
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
     let parsed = ChatQueue { turns: turns.to_vec(), upto: Some(upto.map(str::to_owned)), rev: rev.into() };
     session.meta.queue = Some(parsed.clone());
-    server.dirty = true;
     if let Err(issue) = session.save(&server.dir) {
         session.meta.queue = before;
         session.meta.queue_writers = previous;

@@ -2682,7 +2682,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let shown = self.voice.caption_field(caption, window, cx);
             let shown = Input::new(&shown).appearance(false).px(px(0.)).py(px(inset));
             return div().relative().w_full()
-                .child(corner.wrap(shown, px(0.), cx))
+                .child(div().text_color(cx.theme().muted_foreground).child(corner.wrap(shown, px(0.), cx)))
                 .child(div().absolute().inset_0().child(input));
         }
         div().w_full().child(corner.wrap(input, px(0.), cx))

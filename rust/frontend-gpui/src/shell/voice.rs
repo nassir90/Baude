@@ -85,13 +85,11 @@ impl Voice {
             ..Default::default()
         }
     }
-    /// The field a live caption's drawn in, holding it: laid out as the draft is, muted, its newest lines in sight.
+    /// The field a live caption's drawn in, holding it: laid out as the draft is, its newest lines in sight.
     pub(super) fn caption_field(&self, caption: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
         let field = self.caption.get_or_init(|| cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10)
-            .styled(std::rc::Rc::new(|text, cx| {
-                let color = Some(cx.theme().muted_foreground);
-                vec![(0..text.len(), gpui::HighlightStyle { color, ..Default::default() })]
-            }))));
+            // (no styles of its own: in the colour of what it's drawn in, not a draft's)
+            .styled(std::rc::Rc::new(|_, _| Vec::new()))));
         if field.read(cx).value().as_ref() != caption {
             field.update(cx, |field, cx| field.set_transcript(caption.to_owned(), window, cx));
         }

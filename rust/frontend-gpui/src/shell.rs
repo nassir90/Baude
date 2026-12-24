@@ -2117,6 +2117,16 @@ impl Shell {
         }
     }
 
+    fn chat_open_error(&self) -> Option<&client_core::chat::ChatOpenError> {
+        self.showing.as_ref()
+            .filter(|shown| Some(&shown.chat) == self.view.selected_chat.as_ref())?
+            .open_error.as_ref()
+    }
+
+    fn attach_failed(&self) -> bool {
+        self.chat_open_error().is_some_and(client_core::chat::ChatOpenError::blocks_send)
+    }
+
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
         // A blank draft or an unavailable destination must release the
         // old pane too. Other panes and voice calls keep their own holds.
@@ -2151,6 +2161,9 @@ impl Shell {
             .iter()
             .any(|host| host.remote == chat.host && host.alive);
         if !alive {
+            if let Some(showing) = &mut self.showing {
+                showing.attaching = None;
+            }
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
                 held_attach(&chat, -1);
@@ -2175,8 +2188,10 @@ impl Shell {
         };
         // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
         // one connection)
+        let origin = if self.drawing_inactive { self.drawing_well } else { self.active_well() };
+        let Some(showing) = self.showing.as_mut() else { return };
         let (_, lifetime) = held_attach(&chat, 1);
-        let copied = self.showing.as_ref().map(showing::Showing::copied);
+        let copied = showing.copied();
         self.attached = Some(chat.clone());
         let network = self.network.clone();
         let asked = chat.clone();
@@ -2191,11 +2206,8 @@ impl Shell {
             }
             // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
             let restored = {
-                let mut before = match &copied {
-                    Some(copied) => Some(copied.lock().await),
-                    None => None,
-                };
-                let before = before.as_deref_mut().is_some_and(std::mem::take);
+                let mut copied = copied.lock().await;
+                let before = std::mem::take(&mut *copied);
                 client_core::mirror::restore(&network, &chat, &pending).await || before
             };
             if pending.upgrade().is_none() {
@@ -2210,30 +2222,34 @@ impl Shell {
                 }
                 client_core::chat::first_read(app, &chat)
             });
-            client.attach_chat_from(&chat.id, false, from).await
+            client.open_chat_from(&chat.id, false, from).await
         });
-        cx.spawn(async move |weak, cx| {
-            if let Ok(Err(error)) = task.await {
-                let _ = weak.update(cx, |this, cx| {
-                    if lifetime.upgrade().is_none() {
-                        return;
+        showing.attaching = Some(cx.spawn(async move |weak, cx| {
+            let error = match task.await {
+                Ok(result) => result.err(),
+                Err(error) => Some(client_core::chat::ChatOpenError::Attach(
+                    client_core::connection::Error::Protocol(error.to_string()),
+                )),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                if lifetime.upgrade().is_none() {
+                    return;
+                }
+                this.with_well(origin, |pane| {
+                    if pane.attached.as_ref() != Some(&asked) { return; }
+                    let Some(showing) = &mut pane.showing else { return };
+                    if error.is_some() {
+                        // Let the next refresh retry, keeping the error until an answer arrives.
+                        pane.attached = None;
+                        held_attach(&asked, -1);
                     }
-                    // (the well that asked for it, whichever's active now: its attach let go of, to be tried again)
-                    let ids: Vec<_> = this.well_ids.ids().to_vec();
-                    for well in ids {
-                        this.with_well(well, |this| {
-                            if this.attached.as_ref() == Some(&asked) {
-                                this.failure = Some(error.to_string());
-                                this.attached = None;
-                                held_attach(&asked, -1);
-                            }
-                        });
+                    if error.is_some() || showing.open_error.is_some() {
+                        showing.open_error = error;
+                        cx.notify();
                     }
-                    cx.notify();
                 });
-            }
-        })
-        .detach();
+            });
+        }));
     }
 
     /// Screenshots: a file written once the window has drawn what it was asked for.
@@ -3517,6 +3533,7 @@ impl Shell {
     /// Continue on a chat a restart cut short: cut_short.message sent to it; Continuing… till it's carried on, the line
     /// back if it couldn't be sent.
     pub(super) fn continue_cut(&mut self, item: HostItem, cx: &mut Context<Self>) {
+        if self.attach_failed() { return; }
         let Some(client) = self.network.client(&item.host) else { return };
         if self.continuing.as_ref() == Some(&item) {
             return;
@@ -3590,6 +3607,7 @@ impl Shell {
     /// Whether ⌘↵ would queue what's in the box (the chat at a turn, or asleep), or there's something queued to send
     /// now with the box empty: a hold to jump the queue. Something attached is sent now anyway.
     fn would_queue(&self, cx: &mut Context<Self>) -> bool {
+        if self.attach_failed() { return false; }
         let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return false };
         if self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty()) || self.replying.is_some() {
             return false;
@@ -3648,6 +3666,7 @@ impl Shell {
     /// ⌘↵ held long enough: what's in the box queued and sent now (the turn going interrupted, as a queued message's
     /// Send now does); the box empty, the last message queued sent now.
     fn queue_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attach_failed() { return; }
         if !self.composer.read(cx).value().trim().is_empty() {
             self.jumping = true;
             self.send(window, cx);
@@ -3681,7 +3700,7 @@ impl Shell {
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only().0 { return; }
+        if self.attach_failed() || self.read_only().0 { return; }
         // (a revert waiting: made first, then what's in the box sent: revert.rs)
         if self.commit_revert(window, cx) {
             return;
@@ -3824,6 +3843,7 @@ impl Shell {
     /// way (a turn going, what keeps anything from being sent here: said as it is); hidden meanwhile, back with why
     /// if its host says no.
     pub(super) fn held_send(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
+        if self.attach_failed() { return; }
         let why = if self.chat_busy() {
             Some("held_send.after_turn")
         } else if self.context_exhausted() {
@@ -4114,10 +4134,16 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
-                match result {
-                    Ok(Ok(_)) => this.child_drafts.setting(&sent.0, sent.1),
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
+                let failure = match result {
+                    Ok(Ok(_)) => {
+                        this.child_drafts.setting(&sent.0, sent.1);
+                        None
+                    }
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(error) = failure {
+                    this.with_chat_well(&sent.0, |pane| pane.failure = Some(error));
                 }
                 cx.notify();
             });

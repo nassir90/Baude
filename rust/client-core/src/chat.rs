@@ -392,6 +392,38 @@ struct ControlEnvelope<'a> {
     request: &'a ControlRequest,
 }
 
+/// A live attachment and its initial history read travel in parallel. Only
+/// a failed attachment means the composer cannot send to this chat.
+#[derive(Debug, thiserror::Error)]
+pub enum ChatOpenError {
+    #[error(transparent)]
+    Attach(Error),
+    #[error(transparent)]
+    History(Error),
+}
+
+impl ChatOpenError {
+    fn check(attached: Result<(), Error>, history: Result<(), Error>) -> Result<(), Self> {
+        attached.map_err(Self::Attach)?;
+        history.map_err(Self::History)
+    }
+
+    pub fn blocks_send(&self) -> bool {
+        matches!(self, Self::Attach(_))
+    }
+}
+
+#[test]
+fn only_a_failed_live_attach_blocks_sending() {
+    let both = ChatOpenError::check(Err(Error::Timeout), Err(Error::Closed)).unwrap_err();
+    assert!(both.blocks_send());
+    assert_eq!(both.to_string(), Error::Timeout.to_string());
+    let history = ChatOpenError::check(Ok(()), Err(Error::Closed)).unwrap_err();
+    assert!(!history.blocks_send());
+    assert_eq!(history.to_string(), Error::Closed.to_string());
+    assert!(ChatOpenError::check(Ok(()), Ok(())).is_ok());
+}
+
 impl Client {
     /// A new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
     /// windowremote.py starts one when a window opens (what's typed is sent once it's there: send_chat).
@@ -491,11 +523,23 @@ impl Client {
         answers: bool,
         start_offset: u64,
     ) -> Result<(), Error> {
+        self.open_chat_from(session, answers, start_offset).await.map_err(|error| match error {
+            ChatOpenError::Attach(error) | ChatOpenError::History(error) => error,
+        })
+    }
+
+    /// Like `attach_chat_from`, retaining which request failed for the chat UI.
+    pub async fn open_chat_from(
+        &self,
+        session: &str,
+        answers: bool,
+        start_offset: u64,
+    ) -> Result<(), ChatOpenError> {
         let (attached, read) = tokio::join!(
             self.attach_only(session, answers),
             self.read_chat_from(session, start_offset)
         );
-        attached.and(read)
+        ChatOpenError::check(attached, read)
     }
 
     /// Bind voice tools without rereading history or changing who answers permissions.

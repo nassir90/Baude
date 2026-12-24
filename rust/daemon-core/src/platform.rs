@@ -304,6 +304,45 @@ impl Drop for LocalListener {
 
 // ----------------------------------------------------------------------------- process helpers
 
+/// Is this process in a session at the Mac's screen (not one ssh started): CoreGraphics' CGSessionCopyCurrentDictionary,
+/// found at run time.
+#[cfg(target_os = "macos")]
+pub(crate) fn at_the_screen() -> bool {
+    use std::ffi::CString;
+    unsafe {
+        let cg =
+            CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").unwrap();
+        let lib = libc::dlopen(cg.as_ptr(), libc::RTLD_LAZY);
+        if lib.is_null() {
+            return false;
+        }
+        let sym = CString::new("CGSessionCopyCurrentDictionary").unwrap();
+        let f = libc::dlsym(lib, sym.as_ptr());
+        if f.is_null() {
+            return false;
+        }
+        let copy: extern "C" fn() -> *const libc::c_void = std::mem::transmute(f);
+        let session = copy();
+        if session.is_null() {
+            return false;
+        }
+        let cf = CString::new("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            .unwrap();
+        let cflib = libc::dlopen(cf.as_ptr(), libc::RTLD_LAZY);
+        let release = CString::new("CFRelease").unwrap();
+        let r = if cflib.is_null() {
+            std::ptr::null_mut()
+        } else {
+            libc::dlsym(cflib, release.as_ptr())
+        };
+        if !r.is_null() {
+            let release: extern "C" fn(*const libc::c_void) = std::mem::transmute(r);
+            release(session);
+        }
+        true
+    }
+}
+
 /// Isolate a child process in its own process group (and without a console window on Windows).
 pub(crate) fn detach_std(cmd: &mut Command) -> &mut Command {
     #[cfg(unix)]

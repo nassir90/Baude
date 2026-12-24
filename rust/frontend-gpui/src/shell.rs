@@ -3325,6 +3325,7 @@ impl Shell {
         if child.is_none() {
             let group = self.network.read(|app| desktop::new_chat_group(app, &self.view, &self.frame.groups));
             desktop::put_in(&mut self.view, &group);
+            self.save_group_filter();
             options.group = Some(group);
         }
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,

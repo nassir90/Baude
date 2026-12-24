@@ -58,10 +58,14 @@ impl Hands<'_> {
     }
 
     async fn click(&mut self, position: Point<gpui::Pixels>) {
+        self.click_count(position, 1).await;
+    }
+
+    async fn click_count(&mut self, position: Point<gpui::Pixels>, click_count: usize) {
         let button = MouseButton::Left;
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
-        self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
-        self.event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count, ..Default::default() }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count, ..Default::default() }));
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
@@ -1053,5 +1057,85 @@ impl Shell {
             app.update(|cx| cx.quit());
         })
         .detach();
+    }
+}
+
+impl Shell {
+    /// One viewer, two recordings. Let × keep the first draft. Catch the next
+    /// recording's ↵ at the send decision so no message can reach an agent.
+    pub(in crate::shell) fn scene_viewer_mic(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let media = linked_media::File::here(path.as_ref()).expect("local media fixture").shown();
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            let _ = hands.owner.update(hands.cx, |shell, _| shell.voice.scene_foreground = true);
+            let speaker = hands.listen().await;
+            hands.until("opening media", |shell, window, cx| {
+                shell.composer.update(cx, |input, cx| input.focus(window, cx));
+                shell.open_picture(&media, None, window, cx);
+                true
+            }).await;
+            hands.cx.background_executor().timer(Duration::from_millis(850)).await;
+            let _ = hands.cx.update(|window, cx| shoot("-viewer", window, cx));
+            let size = hands.cx.update(|window, _| window.viewport_size()).unwrap();
+            let playback = matches!(media.media.as_ref().unwrap().kind, client_core::linked_media::Kind::Audio | client_core::linked_media::Kind::Video);
+            let at = |x, y| point(size.width - px(x), size.height - px(y) - px(if playback { 38. } else { 0. }));
+            hands.click(at(42., 27.)).await;
+            hands.until("voice card", |s, _, _| s.viewer_card().is_some()).await;
+            let _ = hands.cx.update(|window, cx| shoot("-open", window, cx));
+            hands.click(at(181., 35.)).await;
+            hands.until("paused", |s, _, _| s.voice.dictation.as_ref().is_some_and(|d| d.mic_muted())).await;
+            hands.click(at(181., 35.)).await;
+            hands.until("resumed", |s, _, _| s.voice.dictation.as_ref().is_some_and(|d| !d.mic_muted())).await;
+            hands.click(at(130., 59.)).await;
+            hands.until("session search has the keyboard", |s, w, cx| {
+                s.viewer_card().and_then(|c| c.search.as_ref()).is_some_and(|search| {
+                    gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(w)
+                })
+            }).await;
+            let _ = hands.cx.update(|window, cx| shoot("-search", window, cx));
+            hands.key("escape", false);
+            hands.key("escape", true);
+            hands.up("escape");
+            hands.until("card after search", |s, window, _| {
+                s.viewer_card().is_some_and(|c| c.search.is_none()) && s.lightbox_focus(window).is_some_and(|f| f.is_focused(window))
+            }).await;
+            hands.key("escape", false);
+            hands.key("escape", true);
+            hands.up("escape");
+            hands.until("viewer after card", |s, window, _| s.viewer_card().is_none() && s.lightbox_focus(window).is_some()).await;
+            hands.say(&speaker, "Still listening.", "Still listening.").await;
+            hands.click(at(42., 27.)).await;
+            let _ = hands.cx.update(|window, cx| shoot("-words", window, cx));
+            hands.until("caption expires", |s, _, _| s.widget_look().is_some_and(|look| look.caption.is_empty())).await;
+            hands.click(at(147., 35.)).await;
+            hands.until("× keeps the draft", |s, w, cx| {
+                s.voice.dictation.is_none() && s.lightbox_focus(w).is_some() && s.composer.read(cx).value().trim() == "Still listening."
+            }).await;
+            let _ = hands.owner.update(hands.cx, |s, cx| {
+                s.voice.epoch += 1;
+                s.voice.dictation = Some(baude_voice::Dictation::scripted(&s.composer.read(cx).value(), Duration::ZERO).0);
+                cx.notify();
+            });
+            hands.until("next recording collapsed", |s, _, _| s.viewer_card().is_none()).await;
+            hands.click(at(37., 27.)).await;
+            hands.click_count(at(37., 27.), 2).await;
+            hands.until("double-clicking the mic sends nothing", |s, _, cx| {
+                let draft = s.composer.read(cx).value();
+                let d = s.voice.dictation.as_mut().unwrap();
+                assert!(d.listening() && d.poll_editor(&draft).is_none());
+                s.viewer_card().is_some()
+            }).await;
+            hands.click(at(37., 35.)).await;
+            hands.until("↵ sends once and ends dictation", |s, w, cx| {
+                let draft = s.composer.read(cx).value();
+                let d = s.voice.dictation.as_mut().unwrap();
+                assert!(matches!(d.poll_editor(&draft), Some(Ok(SpaceAction::Send { now: false }))));
+                assert!(d.poll_editor(&draft).is_none());
+                assert!(s.dictation_leaves(&draft, false, cx).is_some());
+                s.voice.dictation.is_none() && s.lightbox_focus(w).is_some()
+            }).await;
+            eprintln!("voice:viewer-mic passed for {}", media.name);
+        }).detach();
     }
 }

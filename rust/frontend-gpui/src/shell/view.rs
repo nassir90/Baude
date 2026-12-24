@@ -171,7 +171,7 @@ impl Shell {
             return true;
         }
         if self.lightbox_over(window) {
-            self.lightbox_close(window, cx);
+            self.escape_viewer(window, cx);
             return true;
         }
         if self.menu.take().is_some() || std::mem::take(&mut self.voice.menu)

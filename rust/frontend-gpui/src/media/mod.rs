@@ -92,7 +92,7 @@ fn file_of(image: &image::RgbaImage) -> Result<Arc<[u8]>, String> {
 }
 
 /// Played silently: a page drawn to a picture (BAUDE_SNAPSHOT_RENDER), a test.
-fn silent() -> bool {
+pub fn silent() -> bool {
     cfg!(test) || std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
 }
 

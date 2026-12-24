@@ -1302,10 +1302,7 @@ impl Node {
                         .overflow_hidden()
                         .px_2()
                         .py_1()
-                        // Hover styling only affects paint. Reserve space in layout
-                        // on the same frames that show the editor's wrap button.
-                        .when(header && ix + 1 == widths.len() && click.as_ref().is_some_and(|c| !wrapped || c.hovered),
-                            |c| c.pr(px(34.)))
+                        .when(header && ix + 1 == widths.len() && click.is_some(), |c| c.pr(px(34.)))
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
                         .children(body.map(|b| {

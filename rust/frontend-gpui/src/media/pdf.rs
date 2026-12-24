@@ -172,6 +172,12 @@ impl PdfView {
         self.failed
     }
 
+    /// Whether a page of it's drawn (the voice:click-media scene).
+    #[cfg(feature = "snapshot")]
+    pub fn drawn(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// A page's width on the screen, the view this wide.
     fn wide(&self, room: f32) -> f32 {
         (room - 2. * GAP).clamp(80., FITTED) * self.zoom

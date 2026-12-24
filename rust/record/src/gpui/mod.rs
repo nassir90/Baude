@@ -187,7 +187,22 @@ enum SignalView {
     Diagram(client_core::db_view::Target),
 }
 
+use client_core::record::meta::PageMark;
+
+fn page_tint(mark: &PageMark, cx: &App) -> gpui::Hsla {
+    use frontend_gpui::theme::{number_or, token_or};
+    let (key, fallback) = match mark {
+        PageMark::Added => ("diff.added", cx.theme().success),
+        PageMark::Edited => ("diff.edited", cx.theme().warning),
+        PageMark::Moved => ("diff.moved", cx.theme().primary),
+        PageMark::Removed(_) => ("diff.removed", cx.theme().danger),
+    };
+    token_or(key, fallback, cx).opacity(number_or("diff.mark-alpha", 0.22, cx))
+}
+
 enum Tab {
+    /// A snapshot only. Never register it as an editable or persisted note.
+    Deleted(String, String),
     Note(Note),
     Chat(Chat),
     /// ☰ → Ongoing Feedback: Baude's page (frontend_gpui::fixes_ui), in a tab of its own (B-70).
@@ -358,6 +373,7 @@ pub struct Record {
     meta: meta_panel::MetaPanel,
     /// The edits waiting on the open notebook's pages (proposed by Meta, a Bot, an agent), as its host has them.
     edits: Vec<client_core::wire::types::Edit>,
+    review_at: Option<String>,
     /// The edits accepted or rejected here, not listed again till their host no longer lists them as waiting.
     decided: std::collections::HashSet<String>,
 }
@@ -370,6 +386,7 @@ impl Tab {
             Tab::Note(n) => TabTarget::Note(n.text.entity_id()),
             Tab::Chat(c) => TabTarget::Chat(c.chat.path.clone()),
             Tab::Code(c) => TabTarget::Code(c.view.entity_id()),
+            Tab::Deleted(page, _) => TabTarget::Deleted(page.clone()),
             Tab::Fixes => TabTarget::Feedback,
         }
     }
@@ -560,6 +577,7 @@ impl Record {
             metrics: Metrics::of(package),
             meta: meta_panel::MetaPanel::new(window, cx),
             edits: Vec::new(),
+            review_at: None,
             decided: Default::default(),
         };
         me.meta_connect(cx);
@@ -866,6 +884,8 @@ impl Record {
                     action if action.starts_with("proof-") => this.proof_scene(action[6..].into(),window,cx),
                     #[cfg(feature = "snapshot")]
                     "late-host" => this.late_host_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
+                    "page-decisions" => this.decision_scene(window, cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
                     #[cfg(feature = "snapshot")]
@@ -1561,6 +1581,7 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
+            self.review_at = None;
             if self.meta.passages.page.is_some() {
                 self.meta.passages = Default::default();
             }
@@ -1823,7 +1844,7 @@ impl Record {
 
     // ---- pages
 
-    fn page_rows(&self) -> (Vec<String>, std::collections::BTreeSet<String>) {
+    fn page_rows(&self, marks: &std::collections::BTreeMap<String, PageMark>) -> (Vec<String>, std::collections::BTreeSet<String>) {
         let open: Vec<String> = self
             .tabs
             .iter()
@@ -1846,6 +1867,7 @@ impl Record {
             .collect();
         names.insert(HOME.into());
         names.extend(open);
+        names.extend(marks.keys().cloned());
         let all = n.page_names();
         for (page, text) in &n.pages {
             for m in LINK_RE.captures_iter(text) {
@@ -1907,7 +1929,12 @@ impl Record {
                 && n.pages.get(&page) != Some(&text)
             {
                 n.fresh = n.fresh && text.trim().is_empty();
-                n.pages.insert(page, text);
+                let before = n.pages.insert(page.clone(), text.clone()).unwrap_or_default();
+                let delta = input.read(cx).page_delta(&before);
+                for e in this.edits.iter_mut().filter(|e| e.page == page) {
+                    client_core::record::meta::track_edit(e, &before, &text, delta.clone());
+                }
+                this.mark_edits();
                 this.save_soon(cx);
             }
         });
@@ -2022,6 +2049,7 @@ impl Record {
                 page_editor::set_text(&n.text, &text, window, cx);
             }
         }
+        self.move_edits(&moved);
         self.mark_edits();
         self.save_now();
         self.keep_open(cx);
@@ -2590,7 +2618,7 @@ impl Record {
                     .map(|p| p.to_string_lossy().into_owned())
             }
             Tab::Chat(c) => Some(c.chat.path.clone()),
-            Tab::Fixes => None,
+            Tab::Fixes | Tab::Deleted(..) => None,
             // (its file, at the line marked (MainTabs.copy_link: CodePage.tab_link))
             Tab::Code(c) => Some(c.path.clone()),
         }
@@ -3168,9 +3196,12 @@ impl Record {
         let theme = cx.theme().clone();
         let me = cx.entity();
         let body = self.body;
-        let (order, grey) = self.page_rows();
+        let marks = self.page_marks();
+        let (order, grey) = self.page_rows(&marks);
+        let tints: std::collections::BTreeMap<_,_> = marks.iter().map(|(name, mark)| (name, page_tint(mark, cx))).collect();
         let shown = match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => Some(n.page.clone()),
+            Some(Tab::Deleted(name, _)) => Some(name.clone()),
             _ => None,
         };
         let ink = theme.foreground;
@@ -3219,19 +3250,21 @@ impl Record {
                 .into_any_element()
         };
         // (a row, as a chat's in Baude's left bar: in from its padding by its depth, its tree's lines over the gap)
-        let row = |id: gpui::ElementId, label: String, depth: usize, picked: bool, faint: bool, geometry: tree::Geometry| {
-            let inner = tree::line(depth)
-                .id(id)
+        let row = |id: gpui::ElementId, label: String, depth: usize, picked: bool, faint: bool, removed: bool, geometry: tree::Geometry| {
+            let inner = tree::line(depth);
+            #[cfg(feature = "snapshot")]
+            let inner = if label=="Archive" { edits::measured(inner,label.clone()) } else { inner };
+            let inner = inner.id(id)
                 .rounded(px(6.))
                 .when(picked, |el| el.bg(ink.opacity(0.1)))
-                .hover(|el| el.bg(ink.opacity(0.05)))
+                .when(!removed, |e| e.hover(|el| el.bg(ink.opacity(0.05))))
                 .cursor_pointer()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .when(faint, |el| el.text_color(theme.muted_foreground))
+                        .when(faint && !removed, |el| el.text_color(theme.muted_foreground))
                         .child(label),
                 );
             let segments = geometry.segments(tree::ROW, ink.opacity(0.35));
@@ -3261,10 +3294,28 @@ impl Record {
             let picked = shown.as_deref() == Some(name.as_str());
             let geometry = tree::Geometry::pages(&depths, i);
             let (inner, segments) =
-                row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
+                row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), matches!(marks.get(name), Some(PageMark::Removed(_))), geometry);
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
             let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
+            let inner = inner.when_some(tints.get(name), |el, tint| el.bg(*tint));
+            if let Some(PageMark::Removed(_)) = marks.get(name) {
+                let name = name.clone();
+                let m = me.clone();
+                let removed = tints[&name];
+                rows.push(wrap(inner.bg(removed).text_color(theme.danger).line_through().on_click(move |_, _, cx| m.update(cx, |this, cx| {
+                    let Some(PageMark::Removed(text)) = this.page_marks().remove(&name) else { return };
+                    let at = match this.tabs.iter().position(|t| matches!(t, Tab::Deleted(p, _) if *p == name)) {
+                        Some(i) => i,
+                        None => this.tabs.len(),
+                    };
+                    let tab = Tab::Deleted(name.clone(), text.to_owned());
+                    if at == this.tabs.len() { this.tabs.push(tab); } else { this.tabs[at] = tab; }
+                    this.pick_tab(at, cx);
+                    cx.notify();
+                })).into_any_element(), segments));
+                continue;
+            }
             let inner = inner.when(self.meta.lit.contains(name), |el| el.bg(theme.primary.opacity(0.35)));
             let (open, menu_page, me2, m) = (name.clone(), name.clone(), me.clone(), me.clone());
             let inner = inner
@@ -3419,7 +3470,7 @@ impl Record {
                 let picked = current.as_deref() == Some(id.as_str());
                 let geometry = tree::Geometry::of_depths(&flat, i, |_| 0., |_| 0.);
                 let mark = book_mark(&id,i,&name);
-                let (inner, segments) = row(("book", i).into(), name, 0, picked, false, geometry);
+                let (inner, segments) = row(("book", i).into(), name, 0, picked, false, false, geometry);
                 let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
@@ -3455,6 +3506,7 @@ impl Record {
                         "baude/baude-claude-symbolic.svg",
                         format!("{} · {}", c.chat.title, short_dir(if c.chat.cwd.is_empty() { &c.chat.path } else { &c.chat.cwd })),
                     ),
+                    Tab::Deleted(page, _) => (short_page(page).into(), "adwaita/text-x-generic-symbolic.svg", page.clone()),
                     Tab::Fixes => (say("window.ongoing_feedback", &[]), "adwaita/mail-send-symbolic.svg", say("window.feedback_tab_tip", &[])),
                     Tab::Code(c) => (
                         std::path::Path::new(&c.path).file_name().map_or_else(|| c.path.clone(), |n| n.to_string_lossy().into_owned()),
@@ -3739,7 +3791,14 @@ impl Record {
                 // (Up on the text's first line: into the title, at the letter nearest straight above the caret (P93-1,
                 // P94-1); not with Shift (a selection's), nor while @, + or #'s list is up)
                 let (up_text, up_title, up_page) = (text.clone(), title.clone(), page.clone());
-                let body = div().capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, window, cx| {
+                let body = div()
+                    .capture_action(cx.listener(|this, _: &gpui_kit::input::IndentInline, window, cx| {
+                        if this.review_key(true, window, cx) { cx.stop_propagation(); }
+                    }))
+                    .capture_action(cx.listener(|this, _: &gpui_kit::input::Escape, window, cx| {
+                        if this.review_key(false, window, cx) { cx.stop_propagation(); }
+                    }))
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, window, cx| {
                     if up_page == HOME || this.at_list.as_ref().is_some_and(|l| !l.shown.is_empty()) {
                         return;
                     }
@@ -3773,10 +3832,11 @@ impl Record {
                     .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| this.hover_name(&hover, ev.position, cx)))
                     .children(at_pop)
                     .into_any_element();
-                // (the edits waiting on it, over its text: what each would change, Accept and Reject)
-                let body = div().flex().flex_col().gap(px(8.)).children(self.edit_cards(&page, cx)).child(body);
+                let proposals = self.review_rows(&text, &page, window, cx);
+                let body = div().relative().w_full().child(body).children(proposals);
                 // (the page's name over it, as pre-Sayonara's .diary-title: large and heavy, its line as tall as its
                 // letters so nothing under them is cut off)
+                let tint = self.page_marks().get(&page).map(|mark| page_tint(mark, cx));
                 let title_size = 26. * self.scale;
                 div()
                     .id("note")
@@ -3794,6 +3854,7 @@ impl Record {
                             .text_color(theme.foreground)
                             .child(
                                 div()
+                                    .when_some(tint, |el, color| el.bg(color))
                                     // (Escape in the title: its name back as it was (P247-1); Down or Enter into the text)
                                     .capture_action(cx.listener({
                                         let (title, page) = (title.clone(), page.clone());
@@ -3834,6 +3895,19 @@ impl Record {
             Some(Tab::Code(c)) => {
                 let (path, view) = (c.path.clone(), c.view.clone());
                 self.code_page(path, view, cx)
+            }
+            Some(Tab::Deleted(page, text)) => {
+                let color = page_tint(&PageMark::Removed(""), cx);
+                let body = div().bg(color).line_through().child(
+                    gpui_kit::text::TextView::markdown("removed-body", text.clone(), window, cx).selectable(true),
+                );
+                #[cfg(feature = "snapshot")]
+                let body = edits::measured(body, "removed-body".into());
+                div().id("removed-page").size_full().overflow_y_scroll()
+                    .child(width(div(), 820.).p(px(22.)).flex().flex_col().gap(px(8.))
+                        .child(div().bg(color).text_size(px(26. * self.scale)).line_through().child(short_page(page).to_owned()))
+                        .child(body))
+                    .into_any_element()
             }
             Some(Tab::Fixes) => div()
                 .id("fixes")

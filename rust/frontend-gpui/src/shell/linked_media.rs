@@ -330,6 +330,12 @@ pub(super) fn sound(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> Ent
     made
 }
 
+/// The sounds' players (the voice:click-media scene).
+#[cfg(feature = "snapshot")]
+pub(super) fn sounds() -> Vec<Entity<Playing>> {
+    HELD.with_borrow(|h| h.sounds.values().map(|(p, _)| p.clone()).collect())
+}
+
 /// A video or a sound to be played: a host's brought here as it's first told to.
 pub(super) fn playing(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> Entity<Playing> {
     let (file, shell) = (file.clone(), shell.clone());
@@ -1037,6 +1043,8 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             reply("Dawn, the west path and dusk. The plan needs its labels larger before it's printed."),
             run(vec![call("d0", "Read", "photos/seedlings.mp4"), call("d1", "Bash", "lp plans/bed-plan.png")]),
             reply("Sent the plan to the printer."),
+            // (one read by itself: its picture in its card)
+            call("e0", "Read", "plans/bed-plan.png"),
         ]);
     }
     scene.iter().any(|s| s == "linked").then(|| {

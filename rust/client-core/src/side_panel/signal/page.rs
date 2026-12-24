@@ -297,7 +297,7 @@ fn db_reference(r: &Ref, name: String) -> Option<(Option<String>, Option<String>
     if !(r.kind == "symbol"
         && matches!(r.status.as_str(), "resolved" | "ambiguous")
         && !defs.is_empty()
-        && names::span(surface).is_none()
+        && names::span(&r.surface).is_none()
         && defs.iter().all(|l| l.role == "table" || l.role == "column"))
     {
         return None;

@@ -410,11 +410,12 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
 fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Color = LocalBaude.current.inside) {
     val c = LocalBaude.current
     val blocks = remember(text) { cachedBlocks(text) }
+    val linked = linkedPlan(text)
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val markerWidth = remember(density) { with(density) { measure.measure("00", Type.body.copy(fontWeight = FontWeight.Bold)).size.width.toDp() } }
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Markdown.block)) {
-        for (b in blocks) when (b) {
+        for ((i, b) in blocks.withIndex()) Linked(linked[i]) { when (b) {
             is Block.Para -> PillText(rememberInline(b.lines.joinToString("\n"), pills = true).found(), style = Type.body, color = color)
             is Block.Heading -> PillText(rememberInline(b.text, pills = true).found(), color = color, style = Type.body.copy(
                 fontSize = Type.body.fontSize * when (b.level) { 1 -> Tokens.Markdown.h1.toFloat(); 2 -> Tokens.Markdown.h2.toFloat(); else -> 1f },
@@ -436,9 +437,13 @@ fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Colo
             is Block.Code -> CodeBlock(b.code, b.lang, under = under)
             is Block.Table -> MarkdownTable(b.rows, color, under)
             is Block.Image -> LocalMarkdownPictures.current?.Line(b.alt, b.src) ?: MarkdownImage(b.alt, b.src)
-        }
+        } }
     }
 }
+
+/** A block, with the files it links if it has any shown with it. */
+@Composable
+private fun Linked(files: List<LinkedFile>?, block: @Composable () -> Unit) { if (files == null) block() else WithLinked(files, block) }
 
 /** What a Bot said (and anyone's markdown): its text as Baude draws a reply's. under: what its code sits on. */
 @Composable

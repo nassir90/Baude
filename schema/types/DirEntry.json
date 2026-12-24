@@ -15,6 +15,10 @@
       "type": "integer",
       "description": "A file's size."
     },
+    "modified": {
+      "type": "number",
+      "description": "When a file was last changed (Unix seconds): one kept elsewhere is fetched again once it has been."
+    },
     "ignored": {
       "type": "boolean",
       "description": "git ignores it."

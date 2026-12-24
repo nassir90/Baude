@@ -522,8 +522,20 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
     var source by remember(path) { mutableStateOf(line != null) }
     val hostLabel = Mesh.label(hostId)
 
+    // (a video, a sound or a PDF played or paged through, a picture shown whole, each read as it's needed: HostFile)
+    val kind = MediaKind.of(name)
+    val media = remember(path) { mutableStateOf<LinkedFile?>(null) }
+    if (kind != null && media.value == null) {
+        val hit = PathCheck.find(ChatPlace(hostId, null, null, emptyList(), sid), path)
+        val size = fileSize
+        LaunchedEffect(hit, size) {
+            if (hit != null) media.value = LinkedFile(kind, hostId, sid, hit.path, hit.size, hit.stamp)
+            else if (size != null) media.value = LinkedFile(kind, hostId, sid, path, size, "$size:")
+        }
+    }
+
     LaunchedEffect(path) {
-        Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 1_000_000, offset = 0, session = sid).json()) { r ->
+        Mesh.ask(hostId, Msg.ReadFile(path = path, limit = if (kind == null) 1_000_000 else 1, offset = 0, session = sid).json()) { r ->
             val f = Msg.File.from(r)
             if (r.optString("op") == Op.FILE && f.error.isNullOrBlank()) {
                 data = Base64.getDecoder().decode(f.data.orEmpty())
@@ -561,7 +573,7 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(name, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(Wording.FileView.onHost(host = hostLabel) + if (cut) " · its first part" else "", style = Type.caption, color = c.dim)
+                Text(Wording.FileView.onHost(host = hostLabel) + if (cut && kind == null) " · its first part" else "", style = Type.caption, color = c.dim)
             }
             if (why == null && data != null && markdown) IconButton(Adwaita.TextXGeneric, // (lit while its source is shown)
                 if (source) Wording.FileView.showRendered else Wording.FileView.showSource,
@@ -573,16 +585,21 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
         }
         Box(Modifier.fillMaxSize().padding(top = 6.dp).inside(c)) {
             val d = data
-            // (decoded once, as big as the screen shows it whole)
-            val screen = ctx.resources.displayMetrics
-            val picture = remember(d, screen.widthPixels, screen.heightPixels) {
-                if (ext in PICTURES && d != null) pictureAt(d, maxOf(screen.widthPixels, screen.heightPixels), ::maxOf) else null
-            }
             val isBinary = remember(d) { d != null && (0 until minOf(d.size, 8192)).any { d[it] == 0.toByte() } }
             when {
                 why != null -> Empty(Wording.FileView.unreadable(path = path, host = hostLabel, why = why!!))
                 d == null -> {}
-                picture != null -> Image(picture, path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+                kind == MediaKind.IMAGE -> media.value?.let { f ->
+                    // (decoded once, as big as the screen shows it whole)
+                    val screen = ctx.resources.displayMetrics
+                    val got = previewOf(f, maxOf(screen.widthPixels, screen.heightPixels), asked = true)
+                    if (got?.picture != null) Image(got.picture, path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+                    else if (got != null) Empty(Wording.Images.cannotShow)
+                }
+                kind != null -> media.value?.let { f ->
+                    HostPage(f, true, 0.dp, Modifier.fillMaxSize().then(if (kind == MediaKind.VIDEO) Modifier.background(androidx.compose.ui.graphics.Color.Black) else Modifier),
+                        ink = if (kind == MediaKind.VIDEO) androidx.compose.ui.graphics.Color.White else c.fg, starts = false)
+                }
                 isBinary -> {
                     Column(
                         Modifier.fillMaxSize().padding(24.dp),

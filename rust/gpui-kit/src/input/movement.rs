@@ -88,16 +88,22 @@ impl InputState {
 
         if let Some((preferred_x, column)) = was_preferred_column {
             // Get display point again to update local_row.
-            let next_display_point = self.text_wrapper.offset_to_display_point(new_offset);
-            let next_point = self.text.offset_to_point(new_offset);
-            let line_start_offset = self.text.line_start_offset(next_point.row);
+            // (a page's by its row: the offset at a row's start may be drawn on the row above, before words put in)
+            let (next_row, local_row) = match self.text_wrapper.page_layout {
+                Some(_) => self.text_wrapper.line_at_row(display_point.row),
+                None => (
+                    self.text.offset_to_point(new_offset).row,
+                    self.text_wrapper.offset_to_display_point(new_offset).local_row,
+                ),
+            };
+            let line_start_offset = self.text.line_start_offset(next_row);
 
             // If in visible range, prefer to use position to get column.
-            if let Some(line) = last_layout.line(next_point.row) {
+            if let Some(line) = last_layout.line(next_row) {
                 if let Some(x) = line.closest_index_for_position(
                     Point {
                         x: preferred_x,
-                        y: line.row_top(next_display_point.local_row, last_layout.line_height),
+                        y: line.row_top(local_row, last_layout.line_height),
                     },
                     last_layout.line_height,
                 ) {
@@ -105,8 +111,19 @@ impl InputState {
                 }
             } else {
                 // Not in visible range, use column directly.
-                let max_line_len = self.text.slice_line(next_point.row).len();
+                let max_line_len = self.text.slice_line(next_row).len();
                 new_offset = line_start_offset + column.min(max_line_len);
+            }
+        }
+
+        // (a place in words put in is where they were put, which may be drawn on the row above: the first of this
+        // row's own words instead)
+        if self.text_wrapper.page_layout.is_some()
+            && self.text_wrapper.offset_to_display_point(new_offset).row < display_point.row
+        {
+            let next = self.next_boundary(new_offset);
+            if self.text_wrapper.offset_to_display_point(next).row == display_point.row {
+                new_offset = next;
             }
         }
 

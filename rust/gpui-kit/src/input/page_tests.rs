@@ -1,0 +1,228 @@
+//! A page's box written in and pointed at while what it draws isn't what its source says (display_map).
+
+use std::{cell::RefCell, rc::Rc};
+
+use gpui::{
+    AppContext as _, Bounds, Context, Entity, HighlightStyle, IntoElement, Modifiers, MouseButton, ParentElement as _,
+    Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+};
+
+use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Undo};
+use crate::actions::SelectRight;
+
+struct Page {
+    input: Entity<InputState>,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(300.)).child(Input::new(&self.input).appearance(false).px_0().py_0().text_size(px(12.)).line_height(px(20.)))
+    }
+}
+
+type Spans = Rc<RefCell<Vec<(usize, LineSpans)>>>;
+
+/// An input in a window of its own, the keyboard in it.
+fn shown(
+    cx: &mut TestAppContext,
+    make: impl FnOnce(&mut Window, &mut Context<InputState>) -> InputState,
+) -> (Entity<InputState>, &mut VisualTestContext) {
+    cx.update(crate::init);
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| make(window, cx));
+        made = Some(input.clone());
+        let page = cx.new(|_| Page { input });
+        crate::Root::new(page, window, cx)
+    });
+    let input = made.expect("made");
+    input.update_in(cx, |i, window, cx| i.focus(window, cx));
+    cx.run_until_parked();
+    (input, cx)
+}
+
+/// A page of text: "** " markup-like stars hidden off the caret's line, and each line's own spans (put) over that.
+fn page<'a>(text: &str, put: &Spans, cx: &'a mut TestAppContext) -> (Entity<InputState>, &'a mut VisualTestContext) {
+    let put = put.clone();
+    let text = text.to_owned();
+    shown(cx, move |window, cx| {
+        InputState::new(window, cx)
+            .auto_grow(1, 1000)
+            .page_layout(move |text, shown, _| {
+                text.split('\n')
+                    .enumerate()
+                    .map(|(n, line)| {
+                        let mut out = PageLine::default();
+                        if let Some((_, spans)) = put.borrow().iter().find(|(row, _)| *row == n) {
+                            out.spans = spans.clone();
+                        }
+                        if !shown.contains(&n) {
+                            line.match_indices("**").for_each(|(i, m)| out.spans.hide(i..i + m.len()));
+                        }
+                        out
+                    })
+                    .collect()
+            })
+            .default_value(text)
+    })
+}
+
+fn act(input: &Entity<InputState>, cx: &mut VisualTestContext, f: impl FnOnce(&mut InputState, &mut Window, &mut Context<InputState>)) {
+    input.update_in(cx, f);
+    cx.run_until_parked();
+}
+
+fn caret(input: &Entity<InputState>, cx: &mut VisualTestContext) -> usize {
+    input.read_with(cx, |i, _| i.cursor())
+}
+
+fn at(input: &Entity<InputState>, cx: &mut VisualTestContext, offset: usize) -> Bounds<Pixels> {
+    input.read_with(cx, |i, _| i.bounds_for_offset(offset)).expect("drawn")
+}
+
+fn click(cx: &mut VisualTestContext, b: Bounds<Pixels>, dx: f32) {
+    let to = point(b.origin.x + px(dx), b.origin.y + b.size.height / 2.);
+    cx.simulate_mouse_down(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn markup_shows_on_the_carets_line_only(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\n**two**\nsix", &Spans::default(), cx);
+    // "one\n" is 4 bytes: the bold line's words are at 6..9.
+    let left = at(&input, cx, 0).origin.x;
+    assert_eq!(at(&input, cx, 6).origin.x, left, "its ** isn't drawn");
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    assert_eq!(caret(&input, cx), 6, "beside the first letter, past the hidden **");
+    assert!(at(&input, cx, 6).origin.x > left, "drawn, the caret on its line");
+    act(&input, cx, |i, w, cx| i.left(&MoveLeft, w, cx));
+    assert_eq!(caret(&input, cx), 5, "and walked through a character at a time");
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(0, w, cx);
+    });
+    assert_eq!(at(&input, cx, 6).origin.x, left, "hidden again");
+}
+
+#[gpui::test]
+fn a_click_on_a_hidden_line_lands_by_the_letter_clicked(cx: &mut TestAppContext) {
+    let (input, cx) = page("one\n**two**\nsix", &Spans::default(), cx);
+    let w = at(&input, cx, 7);
+    click(cx, w, 1.);
+    assert_eq!(caret(&input, cx), 7);
+}
+
+#[gpui::test]
+fn left_and_right_step_over_what_stays_hidden(cx: &mut TestAppContext) {
+    let mut spans = LineSpans::default();
+    spans.hide(1..4);
+    let (input, cx) = page("aXXXb", &Rc::new(RefCell::new(vec![(0, spans)])), cx);
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(1, w, cx);
+        i.right(&MoveRight, w, cx);
+    });
+    assert_eq!(caret(&input, cx), 4);
+    act(&input, cx, |i, w, cx| i.left(&MoveLeft, w, cx));
+    assert_eq!(caret(&input, cx), 1);
+    act(&input, cx, |i, w, cx| i.select_right(&SelectRight, w, cx));
+    assert_eq!(input.read_with(cx, |i, _| i.selection_range()), 1..4);
+}
+
+#[gpui::test]
+fn an_insert_is_drawn_and_never_in_the_text(cx: &mut TestAppContext) {
+    let put = Spans::default();
+    let (input, cx) = page("on Tuesday at noon\nend", &put, cx);
+    let before = at(&input, cx, 11);
+    act(&input, cx, |i, w, cx| i.replace_range(18..18, "!".to_owned(), w, cx));
+    let mut spans = LineSpans::default();
+    spans.insert(10, "Wednesday", HighlightStyle::default());
+    *put.borrow_mut() = vec![(0, spans)];
+    act(&input, cx, |i, _, cx| i.refresh_page_layout(cx));
+
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "on Tuesday at noon!\nend");
+    let (caret_at, after) = (at(&input, cx, 10), at(&input, cx, 11));
+    assert!(after.origin.x > before.origin.x + px(20.), "what follows is moved along");
+    // Anywhere in it is where it was put.
+    click(cx, caret_at, 25.);
+    assert_eq!(caret(&input, cx), 10);
+    act(&input, cx, |i, w, cx| i.right(&MoveRight, w, cx));
+    assert_eq!(caret(&input, cx), 11);
+
+    act(&input, cx, |i, w, cx| {
+        i.select_all_text(cx);
+        i.copy(&Copy, w, cx);
+    });
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("on Tuesday at noon!\nend"));
+
+    act(&input, cx, |i, w, cx| i.undo(&Undo, w, cx));
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "on Tuesday at noon\nend", "the typing, not the insert");
+    assert_eq!(at(&input, cx, 11).origin.x, after.origin.x, "still drawn");
+
+    put.borrow_mut().clear();
+    act(&input, cx, |i, _, cx| i.refresh_page_layout(cx));
+    assert_eq!(at(&input, cx, 11).origin.x, before.origin.x);
+}
+
+#[gpui::test]
+fn up_and_down_pass_rows_that_are_all_insert(cx: &mut TestAppContext) {
+    let mut spans = LineSpans::default();
+    spans.insert(3, "\nput\nin\n", HighlightStyle::default());
+    let (input, cx) = page("onetwo\nend", &Rc::new(RefCell::new(vec![(0, spans)])), cx);
+    // one / put / in / two / end
+    let line = |cx: &mut VisualTestContext, offset| f32::from(at(&input, cx, offset).origin.y - at(&input, cx, 0).origin.y) / 20.;
+    assert_eq!((line(cx, 3), line(cx, 4), line(cx, 7)), (0., 3., 4.));
+    act(&input, cx, |i, w, cx| {
+        i.set_cursor(1, w, cx);
+        i.update_preferred_column();
+        i.down(&MoveDown, w, cx);
+    });
+    assert_eq!(caret(&input, cx), 4);
+    act(&input, cx, |i, w, cx| i.down(&MoveDown, w, cx));
+    assert!((7..=10).contains(&caret(&input, cx)));
+    act(&input, cx, |i, w, cx| i.up(&MoveUp, w, cx));
+    act(&input, cx, |i, w, cx| i.up(&MoveUp, w, cx));
+    assert_eq!(caret(&input, cx), 1);
+}
+
+#[gpui::test]
+fn a_selection_is_drawn_over_its_words_and_not_an_insert_at_its_edge(cx: &mut TestAppContext) {
+    let mut spans = LineSpans::default();
+    spans.hide(0..2);
+    spans.insert(5, "PUT", HighlightStyle::default());
+    let (input, cx) = page("one\n--abcdef", &Rc::new(RefCell::new(vec![(1, spans)])), cx);
+    input.read_with(cx, |i, _| {
+        let line = i.last_layout.as_ref().unwrap().line(1).unwrap();
+        let x = |offset| line.position_for_index(offset, px(20.)).unwrap().x;
+        let ink = |r| line.ink(&r, false, px(20.));
+        let before = ink(0..5);
+        assert_eq!((before.len(), before[0].left(), before[0].right()), (1, px(0.), x(5)));
+        let after = ink(5..7);
+        assert!(after[0].left() > x(5) && after[0].right() == x(7));
+        assert!(ink(0..2).is_empty(), "hidden words have no ink");
+    });
+}
+
+/// A composer or a search field: not one of the page's structures is made for it, so it's as it was before there were any.
+#[gpui::test]
+fn an_input_with_no_page_layout_has_no_map(cx: &mut TestAppContext) {
+    let (input, cx) = shown(cx, |window, cx| {
+        InputState::new(window, cx).auto_grow(1, 9).default_value("# **as** it is, and long enough that it wraps\n> two")
+    });
+    input.read_with(cx, |i, _| {
+        let w = &i.text_wrapper;
+        assert!(w.page_layout.is_none() && w.blocks.is_empty() && w.revealed.is_empty() && w.tables.is_empty());
+        assert!(w.lines.iter().all(|l| l.page.is_none()));
+        let layout = i.last_layout.as_ref().unwrap();
+        assert!(layout.lines.iter().all(|l| !l.is_page() && l.map().is_none()));
+        assert!(w.lines[0].lines_len() > 1);
+        // Its rows are a line height each, one under another, end to end in the source.
+        let line = &layout.lines[0];
+        for (n, row) in w.lines[0].wrapped_lines.iter().enumerate() {
+            let at = line.position_for_index(row.start, px(20.)).unwrap();
+            assert_eq!(at, point(px(0.), n as f32 * px(20.)));
+            assert_eq!(line.closest_index_for_position(at + point(px(0.), px(5.)), px(20.)), Some(row.start));
+        }
+        assert_eq!(line.size(px(20.)).height, w.lines[0].lines_len() as f32 * px(20.));
+    });
+}

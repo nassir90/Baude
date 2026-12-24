@@ -3071,8 +3071,7 @@ impl Record {
         };
         let check = switch_row("spelling", say("proofing.check", &[]), self.proofing.status.clone(), self.store.spell_check, cx, |r,v| r.store.spell_check=v);
         let full = switch_row("full", say("meta_settings.full_width", &[]), None, self.store.full_width, cx, |r, v| r.store.full_width = v);
-        // (no Markup visibility: a page is one box, its markup faint on every line as a message box's, never hidden:
-        // BaudeInternal#674, as Record GTK's since #1507)
+        // (no Markup visibility: a page's markup shows on the caret's line alone: page_looks::layout)
         let (said, when) = crate::version::version();
         let version = kit::action_row(said, Some(when.into()), vec![], vec![], look).into_any_element();
         let backup = switch_row(

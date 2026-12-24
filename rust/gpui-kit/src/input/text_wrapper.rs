@@ -495,6 +495,19 @@ impl TextWrapper {
         return self.text.len();
     }
 
+    /// The line a row is of, and which of its rows it is.
+    pub(super) fn line_at_row(&self, row: usize) -> (usize, usize) {
+        let mut left = row;
+        for (n, line) in self.lines.iter().enumerate() {
+            if left < line.lines_len() {
+                return (n, left);
+            }
+            left -= line.lines_len();
+        }
+        let last = self.lines.len().saturating_sub(1);
+        (last, self.lines.last().map_or(0, |l| l.lines_len().saturating_sub(1)))
+    }
+
     /// The first row from this one on, that way, the caret can be on: not one that's all words put in.
     pub(super) fn caret_row(&self, row: usize, way: isize) -> Option<usize> {
         let mut row = row.min(self.soft_lines.saturating_sub(1));

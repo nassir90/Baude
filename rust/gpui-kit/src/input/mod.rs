@@ -13,6 +13,8 @@ mod movement;
 mod number_input;
 mod otp_input;
 mod page_tables;
+#[cfg(test)]
+mod page_tests;
 pub(crate) mod popovers;
 mod rope_ext;
 mod search;

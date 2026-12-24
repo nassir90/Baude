@@ -75,7 +75,7 @@ impl InputState {
         let was_preferred_column = self.preferred_column;
 
         let mut display_point = self.text_wrapper.offset_to_display_point(offset);
-        display_point.row = display_point.row.saturating_add_signed(move_lines);
+        display_point.row = self.text_wrapper.source_row(display_point.row.saturating_add_signed(move_lines), move_lines > 0);
         display_point.column = 0;
         let mut new_offset = self.text_wrapper.display_point_to_offset(display_point);
 

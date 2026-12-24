@@ -894,9 +894,31 @@ The ferry leaves at eight.".into());
             status: EditStatus::Pending, ..Default::default()
         }).collect();
         let mode = std::env::var("REVIEW_CASE").unwrap_or_else(|_| "page".into());
-        if mode == "long" {
+        if matches!(mode.as_str(), "long" | "unmatched") {
             self.edits[0].new = "The later train crosses the river after the evening service. ".repeat(5);
             self.edits[1].old = "no longer on this page".into();
+        }
+        let mut fixture = None;
+        match mode.as_str() {
+            "two" => fixture = Some(format!("Meet on Tuesday. {}Bring a map before the next inspection. {}", "Leave time for the walk to the station. ".repeat(4), "Follow the blue trail by the water. ".repeat(7))),
+            "down"|"newline"|"quote" => {
+                fixture = Some("First line\n> Tuesday\n| Station | Count |\n| --- | --- |\n| North | 12 |\n\nBring a map.".into());
+                self.edits[0].old = "> Tuesday\n".into();
+                self.edits[0].new = if mode == "newline" { "> Tuesday\n> Wednesday\n" } else { "> Wednesday\n" }.into();
+            }
+            "list" => {
+                fixture = Some("- Tuesday\n- Bring a map".into());
+                self.edits[0].old = "- Tuesday".into();
+                self.edits[0].new = "- Wednesday".into();
+            }
+            "duplicate" => fixture = Some("Tuesday\nBring a map\nTuesday".into()),
+            _ => {}
+        }
+        if let Some(value) = fixture {
+            self.notebook_mut().unwrap().pages.insert("Route".into(),value.clone());
+            let Some(super::Tab::Note(n))=self.tabs.get(self.selected) else { panic!() };
+            if mode=="list" { n.text.update(cx,|i,c|i.set_value(value,window,c)); }
+            else { super::page_editor::set_text(&n.text,&value,window,cx); }
         }
         if mode == "table" {
             let value = "Readings\n\n| Site | Count |\n| --- | --- |\n| **Tuesday** | 4 |\n\nBring a map.";

@@ -705,6 +705,50 @@ pub fn page_edits(text: &str, page: &str, edits: &[wire::Edit]) -> PageEdits {
     out
 }
 
+/// Keep the originally matched occurrence. Once its contents are changed,
+/// another identical phrase elsewhere cannot become the target of Tab.
+pub fn track_edit(edit: &mut wire::Edit, before: &str, after: &str, change: Option<std::ops::Range<usize>>) {
+    if edit.old.is_empty() || edit.gone == Some(true) || before == after { return; }
+    let Some((at, matched)) = place_near(before, &edit.old, proposal_offset(edit)) else {
+        edit.gone = Some(true);
+        return;
+    };
+    let changed = change.unwrap_or_else(|| {
+        let common = before.chars().zip(after.chars()).take_while(|(a,b)| a==b)
+            .map(|(a,_)| a.len_utf8()).sum::<usize>();
+        let tail = before[common..].chars().rev().zip(after[common..].chars().rev())
+            .take_while(|(a,b)| a==b).map(|(a,_)| a.len_utf8()).sum::<usize>();
+        common..before.len()-tail
+    });
+    let pos = if changed.end <= at {
+        at.saturating_add_signed(after.len() as isize - before.len() as isize)
+    } else if changed.start >= at + matched.len() {
+        at
+    } else {
+        edit.gone = Some(true);
+        return;
+    };
+    if after.get(pos..pos+matched.len()) != Some(&matched) {
+        edit.gone = Some(true);
+    } else {
+        edit.start = Some((after[..pos].chars().count() as i64).into());
+    }
+}
+
+pub fn adds_lines(edit: &wire::Edit) -> bool {
+    edit.old.ends_with('\n') && edit.new.len() > edit.old.len() && edit.new.starts_with(&edit.old)
+}
+
+/// Display bullets and pasted Markdown list markers have equal character
+/// counts but different byte widths. Locate in Markdown, then map both ends.
+pub fn shown_range(text: &str, old: &str, near: Option<usize>) -> Option<std::ops::Range<usize>> {
+    let source = crate::markdown_box::to_markdown(text);
+    let (at, matched) = place_near(&source, old, near)?;
+    if source == text { return Some(at..at + matched.len()); }
+    let byte = |pos| text.char_indices().nth(source[..pos].chars().count()).map_or(text.len(), |(n,_)| n);
+    Some(byte(at)..byte(at + matched.len()))
+}
+
 pub fn proposal_offset(edit: &wire::Edit) -> Option<usize> {
     edit.start.as_ref().and_then(baude_wire::Integer::as_i64).and_then(|n| usize::try_from(n).ok())
 }
@@ -1216,6 +1260,21 @@ mod tests {
             Ran::Ask(Ask::Propose(p)) if p.page == "Plans"));
         assert!(run("add_notebook", serde_json::json!({"name": "other"}), &mut books, open.as_deref(), "a4").is_err());
         assert!(run("highlight_pages", serde_json::json!({"pages": ["Home"]}), &mut books, None, "a5").is_err());
+    }
+
+    #[test]
+    fn proposals_do_not_follow_duplicate_words_and_accept_pasted_bullets() {
+        let mut e = wire::Edit { old: "Tuesday".into(), ..Default::default() };
+        track_edit(&mut e, "Tuesday\nTuesday", "é Tuesday\nTuesday", Some(0..0));
+        assert_eq!(proposal_offset(&e),Some(2));
+        track_edit(&mut e, "é Tuesday\nTuesday", "é Friday\nTuesday",Some(3..10));
+        assert_eq!(e.gone,Some(true));
+        for text in ["- a\n- b", "• a\n- b", "• a\n• b"] {
+            assert_eq!(shown_range(text,"- a\n- b",None), Some(0..text.len()));
+        }
+        e.old="A\n".into();
+        e.new="A\nB\n".into();
+        assert!(adds_lines(&e));
     }
 
     #[test]

@@ -370,6 +370,8 @@ fn record_chat_folder_tracks_the_chat_and_disappears_with_the_directory() {
     assert_eq!(chat.folder(), None);
 }
 
+pub type EditMoves = BTreeMap<String, BTreeMap<String, String>>;
+
 #[derive(Default, Deserialize)]
 struct RawStoreFile {
     #[serde(default)]
@@ -401,6 +403,8 @@ struct RawStoreFile {
     #[serde(default)]
     spell_check: Option<bool>,
     #[serde(default)]
+    edit_moves: BTreeMap<String, EditMoves>,
+    #[serde(default)]
     host: Option<String>,
     /// Unknown top-level fields in `records.json` (Meta's conversation, other hosts' moves…), preserved verbatim.
     #[serde(flatten)]
@@ -424,6 +428,7 @@ struct StoreFileWrite<'a> {
     books_width: Option<f64>,
     backup_all: bool,
     spell_check: bool,
+    edit_moves: &'a BTreeMap<String, EditMoves>,
     host: &'a str,
     open: &'a Option<String>,
     /// Unknown top-level fields in `records.json`, written back verbatim.
@@ -454,6 +459,7 @@ pub struct Store {
     pub books_width: Option<f64>,
     pub backup_all: bool,
     pub spell_check: bool,
+    pub edit_moves: BTreeMap<String, EditMoves>,
     pub host: String,
     /// Saved since the backup zip was made.
     pub unzipped: bool,
@@ -570,6 +576,7 @@ impl Store {
             books_width: raw.books_width,
             backup_all: raw.backup_all,
             spell_check: raw.spell_check != Some(false),
+            edit_moves: raw.edit_moves,
             host: raw.host.unwrap_or_else(|| "here".into()),
             path,
             notebooks,
@@ -624,6 +631,7 @@ impl Store {
             books_width: self.books_width,
             backup_all: self.backup_all,
             spell_check: self.spell_check,
+            edit_moves: &self.edit_moves,
             host: &self.host,
             open: &self.open,
             rest: &self.rest,
@@ -659,6 +667,37 @@ impl Store {
             return false;
         }
         true
+    }
+
+    /// Collapse successive renames while offline. Retain the host's original source name.
+    pub fn queue_edit_moves(&mut self, book: String, names: BTreeMap<String, String>) {
+        let books = self.edit_moves.entry(self.host.clone()).or_default();
+        let pending = books.entry(book).or_default();
+        let targets: std::collections::BTreeSet<_> = pending.values().cloned().collect();
+        for name in pending.values_mut() {
+            if let Some(new) = names.get(name) { name.clone_from(new); }
+        }
+        for (old,new) in names {
+            if !targets.contains(&old) { pending.entry(old).or_insert(new); }
+        }
+        pending.retain(|old,new| old != new);
+        books.retain(|_,moves| !moves.is_empty());
+        if books.is_empty() { self.edit_moves.remove(&self.host); }
+    }
+
+    /// A rename can itself be renamed before its acknowledgement arrives.
+    pub fn edit_moves_sent(&mut self, host: &str, sent: EditMoves) {
+        let books = self.edit_moves.entry(host.to_owned()).or_default();
+        for (id,moves) in sent {
+            let pending = books.entry(id).or_default();
+            let rest: Vec<_> = moves.into_iter().map(|(old, sent)| {
+                let latest = pending.remove(&old).unwrap_or(old);
+                (sent,latest)
+            }).collect();
+            pending.extend(rest.into_iter().filter(|(a,b)| a!=b));
+        }
+        books.retain(|_,moves| !moves.is_empty());
+        if books.is_empty() { self.edit_moves.remove(host); }
     }
 
     /// Written now, whole, in place of the file (the file as it was kept in backups/ first: backup); each page's file
@@ -846,6 +885,27 @@ mod tests {
         let edit = |id| crate::record::hosted::pages_change(id, BTreeMap::from([("Home".into(),Some("new".into()))]), BTreeMap::new());
         assert!(!store.take_changes(&[edit(id),edit("missing".into())]));
         assert_eq!(store.notebooks,before);
+    }
+
+    #[test]
+    fn unsent_proposal_moves_survive_reopening_and_acknowledgement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut store = Store::at(path.clone());
+        let host = store.host.clone();
+        let rename = |a: &str,b: &str| BTreeMap::from([(a.to_owned(),b.to_owned())]);
+        store.queue_edit_moves("book".into(), rename("A","B"));
+        let sent = store.edit_moves[&host].clone();
+        fs::write(&path,store.serialize_bytes().unwrap()).unwrap();
+        let mut store = Store::at(path);
+        assert_eq!(store.edit_moves[&host],sent);
+        store.queue_edit_moves("book".into(),rename("B","C"));
+        assert_eq!(store.edit_moves[&host]["book"],rename("A","C"));
+        store.edit_moves_sent(&host,sent);
+        assert_eq!(store.edit_moves[&host]["book"],rename("B","C"));
+        let sent = store.edit_moves[&host].clone();
+        store.edit_moves_sent(&host,sent);
+        assert!(store.edit_moves.is_empty());
     }
 
     #[test]

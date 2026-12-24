@@ -509,7 +509,9 @@ impl Record {
             assert!(ready,"no review rows in the input");
             frame(cx).await;
             weak.update(cx,|this,c| {
-                assert_eq!(input.read(c).value(),original);
+                let shown = input.read(c).value();
+                if mode=="list" { assert!(shown.contains("- Bring"), "fixture must retain a pasted hyphen"); }
+                assert_eq!(client_core::markdown_box::to_markdown(&shown),original.as_ref());
                 assert_eq!(this.notebook().unwrap().pages[&page],original.as_ref());
                 assert_eq!(client_core::record::store::Store::open().find(&id).unwrap().pages[&page],original.as_ref());
             }).unwrap();
@@ -517,15 +519,17 @@ impl Record {
                 let keystroke=gpui::Keystroke{key:key.into(),modifiers:gpui::Modifiers{platform:key=="z" && cfg!(target_os="macos"),control:key=="z" && !cfg!(target_os="macos"),..Default::default()},..Default::default()};
                 cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
             };
-            if matches!(mode.as_str(),"delete"|"restore"|"accept"|"reject"|"card") {
-                // 1100 x 720 light fixture, in logical window points.
-                let (x,y) = match mode.as_str() {
-                    "card" => (1049.,201.),
-                    "accept" => (298.,154.),
-                    "reject" => (317.,154.),
-                    _ => (41.,125.),
-                };
-                let position=gpui::point(px(x),px(y));
+            let bounds = |key: &str| super::edits::CONTROLS.with_borrow(|m| *m.get(key).unwrap_or_else(|| panic!("missing {key}: {:?}", m.keys())));
+            if let Some(target) = match mode.as_str() {
+                "card" => Some("card-e1-true"),
+                "accept" => Some("page-Tuesday-true"),
+                "reject" => Some("page-Tuesday-false"),
+                "unmatched" => Some("page-a map-false"),
+                "green" => Some("green-Tuesday"),
+                "delete"|"restore" => Some("Archive"),
+                _ => None,
+            } {
+                let position=bounds(target).center();
                 for event in [
                     E::MouseMove(gpui::MouseMoveEvent{position,..Default::default()}),
                     E::MouseDown(gpui::MouseDownEvent{position,button:B::Left,click_count:1,..Default::default()}),
@@ -555,10 +559,42 @@ impl Record {
                     }
                 }
                 "table" => {
-                    cx.update(|_,c| assert!(!input.read(c).table_preview_at(original.find("Tuesday").unwrap()))).unwrap();
+                    cx.update(|_,c| { assert!(!input.read(c).table_preview_at(original.find("Tuesday").unwrap())); assert!(bounds("green-Tuesday").size.width>px(1.)); }).unwrap();
                 }
-                "accept"|"reject"|"keys"|"rename"|"card" => {
-                    if mode=="keys" || mode=="rename" {
+                "unmatched" => weak.update(cx,|this,_| {
+                    assert_eq!(this.edits.len(),1);
+                    assert_eq!(this.edits[0].id,"Tuesday");
+                }).unwrap(),
+                "duplicate" => {
+                    input.update_in(cx,|i,w,c|i.replace_range(0..7,"Friday",w,c)).unwrap();
+                    frame(cx).await;
+                    weak.update(cx,|this,_|assert_eq!(this.edits[0].gone, Some(true))).unwrap();
+                    input.update_in(cx,|i,w,c|{ i.set_cursor(i.text().len(),w,c); i.focus(w,c); }).unwrap();
+                    frame(cx).await;
+                    key("tab",cx);
+                    frame(cx).await;
+                    weak.update(cx,|this,c| {
+                        assert_eq!(this.edits.len(),2);
+                        assert!(!input.read(c).value().contains("Wednesday"));
+                    }).unwrap();
+                }
+                "down" => {
+                    let at=original.find("Tuesday").unwrap();
+                    input.update_in(cx,|i,w,c|{ i.set_cursor(at,w,c); i.focus(w,c); }).unwrap();
+                    frame(cx).await;
+                    key("down",cx);
+                    frame(cx).await;
+                    cx.update(|_,c| assert!(input.read(c).cursor()>=original.find("| Station").unwrap())).unwrap();
+                    key("up",cx);
+                    frame(cx).await;
+                    cx.update(|_,c| assert!((at-2..=at+7).contains(&input.read(c).cursor()))).unwrap();
+                }
+                "accept"|"reject"|"keys"|"rename"|"card"|"green"|"list" => {
+                    if mode=="green" {
+                        key("tab",cx);
+                        frame(cx).await;
+                    }
+                    if mode=="keys" || mode=="rename" || mode=="list" {
                         input.update_in(cx,|i,w,c|{ i.set_cursor(original.find("Tuesday").unwrap()+1,w,c); i.focus(w,c); }).unwrap();
                         frame(cx).await;
                         key("tab",cx);
@@ -567,7 +603,7 @@ impl Record {
                     weak.update(cx,|this,c|{
                         assert_eq!(this.edits.len(),1);
                         let expected = if mode=="reject" { original.to_string() } else { original.replace("Tuesday","Wednesday") };
-                        assert_eq!(input.read(c).value().as_ref(),expected);
+                        assert_eq!(client_core::markdown_box::to_markdown(&input.read(c).value()),expected);
                         assert_eq!(this.notebook().unwrap().pages[&page],expected);
                     }).unwrap();
                     if mode=="keys" {
@@ -586,7 +622,28 @@ impl Record {
                         }).unwrap();
                     }
                 }
-                "page"|"long"|"meta" => (),
+                "meta" => assert!(bounds("card-e1-true").size.width > px(0.)),
+                "long" => cx.update(|_,c|{
+                    let first=input.read(c).bounds_for_offset(0).unwrap();
+                    assert!(bounds("page-Tuesday-true").top()>first.top()+px(40.));
+                    assert!(bounds("page-a map-false").top()>bounds("page-Tuesday-true").top());
+                }).unwrap(),
+                "page"|"two"|"quote"|"newline" => {
+                    let green=bounds("green-Tuesday");
+                    let word=cx.update(|_,c|input.read(c).bounds_for_offset(original.find("Tuesday").unwrap()).unwrap()).unwrap();
+                    if matches!(mode.as_str(),"quote"|"newline") {
+                        assert!(green.top()>word.top() && green.top()-word.top()<px(32.));
+                    } else {
+                        assert!((green.top()-word.top()).abs()<px(3.) && green.left()>word.left());
+                    }
+                    assert!(bounds("green-a map").top()>green.top());
+                    if mode == "newline" || mode == "quote" {
+                        weak.update(cx, |this,_| {
+                            let Some(Tab::Note(note)) = this.tabs.get(this.selected) else { panic!() };
+                            assert_eq!(note.marks.borrow().len(), if mode == "newline" { 1 } else { 2 });
+                        }).unwrap();
+                    }
+                }
                 _ => panic!("unknown review case"),
             }
             eprintln!("Decision check passed {mode}");

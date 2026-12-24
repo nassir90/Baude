@@ -1,5 +1,5 @@
 //! The notebook host owns pending changes. Only acceptance edits the source.
-//! A proposal occupies display rows immediately below the passage it replaces.
+//! Partial replacements flow beside their passage. Complete lines go beneath it.
 
 use std::time::Duration;
 
@@ -13,12 +13,25 @@ use gpui::{Context, div, prelude::*, px};
 use gpui::{Entity, Focusable, Pixels, Window};
 use gpui_kit::{ActiveTheme, input::InputState};
 
+#[cfg(feature = "snapshot")]
+thread_local! {
+    pub(super) static CONTROLS: std::cell::RefCell<std::collections::BTreeMap<String, gpui::Bounds<Pixels>>> = Default::default();
+}
+
+#[cfg(feature = "snapshot")]
+pub(super) fn measured(el: gpui::Div, key: String) -> gpui::Div {
+    el.on_children_prepainted(move |children,_,_| {
+        if let Some(bounds) = children.first() {
+            CONTROLS.with_borrow_mut(|m| m.insert(key.clone(), *bounds));
+        }
+    })
+}
+
 fn placed(text: &str, edit: &Edit) -> Option<std::ops::Range<usize>> {
     if edit.gone == Some(true) {
         return None;
     }
-    let (at, old) = record_meta::place_near(text, &with_bullets(&edit.old), record_meta::proposal_offset(edit))?;
-    Some(at..at + old.len())
+    record_meta::shown_range(text, &edit.old, record_meta::proposal_offset(edit))
 }
 
 use super::{Record, Tab, bots_runtime};
@@ -34,10 +47,25 @@ impl Record {
                 let asked = weak.update(cx, |this, _| {
                     let id = this.current.clone()?;
                     let client = this.host_link().map(|(c, _)| c)?;
-                    Some((id, client, this.store.host.clone()))
+                    Some((id, client, this.store.host.clone(), this.store.edit_moves.get(&this.store.host).cloned()))
                 });
                 let Ok(asked) = asked else { break };
-                if let Some((id, client, host)) = asked {
+                if let Some((id, client, host, moves)) = asked {
+                    if let Some(moved) = moves {
+                        use client_core::wire::types::{Notes, NotesOp, NotesReply};
+                        let request = Notes { op: NotesOp::Value, req: None, trace: None,
+                            action: Some("write".into()), have: None, changes: Some(vec![]), moved: Some(moved.clone()) };
+                        let sender = client.clone();
+                        let result = bots_runtime().spawn(async move {
+                            call::<_, NotesReply>(Some(sender), &request).await
+                        }).await;
+                        if matches!(result, Ok(Ok(reply)) if reply.error.is_none()) {
+                            let _ = weak.update(cx, |this, _| {
+                                this.store.edit_moves_sent(&host, moved);
+                                this.save_now();
+                            });
+                        }
+                    }
                     let q = Edits {
                         notebook: Some(id.clone()),
                         ..Default::default()
@@ -58,9 +86,24 @@ impl Record {
                                 .collect();
                             // (one decided here that the host still lists: its answer's on its way, not shown again)
                             this.decided.retain(|d| waiting.iter().any(|e| e.id == *d));
-                            let pending: Vec<Edit> =
+                            let mut pending: Vec<Edit> =
                                 waiting.into_iter().filter(|e| !this.decided.contains(&e.id)).collect();
+                            for edit in &mut pending {
+                                if let Some(name) = this.store.edit_moves.get(&host).and_then(|b| b.get(&id)).and_then(|m| m.get(&edit.page)) {
+                                    edit.page.clone_from(name);
+                                }
+                                if let Some(old) = this.edits.iter().find(|old| old.id == edit.id && old.old == edit.old) {
+                                    edit.start.clone_from(&old.start);
+                                    if old.gone == Some(true) { edit.gone = old.gone; }
+                                }
+                            }
                             if pending != this.edits {
+                                if let Some(Tab::Note(note)) = this.tabs.get(this.selected)
+                                    && let Some(edit) = pending.iter().find(|e| e.page == note.page && !this.edits.iter().any(|a| a.id==e.id))
+                                    && let Some(at) = placed(&note.text.read(cx).value(),edit)
+                                {
+                                    note.text.update(cx, |s,c| s.reveal_review(at.end,c));
+                                }
                                 this.edits = pending;
                                 this.mark_edits();
                                 cx.notify();
@@ -86,6 +129,7 @@ impl Record {
                         Some(&e.notebook) == open.as_ref()
                             && e.page == n.page
                             && !e.old.is_empty()
+                            && !record_meta::adds_lines(e)
                             && e.gone != Some(true)
                     })
                     .map(|e| (e.old.clone(), record_meta::proposal_offset(e)))
@@ -115,24 +159,7 @@ impl Record {
                 edit.page.clone_from(name);
             }
         }
-        // records.json is saved separately. The host owns edits.json and moves
-        // outstanding edits with the existing Notes request, without rewriting pages.
-        use client_core::wire::types::{Notes, NotesOp, NotesReply};
-        let Some((client, _)) = self.host_link() else { return };
-        let request = Notes {
-            op: NotesOp::Value,
-            req: None,
-            trace: None,
-            action: Some("write".into()),
-            have: None,
-            changes: Some(vec![]),
-            moved: Some(std::collections::BTreeMap::from([(id, names)])),
-        };
-        bots_runtime().spawn(async move {
-            if let Err(why) = call::<_, NotesReply>(Some(client), &request).await {
-                eprintln!("Record: could not move pending edits: {why}");
-            }
-        });
+        self.store.queue_edit_moves(id, names);
     }
 
     pub(super) fn step_edit(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,9 +224,13 @@ impl Record {
         let Some(edit) = self
             .edits
             .iter()
-            .find(|e| {
-                e.page == note.page && placed(&value, e).is_some_and(|r| (r.start..=r.end).contains(&input.cursor()))
+            .filter(|e| e.page == note.page)
+            .filter_map(|e| {
+                let r = placed(&value, e)?;
+                (r.start..=r.end).contains(&input.cursor()).then_some((r.len(),e))
             })
+            .min_by_key(|(len,_)| *len)
+            .map(|(_,e)| e)
             .cloned()
         else {
             return false;
@@ -233,8 +264,11 @@ impl Record {
             };
             let edit = edit.clone();
             let visit = accept && site != "page";
+            let button = div();
+            #[cfg(feature = "snapshot")]
+            let button = measured(button, format!("{}-{}-{accept}",if visit {"card"} else {"page"},edit.id));
             pair = pair.child(
-                div()
+                button
                     .id(gpui::SharedString::from(format!("review-{site}-{}-{accept}", edit.id)))
                     .role(gpui::Role::Button)
                     .aria_label(tip.clone())
@@ -278,8 +312,8 @@ impl Record {
             .peekable();
         if edits.peek().is_none() {
             if state.has_review_space() {
-                input.update(cx, |s, _| {
-                    s.review_space(&[], px(0.));
+                input.update(cx, |s, c| {
+                    s.inline_reviews(&[], &[], px(0.), window, c);
                 });
             }
             return vec![];
@@ -291,69 +325,92 @@ impl Record {
         let mut wrapper = cx.text_system().line_wrapper(window.text_style().font(), size);
         let available = (width - line * 2.).max(size);
         let text = state.value();
-        let mut changes = vec![];
-        for edit in edits {
-            let at = placed(&text, edit);
+        let mut inline = vec![];
+        let mut below = vec![];
+        let mut order: Vec<_> = edits.map(|e| (placed(&text, e), e)).collect();
+        order.sort_by_key(|(at, _)| at.as_ref().map_or(text.len(), |r| r.end));
+        for (at, edit) in order {
             let end = at.as_ref().map_or(text.len(), |r| r.end);
-            use gpui_kit::input::RopeExt as _;
-            let row = state.text().offset_to_point(end).row;
-            let mut rows = vec![];
-            for part in edit.new.split('\n') {
+            let start = at.as_ref().map_or(end, |r| r.start);
+            let old = &text[start..end];
+            let anchor = start + old.trim_end_matches('\n').len();
+            let whole = !old.is_empty() && (old.contains('\n') ||
+                (start == 0 || text[..start].ends_with('\n')) &&
+                (end == text.len() || text[end..].starts_with('\n')));
+            let replacement = if at.is_some() && record_meta::adds_lines(edit) {
+                &edit.new[edit.old.len()..]
+            } else { &edit.new };
+            let replacement = replacement.trim_end_matches('\n');
+            let mut shown = edit.clone();
+            if at.is_none() { shown.gone = Some(true); }
+            let mut pieces = vec![];
+            for part in replacement.split('\n') {
                 let mut from = 0;
-                for stop in wrapper.wrap_line(
-                    &[gpui::LineFragment::text(part)],
-                    available,
-                    gpui::IndentAdjustment::NoIndent,
-                ) {
-                    rows.push(part[from..stop.ix].to_owned());
+                for stop in wrapper.wrap_line(&[gpui::LineFragment::text(part)], available,
+                    gpui::IndentAdjustment::NoIndent) {
+                    pieces.push(part[from..stop.ix].to_owned());
                     from = stop.ix;
                 }
-                rows.push(part[from..].to_owned());
+                pieces.push(part[from..].to_owned());
             }
-            changes.push((row, edit, rows, at.is_some()));
-        }
-        changes.sort_by_key(|c| c.0);
-        let requests: Vec<_> = changes.iter().map(|(row, _, lines, _)| (*row, lines.len())).collect();
-        let tops = input.update(cx, |state, _| state.review_space(&requests, line));
-        let bg = cx.theme().success.opacity(0.24);
-        changes
-            .into_iter()
-            .zip(tops)
-            .map(|((_, edit, rows, found), top)| {
-                let mut block = div()
-                    .absolute()
-                    .left_0()
-                    .top(top)
-                    .flex()
-                    .flex_col()
-                    .text_size(size)
-                    .line_height(line);
-                let count = rows.len();
-                for (i, row) in rows.into_iter().enumerate() {
-                    let mut strip = div()
-                        .flex()
-                        .h(line)
-                        .flex_none()
-                        .items_center()
-                        .child(div().bg(bg).h(line).whitespace_nowrap().child(row));
-                    if i + 1 == count {
-                        let mut shown = edit.clone();
-                        if !found {
-                            shown.gone = Some(true);
-                        }
-                        strip = strip.child(self.decision_buttons(&shown, "page", line, cx));
-                    }
-                    block = block.child(strip);
+            if whole || replacement.contains('\n') || at.is_none() {
+                use gpui_kit::input::RopeExt as _;
+                below.push((state.text().offset_to_point(anchor).row, shown, pieces, anchor));
+            } else {
+                let last = pieces.len()-1;
+                for (i, part) in pieces.into_iter().enumerate() {
+                    let width = window.text_system().shape_line(part.clone().into(), size,
+                        &[window.text_style().to_run(part.len())], None).width;
+                    let controls = (i == last).then(|| shown.clone());
+                    let extent = if controls.is_some() { width + line * 2. } else { width };
+                    inline.push((end, extent, part, controls));
                 }
-                block.into_any_element()
-            })
-            .collect()
+            }
+        }
+        let gaps: Vec<_> = inline.iter().map(|(at, width, ..)| (*at,*width)).collect();
+        let requests: Vec<_> = below.iter().map(|(row, _, lines, _)| (*row, lines.len())).collect();
+        let (points, tops) = input.update(cx, |s,c| s.inline_reviews(&gaps, &requests, line, window, c));
+        let bg = cx.theme().background.blend(cx.theme().success.opacity(0.24));
+        let mut result = Vec::new();
+        let mut piece = |x, y, part: String, edit: Option<&Edit>, at: usize| {
+            let target = input.clone();
+            let strip = div();
+            #[cfg(feature = "snapshot")]
+            let strip = if let Some(e) = edit { measured(strip, format!("green-{}", e.id)) } else { strip };
+            let strip = strip.absolute().left(x).top(y).flex().h(line).items_center()
+                .text_size(size).line_height(line)
+                .child(div().bg(bg).h(line).whitespace_nowrap().child(part)
+                    .on_mouse_down(gpui::MouseButton::Left, move |_,w,c| {
+                        c.stop_propagation();
+                        target.update(c, |s,c| {
+                            s.set_cursor(at.min(s.text().len()), w, c);
+                            s.focus(w,c);
+                        });
+                    }))
+                .children(edit.map(|e| self.decision_buttons(e, "page", line, cx)));
+            result.push(strip.into_any_element());
+        };
+        for ((at, _, part, edit), point) in inline.into_iter().zip(points) {
+            piece(point.x, point.y, part, edit.as_ref(), at);
+        }
+        for ((_, edit, rows, end), top) in below.into_iter().zip(tops) {
+            let count = rows.len();
+            for (i, row) in rows.into_iter().enumerate() {
+                piece(px(0.), top + i * line, row, (i+1 == count).then_some(&edit), end);
+            }
+        }
+        result
     }
 
     /// An edit accepted (what it puts in made in the page where its passage is now, saved, sent first) or rejected
     /// (the page left as it is); either way it goes from the page and its host is told.
     pub(super) fn decide_edit(&mut self, edit: &Edit, accept: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if !record_meta::current_proposal(self.current.as_deref(), &self.edits, edit) {
+        // An unmatched proposal is displayed with a local gone flag. Reject
+        // addresses the id, but Accept must still match the exact revision.
+        let current = self.edits.iter().find(|e| e.id == edit.id && e.notebook == edit.notebook);
+        if self.current.as_ref() != Some(&edit.notebook) || current.is_none()
+            || (accept && !record_meta::current_proposal(self.current.as_deref(), &self.edits, edit))
+        {
             return;
         }
         if accept {
@@ -365,7 +422,7 @@ impl Record {
                 && self
                     .notebook()
                     .and_then(|b| b.pages.get(&edit.page))
-                    .is_none_or(|t| with_bullets(t) != n.text.read(cx).value().as_ref())
+                    .is_none_or(|t| t != &client_core::markdown_box::to_markdown(&n.text.read(cx).value()))
             {
                 return self.toast(
                     "What it changes isn't on the page as it was: nothing's changed",
@@ -381,7 +438,10 @@ impl Record {
                     cx,
                 );
             };
-            nb.pages.insert(edit.page.clone(), now.clone());
+            let before = nb.pages.insert(edit.page.clone(), now.clone()).unwrap_or_default();
+            for other in self.edits.iter_mut().filter(|e| e.page==edit.page && e.id!=edit.id) {
+                record_meta::track_edit(other, &before, &now, None);
+            }
             for tab in &self.tabs {
                 if let Tab::Note(n) = tab
                     && n.page == edit.page

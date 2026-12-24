@@ -1,11 +1,12 @@
 set -eu
 if test -z "${REVIEW_CASE:-}"; then
-    for mode in page long table meta card accept reject keys rename step delete restore; do
+    for mode in page two green unmatched down newline quote list duplicate long table meta card accept reject keys rename step delete restore; do
         REVIEW_CASE="$mode" bash "$0" "$1"
     done
     exit 0
 fi
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/record-review.XXXXXX")
+trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
@@ -20,6 +21,9 @@ export RECORD_DATA="$sandbox/records"
 mkdir -p "$RECORD_DATA"
 touch "$RECORD_DATA/.decisions"
 export REVIEW_CASE=${REVIEW_CASE:-page}
-RECORD_ACT=page-decisions "$1" --snapshot "$sandbox/check.png" --size 1100x720 --scene light >"$sandbox/check.log" 2>&1 || { tail "$sandbox/check.log"; exit 1; }
+RECORD_ACT=page-decisions "$1" --snapshot "$sandbox/check.png" --size 1100x720 --scene "${REVIEW_THEME:-light}" >"$sandbox/check.log" 2>&1 || { tail "$sandbox/check.log"; exit 1; }
 grep "Decision check passed $REVIEW_CASE" "$sandbox/check.log" || { tail "$sandbox/check.log"; exit 1; }
-echo "$sandbox"
+if test -n "${REVIEW_OUTPUT:-}"; then
+    mkdir -p "$REVIEW_OUTPUT"
+    cp "$sandbox/check.png" "$REVIEW_OUTPUT/$REVIEW_CASE-${REVIEW_THEME:-light}.png"
+fi

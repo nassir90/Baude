@@ -733,6 +733,24 @@ impl TextElement {
                 if range.start == 0 && line_layout.inset > px(0.) {
                     line_layout.marker = shaped_line.x_for_index(if line.starts_with("> ") { 2 } else { 1 });
                 }
+                // Keep source byte indices intact while leaving room for the review overlays.
+                let mut shaped_line = shaped_line;
+                let mut gaps = text_wrapper.gaps.iter().filter(|(row, soft, _, _)|
+                    *row == visible_range.start + ix && *soft == wrapped_lines.len()).peekable();
+                if gaps.peek().is_some() {
+                    shaped_line = shaped_line.with_len(range.len());
+                    let layout = std::sync::Arc::get_mut(&mut *shaped_line).unwrap();
+                    for &(_, _, at, width) in gaps {
+                        for run in &mut layout.runs {
+                            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                            for glyph in glyphs.iter_mut().filter(|g| g.index >= at) {
+                                glyph.position.x += width;
+                            }
+                            run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
+                        }
+                        layout.width += width;
+                    }
+                }
                 wrapped_lines.push(shaped_line);
             }
 
@@ -1440,7 +1458,7 @@ impl Element for TextElement {
                 continue;
             }
             if line.inset > px(0.) {
-                window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), line.size(line_height).height)), rule));
+                window.paint_quad(fill(Bounds::new(p, size(px(cx.theme().quote_width), line.wrapped_lines.len() * line_height)), rule));
             }
             _ = line.paint(p, line_height, window, cx);
             if let Some(selection) = &page_selection {

@@ -1922,7 +1922,12 @@ impl Record {
                 && n.pages.get(&page) != Some(&text)
             {
                 n.fresh = n.fresh && text.trim().is_empty();
-                n.pages.insert(page, text);
+                let before = n.pages.insert(page.clone(), text.clone()).unwrap_or_default();
+                let delta = input.read(cx).page_delta(&before);
+                for e in this.edits.iter_mut().filter(|e| e.page == page) {
+                    client_core::record::meta::track_edit(e, &before, &text, delta.clone());
+                }
+                this.mark_edits();
                 this.save_soon(cx);
             }
         });
@@ -3236,19 +3241,21 @@ impl Record {
                 .into_any_element()
         };
         // (a row, as a chat's in Baude's left bar: in from its padding by its depth, its tree's lines over the gap)
-        let row = |id: gpui::ElementId, label: String, depth: usize, picked: bool, faint: bool, geometry: tree::Geometry| {
-            let inner = tree::line(depth)
-                .id(id)
+        let row = |id: gpui::ElementId, label: String, depth: usize, picked: bool, faint: bool, removed: bool, geometry: tree::Geometry| {
+            let inner = tree::line(depth);
+            #[cfg(feature = "snapshot")]
+            let inner = if label=="Archive" { edits::measured(inner,label.clone()) } else { inner };
+            let inner = inner.id(id)
                 .rounded(px(6.))
                 .when(picked, |el| el.bg(ink.opacity(0.1)))
-                .hover(|el| el.bg(ink.opacity(0.05)))
+                .when(!removed, |e| e.hover(|el| el.bg(ink.opacity(0.05))))
                 .cursor_pointer()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .when(faint, |el| el.text_color(theme.muted_foreground))
+                        .when(faint && !removed, |el| el.text_color(theme.muted_foreground))
                         .child(label),
                 );
             let segments = geometry.segments(tree::ROW, ink.opacity(0.35));
@@ -3278,7 +3285,7 @@ impl Record {
             let picked = shown.as_deref() == Some(name.as_str());
             let geometry = tree::Geometry::pages(&depths, i);
             let (inner, segments) =
-                row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), geometry);
+                row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), matches!(marks.get(name), Some(PageMark::Removed(_))), geometry);
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
             let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
@@ -3286,7 +3293,8 @@ impl Record {
             if let Some(PageMark::Removed(_)) = marks.get(name) {
                 let name = name.clone();
                 let m = me.clone();
-                rows.push(wrap(inner.line_through().on_click(move |_, _, cx| m.update(cx, |this, cx| {
+                let removed = tints[&name];
+                rows.push(wrap(inner.bg(removed).text_color(theme.danger).line_through().on_click(move |_, _, cx| m.update(cx, |this, cx| {
                     let Some(PageMark::Removed(text)) = this.page_marks().remove(&name) else { return };
                     let at = match this.tabs.iter().position(|t| matches!(t, Tab::Deleted(p, _) if *p == name)) {
                         Some(i) => i,
@@ -3453,7 +3461,7 @@ impl Record {
                 let picked = current.as_deref() == Some(id.as_str());
                 let geometry = tree::Geometry::of_depths(&flat, i, |_| 0., |_| 0.);
                 let mark = book_mark(&id,i,&name);
-                let (inner, segments) = row(("book", i).into(), name, 0, picked, false, geometry);
+                let (inner, segments) = row(("book", i).into(), name, 0, picked, false, false, geometry);
                 let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
@@ -3882,7 +3890,7 @@ impl Record {
                 div().id("removed-page").size_full().overflow_y_scroll()
                     .child(width(div(), 820.).p(px(22.)).flex().flex_col().gap(px(8.))
                         .child(div().bg(color).text_size(px(26. * self.scale)).line_through().child(short_page(page).to_owned()))
-                        .child(div().bg(color).child(div().line_through().child(text.clone()))))
+                        .child(div().bg(color).line_through().child(gpui_kit::text::TextView::markdown("removed-body", text.clone(), window, cx).selectable(true))))
                     .into_any_element()
             }
             Some(Tab::Fixes) => div()

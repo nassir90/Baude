@@ -57,6 +57,8 @@ pub(super) struct TextWrapper {
     /// Total wrapped lines (Inlucde the first line), value is start and end index of the line.
     soft_lines: usize,
     pub(super) reviewing: bool,
+    // Source row, soft row, byte within the soft row, width of the inline controls.
+    pub(super) gaps: Vec<(usize, usize, usize, Pixels)>,
     font: Font,
     font_size: Pixels,
     /// If is none, it means the text is not wrapped
@@ -87,6 +89,7 @@ impl TextWrapper {
             wrap_width,
             soft_lines: 0,
             reviewing: false,
+            gaps: Vec::new(),
             longest_row: LongestRow::default(),
             lines: Vec::new(),
             corner: None,
@@ -105,6 +108,85 @@ impl TextWrapper {
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.soft_lines
+    }
+
+    /// Rewrap the affected source lines with one virtual element per piece of
+    /// proposed text. Only the wrapper sees the virtual indices.
+    pub(super) fn insertions(&mut self, requests: &[(usize, Pixels)], window: &Window, cx: &mut App) -> Vec<(usize, usize, Pixels)> {
+        self.restore_rows();
+        let mut positions = Vec::new();
+        let mut next = 0;
+        while next < requests.len() {
+            let row = self.text.offset_to_point(requests[next].0).row;
+            let start = self.text.line_start_offset(row);
+            let line = &mut self.lines[row];
+            let text = line.line.to_string();
+            let block = self.blocks[row];
+            let inset = block.inset();
+            let marker = if inset > px(0.) && text.starts_with("> ") { 2 } else { 0 };
+            let mut last = marker;
+            let mut fragments = Vec::new();
+            let first = next;
+            while let Some(&(offset, width)) = requests.get(next) {
+                if offset > start + text.len() { break; }
+                let at = (offset - start).max(last);
+                fragments.push(LineFragment::text(&text[last..at]));
+                fragments.push(LineFragment::element(width, 1));
+                next += 1;
+                last = at;
+            }
+            fragments.push(LineFragment::text(&text[last..]));
+            let size = self.font_size * block.scale();
+            let mut wrapper = cx.text_system().line_wrapper(self.font.clone(), size);
+            let width = (self.wrap_width.unwrap_or(Pixels::MAX) - inset).max(px(1.));
+            let breaks = wrapper.wrap_line(&fragments, width, gpui::IndentAdjustment::NoIndent);
+            self.full_rows.push((row, std::mem::take(&mut line.wrapped_lines)));
+            let mut cursor = first;
+            let mut from = 0;
+            for boundary in breaks.into_iter().map(|b| b.ix + marker)
+                .chain(std::iter::once(text.len() + next - first)) {
+                let mut shift = px(0.);
+                let soft = line.wrapped_lines.len();
+                while cursor < next {
+                    let (at, w) = requests[cursor];
+                    let local = (at - start).max(marker);
+                    if local + cursor - first >= boundary { break; }
+                    let prefix = &text[from.max(marker)..local];
+                    let run = gpui::TextRun { len: prefix.len(), font: self.font.clone(), color: gpui::black(),
+                        background_color: None, underline: None, strikethrough: None };
+                    let x = window.text_system().shape_line(prefix.to_owned().into(), size, &[run], None).width;
+                    positions.push((row, soft, inset + x + shift));
+                    self.gaps.push((row, soft, local - from, w));
+                    shift += w;
+                    cursor += 1;
+                }
+                let end = boundary - (cursor - first);
+                line.wrapped_lines.push(from..end);
+                from = end;
+            }
+        }
+        self.soft_lines = self.lines.iter().map(LineItem::lines_len).sum();
+        positions
+    }
+
+    /// Skip display-only lines in either direction, including continuation
+    /// lines occupied entirely by a long inline replacement.
+    pub(super) fn source_row(&self, desired: usize, down: bool) -> usize {
+        if !self.reviewing { return desired; }
+        let mut n = 0;
+        let mut previous = 0;
+        for line in &self.lines {
+            for (ix, range) in line.wrapped_lines.iter().enumerate() {
+                if !range.is_empty() || ix + 1 == line.wrapped_lines.len() {
+                    if n == desired { return n; }
+                    if n > desired { return if down { n } else { previous }; }
+                    previous = n;
+                }
+                n += 1;
+            }
+            n += line.review_rows;
+        }
+        previous
     }
 
     /// Reserve display rows below a source line. These have no byte ranges,
@@ -160,6 +242,7 @@ impl TextWrapper {
     }
 
     fn restore_rows(&mut self) {
+        self.gaps.clear();
         for (row, ranges) in self.full_rows.drain(..) {
             self.lines[row].wrapped_lines = ranges;
         }
@@ -717,6 +800,10 @@ mod tests {
         assert_eq!(wrapper.page_height(height), px(145.));
         assert_eq!(wrapper.offset_to_display_point(9).row, 1);
         assert_eq!(wrapper.offset_to_display_point(10).row, 5);
+        for virtual_row in 2..5 {
+            assert_eq!(wrapper.source_row(virtual_row,true),5);
+            assert_eq!(wrapper.source_row(virtual_row,false),1);
+        }
         assert_eq!(wrapper.display_point_to_offset(DisplayPoint::new(5, 0, 0)), 10);
         assert_eq!(wrapper.text, text);
         wrapper.review_space(&[], height);

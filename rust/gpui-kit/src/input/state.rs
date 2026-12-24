@@ -342,6 +342,7 @@ pub struct InputState {
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) styler: Option<Styler>,
+    page_delta: Option<(Range<usize>,usize)>,
     pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
@@ -450,6 +451,7 @@ impl InputState {
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
             styler: None,
+            page_delta: None,
             page_changes: None,
             format_paste: None,
         }
@@ -734,6 +736,46 @@ impl InputState {
         self.selected_range = (self.selected_range.end..self.selected_range.end).into();
     }
 
+    pub fn page_delta(&self, before: &str) -> Option<Range<usize>> {
+        let (range, len) = self.page_delta.as_ref()?;
+        (*len == before.len()).then(|| range.clone())
+    }
+
+    pub fn inline_reviews(&mut self, inline: &[(usize, Pixels)], below: &[(usize, usize)], height: Pixels, window: &Window, cx: &mut App)
+        -> (Vec<Point<Pixels>>, Vec<Pixels>) {
+        let previous = std::mem::take(&mut self.text_wrapper.gaps);
+        let mut placed = self.text_wrapper.insertions(inline, window, cx);
+        // Once shaped, use the actual glyph positions (including bold and
+        // italic runs) rather than the unstyled estimate from the wrapper.
+        if previous == self.text_wrapper.gaps && let Some(layout) = &self.last_layout {
+            let mut last = None;
+            let mut following = px(0.);
+            for ((_,_,x), &(row,soft,at,width)) in placed.iter_mut().zip(&previous).rev() {
+                if last != Some((row,soft,at)) { following = px(0.); }
+                last = Some((row,soft,at));
+                following += width;
+                if let Some(line) = layout.line(row)
+                    && let Some(run) = line.wrapped_lines.get(soft)
+                    && at <= run.len && run.len > 0
+                {
+                    *x = line.left(soft) + run.x_for_index(at) - following;
+                }
+            }
+        }
+        let below = self.review_space(below, height);
+        self.text_wrapper.reviewing |= !inline.is_empty();
+        let mut top = px(0.);
+        let mut next = 0;
+        let points = placed.into_iter().map(|(row, soft, x)| {
+            while next < row {
+                top += self.text_wrapper.lines[next].height(height);
+                next += 1;
+            }
+            point(x, top + soft * height)
+        }).collect();
+        (points, below)
+    }
+
     /// Allocate non-editable rows after source lines, in source order.
     pub fn review_space(&mut self, requests: &[(usize, usize)], height: Pixels) -> Vec<Pixels> {
         let tops = self.text_wrapper.review_space(requests, height);
@@ -748,6 +790,10 @@ impl InputState {
     pub fn review_metrics(&self) -> Option<(Pixels, Pixels)> {
         let layout = self.last_layout.as_ref()?;
         Some((layout.wrap_width?, layout.line_height))
+    }
+
+    pub fn reveal_review(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.scroll_to(at, None, cx);
     }
 
     pub fn reveal_cursor(&mut self, cx: &mut Context<Self>) {
@@ -1795,6 +1841,10 @@ impl InputState {
                 break;
             }
 
+            if line.review_rows > 0 && pos.y >= line.wrapped_lines.len() * line_height && pos.y < line.height(line_height) {
+                index += line_layout.len();
+                break;
+            }
             if let Some(v) = line_layout.closest_index_for_position(pos, line_height) {
                 index += v;
                 break;
@@ -2232,6 +2282,9 @@ impl EntityInputHandler for InputState {
             }
         }
 
+        if self.page_changes.is_some() {
+            self.page_delta = Some((range.clone(), old_text.len()));
+        }
         self.push_history(&old_text, &range, &new_text);
         self.history.end_grouping();
         if let Some(diagnostics) = self.mode.diagnostics_mut() {

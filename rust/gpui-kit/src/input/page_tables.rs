@@ -2,8 +2,10 @@
 //! Source bytes, undo, search and keyboard navigation stay in the one input.
 use super::{InputState, RopeExt as _};
 use crate::text::TextView;
-use gpui::{AnyElement, Context, Focusable, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{
+    AnyElement, Context, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, px,
+};
 use std::ops::Range;
 
 pub(super) struct Preview {
@@ -16,25 +18,41 @@ pub(super) struct Preview {
 
 pub(super) fn parse(text: &str) -> Vec<Preview> {
     use markdown::{ParseOptions, mdast::Node, to_mdast};
-    if !text.contains('|') { return Vec::new(); }
-    let Ok(Node::Root(root)) = to_mdast(text, &ParseOptions::gfm()) else { return Vec::new() };
-    root.children.into_iter().filter_map(|node| {
-        let Node::Table(t) = node else { return None };
-        let pos = t.position?;
-        let bytes = pos.start.offset..pos.end.offset;
-        Some(Preview {
-            raw: text.get(bytes.clone())?.to_owned().into(),
-            rows: pos.start.line - 1..pos.end.line,
-            bytes,
-            height: 0,
-            shown: false,
+    if !text
+        .lines()
+        .any(|line| line.contains('|') && line.contains('-'))
+    {
+        return Vec::new();
+    }
+    let Ok(Node::Root(root)) = to_mdast(text, &ParseOptions::gfm()) else {
+        return Vec::new();
+    };
+    root.children
+        .into_iter()
+        .filter_map(|node| {
+            let Node::Table(t) = node else { return None };
+            let pos = t.position?;
+            let bytes = pos.start.offset..pos.end.offset;
+            Some(Preview {
+                raw: text.get(bytes.clone())?.to_owned().into(),
+                rows: pos.start.line - 1..pos.end.line,
+                bytes,
+                height: 0,
+                shown: false,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 impl InputState {
-    pub(super) fn page_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.text_wrapper.tables.is_empty() { return Vec::new(); }
+    pub(super) fn page_tables(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.text_wrapper.tables.is_empty() {
+            return Vec::new();
+        }
         let focused = self.focus_handle(cx).is_focused(window);
         let selection = self.selection_range();
         let line = window.line_height();
@@ -53,9 +71,13 @@ impl InputState {
         let mut from = 0;
         let mut top = px(0.);
         for table in &wrapper.tables {
-            if !table.shown || table.rows.end > wrapper.lines.len() { continue; }
+            if !table.shown || table.rows.end > wrapper.lines.len() {
+                continue;
+            }
             let first = table.rows.start;
-            for row in &wrapper.lines[from..first] { top += row.height(line); }
+            for row in &wrapper.lines[from..first] {
+                top += row.height(line);
+            }
             from = first;
             let edit = editor.clone();
             let measure = editor.clone();
@@ -66,31 +88,52 @@ impl InputState {
                     let _ = edit.update(cx, |state, cx| {
                         // The alignment line sits between the header and first data row.
                         let index = first + row + usize::from(row > 0);
-                        if index >= state.text.lines_len() { return; }
+                        if index >= state.text.lines_len() {
+                            return;
+                        }
                         let at = state.text.line_start_offset(index);
                         state.set_cursor(at, window, cx);
                         state.focus(window, cx);
                     });
                 }));
-            elements.push(div().absolute().top(top).left_0().right_0().occlude()
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(formatted)
-                .on_children_prepainted(move |bounds, _, cx| {
-                    let Some(b) = bounds.first() else { return };
-                    let height = (b.size.height / line).ceil() as usize;
-                    if measure.upgrade().is_some_and(|input| input.read(cx).text_wrapper.tables.iter()
-                        .any(|t| t.rows.start == first && t.height != height)) {
-                        let measure = measure.clone();
-                        cx.defer(move |cx| {
-                            let _ = measure.update(cx, |state, cx| {
-                                if let Some(t) = state.text_wrapper.tables.iter_mut().find(|t| t.rows.start == first) {
-                                    t.height = height;
-                                    cx.notify();
-                                }
+            elements.push(
+                div()
+                    .absolute()
+                    .top(top)
+                    .left_0()
+                    .right_0()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(formatted)
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let Some(b) = bounds.first() else { return };
+                        let height = (b.size.height / line).ceil() as usize;
+                        if measure.upgrade().is_some_and(|input| {
+                            input
+                                .read(cx)
+                                .text_wrapper
+                                .tables
+                                .iter()
+                                .any(|t| t.rows.start == first && t.height != height)
+                        }) {
+                            let measure = measure.clone();
+                            cx.defer(move |cx| {
+                                let _ = measure.update(cx, |state, cx| {
+                                    if let Some(t) = state
+                                        .text_wrapper
+                                        .tables
+                                        .iter_mut()
+                                        .find(|t| t.rows.start == first)
+                                    {
+                                        t.height = height;
+                                        cx.notify();
+                                    }
+                                });
                             });
-                        });
-                    }
-                }).into_any_element());
+                        }
+                    })
+                    .into_any_element(),
+            );
         }
         elements
     }
@@ -104,6 +147,9 @@ mod tests {
         let tables = super::parse(text);
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0].rows, 2..5);
-        assert_eq!(&text[tables[0].bytes.clone()], "| Station | Count |\n| --- | --- |\n| North | 3 |");
+        assert_eq!(
+            &text[tables[0].bytes.clone()],
+            "| Station | Count |\n| --- | --- |\n| North | 3 |"
+        );
     }
 }

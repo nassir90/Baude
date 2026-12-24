@@ -232,17 +232,19 @@ impl TextWrapper {
         if let Some(layout) = self.page_layout {
             let raw = changed_text.to_string();
             self.restore_rows();
-            self.tables = super::page_tables::parse(&raw);
+            // Reflowing an unchanged page does not need another Markdown parse.
+            if self.blocks.is_empty() || &self.text != changed_text {
+                self.tables = super::page_tables::parse(&raw);
+            }
             let blocks = layout(&raw, cx);
             // A changed fence may restyle lines beyond the edited range.
-            let first = changed_text.offset_to_point(range.start).row;
             let old_end = self.text.offset_to_point(range.end.min(self.text.len())).row + 1;
             let new_end = changed_text.offset_to_point(range.start + new_text.len()).row + 1;
             let unchanged = self.blocks.get(old_end..).zip(blocks.get(new_end..)).is_some_and(|(a, b)| {
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.scale() == b.scale() && a.inset() == b.inset())
             });
             self.blocks = blocks;
-            if !unchanged && (first > 0 || range.end < self.text.len()) {
+            if !unchanged && (range.start > 0 || range.end < self.text.len()) {
                 let whole = 0..self.text.len();
                 return self.update_wrapped(changed_text, &whole, changed_text, cx);
             }

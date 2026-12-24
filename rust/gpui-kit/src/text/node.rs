@@ -1220,6 +1220,7 @@ impl Node {
                         .overflow_hidden()
                         .px_2()
                         .py_1()
+                        .when(click.is_some() && header && ix + 1 == widths.len(), |c| c.pr(px(34.)))
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
                         .children(body.map(|b| {

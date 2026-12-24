@@ -381,6 +381,8 @@ struct RawStoreFile {
     #[serde(default)]
     zoom: Option<f64>,
     #[serde(default)]
+    zoom_explicit: bool,
+    #[serde(default)]
     reading: Option<OpenChat>,
     #[serde(default)]
     chats: Vec<OpenChat>,
@@ -412,6 +414,7 @@ struct StoreFileWrite<'a> {
     full_width: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     zoom: Option<f64>,
+    zoom_explicit: bool,
     reading: &'a Option<OpenChat>,
     chats: &'a [OpenChat],
     pages_folded: bool,
@@ -559,7 +562,9 @@ impl Store {
             } else {
                 raw.full_width.unwrap_or(false)
             },
-            zoom: raw.zoom.filter(|z| *z > 0.0).map(|z| crate::prefs::scale_value(crate::prefs::Scale::Zoom, z)),
+            // Older GPUI builds always wrote 1 even when displaying Global Scale.
+            zoom: raw.zoom.filter(|z| *z > 0.0 && (*z != 1.0 || raw.zoom_explicit))
+                .map(|z| crate::prefs::scale_value(crate::prefs::Scale::Zoom, z)),
             pages_folded: raw.pages_folded,
             books_folded: raw.books_folded,
             books_width: raw.books_width,
@@ -609,6 +614,7 @@ impl Store {
             notes: "markdown",
             full_width: self.full_width,
             zoom: self.zoom,
+            zoom_explicit: self.zoom.is_some(),
             reading: &self.reading,
             chats: &self.chats,
             pages_folded: self.pages_folded,
@@ -788,7 +794,13 @@ mod tests {
         assert_eq!(store.reading_zoom(1.1), 1.3);
         store.zoom_by(None, 1.1);
         store.save().unwrap();
-        assert_eq!(Store::at(path).reading_zoom(1.4), 1.4);
+        assert_eq!(Store::at(path.clone()).reading_zoom(1.4), 1.4);
+        std::fs::write(&path, r#"{"zoom":1.0}"#).unwrap();
+        let mut old = Store::at(path.clone());
+        assert_eq!(old.reading_zoom(1.1), 1.1);
+        old.zoom_by(Some(-crate::prefs::ZOOM_STEP), 1.1);
+        old.save().unwrap();
+        assert_eq!(Store::at(path).reading_zoom(1.1), 1.0);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

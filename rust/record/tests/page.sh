@@ -14,7 +14,7 @@ echo '{"signal_chats":{"sample":[false,false]}}' > "$XDG_CONFIG_HOME/baude/setti
 test "$HOME" = "$sandbox/home" && test "$BAUDE_SNAPSHOT_RENDER" = 1 || exit 1
 
 python3 - <<'PY'
-import os,json,pathlib,sys
+import os,json,pathlib
 page="""# Field observations
 We checked the north trail after the storm.
 
@@ -32,7 +32,13 @@ p=pathlib.Path(os.environ['RECORD_DATA'])/'records.json'
 p.write_text(json.dumps(dict(records=[dict(id="log",name="Field notes",pages={"Home":page},page="Home",open=["Home"])],notes="markdown",open="log",zoom=1.3)))
 PY
 
-for mode in selection drag edit zoom change; do
+cp "$RECORD_DATA/records.json" "$sandbox/baseline.json"
+for mode in view selection drag edit zoom change; do
+    cp "$sandbox/baseline.json" "$RECORD_DATA/records.json"
+    if test "$mode" = view; then
+        "$1" --snapshot "$sandbox/view.png" --size 1100x720 --scene light --scene right-shut
+        continue
+    fi
     log="$sandbox/$mode.log"
     RECORD_ACT="page-check-$mode" "$1" --snapshot "$sandbox/$mode.png" --size 1100x720 --scene light --scene right-shut >"$log" 2>&1 || { tail "$log";exit 1; }
     grep "Page check passed $mode" "$log" || { tail "$log"; exit 1; }

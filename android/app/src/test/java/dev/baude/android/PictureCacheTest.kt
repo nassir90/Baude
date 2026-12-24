@@ -3,6 +3,9 @@ package dev.baude.android
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.layout.*
@@ -109,6 +112,52 @@ class PictureCacheTest {
         assertEquals(IntSize(60, 120), sizes["tall"])
         assertEquals(IntSize(288, 120), sizes["wide"])
         assertEquals(IntSize(180, 120), sizes["ordinary"])
+        activity.finish()
+    }
+
+    @Test fun composedOffscreenStripsWaitForVerticalScroll() {
+        freshCompose()
+        val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
+        val scroll = LazyListState()
+        val sent = LazyListState()
+        val linked = LazyListState()
+        val images = List(300) { HeldPicture("station-$it") }
+        val files = images.map { Sent("image", "image", "image/png", it) }
+        val links = List(300) { LinkedFile(MediaKind.IMAGE, "vertical", null, "/$it.png", 100, "1") }
+        val reads = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        val fetched = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        var dp = 1f
+        activity.setContent {
+            dp = LocalDensity.current.density
+            LazyColumn(Modifier.width(210.dp).height(360.dp), state = scroll) {
+                item {
+                    Column {
+                        Spacer(Modifier.height(600.dp))
+                        Attachments(files, "vertical", sent) { reads.add(images.indexOf(it)); null }
+                        LinkedStrip(links, linked) { file, _, _, _ -> fetched.add(links.indexOf(file)); null }
+                    }
+                }
+            }
+        }
+        settle()
+        assertTrue(sent.layoutInfo.visibleItemsInfo.isNotEmpty())
+        assertTrue(linked.layoutInfo.visibleItemsInfo.isNotEmpty())
+        assertTrue(reads.isEmpty() && fetched.isEmpty())
+        fun move(distance: Float) {
+            scroll.dispatchRawDelta(distance * dp)
+            settle()
+            // Dispatch the pre-draw pass after the item moves in its parent layer.
+            val view = activity.window.decorView
+            view.viewTreeObserver.dispatchOnPreDraw()
+            view.draw(android.graphics.Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)))
+            settle()
+        }
+        move(320f)
+        assertEquals(setOf(0, 1, 2), reads.toSet())
+        assertTrue(fetched.isEmpty())
+        move(500f)
+        assertEquals(linked.layoutInfo.visibleItemsInfo.map { it.index }.toSet(), fetched.toSet())
+        assertTrue(fetched.isNotEmpty())
         activity.finish()
     }
 

@@ -9,6 +9,8 @@ use gpui::{
 use std::ops::Range;
 
 pub(super) struct Preview {
+    spans: std::collections::BTreeMap<usize, Vec<(Range<usize>, usize)>>,
+    measured: Option<(usize, gpui::Pixels, gpui::Pixels, bool)>,
     cells: crate::text::TableCells,
     bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     wrapped: std::rc::Rc<std::cell::Cell<bool>>,
@@ -17,6 +19,36 @@ pub(super) struct Preview {
     raw: SharedString,
     pub height: gpui::Pixels,
     pub shown: bool,
+}
+
+// Markdown gives byte positions for each leaf. Delimiters, link targets and
+// cell padding are not visible bytes and must never count towards a hit.
+fn spans(
+    node: &markdown::mdast::Node,
+    base: usize,
+    at: &mut usize,
+    out: &mut Vec<(Range<usize>, usize)>,
+) {
+    use markdown::mdast::Node;
+    if let Some(children) = node.children() {
+        for child in children {
+            spans(child, base, at, out);
+        }
+        return;
+    }
+    let Some(pos) = node.position() else { return };
+    let n = match node {
+        Node::Text(t) => t.value.len(),
+        Node::InlineCode(t) => t.value.len(),
+        _ => return,
+    };
+    let skip = if matches!(node, Node::InlineCode(_)) {
+        (pos.end.offset - pos.start.offset - n) / 2
+    } else {
+        0
+    };
+    out.push((*at..*at + n, pos.start.offset - base + skip));
+    *at += n;
 }
 
 pub(super) fn parse(text: &str) -> Vec<Preview> {
@@ -36,7 +68,23 @@ pub(super) fn parse(text: &str) -> Vec<Preview> {
             let Node::Table(t) = node else { return None };
             let pos = t.position?;
             let bytes = pos.start.offset..pos.end.offset;
+            let mut offsets = std::collections::BTreeMap::new();
+            for cell in t
+                .children
+                .iter()
+                .flat_map(|row| row.children().into_iter().flatten())
+            {
+                let Some(pos) = cell.position() else { continue };
+                spans(
+                    cell,
+                    bytes.start,
+                    &mut 0,
+                    offsets.entry(pos.start.offset - bytes.start).or_default(),
+                );
+            }
             Some(Preview {
+                spans: offsets,
+                measured: None,
                 cells: Default::default(),
                 bounds: Default::default(),
                 wrapped: Default::default(),
@@ -51,43 +99,72 @@ pub(super) fn parse(text: &str) -> Vec<Preview> {
 }
 
 pub(super) fn reparse(text: &str, previous: &[Preview]) -> Vec<Preview> {
-    let measured: std::collections::HashMap<_, _> = previous
-        .iter()
-        .map(|t| (t.raw.as_ref(), (t.height, t.shown)))
-        .collect();
     let mut tables = parse(text);
-    for table in &mut tables {
-        if let Some(&(height, shown)) = measured.get(table.raw.as_ref()) {
-            table.height = height;
-            table.shown = shown;
+    let by_position: std::collections::HashMap<_, _> =
+        previous.iter().map(|t| (t.rows.start, t)).collect();
+    for (i, table) in tables.iter_mut().enumerate() {
+        // Keep the previous geometry as a seed, never as a measurement for
+        // new contents or a different position. Every layout measures again.
+        if let Some(old) = by_position
+            .get(&table.rows.start)
+            .copied()
+            .or_else(|| previous.get(i).filter(|old| old.raw == table.raw))
+        {
+            table.height = old.height;
+            table.shown = old.shown;
+            if old.rows.start == table.rows.start && old.raw == table.raw {
+                table.measured = old.measured;
+            }
         }
     }
     tables
 }
 
 impl InputState {
-    /// The rendered cell may be far from its underlying (wrapped) Markdown.
-    /// Use the painted text to resolve page and @ links in the correct column.
-    pub(super) fn cell_offset(&self, point: gpui::Point<gpui::Pixels>) -> Option<usize> {
-        self.text_wrapper
+    /// None inside a preview means blank space, not the Markdown behind it.
+    pub fn page_hit(&self, point: gpui::Point<gpui::Pixels>) -> Option<usize> {
+        self.cell_offset(point)
+            .unwrap_or_else(|| Some(self.index_for_mouse_position(point)))
+    }
+
+    pub(super) fn cell_offset(&self, point: gpui::Point<gpui::Pixels>) -> Option<Option<usize>> {
+        let table = self
+            .text_wrapper
             .tables
             .iter()
-            .filter(|t| t.shown)
-            .find_map(|table| {
-                table
-                    .cells
-                    .borrow()
-                    .iter()
-                    .find_map(|(range, text, layout)| {
-                        if !layout.bounds().contains(&point) {
-                            return None;
-                        }
-                        let index = layout.index_for_position(point).ok()?;
-                        let raw = table.raw.get(range.clone())?;
-                        let offset = raw.find(text.as_ref())?;
-                        Some(table.bytes.start + range.start + offset + index)
-                    })
-            })
+            .find(|t| t.shown && t.bounds.get().is_some_and(|b| b.contains(&point)))?;
+        Some(
+            table
+                .cells
+                .borrow()
+                .iter()
+                .find_map(|(range, text, layout)| {
+                    if !layout.bounds().contains(&point) {
+                        return None;
+                    }
+                    let index = layout.index_for_position(point).ok()?;
+                    if index >= text.len() {
+                        return None;
+                    }
+                    let (run, start) = table
+                        .spans
+                        .get(&range.start)?
+                        .iter()
+                        .find(|(r, _)| r.contains(&index))?;
+                    let byte = start + (index - run.start);
+                    table
+                        .raw
+                        .is_char_boundary(byte)
+                        .then_some(table.bytes.start + byte)
+                }),
+        )
+    }
+
+    pub fn ends_in_table(&self) -> bool {
+        self.text_wrapper
+            .tables
+            .last()
+            .is_some_and(|t| t.bytes.end == self.text.len())
     }
 
     /// Last painted preview bounds and wrap mode.
@@ -141,9 +218,7 @@ impl InputState {
             {
                 false
             } else if selection.is_empty() {
-                !focused
-                    || selection.start < table.bytes.start
-                    || selection.start >= table.bytes.end
+                !focused || selection.start < table.bytes.start || selection.start > table.bytes.end
             } else {
                 selection.end <= table.bytes.start || selection.start >= table.bytes.end
             };
@@ -166,7 +241,7 @@ impl InputState {
             let edit = editor.clone();
             let measure = editor.clone();
             let key = format!("page-table-{}-{first}", cx.entity_id());
-            let formatted = TextView::markdown(key, table.raw.clone(), window, cx)
+            let formatted = TextView::markdown(key.clone(), table.raw.clone(), window, cx)
                 .selectable(true)
                 .edit_table(crate::text::TableClick {
                     cells: table.cells.clone(),
@@ -184,6 +259,27 @@ impl InputState {
                         });
                     }),
                 });
+            let wrapped = table.wrapped.clone();
+            use crate::menu::ContextMenuExt as _;
+            let formatted = div()
+                .child(formatted)
+                .context_menu(move |menu, window, cx| {
+                    let text =
+                        crate::text::selected_text_view(window.window_handle().window_id(), cx)
+                            .filter(|(id, _)| id == &key)
+                            .map(|(_, text)| text);
+                    menu.item(
+                        crate::menu::PopupMenuItem::new(rust_i18n::t!("Input.Copy"))
+                            .disabled(text.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(text) = &text {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        text.clone(),
+                                    ));
+                                }
+                            }),
+                    )
+                });
             elements.push(
                 div()
                     .absolute()
@@ -191,18 +287,18 @@ impl InputState {
                     .left_0()
                     .right_0()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(formatted)
                     .on_children_prepainted(move |bounds, _, cx| {
                         let Some(b) = bounds.first() else { return };
                         measured.set(Some(*b));
                         let height = b.size.height;
+                        let key = (first, b.size.width, line, wrapped.get());
                         if measure.upgrade().is_some_and(|input| {
-                            input
-                                .read(cx)
-                                .text_wrapper
-                                .tables
-                                .iter()
-                                .any(|t| t.rows.start == first && t.height != height)
+                            input.read(cx).text_wrapper.tables.iter().any(|t| {
+                                t.rows.start == first
+                                    && (t.height != height || t.measured != Some(key))
+                            })
                         }) {
                             let measure = measure.clone();
                             cx.defer(move |cx| {
@@ -214,12 +310,14 @@ impl InputState {
                                         .find(|t| t.rows.start == first)
                                     {
                                         t.height = height;
+                                        t.measured = Some(key);
                                         cx.notify();
                                     }
                                 });
                             });
                         }
                     })
+                    .id(gpui::ElementId::Name(format!("table-host-{first}").into()))
                     .into_any_element(),
             );
         }
@@ -239,6 +337,19 @@ mod tests {
         assert!(new[0].shown);
         assert_eq!(new[0].height, gpui::px(81.25));
         assert_eq!(new[0].rows.start, 2);
+    }
+
+    #[test]
+    fn changed_table_seeds_its_own_height_even_with_identical_neighbours() {
+        let raw = "| Label |\n| --- |\n| **Trail:** [[Maps]] |";
+        let mut old = super::parse(&format!("{raw}\n\n{raw}"));
+        old[0].height = gpui::px(80.);
+        old[1].height = gpui::px(120.);
+        let next = super::reparse(&format!("{}\n\n{raw}", raw.replace("Trail", "Way")), &old);
+        assert_eq!(next[0].height, gpui::px(80.));
+        assert_eq!(next[1].height, gpui::px(120.));
+        let runs = next[1].spans.values().last().unwrap();
+        assert_eq!(runs[1].1 + 1, raw.find("[[Maps]]").unwrap());
     }
 
     #[test]

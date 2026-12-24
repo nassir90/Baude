@@ -101,6 +101,10 @@ pub fn run(launch: Launch) -> ExitCode {
                 let opened = cx.open_window(
                     WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
+                        #[cfg(feature = "snapshot")]
+                        if launch.snapshot.is_some() && std::env::var("RECORD_ACT").as_deref()==Ok("page-check-wrap") {
+                            gpui_kit::text::set_tables_unwrapped(true);
+                        }
                         window.set_window_title("Record");
                         if !launch.dark && !light {
                             gpui_theme::follow_appearance(window);
@@ -2100,6 +2104,10 @@ impl Record {
     /// A link in a note followed: a [[page]] opens it (made if it isn't yet); a web address in the browser.
     fn follow(&mut self, to: client_core::markdown_page::LinkTo, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::markdown_page::LinkTo;
+        #[cfg(feature="snapshot")]
+        if std::env::var("RECORD_ACT").as_deref()==Ok("page-check-web") && matches!(&to,LinkTo::Uri(_)) {
+            panic!("table URL reached the editor as well as the cell");
+        }
         let page = match to {
             LinkTo::Page(name) => match self.tabs.get(self.selected) {
                 Some(Tab::Note(n)) => {
@@ -2628,7 +2636,7 @@ impl Record {
         use frontend_gpui::ref_list::AtHost;
         let name = {
             let t = text.read(cx);
-            client_core::record::markdown::ref_at(t.value().as_ref(), t.index_for_mouse_position(at))
+            t.page_hit(at).and_then(|byte| client_core::record::markdown::ref_at(t.value().as_ref(), byte))
         };
         match name {
             Some(name) => {
@@ -2902,16 +2910,6 @@ impl Record {
                 }),
             )
         });
-    }
-
-    fn reading_focused(&self, window: &Window, cx: &App) -> bool {
-        let focused = |input: &Entity<InputState>| gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window);
-        if self.right_open && self.right_page == 0 && focused(&self.meta.input) { return true; }
-        match self.tabs.get(self.selected) {
-            Some(Tab::Note(note)) => focused(&note.text) || self.focus.is_focused(window),
-            Some(Tab::Chat(_)) => self.focus.is_focused(window),
-            _ => false,
-        }
     }
 
     fn reading_zoom(&self) -> f32 {
@@ -3805,7 +3803,11 @@ impl Record {
                                     move |_, window, cx| {
                                         text.update(cx, |t, cx| {
                                             let end = t.value().len();
-                                            t.set_cursor(end, window, cx);
+                                            if t.ends_in_table() {
+                                                t.replace_range(end..end, "\n", window, cx);
+                                            } else {
+                                                t.set_cursor(end, window, cx);
+                                            }
                                             t.focus(window, cx);
                                         })
                                     }
@@ -4403,7 +4405,7 @@ impl Render for Record {
                 }
                 match (ev.keystroke.key.as_str(), m.shift) {
                     ("=" | "+" | "-" | "_" | "0", _) if reading_visible
-                        && this.reading_focused(window, cx)
+                        && !matches!(this.tabs.get(this.selected), Some(Tab::Code(_)))
                         && !gpui_kit::WindowExt::has_active_dialog(window, cx) => {
                         let step = match ev.keystroke.key.as_str() {
                             "0" => None,

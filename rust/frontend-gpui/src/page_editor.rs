@@ -306,7 +306,12 @@ pub fn view(
             }
             let (text, at) = {
                 let s = click_input.read(cx);
-                (s.value().to_string(), s.index_for_mouse_position(e.position))
+                let Some(at) = s.page_hit(e.position) else { return };
+                // The cell's TextView owns web links on mouse-up.
+                if s.table_preview_at(at) && matches!(link_at(&s.value(), at), Some(LinkTo::Uri(url)) if url.starts_with("https://") || url.starts_with("http://")) {
+                    return;
+                }
+                (s.value().to_string(), at)
             };
             if let Some(to) = link_at(&text, at) {
                 cx.stop_propagation();

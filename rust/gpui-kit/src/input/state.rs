@@ -1715,7 +1715,7 @@ impl InputState {
     }
 
     pub fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if let Some(offset) = self.cell_offset(position) { return offset; }
+        if let Some(offset) = self.cell_offset(position) { return offset.unwrap_or_else(|| self.cursor()); }
         // If the text is empty, always return 0
         if self.text.len() == 0 {
             return 0;

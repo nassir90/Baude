@@ -146,6 +146,26 @@ impl Record {
         let Some(Tab::Note(note)) = self.tabs.get(self.selected) else { panic!("no note") };
         let input = note.text.clone();
         let raw = input.read(cx).value();
+        if mode == "typing" {
+            let at = raw.len();
+            assert!(input.read(cx).ends_in_table());
+            input.update(cx, |i,c| { i.set_cursor(at,window,c); i.focus(window,c); });
+            cx.spawn_in(window, async move |_,cx| {
+                for part in ["", " |", "\n| ", "Lake", " | 4 |"] {
+                    if !part.is_empty() {
+                        input.update_in(cx,|i,w,c| { let n=i.value().len(); i.replace_range(n..n,part,w,c); }).unwrap();
+                    }
+                    frame(cx).await;
+                    cx.update(|_,c| {
+                        let i=input.read(c);
+                        assert_eq!(i.cursor(),i.value().len());
+                        assert!(!i.table_preview_at(i.cursor()-1),"last row hidden after {part}");
+                    }).unwrap();
+                }
+                eprintln!("Page check passed typing");
+            }).detach();
+            return;
+        }
         if mode == "proposal" {
             let start = raw.find("| North |").unwrap();
             assert!(input.read(cx).table_preview_at(start));
@@ -215,17 +235,43 @@ impl Record {
             let gap=cx.update(|_, c| input.read(c).bounds_for_offset(below).unwrap().top()).unwrap()-table.bottom();
             eprintln!("table {table:?} gap {gap:?} line {:?}",at.size.height);
             assert!(table.size.height > px(60.) && gap>=px(-1.) && gap<=at.size.height*1.6);
-            if mode=="links" {
+            if mode=="web" {
+                let position=table.origin+gpui::point(px(26.),px(47.));
+                let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
+                let calls=std::rc::Rc::new(std::cell::Cell::new(0));
+                let count=calls.clone();
+                gpui_kit::text::set_link_opener(move |url,_,_| {
+                    assert_eq!(url,"https://example.org/map");
+                    count.set(count.get()+1);
+                    true
+                });
+                for event in [
+                    E::MouseMove(gpui::MouseMoveEvent{position,modifiers,..Default::default()}),
+                    E::MouseDown(gpui::MouseDownEvent{position,modifiers,button:B::Left,click_count:1,..Default::default()}),
+                    E::MouseUp(gpui::MouseUpEvent{position,modifiers,button:B::Left,click_count:1,..Default::default()})
+                ] {
+                    cx.update(|w,c|w.dispatch_event(event,c)).unwrap();
+                    frame(cx).await;
+                }
+                assert_eq!(calls.get(),1);
+                assert!(cx.update(|_,c|input.read(c).table_preview_at(start)).unwrap());
+            } else if mode=="links" {
                 let hit=|dy:f32, cx: &mut gpui::AsyncWindowContext| {
                     let p=table.origin+gpui::point(px(26.),px(dy));
                     cx.update(|_,c| input.read(c).index_for_mouse_position(p)).unwrap()
                 };
-                let home=hit(47., cx);
+                let padding=table.origin+gpui::point(px(2.),px(47.));
+                assert!(cx.update(|_,c| input.read(c).page_hit(padding).is_none()).unwrap());
+                let x=(8..240).find(|x| {
+                    let p=table.origin+gpui::point(px(*x as f32),px(47.));
+                    cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("Maps"))).unwrap()
+                }).expect("mixed-format Maps link");
+                let home=raw.find("Maps").unwrap();
                 let name=hit(78., cx);
                 eprintln!("cell offsets {home} {name}");
                 assert!(frontend_gpui::page_editor::link_at(&raw,home).is_some());
                 assert_eq!(client_core::record::markdown::ref_at(&raw,name).as_deref(),Some("Rain"));
-                let position=table.origin+gpui::point(px(26.),px(47.));
+                let position=table.origin+gpui::point(px(x as f32),px(47.));
                 let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
                 for event in [
                     E::MouseMove(gpui::MouseMoveEvent{position,modifiers,..Default::default()}),
@@ -268,10 +314,14 @@ impl Record {
                     cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
                     frame(cx).await;
                 }
-                assert_ne!(cx.update(|_, c| input.read(c).table_layout_at(start).unwrap().1).unwrap(),wrapped);
+                for _ in 0..4 { frame(cx).await; }
+                let (after,now) = cx.update(|_, c| input.read(c).table_layout_at(start).unwrap()).unwrap();
+                eprintln!("wrapped {wrapped} -> {now}, height {:?} -> {:?}",table.size.height, after.size.height);
+                assert!(!wrapped && now && after.size.height > table.size.height);
+                cx.update(|w,c| w.dispatch_event(E::MouseMove(gpui::MouseMoveEvent{position:table.origin,..Default::default()}),c)).unwrap();
             } else if mode=="view" || mode=="dark" || mode=="long" {
                 assert!(table.contains(&pos));
-            } else if mode == "drag" {
+            } else if matches!(mode.as_str(), "drag" | "zoom" | "menu") {
                 let end = pos + gpui::point(px(50.), px(0.));
                 for event in [
                     E::MouseMove(gpui::MouseMoveEvent { position: pos, ..Default::default() }),
@@ -284,7 +334,31 @@ impl Record {
                 }
                 let selected = cx.update(|w,c| gpui_kit::text::selected_text_view(w.window_handle().window_id(),c)).unwrap();
                 eprintln!("cell selection {selected:?}");
-                assert!(selected.is_some_and(|(_, text)| text.contains("orth")));
+                assert!(selected.as_ref().is_some_and(|(_, text)| text.contains("orth")));
+                if mode == "menu" {
+                    let before = cx.update(|_,c|input.read(c).cursor()).unwrap();
+                    for event in [
+                        E::MouseDown(gpui::MouseDownEvent { position: end, button: B::Right, click_count: 1, ..Default::default() }),
+                        E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Right, click_count: 1, ..Default::default() }),
+                    ] {
+                        cx.update(|w,c| w.dispatch_event(event,c)).unwrap();
+                        frame(cx).await;
+                    }
+                    cx.update(|w,c| {
+                        assert_eq!(input.read(c).cursor(),before);
+                        assert!(input.read(c).table_preview_at(start));
+                        assert_eq!(gpui_kit::text::selected_text_view(w.window_handle().window_id(),c),selected);
+                    }).unwrap();
+                }
+                if mode == "zoom" {
+                    for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)].into_iter().take(steps) {
+                        let keystroke = gpui::Keystroke { key: key.into(), modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() }, ..Default::default() };
+                        cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
+                        for _ in 0..4 { frame(cx).await; }
+                        assert!(cx.update(|_,c| input.read(c).table_preview_at(start)).unwrap());
+                        weak.update(cx,|this,_|assert_eq!(this.reading_zoom(),expected)).unwrap();
+                    }
+                }
             } else if mode == "selection" {
                 let end = raw.find("bridge").unwrap() + 6;
                 input.update(cx, |i,c| i.restore_selection(2..end, false, c));
@@ -313,14 +387,7 @@ impl Record {
                     eprintln!("Page check passed change");
                     return;
                 }
-                if mode == "zoom" {
-                    for (key, expected) in [("0", 1.), ("=", 1.1), ("-", 1.)].into_iter().take(steps) {
-                        let keystroke = gpui::Keystroke { key: key.into(), modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() }, ..Default::default() };
-                        cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
-                        frame(cx).await;
-                        weak.update(cx,|this,_|assert_eq!(this.reading_zoom(),expected)).unwrap();
-                    }
-                }
+
             }
             assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
             eprintln!("Page check passed {mode}");

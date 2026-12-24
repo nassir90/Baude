@@ -929,7 +929,9 @@ impl Shell {
                     .when(listed, |d| d.on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::inbox_text_down)))
                     .relative()
                     .w_full()
-                    .when(cut, |d| d.max_h(px(CUT)).overflow_hidden())
+                    // Even the first measuring frame must clip pending picture probes.
+                    // The child is measured in full, and short bodies keep their own height.
+                    .when(!whole, |d| d.max_h(px(CUT)).overflow_hidden())
                     // (a click on it opens it on a page of its own, as its title does (BaudeInternal#675): not a drag
                     // selecting its words, nor a link's own click)
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {

@@ -777,6 +777,7 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
+            let editing_table = self.table_click.is_some();
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
@@ -787,6 +788,7 @@ impl Element for TextView {
                         return;
                     }
 
+                    if editing_table && event.button != gpui::MouseButton::Left { return; }
                     state.update(cx, |state, _| {
                         state.start_selection(event.position);
                     });

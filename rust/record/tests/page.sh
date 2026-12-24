@@ -33,7 +33,7 @@ p.write_text(json.dumps(dict(records=[dict(id="log",name="Field notes",pages={"H
 PY
 
 cp "$RECORD_DATA/records.json" "$sandbox/baseline.json"
-for mode in ${PAGE_CASES:-view selection dark long links reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
+for mode in ${PAGE_CASES:-view selection dark long links menu web typing reflow wheel wrap drag edit change proposal zoom1 zoom2 zoom3 anchor1 anchor2 anchor3}; do
     action=${mode%[123]}
     steps=${mode#"$action"}
     theme=light
@@ -48,7 +48,7 @@ data['records'][0]['pages']['Home'] += ''.join(f'\nStation {i} — Water levels 
 p.write_text(json.dumps(data))
 LONG
     fi
-    if test "$mode" = long || test "$mode" = links; then
+    if test "$mode" = long || test "$mode" = links || test "$mode" = web || test "$mode" = typing || test "$mode" = wrap; then
         MODE=$mode python3 - <<'URL'
 import os,json,pathlib
 p=pathlib.Path(os.environ["RECORD_DATA"])/'records.json'
@@ -56,7 +56,13 @@ data=json.loads(p.read_text())
 pages=data['records'][0]['pages']
 if os.environ['MODE']=='links':
     pages['Maps']='North trail map'
-    pages['Home']=pages['Home'].replace('| North |','| [[Maps]] |').replace('| Valley |','| @Rain |')
+    pages['Home']=pages['Home'].replace('| North |','| **Trail:** [[Maps]] |').replace('| Valley |','| @Rain |')
+elif os.environ['MODE']=='web':
+    pages['Home']=pages['Home'].replace('| North |','| [North](https://example.org/map) |')
+elif os.environ['MODE']=='typing':
+    pages['Home']=pages['Home'].split('\n\nVisit')[0]
+elif os.environ['MODE']=='wrap':
+    pages['Home']=pages['Home'].replace('| Valley |', '| Lower valley, past the old stone bridge and along the river on the east side of the northern trail |')
 else:
     pages['Home']=pages['Home'].replace('| North |','| [North](https://example.org/'+'street/'*200+') |')
 p.write_text(json.dumps(data))

@@ -2005,7 +2005,7 @@ mod tests {
         };
         t.took(
             &read_msg(0.0, &[TelemetryReadWhatItem::Metrics], None),
-            &TelemetryReply::Read(Box::new(reply)),
+            &TelemetryReply::Read(Box::new(reply.clone())),
         );
         let groups = t.shown();
         assert!(groups.iter().any(|(k, ..)| *k == "machine"));
@@ -2016,6 +2016,39 @@ mod tests {
             panic!()
         };
         assert_eq!(table.lines[0].name, app_name("baude"));
+        assert_eq!(table.total_cpu, said_cpu(Some(7.0)));
+        assert_eq!(table.total_rss, said_size(Some(300_000_000.0), false));
+        assert_eq!(table.lines[0].logo, logo("baude"));
+        let machine_has = |t: &Telemetry, key: &str| {
+            t.shown().iter().any(|(group, _, rows)| {
+                *group == "machine" && rows.iter().any(|row| {
+                    matches!(row, Row::Plain { title, .. } if title == &say(key, &[]))
+                })
+            })
+        };
+        assert!(!machine_has(&t, "telemetry.swap"));
+        let mut next = reply;
+        let samples = next.metrics.as_mut().unwrap();
+        let mut sample = samples[0].clone();
+        sample.swap_total = Some(Some(2_000_000_000_i64.into()));
+        sample.swap_used = Some(Some(100_000_000_i64.into()));
+        sample.memory_pressure = Some(Some("normal".into()));
+        sample.procs.as_mut().unwrap()[0].rss = Some(Some(400_000_000_i64.into()));
+        for at in [611.0, 616.0] {
+            sample.at = json_number(at);
+            samples.push(sample.clone());
+        }
+        t.took_metrics(&next);
+        assert!(machine_has(&t, "telemetry.swap"));
+        assert!(machine_has(&t, "telemetry.memory_pressure"));
+        assert_eq!(t.proc_history[&1].len(), 2);
+        t.resort("rss");
+        let (_, _, rows) = t.shown().into_iter().find(|(k, ..)| *k == "processes").unwrap();
+        let Row::Procs(sorted) = &rows[0] else { panic!() };
+        assert_eq!(sorted.lines[0].name, app_name("host"));
+        assert_eq!(sorted.lines[0].cpu_points.len(), 2);
+        assert_eq!(sorted.lines[0].rss_points.len(), 2);
+        assert_eq!(sorted.total_rss, said_size(Some(600_000_000.0), false));
         assert_eq!(level(0.0, 10.0), 0);
         assert_eq!(level(10.0, 10.0), 4);
     }

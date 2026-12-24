@@ -707,8 +707,10 @@ struct Shell {
     /// swapped in (focus-only work skipped).
     wells: Vec<wells::Well>,
     well_ids: client_core::wells::Wells,
-    /// A restart's panes still to open again, and since when.
-    restoring: Option<(client_core::panes::LayoutSpec, std::time::Instant)>,
+    /// A restart's panes still to open again.
+    restoring: Option<frames::Restoring>,
+    /// The browser and terminal panes opened so far: the last one's number.
+    panes_made: u32,
     active_frame: Option<u64>,
     drawing_inactive: bool,
     /// A message of yours being taken back, not sent yet (revert.rs).
@@ -1254,7 +1256,8 @@ impl Shell {
             // (restore-layout:LAYOUT: a scene's, as a restart kept it)
             restoring: launch.layout.clone()
                 .or_else(|| launch.scene.iter().find_map(|s| serde_json::from_str(s.strip_prefix("restore-layout:")?).ok()))
-                .map(|l| (l, std::time::Instant::now())),
+                .map(frames::Restoring::new),
+            panes_made: 0,
             active_frame: None,
             drawing_inactive: false,
             reverting: None,
@@ -1605,6 +1608,22 @@ impl Shell {
         // (Asks · Pictures as it was left; inbox-pictures: Pictures)
         shell.view.inbox_pictures = shell.area.settings.inbox_view.as_deref() == Some("pictures")
             || launch.scene.iter().any(|s| s == "inbox-pictures");
+        // (a restart's panes: looked for as the window's drawn, so it's drawn each second till they're all back)
+        if shell.restoring.is_some() {
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let waiting = weak.update(cx, |this: &mut Shell, cx| {
+                        cx.notify();
+                        this.restoring.is_some()
+                    });
+                    if waiting != Ok(true) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         // (a restart's Inbox: its page shown again at once; its asks' tabs once its hosts have said them, looked for
         // every second till RESTORE_WAIT's up (inbox.rs put_inbox))
         if let Some(state) = launch.inbox.clone() {

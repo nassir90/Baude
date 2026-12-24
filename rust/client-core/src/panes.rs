@@ -163,9 +163,9 @@ fn shared(n: i32, shares: &[f64], least: i32) -> Vec<i32> {
 }
 
 impl Node {
-    /// Chat, browser and two terminals, two by two.
-    pub fn quad() -> Self {
-        Node::Grid([PaneId::MAIN, PaneId::Browser(1), PaneId::Terminal(1), PaneId::Terminal(2)], Cuts([0.5; 4]))
+    /// Four panes, two by two.
+    pub fn quad(panes: [PaneId; 4]) -> Self {
+        Node::Grid(panes, Cuts([0.5; 4]))
     }
 
     /// Every pane, left to right and top to bottom.
@@ -239,6 +239,11 @@ impl Node {
         match out.at(&grip.path) {
             Some(Node::Grid(_, cuts)) => *cuts = cuts.moved(grip.at, px, grip.room, narrow),
             Some(Node::Split(axis, all)) if grip.at + 1 < all.len() && grip.room > 0 => {
+                // (from the sizes they're drawn at: one held at its least isn't its share)
+                let shares: Vec<f64> = all.iter().map(|(_, s)| *s).collect();
+                for ((_, s), size) in all.iter_mut().zip(shared(grip.room, &shares, LEAST[*axis as usize])) {
+                    *s = f64::from(size.max(1));
+                }
                 let total: f64 = all.iter().map(|(_, s)| s).sum();
                 let pair = all[grip.at].1 + all[grip.at + 1].1;
                 let least = (LEAST[*axis as usize] as f64 / grip.room as f64 * total).min(pair / 2.);
@@ -527,6 +532,23 @@ impl LayoutSpec {
         }
     }
 
+    /// It with inner in the place of the window's own chat: the panes there now, and it around them.
+    pub fn around(self, inner: &LayoutSpec) -> LayoutSpec {
+        match self {
+            LayoutSpec::Pane(p) if p.pane == Some(PaneId::MAIN) => inner.clone(),
+            LayoutSpec::Pane(_) => self,
+            LayoutSpec::Split(axis, all, sizes) => LayoutSpec::Split(axis, all.into_iter().map(|n| n.around(inner)).collect(), sizes),
+        }
+    }
+
+    /// Its first most panes to open, besides every one that's open already.
+    pub fn at_most(self, most: usize) -> LayoutSpec {
+        let open = self.panes().iter().filter(|p| p.pane.is_some()).count();
+        let left = std::cell::Cell::new(most.saturating_sub(open));
+        let fits = |p: &PaneSpec| p.pane.is_some() || left.replace(left.get().saturating_sub(1)) > 0;
+        self.keeping(&fits).unwrap_or(self)
+    }
+
     /// What's wrong with it for a window with these panes open, if anything: checked before anything's opened or
     /// closed.
     pub fn check(&self, open: &[PaneId]) -> Result<(), String> {
@@ -694,7 +716,7 @@ mod tests {
     #[test]
     fn two_by_two_is_a_grid_either_way_and_loses_a_pane() {
         let grid = built(r#"{"row": [{"column": [{"pane": "chat"}, {"pane": "terminal-1"}]}, {"column": [{"pane": "browser-1"}, {"pane": "terminal-2"}]}]}"#);
-        assert_eq!(grid, Node::quad());
+        assert_eq!(grid, Node::quad([Chat(0), Browser(1), Terminal(1), Terminal(2)]));
         let left = grid.clone().without(Terminal(2)).unwrap();
         assert_eq!(left.panes(), [Chat(0), Browser(1), Terminal(1)]);
         // (a fifth beside one of the four: in half of its room)
@@ -710,6 +732,26 @@ mod tests {
         // (never under its least)
         let most = row.dragged(&grip, 9000., false);
         assert_eq!(rects(&most).iter().map(|(_, r)| r[2]).collect::<Vec<_>>(), [560, 240, 400]);
+    }
+
+    #[test]
+    fn a_gap_follows_the_pointer_where_a_pane_is_held_at_its_least() {
+        let row = built(r#"{"row": [{"pane": "chat"}, {"pane": "browser"}, {"pane": "chat-1"}], "sizes": [70, 15, 15]}"#);
+        let (_, mut grips) = row.layout(1016, 808, G);
+        let widths = |n: &Node| n.layout(1016, 808, G).0.iter().map(|(_, r)| r[2]).collect::<Vec<_>>();
+        assert_eq!(widths(&row), [520, 240, 240]);
+        assert_eq!(widths(&row.dragged(&grips.remove(0), -100., false)), [420, 340, 240]);
+    }
+
+    #[test]
+    fn a_kept_layout_goes_around_whats_open() {
+        let kept = spec(r#"{"row": [{"pane": "chat"}, {"kind": "terminal"}, {"kind": "browser"}], "sizes": [2, 1, 1]}"#).unwrap();
+        let now = spec(r#"{"column": [{"pane": "chat"}, {"pane": "terminal-7"}]}"#).unwrap();
+        let all = kept.around(&now);
+        let ids: Vec<_> = all.panes().iter().map(|p| p.pane).collect();
+        assert_eq!(ids, [Some(Chat(0)), Some(Terminal(7)), None, None]);
+        assert_eq!(all.check(&[Chat(0), Terminal(7)]), Ok(()));
+        assert_eq!(all.at_most(3).panes().len(), 3);
     }
 
     #[test]

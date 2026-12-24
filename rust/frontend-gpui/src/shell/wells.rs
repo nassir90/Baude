@@ -294,9 +294,11 @@ impl Shell {
     /// Well id made the active one: its chat the window's open chat (the top bar, the right panel and the left bar's
     /// highlight following it). Its box given the cursor if focus is true.
     pub(super) fn activate_well(&mut self, id: WellId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // (its pane the one with the keys, whichever had them: a terminal's, a browser's)
+        // (its pane the one with the keys, whichever had them: a terminal's, a browser's; its box given them if focus)
+        let other = self.quad.as_ref().is_some_and(|q| q.active != PaneId::Chat(id));
         self.pane_active(PaneId::Chat(id), cx);
         if id == self.active_well() {
+            self.focus_box |= focus && other;
             return;
         }
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };

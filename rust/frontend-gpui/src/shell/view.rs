@@ -499,7 +499,7 @@ impl Render for Shell {
             let chat = (view == "chat").then(|| self.chat_named(named).ok()).flatten();
             if view != "chat" || chat.is_some() {
                 self.split_scene = None;
-                if let Err(e) = self.split_pane("chat", view, side, chat, window, cx) {
+                if let Err(e) = self.split_pane("chat", view, side, chat, true, window, cx) {
                     eprintln!("split-main: {e}");
                 }
             }

@@ -112,6 +112,23 @@ class LinesTest {
         assertEquals("sessions", l.read(listing("shop", a))!!.getString("op"))
     }
 
+    @Test fun onlyWhatsChangedInAListingIsSaid() {
+        val l = Listing()
+        fun at(id: String, title: String, said: Int) = session(id, title).put("said", said)
+        fun said(o: JSONObject) = l.read(one(o.put("op", "sessions").toString()))!!.said
+        val first = l.read(listing("shop", at("a", "One", 30), at("b", "Two", 20), at("c", "Three", 10)))!!.said.sessions!!
+        val moved = said(JSONObject().put("changed", JSONArray(listOf(at("c", "Three, said again", 40), at("d", "New", 25)))))
+        assertEquals(listOf("Three, said again", "One", "New", "Two"), moved.sessions!!.map { it.title }) // (newest first)
+        assertSame(first[0], moved.sessions!![1])
+        assertNull(moved.server) // (as it was)
+        assertEquals(listOf("c", "d", "b"), said(JSONObject().put("gone", JSONArray(listOf("a")))).sessions!!.map { it.id })
+        assertNull(said(JSONObject().put("server", JSONObject().put("id", "m"))).sessions) // (its info alone)
+        assertEquals(listOf("c", "d"), said(JSONObject().put("gone", JSONArray(listOf("b", "never")))).sessions!!.map { it.id })
+        assertNull(l.read(one("""{"op":"sessions","gone":[5]}""")))
+        // (its answer to another subscribe: all there is)
+        assertEquals(listOf("Two"), l.read(listing(null, at("b", "Two", 20)))!!.said.sessions!!.map { it.title })
+    }
+
     @Test fun theListingsKept() {
         LinkCache.start(tmp.root)
         val f = java.io.File(tmp.root, "link-cache/sessions.json")

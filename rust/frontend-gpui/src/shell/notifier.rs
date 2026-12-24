@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
     sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use client_core::{app_list, notify, state::HostItem};
@@ -60,14 +61,17 @@ impl Bundle {
 
     /// signer: the script that signs with the certificate, and which that is; register: macOS told of a new one.
     fn make(&self, signer: Option<(&Path, &str)>, register: impl Fn(&Path)) -> io::Result<PathBuf> {
+        fs::create_dir_all(&self.folder)?;
+        // (one Baude at a time makes it: another starting at once waits, then finds it made)
+        let lock = fs::File::create(self.folder.join(".lock"))?;
+        lock.lock()?;
         // (the logo as the app's own icon has it, whatever the accent: a new one would sign it anew)
         let logo = app_list::baude_logo(None);
-        let stamp = app_list::sha1_hex(&[SOURCE, &self.name, &self.id, &logo, signer.map_or("-", |(_, certificate)| certificate)].join("\0"));
+        let stamp = app_list::sha1_hex(&[SOURCE, &self.plist(), &logo, signer.map_or("-", |(_, certificate)| certificate)].join("\0"));
         let built = "Contents/Resources/built";
         if fs::read_to_string(self.path().join(built)).is_ok_and(|was| was == stamp) && self.program().is_file() {
             return Ok(self.program());
         }
-        fs::create_dir_all(&self.folder)?;
         let work = tempfile::Builder::new().prefix(".build-").tempdir_in(&self.folder)?;
         let app = work.path().join("new.app");
         fs::create_dir_all(app.join("Contents/MacOS"))?;
@@ -78,18 +82,15 @@ impl Bundle {
         fs::write(app.join("Contents/Resources/notifier.icns"), app_list::icns(&logo))?;
         fs::write(app.join(built), &stamp)?;
         fs::write(app.join("Contents/Info.plist"), self.plist())?;
-        let mut signing = if let Some((sign, _)) = signer {
-            let mut command = Command::new("/bin/sh");
-            command.arg(sign);
-            command
-        } else {
-            let mut command = Command::new("/usr/bin/codesign");
-            command.args(["--force", "--options", "runtime", "--sign", "-"]);
-            command
-        };
-        let signed = signing.arg(&app).stdin(Stdio::null()).output()?;
-        if !signed.status.success() {
-            return Err(io::Error::other(format!("signing it: {}", String::from_utf8_lossy(&signed.stderr).trim())));
+        let certified = signer.is_some_and(|(script, _)| match signed(Command::new("/bin/sh").arg(script).arg(&app)) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("baude: the notifier: signed ad hoc, not with the certificate: {error}");
+                false
+            }
+        });
+        if !certified {
+            signed(Command::new("/usr/bin/codesign").args(["--force", "--options", "runtime", "--sign", "-"]).arg(&app))?;
         }
         if self.path().exists() {
             fs::rename(self.path(), work.path().join("old.app"))?;
@@ -138,6 +139,11 @@ impl Bundle {
     }
 }
 
+fn signed(by: &mut Command) -> io::Result<()> {
+    let out = by.stdin(Stdio::null()).output()?;
+    if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())) }
+}
+
 /// One notification.
 pub(super) struct Post {
     pub title: String,
@@ -160,7 +166,7 @@ enum Ask<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         picture: Option<&'a Path>,
         chat: &'a HostItem,
-        open: [String; 6],
+        open: Vec<String>,
     },
 }
 
@@ -181,15 +187,33 @@ enum Do {
     Gone(u64),
 }
 
-/// The command that starts Baude on a chat, for a click once it's quit: through the login shell, as its launcher's.
-fn opens(chat: &HostItem) -> [String; 6] {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
-    let baude = app_list::command("baude").display().to_string();
-    [shell, "-lc".into(), "exec \"$0\" \"$@\"".into(), baude, "--session".into(), chat.id.clone()]
+/// The command that starts Baude on a chat, for a click once it's quit.
+fn opens(chat: &HostItem) -> Vec<String> {
+    let me = std::env::current_exe().unwrap_or_default();
+    opens_from(&me, &app_list::command("baude"), chat)
 }
 
+/// A packaged Baude as an app of its own, not the notifier's child (macOS would ask the notifier for its microphone);
+/// else its command (me, where that isn't there) through the login shell, as its launcher's.
+fn opens_from(me: &Path, command: &Path, chat: &HostItem) -> Vec<String> {
+    let bundle = me.parent().filter(|dir| dir.ends_with("Contents/MacOS")).and_then(|dir| dir.ancestors().nth(2));
+    let mut open: Vec<String> = match bundle {
+        Some(app) => ["/usr/bin/open", "-n", "-a", &app.to_string_lossy(), "--args"].map(str::to_owned).into(),
+        None => {
+            let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+            let baude = if command.is_file() { command } else { me };
+            vec![shell, "-lc".into(), "exec \"$0\" \"$@\"".into(), baude.display().to_string()]
+        }
+    };
+    open.extend(["--session".into(), chat.id.clone()]);
+    open
+}
+
+/// A notifier that quits sooner than this isn't started again till there's a post for it.
+const SETTLED: Duration = Duration::from_secs(10);
+
 /// The thread that runs the notifier and posts through it, off the window's: started with program's answer, and again
-/// for the next post if it quits. instead: a post it couldn't show; clicked: a click on one, whichever Baude posted it.
+/// if it quits (at once if it had run a while, else for the next post). instead: a post it couldn't show; clicked: a click on one, whichever Baude posted it.
 fn start(
     program: impl Fn() -> io::Result<PathBuf> + Send + 'static,
     instead: impl Fn(&Post) + Send + 'static,
@@ -200,6 +224,7 @@ fn start(
     std::thread::spawn(move || {
         let mut serving: Option<ChildStdin> = None;
         let (mut run, mut n) = (0, 0);
+        let mut since = Instant::now();
         let mut sent: HashMap<u64, Post> = HashMap::new();
         let serve = |run: u64| match program().and_then(|program| serve(&program, run, back.clone())) {
             Ok(stdin) => Some(stdin),
@@ -212,6 +237,7 @@ fn start(
             match what {
                 Do::Serve | Do::Post(_) if serving.is_none() => {
                     run += 1;
+                    since = Instant::now();
                     serving = serve(run);
                 }
                 _ => {}
@@ -237,6 +263,10 @@ fn start(
                 Do::Gone(which) if which == run => {
                     serving = None;
                     sent.drain().for_each(|(_, post)| instead(&post));
+                    // (with none, a click would have macOS start one that starts another Baude)
+                    if since.elapsed() > SETTLED {
+                        let _ = back.send(Do::Serve);
+                    }
                 }
                 Do::Gone(_) => {}
             }
@@ -287,6 +317,8 @@ type Open = std::rc::Rc<dyn Fn(HostItem, &mut App)>;
 struct Notifier {
     to: mpsc::Sender<Do>,
     windows: Vec<(AnyWindowHandle, Open)>,
+    /// A new window on a chat, where none is open.
+    another: Open,
     /// The window that told of each chat last.
     told: HashMap<HostItem, WindowId>,
 }
@@ -295,7 +327,12 @@ impl Global for Notifier {}
 
 /// A window that can open a chat clicked on in a notification. The first starts the notifier if it's been made before,
 /// so a click on one posted before a restart reaches this Baude; else the first post does.
-pub(super) fn join(window: AnyWindowHandle, open: impl Fn(HostItem, &mut App) + 'static, cx: &mut App) {
+pub(super) fn join(
+    window: AnyWindowHandle,
+    open: impl Fn(HostItem, &mut App) + 'static,
+    another: impl Fn(HostItem, &mut App) + 'static,
+    cx: &mut App,
+) {
     if !cx.has_global::<Notifier>() {
         let bundle = Bundle::baude();
         let made = bundle.program().is_file();
@@ -304,7 +341,7 @@ pub(super) fn join(window: AnyWindowHandle, open: impl Fn(HostItem, &mut App) + 
         if made {
             let _ = to.send(Do::Serve);
         }
-        cx.set_global(Notifier { to, windows: Vec::new(), told: HashMap::new() });
+        cx.set_global(Notifier { to, windows: Vec::new(), another: std::rc::Rc::new(another), told: HashMap::new() });
         cx.spawn(async move |cx| {
             while let Some(chat) = clicks.next().await {
                 cx.update(|cx| clicked(chat, cx));
@@ -323,7 +360,7 @@ pub(super) fn post(post: Post, window: AnyWindowHandle, cx: &mut App) {
     }
 }
 
-/// The chat opened in the window that told of it, else the one in front, else any still open.
+/// The chat opened in the window that told of it, else the one in front, else any still open, else a new one.
 fn clicked(chat: HostItem, cx: &mut App) {
     let there = cx.windows();
     let front = cx.active_window().map(|window| window.window_id());
@@ -331,15 +368,14 @@ fn clicked(chat: HostItem, cx: &mut App) {
     notifier.windows.retain(|(window, _)| there.contains(window));
     let told = notifier.told.get(&chat).copied();
     let is = |id: Option<WindowId>| notifier.windows.iter().find(|(window, _)| Some(window.window_id()) == id);
-    if let Some((_, open)) = is(told).or_else(|| is(front)).or(notifier.windows.first()).cloned() {
-        open(chat, cx);
-    }
+    let open = is(told).or_else(|| is(front)).or(notifier.windows.first()).map_or(&notifier.another, |(_, open)| open).clone();
+    cx.activate(true);
+    open(chat, cx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn chat(id: &str) -> HostItem {
         HostItem { host: "h".into(), id: id.into() }
@@ -397,23 +433,52 @@ echo '{"event":"posted","n":1}'; echo '{"event":"later"}'; echo '{"event":"click
         assert_eq!(asked["title"], "Bot a");
         assert_eq!(asked["body"], "2 * 3 in \"__init__.py\"");
         assert_eq!(asked["picture"], path.display().to_string());
-        assert_eq!(asked["open"][4], "--session");
-        assert_eq!(asked["open"][5], "a");
+        let open: Vec<_> = asked["open"].as_array().unwrap().iter().rev().take(2).collect();
+        assert_eq!(open, ["a", "--session"]);
     }
 
     #[test]
     fn what_the_notifier_cannot_show_is_said_another_way_once() {
         let folder = tempfile::tempdir().unwrap();
         // (turned away; then it quits with one unanswered, and is started again for the next)
-        let heard = through(stand_in(folder.path(), r#"read -r line; echo '{"event":"failed","n":1,"error":"off"}'; read -r line"#));
-        for id in ["a", "b"] {
+        let heard = through(stand_in(folder.path(), r#"echo >>starts; read -r line
+n=${line#*\"n\":}; echo "{\"event\":\"failed\",\"n\":${n%%,*},\"error\":\"off\"}"; read -r line"#));
+        for id in ["a", "b", "c"] {
             heard.to.send(Do::Post(told(id, None))).unwrap();
             assert_eq!(heard.instead.recv_timeout(WAIT).unwrap(), chat(id));
         }
         assert!(heard.instead.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(fs::read(folder.path().join("starts")).unwrap().len(), 2, "started again for the third");
         let none = through(folder.path().join("nowhere"));
         none.to.send(Do::Post(told("c", None))).unwrap();
         assert_eq!(none.instead.recv_timeout(WAIT).unwrap(), chat("c"));
+    }
+
+    #[test]
+    fn a_packaged_baude_is_started_as_its_own_app() {
+        let packaged = opens_from(Path::new("/x/Baude GPUI.app/Contents/MacOS/frontend-gpui"), Path::new("/nowhere/baude"), &chat("a"));
+        assert_eq!(packaged, ["/usr/bin/open", "-n", "-a", "/x/Baude GPUI.app", "--args", "--session", "a"]);
+        let built = opens_from(Path::new("/x/target/release/frontend-gpui"), Path::new("/nowhere/baude"), &chat("a"));
+        assert_eq!(built[3..], ["/x/target/release/frontend-gpui", "--session", "a"]);
+    }
+
+    #[test]
+    fn two_at_once_make_one_and_a_failing_certificate_leaves_it_signed_ad_hoc() {
+        let folder = tempfile::tempdir().unwrap();
+        let bundle = Bundle { name: "Baude Test".into(), id: "dev.baude.test.Unregistered".into(), folder: folder.path().join("notifier") };
+        let refuses = folder.path().join("sign");
+        fs::write(&refuses, "echo no key >&2; exit 1").unwrap();
+        let registered = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let register = |_: &Path| { registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst); };
+                    bundle.make(Some((&refuses, "a certificate")), register).unwrap();
+                });
+            }
+        });
+        assert_eq!(registered.into_inner(), 1);
+        assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(bundle.path()).status().unwrap().success());
     }
 
     #[test]
@@ -430,11 +495,11 @@ echo '{"event":"posted","n":1}'; echo '{"event":"later"}'; echo '{"event":"click
         fs::write(bundle.path().join("Contents/Resources/built"), "another source").unwrap();
         bundle.make(None, |_| {}).unwrap();
         assert_ne!(made(), first);
-        assert_eq!(fs::read_dir(&bundle.folder).unwrap().count(), 1, "nothing left beside it");
+        assert_eq!(fs::read_dir(&bundle.folder).unwrap().count(), 2, "only its lock left beside it");
     }
 
     #[gpui::test]
-    fn a_click_opens_the_window_that_told_else_one_still_open(cx: &mut gpui::TestAppContext) {
+    fn a_click_opens_the_window_that_told_else_one_still_open_else_a_new_one(cx: &mut gpui::TestAppContext) {
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let windows: Vec<AnyWindowHandle> = (0..2).map(|_| cx.add_empty_window().update(|window, _| window.window_handle())).collect();
         cx.update(|cx| {
@@ -442,7 +507,10 @@ echo '{"event":"posted","n":1}'; echo '{"event":"later"}'; echo '{"event":"click
                 let opened = opened.clone();
                 (*window, std::rc::Rc::new(move |chat: HostItem, _: &mut App| opened.borrow_mut().push((n, chat.id))) as Open)
             });
-            cx.set_global(Notifier { to: mpsc::channel().0, windows: windows.collect(), told: HashMap::new() });
+            let windows = windows.collect();
+            let opened = opened.clone();
+            let another = std::rc::Rc::new(move |chat: HostItem, _: &mut App| opened.borrow_mut().push((9, chat.id)));
+            cx.set_global(Notifier { to: mpsc::channel().0, windows, another, told: HashMap::new() });
         });
         cx.update(|cx| {
             post(told("a", None), windows[0], cx);
@@ -455,7 +523,9 @@ echo '{"event":"posted","n":1}'; echo '{"event":"later"}'; echo '{"event":"click
             clicked(chat("a"), cx);
             clicked(chat("from an earlier run"), cx);
         });
-        let expected = [(1, "b"), (0, "a"), (1, "a"), (1, "from an earlier run")];
+        cx.update(|cx| windows[1].update(cx, |_, window, _| window.remove_window())).unwrap();
+        cx.update(|cx| clicked(chat("b"), cx));
+        let expected = [(1, "b"), (0, "a"), (1, "a"), (1, "from an earlier run"), (9, "b")];
         assert_eq!(*opened.borrow(), expected.map(|(n, id)| (n, id.to_owned())));
     }
 

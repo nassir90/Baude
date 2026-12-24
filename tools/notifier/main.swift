@@ -28,6 +28,8 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     // (each Open button's wording, kept for the next launch: a category's registered before a click can reach it)
     var labels = Set(UserDefaults.standard.stringArray(forKey: "labels") ?? [])
 
+    var opened = false
+
     func applicationWillFinishLaunching(_ note: Notification) {
         center.delegate = self  // (before launching ends: a click that launched this is delivered then)
         registerCategories()
@@ -87,18 +89,21 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         content.threadIdentifier = key
         content.categoryIdentifier = category(msg["open_label"] as? String ?? "Open")
         content.userInfo = ["chat": msg["chat"] ?? [:], "open": msg["open"] ?? []]
+        var copy: URL?
         if let picture = msg["picture"] as? String, !picture.isEmpty {
             // (Notification Center moves an attachment's file into its own store: a copy of it goes)
-            let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            copy = file
             do {
-                try FileManager.default.copyItem(at: URL(fileURLWithPath: picture), to: copy)
-                content.attachments = [try UNNotificationAttachment(identifier: "picture", url: copy)]
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: picture), to: file)
+                content.attachments = [try UNNotificationAttachment(identifier: "picture", url: file)]
             } catch {
                 FileHandle.standardError.write(Data("baude: the notifier: the picture: \(error)\n".utf8))
-                try? FileManager.default.removeItem(at: copy)
+                try? FileManager.default.removeItem(at: file)
             }
         }
         center.add(UNNotificationRequest(identifier: key, content: content, trigger: nil)) { err in
+            if err != nil { copy.map { try? FileManager.default.removeItem(at: $0) } }
             emit(err.map { ["event": "failed", "n": n, "error": "\($0)"] } ?? ["event": "posted", "n": n])
         }
     }
@@ -118,7 +123,9 @@ final class Notifier: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             emit(["event": "clicked", "chat": info["chat"] ?? [:]])
             return
         }
-        if let open = info["open"] as? [String], let program = open.first {
+        // (one Baude, however many are clicked before it's up)
+        if !opened, let open = info["open"] as? [String], let program = open.first {
+            opened = true
             let run = Process()
             run.executableURL = URL(fileURLWithPath: program)
             run.arguments = Array(open.dropFirst())

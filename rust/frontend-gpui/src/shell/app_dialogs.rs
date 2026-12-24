@@ -629,13 +629,14 @@ impl Shell {
 
     /// A restart's drafts put back.
     pub(super) fn restored_drafts(&mut self) {
-        if let Some(state) = restored() {
-            for (k, v) in restart::drafts(&state) {
-                if let Some(k) = k {
-                    self.drafts.insert(k, v.into());
+        let session = self.view.selected_chat.as_ref().map(|chat| chat.id.as_str());
+        RESTORED.with_borrow(|state| {
+            if let Some(state) = state {
+                for (chat, text) in restart::window_drafts(state, session) {
+                    self.drafts.insert(chat.clone(), text.to_owned().into());
                 }
             }
-        }
+        });
     }
 
     /// ☰ → Restart Daemon (frontend_gpui::app_dialogs_ui's, Record's too).
@@ -1707,10 +1708,6 @@ pub(super) fn take_pending(chat: &client_core::state::HostItem) -> Option<(i64, 
         let (_, epoch, base) = pending.swap_remove(at);
         Some((epoch, base))
     })
-}
-
-fn restored() -> Option<restart::RestartState> {
-    RESTORED.with_borrow(Clone::clone)
 }
 
 /// Send Feedback in Baude's window: its state in the area, shown as its overlays, the open chat's context and transcript

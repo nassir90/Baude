@@ -760,8 +760,8 @@ pub(crate) struct Card {
     pub committer: String,
     pub ct: i64,
     pub message: String,
-    /// Each file's change: (path, added, removed) (none for a binary file's).
-    pub files: Vec<(String, Option<i64>, Option<i64>)>,
+    /// Each file it changed.
+    pub files: Vec<FileChange>,
     /// The GitHub user its email names.
     pub login: Option<String>,
 }
@@ -770,7 +770,7 @@ pub(crate) struct Card {
 pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Card> {
     let merge_diff = "--diff-merges=first-parent";
     let format = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%B%x00";
-    let info = text_of(git(top, &["show", format, "--numstat", "-M", merge_diff, sha, "--"], 20, Some(merge_diff)));
+    let info = text_of(git(top, &["show", format, "--numstat", "-z", "-M", merge_diff, sha, "--"], 20, Some(merge_diff)));
     let f: Vec<&str> = info.split('\0').collect();
     if f.len() < 9 {
         return None;
@@ -783,23 +783,48 @@ pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Card> {
         at: int_of(f[4]),
         committer: f[5].to_owned(),
         ct: int_of(f[6]),
-        message: f[7..f.len() - 1].join("\0").trim().to_owned(),
-        files: numstat(f[f.len() - 1]),
+        message: f[7].trim().to_owned(),
+        files: numstat(f[8..].iter().copied()),
         login: github_login(f[3]),
     })
 }
 
-/// git's --numstat as each file's change: [[path, added, removed]], null for a binary file's.
-fn numstat(out: &str) -> Vec<(String, Option<i64>, Option<i64>)> {
+/// A file a commit changed: lines added and removed, None for a binary file's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileChange {
+    pub path: String,
+    /// What it was called, if the commit renamed it.
+    pub was: Option<String>,
+    pub added: Option<i64>,
+    pub removed: Option<i64>,
+}
+
+/// git's --numstat -z as each file's change: "added TAB removed TAB path", or for one renamed no path there, its old
+/// one and its new one after it.
+fn numstat<'a>(mut parts: impl Iterator<Item = &'a str>) -> Vec<FileChange> {
     let digits = |s: &str| (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| int_of(s));
-    crate::text::splitlines(out)
-        .into_iter()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
-            let (a, d, path) = (parts.next()?, parts.next()?, parts.next()?);
-            Some((path.to_owned(), digits(a), digits(d)))
-        })
-        .collect()
+    let mut files = Vec::new();
+    while let Some(part) = parts.next() {
+        let mut fields = part.trim_start_matches('\n').splitn(3, '\t');
+        let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let (was, path) = if path.is_empty() {
+            let (Some(was), Some(path)) = (parts.next(), parts.next()) else { break };
+            (Some(was.to_owned()), path)
+        } else {
+            (None, path)
+        };
+        files.push(FileChange { path: path.to_owned(), was, added: digits(a), removed: digits(d) });
+    }
+    files
+}
+
+/// What a file was called before a commit, if the commit renamed it.
+pub(crate) fn renamed_from(top: &str, sha: &str, path: &str) -> Option<String> {
+    let args = ["show", "--format=", "-M", "--diff-filter=R", "--name-status", "-z", "-m", "--first-parent", sha, "--"];
+    let out = git(top, &args, 20, None)?;
+    // (how alike they are, the old name, the new one)
+    let parts: Vec<&str> = out.trim_start_matches('\n').split('\0').collect();
+    parts.chunks_exact(3).find(|r| r[2] == path).map(|r| r[1].to_owned())
 }
 
 /// Whether gh can ask GitHub as you: ("signed_in", login), ("signed_out", None) or ("missing", None); 5 minutes kept.
@@ -1689,7 +1714,30 @@ mod tests {
         }
         let card = git_commit_card(&top, "main").unwrap();
         assert_eq!(card.message, "Merge topic");
-        assert_eq!(card.files, [("t1".to_owned(), Some(1), Some(0)), ("t2".to_owned(), Some(1), Some(0))]);
+        let file = |path: &str| FileChange { path: path.into(), was: None, added: Some(1), removed: Some(0) };
+        assert_eq!(card.files, [file("t1"), file("t2")]);
+    }
+
+    #[test]
+    fn a_renamed_file_has_both_its_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        run(at, &["init", "-q", "-b", "main"]);
+        fs::write(at.join("old.txt"), "a\nb\nc\nd\n").unwrap();
+        run(at, &["add", "."]);
+        run(at, &["commit", "-q", "-m", "one"]);
+        run(at, &["mv", "old.txt", "né w.txt"]);
+        fs::write(at.join("né w.txt"), "a\nb\nc\nd\ne\n").unwrap();
+        fs::write(at.join("other"), "x\n").unwrap();
+        run(at, &["add", "."]);
+        run(at, &["commit", "-q", "-m", "two\n\nWhy"]);
+        let top = at.to_string_lossy().into_owned();
+        let card = git_commit_card(&top, "HEAD").unwrap();
+        assert_eq!(card.message, "two\n\nWhy");
+        let named: Vec<_> = card.files.iter().map(|f| (f.path.as_str(), f.was.as_deref(), f.added)).collect();
+        assert_eq!(named, [("né w.txt", Some("old.txt"), Some(1)), ("other", None, Some(1))]);
+        assert_eq!(renamed_from(&top, "HEAD", "né w.txt").as_deref(), Some("old.txt"));
+        assert_eq!(renamed_from(&top, "HEAD", "other"), None);
     }
 
     #[test]

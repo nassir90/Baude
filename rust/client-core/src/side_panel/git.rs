@@ -22,7 +22,7 @@ use baude_wire::{
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
-// GitReply.files encodes heterogeneous [path, added|null, removed|null] arrays.
+// GitReply.files encodes heterogeneous [path, added|null, removed|null, renamed from|null] arrays.
 use serde_json::Value;
 
 use crate::{connection::Client, copy::say};
@@ -169,6 +169,24 @@ pub struct PageRead {
     pub missing: Option<Dep>,
 }
 
+/// A file a commit changed: lines added and removed, None for a binary file's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileChange {
+    pub path: String,
+    /// What it was called, if the commit renamed it.
+    pub was: Option<String>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+impl FileChange {
+    /// Its path, after the one it was renamed from.
+    pub fn named(&self) -> String {
+        self.was.as_ref().map_or_else(|| self.path.clone(), |was| format!("{was} → {}", self.path))
+    }
+}
+
 /// A commit's card (git card: git_commit_card, the branches that have it, its page on GitHub; GitHub's part after).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
@@ -186,8 +204,7 @@ pub struct Card {
     pub committer: String,
     #[serde(deserialize_with = "nullable")]
     pub message: String,
-    /// [path, added, removed]: None for a binary file's.
-    pub files: Vec<(String, Option<u64>, Option<u64>)>,
+    pub files: Vec<FileChange>,
     pub more_files: bool,
     pub on: Option<Vec<String>>,
     #[serde(deserialize_with = "nullable")]
@@ -362,12 +379,14 @@ impl Card {
             .unwrap_or_default()
             .iter()
             .filter_map(|f| {
-                // Wire schema `GitReply.files` encodes `[path, added|null, removed|null]` as heterogeneous JSON arrays.
-                Some((
-                    f.first()?.as_str()?.to_owned(),
-                    f.get(1).and_then(Value::as_u64),
-                    f.get(2).and_then(Value::as_u64),
-                ))
+                // Wire schema `GitReply.files` encodes `[path, added|null, removed|null, renamed from|null]` as
+                // heterogeneous JSON arrays.
+                Some(FileChange {
+                    path: f.first()?.as_str()?.to_owned(),
+                    was: f.get(3).and_then(Value::as_str).map(str::to_owned),
+                    added: f.get(1).and_then(Value::as_u64),
+                    removed: f.get(2).and_then(Value::as_u64),
+                })
             })
             .collect();
         Self {
@@ -1683,8 +1702,8 @@ impl GitView {
 
     /// The card's total: "N files" (bold) +a −r, and against which parent for a merge.
     pub fn card_total(card: &Card) -> Line {
-        let added: u64 = card.files.iter().filter_map(|f| f.1).sum();
-        let removed: u64 = card.files.iter().filter_map(|f| f.2).sum();
+        let added: u64 = card.files.iter().filter_map(|f| f.added).sum();
+        let removed: u64 = card.files.iter().filter_map(|f| f.removed).sum();
         let mut line = vec![
             styled(say("git.files", &[("n", card.files.len().into())]), |t| {
                 t.bold = true

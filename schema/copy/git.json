@@ -42,6 +42,14 @@
     "no_lines": "No lines changed",
     "cut_short": "The diff goes on, but it's too long to show here",
     "more_files": "More than {$n :number} files",
-    "every": "Every branch"
+    "every": "Every branch",
+    "this_chat_branch": "{$branch}  (this chat)",
+    "the_log": "The log",
+    "more_branches": "+ {$n} more",
+    "this_chat": "this chat",
+    "pull_request": "Pull request {$link} {$title} ({$state})",
+    "open_diff": "Open diff",
+    "path_in_commit": "{$path} in {$sha}",
+    "commit_note": "Commit {$sha}"
   }
 }

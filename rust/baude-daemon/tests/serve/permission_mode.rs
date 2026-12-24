@@ -1341,15 +1341,25 @@ fn failed_launch_after_a_partial_queue_retries_only_when_access_returns() {
 
 #[test]
 fn restarted_synchronous_wait_holds_its_answer_without_waking_the_chat() {
-    finished_wait(true);
+    finished_wait(true, Some("finished-result"));
 }
 
 #[test]
 fn replacement_recovers_a_result_that_was_still_being_written() {
-    finished_wait(false);
+    finished_wait(false, Some("finished-result"));
 }
 
-fn finished_wait(restart: bool) {
+#[test]
+fn restarted_synchronous_wait_holds_a_finished_turn_without_closing_text() {
+    finished_wait(true, None);
+}
+
+#[test]
+fn replacement_finishes_quietly_before_a_later_unrelated_turn() {
+    finished_wait(false, None);
+}
+
+fn finished_wait(restart: bool, closing_text: Option<&str>) {
     let (home, _) = restricted_writer();
     fixture_agent(home.path(), false);
     let sid = "33333333-3333-4333-8333-333333333333";
@@ -1360,9 +1370,13 @@ fn finished_wait(restart: bool) {
     let saved = state.join(format!("sessions/{sid}.json"));
     let transcript = state.join(format!("transcripts/{target}.jsonl"));
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    let turn = concat!(
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n",
-        "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":\"finished-result\"}}\n"
+    let answer = closing_text.map_or_else(
+        || json!([{"type":"tool_use","id":"read","name":"Read","input":{}}]),
+        |text| json!(text),
+    );
+    let turn = format!("{}\n{}\n",
+        json!({"type":"user","message":{"role":"user","content":"first"}}),
+        json!({"type":"assistant","message":{"role":"assistant","content":answer}}),
     );
     fs::write(state.join(format!("sessions/{target}.json")), json!({
         "id":target, "model":"codex/default", "cwd":home.path()
@@ -1372,7 +1386,7 @@ fn finished_wait(restart: bool) {
         meta["waits_on"] = json!([{
             "session":target,"kind":"chat","text":"first","offset":0,"until":epoch()+30.0
         }]);
-        fs::write(&transcript, turn).unwrap();
+        fs::write(&transcript, &turn).unwrap();
     }
     fs::write(&saved, meta.to_string()).unwrap();
     let _daemon = serve(home, &socket);
@@ -1385,7 +1399,7 @@ fn finished_wait(restart: bool) {
                 let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
                 assert_eq!(session["held"].as_array().unwrap().len(), 1);
                 assert_eq!(session["held"][0]["id"], held[0]["id"]);
-                assert_eq!(held[0]["shown"], "finished-result");
+                assert_eq!(held[0]["shown"], closing_text.unwrap_or("It answered with nothing."));
                 assert!(session["waits_on"][0].is_null());
                 assert!(!delivered.exists());
                 return;
@@ -1400,8 +1414,29 @@ fn finished_wait(restart: bool) {
     wait["on"]["offset"] = json!(10000);
     allowed(&mut owner, wait.clone());
     std::thread::sleep(Duration::from_millis(200));
+    if closing_text.is_none() {
+        fs::write(&transcript, &turn).unwrap();
+    }
     wait["on"]["offset"] = json!(0);
     allowed(&mut owner, wait);
+    if closing_text.is_none() {
+        // A notify wait ends quietly on the tool call. It must already be
+        // gone before a later turn, well before its 30-second deadline.
+        for _ in 0..100 {
+            let session: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+            if session["waits_on"][0].is_null() {
+                let later = turn.replace("first", "unrelated");
+                fs::write(&transcript, format!("{turn}{later}{}\n",
+                    json!({"type":"assistant","message":{"role":"assistant","content":"later-result"}})
+                )).unwrap();
+                std::thread::sleep(Duration::from_millis(650));
+                assert!(!delivered.exists());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("wait stayed open on a finished tool call");
+    }
     // The target has completed. Its result is only available from disk
     // and that file is missing at the replacement's first attachment.
     std::thread::sleep(Duration::from_millis(250));

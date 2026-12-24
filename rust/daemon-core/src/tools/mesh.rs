@@ -1245,7 +1245,7 @@ impl Mesh {
                         // retain the live subscription after these reads.
                         for delay in [50, 100, 200, 400, 800] {
                             let pause = Duration::from_millis(delay);
-                            if chat.next || (chat.asked && !chat.answer.is_empty())
+                            if chat.asked
                                 || Instant::now() + pause >= end
                                 || watch.as_ref().is_some_and(|w| w.cancelled())
                             {
@@ -1273,7 +1273,9 @@ impl Mesh {
                             c.close();
                             return Ok(Answered { superseded: true, ..Answered::of(session) });
                         }
-                        if chat.next || (!working && (!recover_finished || !chat.answer.is_empty())) {
+                        // An idle turn can end with a tool call and no closing
+                        // text. Only a missing turn should await another event.
+                        if chat.next || !working {
                             c.close();
                             return Ok(Answered::answer(session, &chat.answer, false));
                         }

@@ -1376,8 +1376,8 @@ object Mesh {
                 }
             }
         }
-        LinkCache.before(chat.hostId, chat.sid, until, window) { kept -> // (read here before: not asked for again)
-            if (chat.era != era) return@before
+        LinkCache.chat(chat.hostId, chat.sid, window, until) { kept -> // (read here before: not asked for again)
+            if (chat.era != era) return@chat
             if (kept != null) read(kept.first, kept.second, cutFirst = false) else step(from)
         }
     }

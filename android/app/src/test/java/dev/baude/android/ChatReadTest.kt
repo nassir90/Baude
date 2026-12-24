@@ -202,7 +202,7 @@ class ChatReadTest {
     @Test fun onlyWhatEndsWhereWhatsKeptStartsIsPutBeforeIt() {
         fun before(until: Long, most: Long): Pair<Long, String>? {
             var got: Pair<Long, ByteArray>? = null
-            LinkCache.before("h", "k", until, most) { got = it }
+            LinkCache.chat("h", "k", most, until) { got = it }
             kept()
             return got?.let { it.first to String(it.second) }
         }
@@ -214,6 +214,19 @@ class ChatReadTest {
         assertEquals(96L to "ten\neleven\n", before(107, 3)) // (its last line longer than what is asked for: more of it)
         assertEquals(null, before(96, 1_000))
         assertEquals(null, before(115, 1_000))
+    }
+
+    @Test fun whatEndsInALongLineIsKeptToo() {
+        transcript = rows(0, 5) + row(5, 900_000)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        toItsStart(chat)
+        Mesh.closeAll()
+        val again = Mesh.openChat("h", "s")
+        kept()
+        assertEquals(5, shown(again).last()) // (nothing said by its host yet)
+        assertEquals(transcript.size.toLong(), again.offset)
     }
 
     @Test fun itemsAreCountedAsTheyreDrawn() {

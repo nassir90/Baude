@@ -45,6 +45,7 @@ mod area;
 mod attachments;
 mod resources_host;
 mod bookmarks;
+mod chat_line;
 mod chat_login;
 mod composer_corner;
 mod chat_select;
@@ -674,6 +675,8 @@ struct Shell {
     /// The subscription-exhausted:SECS scene: the chat shown runs on a subscription exhausted on its host, its limit
     /// resetting SECS from now (P765's shots).
     scene_sub_exhausted: Option<f64>,
+    /// The chat-line:KIND scene: the line over the box saying a state that can't be made for a picture (chat_line.rs).
+    scene_chat_line: Option<chat_line::Scene>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
     scene_provider: bool,
@@ -793,6 +796,8 @@ struct Shell {
     carried_children: std::collections::BTreeSet<HostItem>,
     /// A right-click → New session's parent, taken by start (as new_child): only a start that goes ahead shows it.
     new_parent: Option<HostItem>,
+    /// The chat its host lost that the next new one takes what's written from.
+    new_carries: Option<HostItem>,
     /// The pending:ID scene: the launch's new chat started as New session under this machine's chat ID would be.
     scene_pending: Option<String>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
@@ -955,11 +960,17 @@ struct Shell {
     /// The working dots over time (client_core::dots), and whether a redraw's asked for their next step.
     dots: std::cell::RefCell<client_core::dots::DotsClock>,
     dots_ticking: std::cell::Cell<bool>,
+    /// The line over the box's own dots: a step waited for, and which they're at.
+    line_ticking: std::cell::Cell<bool>,
+    line_step: std::cell::Cell<usize>,
     /// Find in the chat, while its bar's open.
     find: Option<find::Find>,
     /// What's typed into the Inbox's asks.
     inbox_inputs: inbox::InboxInputs,
 }
+
+/// How long a host's there without listing the open chat before it's asked for it.
+const UNLISTED: Duration = Duration::from_secs(2);
 
 /// The host picked beside a New session that's open.
 struct DraftTo {
@@ -1260,6 +1271,7 @@ impl Shell {
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
+            scene_chat_line: launch.scene.iter().find_map(|s| chat_line::Scene::named(s.strip_prefix("chat-line:")?)),
             scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
             provider_moves: Default::default(),
             mode_changes: Default::default(),
@@ -1341,6 +1353,7 @@ impl Shell {
             child_drafts: Default::default(),
             carried_children: Default::default(),
             new_parent: None,
+            new_carries: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             #[cfg(target_os = "linux")]
             window_logo: Default::default(),
@@ -1463,6 +1476,8 @@ impl Shell {
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
             dots_ticking: Default::default(),
+            line_ticking: Default::default(),
+            line_step: Default::default(),
             find: None,
             inbox_inputs: Default::default(),
             view: ViewState::default(),
@@ -1895,28 +1910,13 @@ impl Shell {
                     if let Some(said) = &stopping {
                         problems.push(said.clone());
                     }
-                    let link = if stopping.is_some() { stopping } else { match &remote.link {
-                        LinkState::Connecting => {
-                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                    let link = stopping.or_else(|| {
+                        let said = remote.in_the_way(&label)?;
+                        if matches!(remote.link, LinkState::Disconnected(_)) && (!remote.mine() || remote.chats.is_empty()) {
+                            problems.push(said.clone());
                         }
-                        LinkState::Connected => None,
-                        LinkState::Disconnected(reason) => {
-                            let line = say(
-                                "hosts.down_because",
-                                &[
-                                    ("host", label.as_str().into()),
-                                    ("why", reason.to_string().into()),
-                                ],
-                            );
-                            if !remote.mine() || remote.chats.is_empty() {
-                                problems.push(line.clone());
-                            }
-                            Some(line)
-                        }
-                        LinkState::Deactivated => {
-                            Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
-                        }
-                    } };
+                        Some(said)
+                    });
                     // (a subscription out on it, once however many of its chats run on it (P765): the status light's)
                     let outs: std::collections::BTreeSet<String> = remote
                         .chats
@@ -2053,6 +2053,8 @@ impl Shell {
         self.forget_reply();
         self.open_asked_runs();
         self.keep_attached(cx);
+        self.follow_lost(cx);
+        self.follow_apart(cx);
         self.keep_draft(cx);
         self.tell_desktop(cx);
         self.tell_usage_alerts(cx);
@@ -2339,10 +2341,6 @@ impl Shell {
             .open_error.as_ref()
     }
 
-    fn attach_failed(&self) -> bool {
-        self.chat_open_error().is_some_and(client_core::chat::ChatOpenError::blocks_send)
-    }
-
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
         // A blank draft or an unavailable destination must release the
         // old pane too. Other panes and voice calls keep their own holds.
@@ -2379,6 +2377,7 @@ impl Shell {
         if !alive {
             if let Some(showing) = &mut self.showing {
                 showing.attaching = None;
+                showing.listed();
             }
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
@@ -2392,7 +2391,9 @@ impl Shell {
             }
             return;
         }
-        let connection = self.network.read(|app| app.hosts.remotes.get(&chat.host).map_or(0, |r| r.connection));
+        let (connection, relisted) = self.network.read(|app| {
+            app.hosts.remotes.get(&chat.host).map_or((0, false), |r| (r.connection, r.state.chats_listed))
+        });
         if self.attached.as_ref() == Some(&chat) {
             if self.showing.as_ref().is_some_and(|s| s.connection == connection) {
                 return;
@@ -2402,9 +2403,28 @@ impl Shell {
             self.attached = None;
             held_attach(&chat, -1);
         }
-        // (only a chat its host lists, or has attached)
-        if !self.listed(&chat) {
-            return;
+        // (one its host doesn't list: asked for a moment on, its list still coming in; the host having no such chat, said
+        // once (chat_line), not asked again till it lists it or is connected to again)
+        let listed = self.listed(&chat);
+        {
+            let Some(showing) = &mut self.showing else { return };
+            let gone = showing.open_error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
+            if gone && showing.connection == connection && (!listed || showing.asked_listed) {
+                showing.asked_listed &= listed;
+                return;
+            }
+            if listed {
+                showing.listed();
+            } else if let Err(left) = showing.unlisted_for(UNLISTED) {
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(left + Duration::from_millis(50)).await;
+                    let _ = weak.update(cx, |this, cx| this.refresh(cx));
+                })
+                .detach();
+                return;
+            }
+            // (listed by the connection before counts for nothing: a host just back answers before it has looked)
+            showing.asked_listed = listed && relisted;
         }
         let Some(client) = self.network.client(&chat.host) else {
             return;
@@ -2467,9 +2487,17 @@ impl Shell {
                         pane.attached = None;
                         held_attach(&asked, -1);
                     }
+                    if error.is_none() && pane.frame.current.as_ref().is_some_and(|c| c.taken_up != Some(false)) {
+                        showing.retaken = false;
+                        showing.not_taken = None;
+                    }
+                    let lost = error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
                     if error.is_some() || showing.open_error.is_some() {
                         showing.open_error = error;
                         cx.notify();
+                    }
+                    if lost {
+                        pane.chat_lost(cx);
                     }
                 });
             });
@@ -3576,6 +3604,7 @@ impl Shell {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
+        let carries = self.new_carries.take();
         // (the launch's own new chat's start: taken now, so a start that goes no further doesn't leave it for the next)
         let launch = std::mem::take(&mut self.launch_start);
         if self.pending {
@@ -3599,8 +3628,8 @@ impl Shell {
         // A child is selected only after the start succeeds. Ordinary starts
         // still allow their caller to supply replacement text via draft_put.
         // (one a message starts: what's in the box by now is written after it)
-        let left_open = self.view.selected_chat.clone().filter(|_| parent.is_none() && sent.is_none());
-        if parent.is_none() && sent.is_none() {
+        let left_open = self.view.selected_chat.clone().filter(|_| parent.is_none() && sent.is_none() && carries.is_none());
+        if parent.is_none() && sent.is_none() && carries.is_none() {
             self.save_box_before_switch(cx);
             self.draft_put = Some(String::new());
         }
@@ -3678,6 +3707,9 @@ impl Shell {
                                 });
                             }
                             this.pending_chat = Some(chat.clone());
+                        }
+                        if let Some(old) = carries.filter(|old| this.view.selected_chat.as_ref() == Some(old)) {
+                            this.carry_box(&old, &chat, cx);
                         }
                         this.voice.bind_new(&chat, voice_epoch);
                         // (the launch's own new chat: the page an --open put up meanwhile (the Inbox, an aside) kept)
@@ -3834,7 +3866,7 @@ impl Shell {
     /// Continue on a chat a restart cut short: cut_short.message sent to it; Continuing… till it's carried on, the line
     /// back if it couldn't be sent.
     pub(super) fn continue_cut(&mut self, item: HostItem, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
+        if self.no_send() { return; }
         let Some(client) = self.network.client(&item.host) else { return };
         if self.continuing.as_ref() == Some(&item) {
             return;
@@ -3908,7 +3940,7 @@ impl Shell {
     /// Whether ⌘↵ would queue what's in the box (the chat at a turn, or asleep), or there's something queued to send
     /// now with the box empty: a hold to jump the queue. Something attached is sent now anyway.
     fn would_queue(&self, cx: &mut Context<Self>) -> bool {
-        if self.attach_failed() { return false; }
+        if self.no_send() { return false; }
         let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return false };
         if self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty()) || self.replying.is_some() {
             return false;
@@ -4001,7 +4033,7 @@ impl Shell {
     /// way (a turn going, what keeps anything from being sent here: said as it is); hidden meanwhile, back with why
     /// if its host says no.
     pub(super) fn held_send(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
+        if self.no_send() { return; }
         let why = if self.chat_busy() {
             Some("held_send.after_turn")
         } else if self.context_exhausted() {

@@ -794,6 +794,9 @@ class Info(Obj):
             with an error; one that doesn't say would refuse a request with one.
         lists_changes (boolean): true: it takes a subscribe's changes; one that doesn't say would refuse a
             subscribe with it.
+        takes_once (boolean): true: it takes an inbox_say's id, and an inbox_say or a start sent again by the
+            same id (id, start_key) is answered and not done twice; one that doesn't say would refuse an
+            inbox_say with one, and start another chat.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -5008,17 +5011,19 @@ class Ops(Area):
         return self._call("inbox_route", {"bot_host": bot_host, "bot_name": bot_name, "note": note, "ask": ask,
                                           "model": model, "effort": effort, "bot": bot}, host, Obj)
 
-    def inbox_say(self, *, ask=None, text=None, attachments=None, host=None):
+    def inbox_say(self, *, ask=None, text=None, id=None, attachments=None, host=None):
         """inbox_say (InboxSay): What a person wrote in an ask's box, sent the asking task's Bot as a message (with the
         ask): it may answer the ask or put a new version of it.
 
             ask (string): The ask's id.
             text (string): What they wrote.
+            id (string): The message's id, the client's pick: sent again by it (its answer lost), it's taken
+                once. Sent only to a host whose hello says it takes it (Info's takes_once).
             attachments (array of object): Images and PDFs attached to what's written (BaudeInternal#546): each
                 a chat box's content block, {type: image|document, source: {type: base64, media_type, data},
                 title?}; at most 10, each at most 10 MB.
         """
-        return self._call("inbox_say", {"ask": ask, "text": text, "attachments": attachments}, host, Obj)
+        return self._call("inbox_say", {"ask": ask, "text": text, "id": id, "attachments": attachments}, host, Obj)
 
     def inbox_send_now(self, *, ask=None, comment=None, host=None):
         """inbox_send_now (InboxSendNow): Interrupt the asking chat so a pending Inbox comment can reach its model now.

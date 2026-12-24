@@ -523,6 +523,18 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         }));
     }
 
+    // (sent again by whoever sent it, never told it was started: the chat it started. BaudeInternal#743)
+    if let Some(key) = s.start_key.as_deref().filter(|k| crate::state::is_id(k)) {
+        let asks = server.connections[&conn].origin.as_ref().map(|o| o.member.as_str());
+        let started = server.sessions.values().find(|c| {
+            c.meta.start_key.as_deref() == Some(key) && c.deleting.is_none()
+                && c.meta.started_by.as_ref().map(|by| by.id.as_str()) == asks
+        });
+        if let Some(chat) = started {
+            return Ok(Outgoing::from(wire::Started { req, session: Some(crate::bot::listing(server, chat)), ..Default::default() }));
+        }
+    }
+
     let fork = s.fork_from.as_deref().filter(|f| !f.is_empty());
     let origin = fork.and_then(|sid| server.sessions.get(sid));
     if let Some(origin) = origin
@@ -1977,7 +1989,8 @@ fn input(
             }
             let at_turn = session.busy;
             let given = said.uuid.clone().filter(|u| is_id(u));
-            if given.as_ref().is_some_and(|g| session.meta.taken.contains(g)) {
+            // (sent again: taken already, or waiting in its queue, where it was put the first time)
+            if given.as_ref().is_some_and(|g| session.meta.taken.contains(g) || queue(session).turns.iter().any(|t| t.id == *g)) {
                 return Ok(());
             }
             desktop_ready(server, session)?;
@@ -3048,7 +3061,9 @@ fn queue_change(
         .collect();
     let remaining = turns.len();
     for turn in asked.add.clone().flatten().unwrap_or_default() {
-        if is_id(&turn.id) && ids.insert(turn.id.clone()) {
+        // (one its agent's been given already, sent again by a head that never heard so: not queued behind it, where
+        // it'd go again joined with what's there. BaudeInternal#743)
+        if is_id(&turn.id) && !session.meta.taken.contains(&turn.id) && ids.insert(turn.id.clone()) {
             turns.push(wire::QueuedMessage {
                 at: Some(Some(crate::state::number(now()))),
                 sender: Some(sent.clone()),

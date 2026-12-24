@@ -113,11 +113,44 @@ fn a_reply_whose_answer_was_lost_is_taken_once() {
     let lab = Lab::new();
     let sid = lab.head().start();
     let mut head = lab.head();
-    let raised = head.ask(json!({"op":"inbox_raise","session":sid,"body":"Which milk?","buttons":[{"label":"Oat"}]}));
-    let reply = json!({"op":"inbox_say","ask":raised["ask"]["id"],"text":"the oat one","id":FIRST});
+    let raised = Head::new(&lab.socket, Some(&sid)).ask(json!({"op":"inbox_raise","session":sid,"body":"Which milk?","buttons":[{"label":"Oat"}]}));
+    let reply = json!({"op":"inbox_say","ask":raised["ask"],"text":"the oat one","id":FIRST});
     lab.head().hang_up_after(reply.clone());
     std::thread::sleep(Duration::from_millis(300));
     let again = head.ask(reply);
     assert_ne!(again["op"], "error", "{again}");
     assert_eq!(lab.told("the oat one"), 1);
+}
+
+#[test]
+fn a_model_question_answered_and_its_answer_lost_isnt_refused_after() {
+    // (a reply that answers its ask closes it: sent again, it's still the one that was taken, not one too late)
+    let lab = Lab::new();
+    let sid = lab.head().start();
+    let mut head = lab.head();
+    let raised = Head::new(&lab.socket, Some(&sid)).ask(json!({"op":"inbox_raise","session":sid,"body":"Which milk?","buttons":[{"label":"Oat"}]}));
+    let ask = raised["ask"].clone();
+    let reply = json!({"op":"inbox_say","ask":ask,"text":"the oat one","id":FIRST});
+    assert_ne!(head.ask(reply.clone())["op"], "error");
+    assert_eq!(head.ask(json!({"op":"inbox_withdraw","ask":ask,"session":sid}))["op"], "inbox_done");
+    let again = head.ask(reply.clone());
+    assert_ne!(again["op"], "error", "{again}");
+    let mut other = reply;
+    other["id"] = json!(SECOND);
+    assert_eq!(head.ask(other)["op"], "error", "a new one is too late");
+}
+
+#[test]
+fn a_chat_whose_started_was_lost_is_started_once() {
+    let lab = Lab::new();
+    let start = |key: &str| json!({"op":"start","mode":"default","prompt":"buy milk","start_key":key});
+    lab.head().hang_up_after(start(FIRST));
+    assert_eq!(lab.told("buy milk"), 1);
+    let mut head = lab.head();
+    let again = head.ask(start(FIRST));
+    assert_eq!(again["session"]["start_key"], FIRST, "{again}");
+    assert_eq!(lab.told("buy milk"), 1);
+    let other = head.ask(start(SECOND));
+    assert_ne!(other["session"]["id"], again["session"]["id"]);
+    assert_eq!(lab.told("buy milk"), 2);
 }

@@ -974,6 +974,7 @@ What a person wrote in an ask's box, sent the asking task's Bot as a message (wi
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `text` | string | yes | What they wrote. |
+| `id` | string |  | The message's id, the client's pick: sent again by it (its answer lost), it's taken once. Sent only to a host whose hello says it takes it (Info's takes_once). |
 | `attachments` | array of object |  | Images and PDFs attached to what's written (BaudeInternal#546): each a chat box's content block, {type: image\|document, source: {type: base64, media_type, data}, title?}; at most 10, each at most 10 MB. |
 
 #### `inbox_send_now` (InboxSendNow)
@@ -3825,6 +3826,7 @@ What a host is, as its hello says (and sessions carries).
 | `version` | integer |  | The wire version it speaks. |
 | `traces` | boolean |  | true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one. |
 | `lists_changes` | boolean |  | true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it. |
+| `takes_once` | boolean |  | true: it takes an inbox_say's id, and an inbox_say or a start sent again by the same id (id, start_key) is answered and not done twice; one that doesn't say would refuse an inbox_say with one, and start another chat. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |

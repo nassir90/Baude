@@ -225,14 +225,31 @@ pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
             match reply {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => {
-                    let client = this.res_network().client(&k);
-                    let older = this.res_runtime().spawn(async move { restart::send_quit(client, &restart::older_msg(false)).await });
                     cx.spawn(async move |weak, cx| {
-                        if let Ok(Ok(restart::QuitReply::Busy(busy))) = older.await {
-                            let n = busy.sessions.as_ref().map_or(1, |s| s.len().max(1));
-                            let _ = weak.update(cx, |this, cx| {
-                                this.ad_toast(say("hosts.restart_waiting", &[("n", n.into())]), None, 3, cx);
+                        let mut restart = restart::OlderRestart::default();
+                        loop {
+                            let Ok(task) = weak.update(cx, |this, _| {
+                                let client = this.res_network().client(&k);
+                                this.res_runtime().spawn(async move {
+                                    restart::send_quit(client, &restart::older_msg(false)).await
+                                })
+                            }) else { break };
+                            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+                            let next = restart.reply(reply, |n| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.ad_toast(say("hosts.restart_waiting", &[("n", n.into())]), None, 3, cx);
+                                });
                             });
+                            match next {
+                                Ok(Some(delay)) => cx.background_executor().timer(delay).await,
+                                Ok(None) => break,
+                                Err(why) => {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.ad_toast(say("hosts.restart_failed", &[("why", why.into())]), None, 3, cx);
+                                    });
+                                    break;
+                                }
+                            }
                         }
                     })
                     .detach();

@@ -82,6 +82,10 @@ internal fun nextModeLine(session: Msg.Session?): String? {
     return Wording.ChatHeader.modeNextLaunch(was = label(active), mode = label(next))
 }
 
+internal data class ModeRefusal(val active: String, val text: String) {
+    fun forListing(session: Msg.Session?) = text.takeIf { session?.mode == null || session.mode == active }
+}
+
 internal data class ModeStatus(val lines: List<String>, val waiting: String?)
 
 internal fun modeStatus(session: Msg.Session?, said: String?, waiting: String?): ModeStatus {
@@ -397,11 +401,14 @@ internal class ModePick(private val mode: String, private val previous: String, 
         if (saved == mode || error != null && active == mode) return null
         if (error == null) return Wording.ChatHeader.modeNote(mode = label(mode))
         val why = error.trim().trimEnd('.').replace("bypassPermissions", label("bypassPermissions"))
-        return Wording.ChatHeader.modeRefusedStill(mode = label(mode), why = why, was = label(active))
+        chrome.modeRefusal.value = ModeRefusal(active,
+            Wording.ChatHeader.modeRefusedStill(mode = label(mode), why = why, was = label(active)))
+        return null
     }
 
     fun send(chrome: Chrome, hostId: String, sid: String, said: (String) -> Unit) {
         chrome.modePick = this
+        chrome.modeRefusal.value = null
         chrome.waitingMode.value = null
         Mesh.later(30_000) { slow(chrome) }
         val request = JSONObject().put("subtype", "set_permission_mode").put("mode", mode)

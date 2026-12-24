@@ -14,6 +14,7 @@ import java.util.Locale
 class Chrome {
     val waitingMode = mutableStateOf<String?>(null) // An unanswered pick, cleared by a confirming listing.
     internal var modePick: ModePick? = null
+    internal val modeRefusal = mutableStateOf<ModeRefusal?>(null)
     val cost = mutableStateOf(0.0)
     var costSeen = 0.0                              // (the last total claude gave: spent_since)
     val lastTurn = mutableStateOf("")

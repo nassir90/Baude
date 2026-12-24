@@ -16,12 +16,16 @@ use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, A
 /// A soft wrap has two caret positions. A range ending at the break uses
 /// the preceding line end. The first selected glyph belongs to the new line.
 pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Option<Point<Pixels>> {
+    glyph_span(layout, offset, ch).map(|(start, _)| start)
+}
+
+fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
     let pos = layout.position_for_index(offset)?;
     let next = layout.position_for_index(offset + ch.len_utf8());
-    Some(match next {
+    Some((match next {
         Some(next) if next.y > pos.y && ch != '\n' => point(layout.bounds().left(), next.y),
         _ => pos,
-    })
+    }, next))
 }
 
 /// A inline element used to render a inline text and support selectable.
@@ -154,12 +158,11 @@ impl Inline {
             let mut offset = 0;
             for c in self.text.chars() {
                 let next = offset + c.len_utf8();
-                if let Some(pos) = glyph_start(text_layout, offset, c)
+                if let Some((pos, end)) = glyph_span(text_layout, offset, c)
                     && pos.y + line_height > shown.top()
                     && pos.y < shown.bottom()
                 {
-                    let width = text_layout
-                        .position_for_index(next)
+                    let width = end
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
                     if in_flow(pos, width, a, b, line_height, from_margin) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
@@ -185,13 +188,13 @@ impl Inline {
         let mut offset = 0;
         let mut chars = self.text.chars().peekable();
         while let Some(c) = chars.next() {
-            let Some(pos) = glyph_start(text_layout, offset, c) else {
+            let Some((pos, end)) = glyph_span(text_layout, offset, c) else {
                 offset += c.len_utf8();
                 continue;
             };
 
             let mut char_width = line_height.half();
-            if let Some(next_pos) = text_layout.position_for_index(offset + c.len_utf8()) {
+            if let Some(next_pos) = end {
                 if next_pos.y == pos.y {
                     char_width = next_pos.x - pos.x;
                 }

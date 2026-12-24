@@ -148,7 +148,7 @@ impl Record {
         let raw = input.read(cx).value();
         if mode == "anchor" {
             let scroll = self.note_scroll.clone();
-            cx.spawn_in(window, async move |_, cx| {
+            cx.spawn_in(window, async move |weak, cx| {
                 scroll.set_offset(gpui::point(px(0.), px(-1200.)));
                 frame(cx).await;
                 assert!(scroll.offset().y < px(-1000.));
@@ -161,19 +161,26 @@ impl Record {
                 };
                 let before = top(cx);
                 assert!((before - scroll.bounds().top()).abs() < px(40.));
-                for key in ["=", "=", "-"] {
+                for (key, expected) in [("=", 1.4), ("=", 1.5), ("-", 1.4)] {
                     let keystroke = gpui::Keystroke {
                         key: key.into(),
                         modifiers: gpui::Modifiers { platform: cfg!(target_os="macos"), control: !cfg!(target_os="macos"), ..Default::default() },
                         ..Default::default()
                     };
                     cx.update(|w,c| w.dispatch_event(E::KeyDown(gpui::KeyDownEvent{keystroke,is_held:false,prefer_character_input:false}),c)).unwrap();
-                    for _ in 0..8 {
+                    for _ in 0..12 {
                         frame(cx).await;
-                        if (top(cx) - before).abs() < px(4.) { break; }
+                        if weak.update(cx, |this, _| this.zoom_anchor.is_none()).unwrap() {
+                            frame(cx).await;
+                            break;
+                        }
                     }
+                    weak.update(cx, |this, _| {
+                        assert_eq!(this.reading_zoom(), expected);
+                        assert!(this.zoom_anchor.is_none());
+                    }).unwrap();
                     eprintln!("page anchor {at}: {before:?} -> {:?} after {key}", top(cx));
-                    assert!((top(cx) - before).abs() < px(40.));
+                    assert!((top(cx) - before).abs() < px(2.));
                 }
                 assert_eq!(cx.update(|_,c| input.read(c).value()).unwrap(),raw);
                 eprintln!("Page check passed anchor");

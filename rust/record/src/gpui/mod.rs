@@ -202,7 +202,7 @@ pub struct Record {
     tabs: Vec<Tab>,
     /// What scrolls a note's page (its box's caret and find brought into sight by it).
     note_scroll: gpui::ScrollHandle,
-    zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels)>,
+    zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
     cited: Option<(String, String)>,
@@ -2919,7 +2919,7 @@ impl Record {
             let text = input.read(cx);
             let at = text.index_for_mouse_position(gpui::point(scroll.bounds().left(), top + px(1.)));
             if scroll.offset().y < px(0.) && let Some(before) = text.bounds_for_offset(at) {
-                self.zoom_anchor = Some((input, at, before.top()));
+                self.zoom_anchor = Some((input, at, before.top(), scroll.offset().y, 3));
             }
         }
         cx.notify();
@@ -3950,15 +3950,26 @@ impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The input records its new line bounds in paint. Defer from this
         // render rather than guessing when a display callback will run.
-        if let Some((input, at, before)) = self.zoom_anchor.take() {
+        if let Some((input, at, before, expected, remaining)) = self.zoom_anchor.take() {
             cx.defer_in(window, move |this, _, cx| {
                 if matches!(this.tabs.get(this.selected), Some(Tab::Note(n)) if n.text == input)
                     && let Some(after) = input.read(cx).bounds_for_offset(at)
                 {
                     let mut offset = this.note_scroll.offset();
-                    offset.y += before - after.top();
-                    this.note_scroll.set_offset(offset);
-                    cx.notify();
+                    // Tables can change height after the first layout pass.
+                    // Stop correcting as soon as the reader scrolls independently.
+                    if (offset.y - expected).abs() > px(1.) || this.zoom_anchor.is_some() {
+                        return;
+                    }
+                    let shift = before - after.top();
+                    if shift.abs() > px(0.5) {
+                        offset.y += shift;
+                        this.note_scroll.set_offset(offset);
+                    }
+                    if remaining > 0 {
+                        this.zoom_anchor = Some((input, at, before, offset.y, remaining - 1));
+                    }
+                    if remaining > 0 || shift.abs() > px(0.5) { cx.notify(); }
                 }
             });
         }

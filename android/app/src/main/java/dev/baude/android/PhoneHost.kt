@@ -879,7 +879,7 @@ object PhoneHost {
         val text = if (content is String) content else (content as? JSONArray)?.let { a ->
             (0 until a.length()).mapNotNull { a.optJSONObject(it) }.firstOrNull { it.optString("type") == "text" }?.optString("text")
         }
-        return text?.split(Regex("\\s+"))?.joinToString(" ")?.trim()?.take(90)?.ifBlank { null }
+        return text?.let { NotificationText.title(it) }?.ifEmpty { null }
     }
 
     private fun stopTurn(s: PhoneSession) {

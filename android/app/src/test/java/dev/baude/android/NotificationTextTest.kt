@@ -16,7 +16,7 @@ import org.robolectric.RobolectricTestRunner
 /** What a notification says for a Bot's Markdown: its words, formatted, with none of the marks. */
 @RunWith(RobolectricTestRunner::class)
 class NotificationTextTest {
-    /** The desktop's table (client-core's notify_text.rs reads it too): the words are the same on both. */
+    /** The desktop's table (rust/plaintext reads it too): the words are the same on both. */
     @Test fun readsAsItsWords() {
         val table = JSONArray(File("../../schema/notification_text.json").readText())
         assertTrue(table.length() > 30)
@@ -70,6 +70,13 @@ class NotificationTextTest {
     @Test fun aTablesRowsAreAllRead() {
         assertEquals(listOf(Block.Table(listOf(listOf("a", "b"), listOf("-", "-"), listOf("c", "d")))),
             markdownBlocks("| a | b |\n|---|---|\n| - | - |\n| c | d |"))
+    }
+
+    @Test fun aChatsTitle() {
+        assertEquals("Fix the import in pkg/__init__.py and src/*.rs", NotificationText.title("Fix **the import**\nin `pkg/__init__.py` and src/*.rs"))
+        assertEquals("---", NotificationText.title(" ---\n"))
+        assertEquals("", NotificationText.title(" \n"))
+        assertTrue(NotificationText.title("word ".repeat(60)).let { it.length <= 90 && it.endsWith("word…") })
     }
 
     @Test fun linesKeptWhenOpened() {

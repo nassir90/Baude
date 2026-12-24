@@ -3232,10 +3232,12 @@ impl Record {
         };
         let m = me.clone();
         let toggle = me.clone();
+        let action = say(if folded { "common.expand" } else { "common.collapse" }, &[]);
         let arrow = div()
             .id("fold-books")
             .role(gpui::Role::Button)
-            .aria_label(book(true))
+            .aria_label(action.clone())
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(action.clone()).build(window, cx))
             .size(px(18.))
             .flex().items_center().justify_center()
             .cursor_pointer()
@@ -4141,6 +4143,7 @@ impl Render for Record {
         let host_me = me.clone();
         let host = Button::new("host")
             .ghost()
+            .tooltip(say("hosts.notebook_picker", &[]))
             // (its name, then the arrow, as the gtk-rs window's dropdown)
             .child(
                 div()

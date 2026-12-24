@@ -732,7 +732,8 @@ fn tile(file: &File, tall: f32, named: bool, key: String, shell: &WeakEntity<She
         .flex_shrink(1.)
         .min_w_0()
         .w(px((tall * shape).round()))
-        .child(div().w_full().aspect_ratio(shape))
+        // Include the original 1px card border in the aspect calculation.
+        .child(div().w_full().p(px(1.)).child(div().w_full().aspect_ratio(shape)))
         .child(
             visible(frontend_gpui::ui::hash(file.key()), move |visit, window, cx| {
                 let made = preview(&file, visit, &shell, cx);
@@ -773,7 +774,7 @@ fn visible_tile(
         .bg(theme.foreground.opacity(0.06))
         .border_1()
         .border_color(theme.foreground.opacity(0.1))
-        .child(slot(file, made.as_deref(), px(tall), window, cx))
+        .child(div().absolute().inset_0().size_full().child(slot(file, made.as_deref(), px(tall), window, cx)))
         .when(file.kind == Kind::Video, |el| {
             el.child(play_badge(if tall >= token("one") { 48. } else { 36. }))
         })

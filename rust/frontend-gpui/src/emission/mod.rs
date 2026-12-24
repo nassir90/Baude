@@ -2078,10 +2078,10 @@ impl EmissionView {
         model.refresh();
     }
 
-    /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.
-    pub fn let_go(&self) {
-        // (idle and out of sight: said so, for the next browser on its profile to tell its Bot)
-        *self.model.leaving.borrow_mut() = Some("idle".into());
+    /// Keep a window closing distinct from an idle timeout in the Bot's next reply.
+    pub(super) fn let_go(&self, window_closed: bool) {
+        let reason = if window_closed { "window_closed" } else { "idle" };
+        *self.model.leaving.borrow_mut() = Some(reason.into());
         self.model.let_go();
     }
 

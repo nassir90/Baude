@@ -379,9 +379,20 @@ pub struct RestartDrafts {
     live: BTreeMap<Option<HostItem>, String>,
     pending: Vec<(HostItem, i64, String)>,
     cached: BTreeMap<Option<HostItem>, String>,
+    /// Messages sent whose hosts hadn't said they have them, in order; with each, its chat's draft as its host last
+    /// told it.
+    unsent: Vec<(Option<HostItem>, String, (i64, String))>,
 }
 
 impl RestartDrafts {
+    /// A message on its way as the app restarts: nothing's left to send it, so it's put back in its chat's box, before
+    /// what's written there.
+    pub fn unsent(&mut self, chat: Option<HostItem>, text: &str, seen: (i64, String)) {
+        if !text.trim().is_empty() {
+            self.unsent.push((chat, text.to_owned(), seen));
+        }
+    }
+
     pub fn window(
         &mut self,
         open: Option<HostItem>,
@@ -404,9 +415,31 @@ impl RestartDrafts {
 
     pub fn finish(mut self, windows: Vec<WindowState>) -> RestartState {
         self.cached.extend(self.live);
+        for (chat, text, seen) in self.unsent.into_iter().rev() {
+            let draft = self.cached.entry(chat.clone()).or_default();
+            *draft = if draft.trim().is_empty() { text } else { format!("{text}\n\n{draft}") };
+            // (as typed there and not saved yet: its host's draft doesn't replace it)
+            if let Some(chat) = chat && !self.pending.iter().any(|(item, _, _)| *item == chat) {
+                self.pending.push((chat, seen.0, seen.1));
+            }
+        }
         let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
         RestartState { windows, drafts, pending: self.pending }
     }
+}
+
+#[test]
+fn messages_on_their_way_come_back_before_the_draft_in_order() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let mut kept = RestartDrafts::default();
+    kept.unsent(Some(chat.clone()), "one", (3, String::new()));
+    kept.unsent(Some(chat.clone()), "two", (3, String::new()));
+    kept.unsent(None, "new", Default::default());
+    kept.unsent(None, " ", Default::default());
+    kept.window(Some(chat.clone()), "typing".into(), None, []);
+    let state = kept.finish(vec![]);
+    assert_eq!(state.drafts, vec![(None, "new".into()), (Some(chat.clone()), "one\n\ntwo\n\ntyping".into())]);
+    assert_eq!(state.pending, vec![(chat, 3, String::new())]);
 }
 
 #[test]

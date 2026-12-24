@@ -176,8 +176,7 @@ impl Shell {
             _ => None,
         });
         if let Some(text) = text {
-            // (as GTK's: from the chat's own box)
-            self.deliver(item.clone(), Some(item), text.into(), cx);
+            self.say_again(item, text, cx);
         }
         cx.notify();
     }

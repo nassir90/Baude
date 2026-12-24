@@ -682,7 +682,7 @@ impl Shell {
     /// An ask answered here (a button, or words sent): its tab closed (AskPage.conclude, P625-1); in front, the next
     /// one still waiting opened in its place, as the Inbox is read now (inbox::next_open: never the one just answered,
     /// nor one answered meanwhile on another head); none, the list.
-    fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
+    pub(super) fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
         // A choice can answer the ask without going through send_reply.
         if let Some(input) = self.inbox_inputs.writes.get(item).cloned() {
             self.stop_draft(&input);
@@ -2128,44 +2128,6 @@ impl gpui::Render for AskInChat {
 /// An ask's reply box, framed as GTK's (markdown_input's card composer-box): the message box's radius, the card's fill,
 /// the rule's edge.
 impl Shell {
-    fn send_reply(&mut self, input: &Entity<InputState>, item: HostItem, window: &mut Window, cx: &mut Context<Self>) {
-        let text = input.read(cx).value().trim().to_owned();
-        // (what's attached goes with it: images and PDFs, as the chat's box sends them (AskPage.send, P837-1); taken off
-        // its box once its host has it, left there if it won't take it, the words put back too)
-        let (attached, ids) = self.ask_attachments_of(&item);
-        if text.is_empty() && attached.is_empty() { return; }
-        self.stop_draft(input);
-        input.update(cx, |s, cx| s.set_value("", window, cx));
-        let Some(client) = self.network.client(&item.host) else {
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
-            self.toast(say("sidebar.no_connection", &[]), cx);
-            return;
-        };
-        let id = item.id.clone();
-        let words = text.clone();
-        let task = self.runtime.spawn(async move { client.inbox_say(&id, &words, &attached).await.map_err(|e| e.to_string()) });
-        let (input, handle) = (input.clone(), self.window);
-        cx.spawn(async move |weak, cx| {
-            let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = handle.update(cx, |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| match done {
-                    Ok(()) => {
-                        this.ask_attachments_sent(&item, &ids);
-                        this.ask_answered(&item, cx);
-                    }
-                    Err(why) => {
-                        // (what's been written since kept)
-                        if input.read(cx).value().trim().is_empty() {
-                            input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
-                        }
-                        this.toast(why, cx);
-                    }
-                });
-            });
-        })
-        .detach();
-    }
-
     /// takes_files: its host takes images and PDFs with what's written (not a model's own question's: words alone).
     fn reply_box(&self, write: &Entity<InputState>, item: HostItem, takes_files: bool, cx: &mut Context<Shell>) -> gpui::Div {
         use super::attachments::Tray;

@@ -172,22 +172,6 @@ impl<T: AsRef<str>> DraftCache<T> {
         }
     }
 
-    /// The user may already have edited this chat again before its host replied.
-    pub fn sent(&mut self, chat: &HostItem, markdown: &str) {
-        if self.get(chat).is_some_and(|draft| crate::markdown_box::to_markdown(draft.as_ref()) == markdown) {
-            self.remove(chat);
-        }
-    }
-
-    /// Keep a refused queued message when the chat has since been closed.
-    pub fn refused(&mut self, chat: HostItem, text: T) -> bool {
-        if self.get(&chat).is_some() || text.as_ref().is_empty() {
-            return false;
-        }
-        self.insert(chat, text);
-        true
-    }
-
     pub fn insert(&mut self, chat: HostItem, text: T) {
         self.remove(&chat);
         if !text.as_ref().is_empty() {
@@ -704,8 +688,22 @@ impl Client {
         content: &str,
         attachments: &[crate::inboxask::Attachment],
     ) -> Result<String, Error> {
+        let uuid = Uuid::new_v4().to_string();
+        self.send_chat_as(session, &uuid, content, attachments).await?;
+        Ok(uuid)
+    }
+
+    /// send_chat_with, with the uuid the message already has (outbox).
+    pub async fn send_chat_as(
+        &self,
+        session: &str,
+        uuid: &str,
+        content: &str,
+        attachments: &[crate::inboxask::Attachment],
+    ) -> Result<(), Error> {
         if attachments.is_empty() {
-            return self.send_chat(session, content).await;
+            let message = UserMessage { role: "user", content };
+            return self.send_agent_msg(session, &UserEnvelope { kind: "user", uuid: uuid.to_owned(), message }).await;
         }
         // (no text block when nothing's written: an empty one is refused)
         let mut blocks = Vec::new();
@@ -720,38 +718,13 @@ impl Client {
                 .iter()
                 .map(|a| OutgoingBlock::Attachment(a.typed_block())),
         );
-        let uuid = Uuid::new_v4().to_string();
-        self.send_agent_msg(
-            session,
-            &UserEnvelope {
-                kind: "user",
-                uuid: uuid.clone(),
-                message: UserMessage {
-                    role: "user",
-                    content: blocks,
-                },
-            },
-        )
-        .await?;
-        Ok(uuid)
+        let message = UserMessage { role: "user", content: blocks };
+        self.send_agent_msg(session, &UserEnvelope { kind: "user", uuid: uuid.to_owned(), message }).await
     }
 
     /// What's typed, sent to the chat: the uuid it was sent with.
     pub async fn send_chat(&self, session: &str, content: &str) -> Result<String, Error> {
-        let uuid = Uuid::new_v4().to_string();
-        self.send_agent_msg(
-            session,
-            &UserEnvelope {
-                kind: "user",
-                uuid: uuid.clone(),
-                message: UserMessage {
-                    role: "user",
-                    content,
-                },
-            },
-        )
-        .await?;
-        Ok(uuid)
+        self.send_chat_with(session, content, &[]).await
     }
 
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
@@ -1673,24 +1646,6 @@ mod child_draft_tests {
         assert_eq!(next.options.model.as_deref(), Some("sonnet"));
         assert_eq!(next.child.spawned_by, parent.id);
         assert_eq!(next.child.bot_of.as_ref().unwrap().host.as_deref(), Some("host-id"));
-    }
-
-    #[test]
-    fn delayed_send_and_queue_replies_keep_newer_drafts() {
-        let mut drafts = DraftCache::default();
-        let a = item("here", "same");
-        let b = item("far", "same");
-        drafts.insert(a.clone(), "• tests");
-        drafts.insert(b.clone(), "• tests");
-        drafts.sent(&a, "- tests");
-        assert!(drafts.get(&a).is_none());
-        assert_eq!(drafts.get(&b), Some(&"• tests"));
-        assert!(drafts.refused(a.clone(), "retry"));
-        assert_eq!(drafts.get(&a), Some(&"retry"));
-        drafts.insert(a.clone(), "edited");
-        drafts.sent(&a, "retry");
-        assert!(!drafts.refused(a.clone(), "retry"));
-        assert_eq!(drafts.get(&a), Some(&"edited"));
     }
 
     #[test]

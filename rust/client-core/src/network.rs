@@ -330,21 +330,10 @@ impl Network {
     /// said, with the pictures (and documents) that went with it: shown with it at once, as its transcript's copy
     /// (left out as it comes, being the same message) would show them.
     pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment]) {
-        let content = if attachments.is_empty() {
-            serde_json::Value::from(text)
-        } else {
-            let mut blocks = Vec::new();
-            if !text.trim().is_empty() {
-                blocks.push(serde_json::json!({"type": "text", "text": text}));
-            }
-            blocks.extend(attachments.iter().filter_map(|a| serde_json::to_value(a.typed_block()).ok()));
-            serde_json::Value::Array(blocks)
-        };
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            entry.push_live(serde_json::json!({"type": "_said", "uuid": uuid,
-                "message": {"role": "user", "content": content}}));
+            entry.push_live(said_frame(uuid, text, attachments));
             self.shared.changed(&mut inner);
         }
     }
@@ -437,6 +426,21 @@ impl Network {
             }
         }
     }
+}
+
+/// The frame a message sent is shown by till its chat's transcript has it.
+pub fn said_frame(uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment]) -> serde_json::Value {
+    let content = if attachments.is_empty() {
+        serde_json::Value::from(text)
+    } else {
+        let mut blocks = Vec::new();
+        if !text.trim().is_empty() {
+            blocks.push(serde_json::json!({"type": "text", "text": text}));
+        }
+        blocks.extend(attachments.iter().filter_map(|a| serde_json::to_value(a.typed_block()).ok()));
+        serde_json::Value::Array(blocks)
+    };
+    serde_json::json!({"type": "_said", "uuid": uuid, "message": {"role": "user", "content": content}})
 }
 
 impl Shared {

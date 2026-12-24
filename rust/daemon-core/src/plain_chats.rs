@@ -27,7 +27,7 @@ const LOOK: Duration = Duration::from_secs(5);
 /// How much of a transcript's start is read for its folder and title.
 const HEAD: usize = 64 * 1024;
 /// A title's length at most, in characters.
-const TITLE: usize = 80;
+const TITLE: usize = 80; // (one it was given: as it is, not read as Markdown)
 /// Claude Desktop's own list read again this often at most.
 const DESKTOP_LOOK: Duration = Duration::from_secs(30);
 
@@ -116,13 +116,9 @@ fn untagged(text: &str) -> &str {
     rest
 }
 
-/// A title of at most TITLE characters, on one line.
-fn one_line(text: &str) -> Option<String> {
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
-        return None;
-    }
-    Some(if line.chars().count() > TITLE { format!("{}…", line.chars().take(TITLE).collect::<String>()) } else { line })
+/// What was typed, as a title (none for nothing).
+fn titled(text: &str) -> Option<String> {
+    Some(baude_plaintext::title(text)).filter(|words| !words.is_empty())
 }
 
 /// A prompt's words as a title: the first text it has past any tagged sections, on one line.
@@ -131,12 +127,12 @@ fn title_of(content: &serde_json::Value) -> Option<String> {
     // (a message's content: Claude Code's, a string or blocks; only text read)
     match content {
         serde_json::Value::String(s) if baude_wire::is_image_scale_note(s) => None,
-        serde_json::Value::String(s) => one_line(untagged(s)),
+        serde_json::Value::String(s) => titled(untagged(s)),
         serde_json::Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
             .filter_map(|b| b["text"].as_str().filter(|t| !baude_wire::is_image_scale_note(t)))
-            .find_map(|t| one_line(untagged(t))),
+            .find_map(|t| titled(untagged(t))),
         _ => None,
     }
 }
@@ -170,7 +166,7 @@ fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
     for raw in bytes.split(|b| *b == b'\n') {
         let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
         if custom.is_none() && line.kind.as_deref() == Some("custom-title") {
-            custom = line.custom_title.as_deref().and_then(one_line);
+            custom = line.custom_title.as_deref().map(|t| baude_plaintext::cut(t, TITLE)).filter(|t| !t.is_empty());
         }
         if summary.is_none() && line.kind.as_deref() == Some("summary") {
             summary = line.summary.clone().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());

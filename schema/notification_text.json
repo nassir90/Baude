@@ -1,7 +1,6 @@
 [
   ["Work done", "Work done"],
   ["**done**", "done"],
-  ["__done__", "done"],
   ["It's *really* done, _really_", "It's really done, really"],
   ["***Both*** and ~~not this~~", "Both and not this"],
   ["**bold with `code` and *italic* in it**", "bold with code and italic in it"],
@@ -56,5 +55,9 @@
   ["___both___", "both"],
   ["``a `tick` in it``", "a `tick` in it"],
   ["````md\n```sh\nls\n````", "```sh ls"],
-  ["1) a\n2) b", "1) a 2) b"]
+  ["1) a\n2) b", "1) a 2) b"],
+  ["__All done__", "All done"],
+  ["__Note__ this", "Note this"],
+  ["What __init__ does when __name__ is set", "What __init__ does when __name__ is set"],
+  ["Changed *.rs,*.kt and test_*.py, conf_*.py", "Changed *.rs,*.kt and test_*.py, conf_*.py"]
 ]

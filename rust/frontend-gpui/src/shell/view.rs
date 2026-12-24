@@ -272,9 +272,9 @@ impl Render for Shell {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
             }
         }
-        // (a hung-up call's unsent words put in its chat's box)
-        if self.put_in_box.is_some() {
-            self.put_heard(window, cx);
+        // (a refused message, a hung-up call's unsent words put back in their chat's box)
+        if !self.put_in_box.is_empty() {
+            self.put_back(window, cx);
         }
         if let Some(path) = self.scene_path.take() {
             if self.scene_host_hold {
@@ -1680,7 +1680,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_host = Some(host.clone());
-                        this.start(Some(folder.clone()), None, cx)
+                        this.start(Some(folder.clone()), cx)
                     }))
             });
         let tooltip = if group.tooltip.is_empty() { group.title.clone() } else { group.tooltip.clone() };
@@ -1860,7 +1860,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
-                            this.start(cwd, None, cx)
+                            this.start(cwd, cx)
                         })),
                     )
                     .child(hang(
@@ -2814,12 +2814,16 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // A live send can beat the queue reply. The transcript owns that
         // ID as soon as it has a row, even before revert becomes available.
         queued.retain(|turn| !self.history.shows_turn(&turn.id));
+        // (and what's on its way to it, from the moment it's sent: outgoing.rs)
+        let (said, waiting) = self.outgoing_shown(&queued, cx);
+        queued.extend(waiting);
         queued.extend(self.scene_queued.iter().cloned());
         // (and what its host holds for it, over them: held answers, P314-1)
         let held = Rc::new(self.held_shown());
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
+            .chain(said.iter().map(|m| (m.id.clone(), m.text.clone())))
             .chain(queued.iter().map(|t| (t.id.clone(), t.text.clone())))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
@@ -2840,11 +2844,26 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // queued-asleep scene's too)
         let asleep = self.scene_queued_asleep || queued_chat.as_ref().is_some_and(|c| self.chat_asleep(c, cx));
         let (chat_max, bubble, chat_v) = (metrics.chat_max, metrics.bubble, metrics.chat_v);
-        // (no block yet to hang them under (its transcript still coming): drawn under the list instead)
-        let queued_alone = (self.shown.is_empty() && (!queued.is_empty() || !held.is_empty())).then(|| {
-            let chat = self.view.selected_chat.clone();
-            chat.map(|chat| queued_turns(&chat, &held, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
-        }).flatten();
+        let saying = !said.is_empty();
+        // (what's under the last block: the messages just sent, then what's held and queued)
+        let tail = {
+            let (skin, said, held, queued) = (Rc::clone(skin), Rc::new(said), Rc::clone(&held), Rc::clone(&queued));
+            let (disclosed, asks, entity, chat) = (self.disclosed.clone(), Rc::clone(&asks), entity.clone(), queued_chat);
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let waiting = chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty());
+                if said.is_empty() && waiting.is_none() { return None; }
+                let mut tail = column().w_full();
+                for (i, block) in said.iter().flat_map(|m| &m.blocks).enumerate() {
+                    tail = tail.child(transcript_item(&skin, block, n.saturating_sub(1), SAID_KEYS + i, &disclosed, &asks, &entity, item_metrics, dark, window, cx));
+                }
+                if let Some(chat) = waiting {
+                    tail = tail.child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx));
+                }
+                Some(tail.into_any_element())
+            })
+        };
+        // (no block yet to hang them under (its transcript still coming, a new chat): drawn under the list instead)
+        let queued_alone = self.shown.is_empty().then(|| tail(window, cx)).flatten();
         // (its pictures kept as this well's (lightbox::scope): another pane on the same chat neither hidden by a flight out
         // of one here nor the place it flies from)
         let well = self.drawing_well;
@@ -2909,8 +2928,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // its active well back. Use the folder captured for this list.
             super::md_links::set_base(link_base.clone());
             super::linked_media::enter(writing, place);
+            let last = index + 1 == shown.len();
+            let with_tail = |item: AnyElement, window: &mut Window, cx: &mut App| {
+                match last.then(|| tail(window, cx)).flatten() {
+                    Some(tail) => column().w_full().child(item).child(tail).into_any_element(),
+                    None => item,
+                }
+            };
             if hidden_from.is_some_and(|from| index >= from) {
-                return div().into_any_element();
+                return with_tail(div().into_any_element(), window, cx);
             }
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
@@ -2966,17 +2992,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         cx.notify();
                     });
                 });
-                // (the last block: the queued messages under it still, as the others' are)
-                if index + 1 == shown.len()
-                    && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
-                {
-                    return column()
-                        .w_full()
-                        .child(row)
-                        .child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
-                        .into_any_element();
-                }
-                return row.into_any_element();
+                return with_tail(row.into_any_element(), window, cx);
             }
             // Hide only the duplicate error. Queued turns still belong
             // below the last row, even when the sign-in card replaces it.
@@ -2987,16 +3003,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
                 )
             };
-            if index + 1 == shown.len()
-                && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty())
-            {
-                return column()
-                    .w_full()
-                    .child(item)
-                    .child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
-                    .into_any_element();
-            }
-            item
+            with_tail(item, window, cx)
         }))
         .flex_1()
         .min_h_0()
@@ -3150,6 +3157,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .hover(|s| s.bg(theme.foreground.opacity(0.1)))
             .child(tinted("adwaita/list-add-symbolic.svg", theme.foreground))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
+            // (the box keeps the keyboard, as with a file's ✕)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
         // (the @ list's keys caught before the box's own: palette.rs)
         let work_mic = (placement == MicPlacement::Alongside).then(|| {
@@ -3343,7 +3352,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);
-        let empty = self.history.blocks.is_empty();
+        let empty = self.history.blocks.is_empty() && !saying;
         let unplaced = self.unplaced_ask_cards(metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
@@ -3742,6 +3751,9 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
     let publications = std::sync::Arc::new([(0, (None, known)), (1, (None, later))].into());
     assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
 }
+
+/// What the views of messages just sent are kept by, apart from the chat's own blocks' (Shell::rekey) and Meta's.
+pub(super) const SAID_KEYS: usize = 1 << 47;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item(
@@ -4324,6 +4336,8 @@ fn queued_turns(
             )
             .child(button(SharedString::from(format!("queued-edit-{i3}")), say("chat_turns.queued_edit", &[])).child(icon("adwaita/view-refresh-symbolic.svg")).on_click(move |_, window, cx| {
                 let _ = e3.update(cx, |this, cx| {
+                    // (still on its way out of here: back whole, with words of it still to come)
+                    if this.take_back(&i3, cx) { return; }
                     // (put back in the box, after what's typed there)
                     let typed = this.composer.read(cx).value().to_string();
                     let active = this.voice.dictation.as_mut().filter(|_| this.voice.draft_target.is_none() && !this.voice.dictating_meta);

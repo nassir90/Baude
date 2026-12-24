@@ -230,9 +230,9 @@ pub fn chat_title(chat: &Session) -> String {
         .map_or_else(|| say("sidebar.new_session", &[]), str::to_owned)
 }
 
-/// The title a chat begun with typed will have from its host: its words, whitespace joined, cut at 90 ("" none yet).
+/// The title a chat begun with typed will have from its host: the same words, read the same way ("" none yet).
 pub fn pending_title(typed: &str) -> String {
-    typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect()
+    baude_plaintext::title(typed)
 }
 
 /// Meta's own conversations left out of the left bar (they're its page's): the one going (meta, its host and id) and
@@ -248,7 +248,7 @@ pub fn hide_meta_chats(groups: &mut [SidebarGroup], meta: Option<&HostItem>, kep
 
 /// A right-click → New session not sent yet (nothing started or billed till it is), shown where the chat will be:
 /// a grey row under its parent, after the parent's own children, titled as its host will title it from the first
-/// words typed (whitespace joined, cut at 90), "New session" till then. Its id is empty: a row to see, not to open.
+/// words typed (pending_title), "New session" till then. Its id is empty: a row to see, not to open.
 /// Placed only where the parent's listed; false if it isn't (filtered out, folded away).
 pub fn place_pending(groups: &mut [SidebarGroup], parent: &HostItem, typed: &str) -> bool {
     let title = pending_title(typed);

@@ -162,19 +162,7 @@ pub fn scan(path: &Path) -> Option<Session> {
             _ => {}
         }
     }
-    let first = first.map(|text: String| {
-        let plain: String = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace("**", "")
-            .replace('`', "");
-        let mut short: String = plain.chars().take(90).collect();
-        if plain.chars().count() > 90 {
-            short.push('…');
-        }
-        short
-    });
+    let first = first.map(|text: String| baude_plaintext::title(&text));
     let title = title.or(agent).or(summary).or(first);
     if prompts == 0 && title.is_none() {
         return None;

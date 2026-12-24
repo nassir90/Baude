@@ -15,6 +15,7 @@ One JSON object per line:
 | `area` | `daemon`, `desktop`, `Record`, `Emission`, `Multiplex`, `phone-only`, `theme`, `build` or `process` |
 | `feature` | the feature or behaviour, in one line |
 | `overridden_by` | the later PR that replaced, removed or reversed it, or `null` |
+| `why` | only on some overridden rows: what made it obsolete, where the PR's number alone doesn't say (GTK-only rows, gone with #1720) |
 | `schema_ui` | the `schema/ui` entry that covers it (`Inbox.page`, `Sidebar.region`…), or `null` |
 
 - **Areas.** `daemon` is the host process, the wire, the mesh, providers, tasks and the MCP tools: what every head

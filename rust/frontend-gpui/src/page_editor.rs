@@ -126,10 +126,21 @@ pub fn change_text(input: &Entity<InputState>, text: &str, window: &mut Window, 
     if now == next {
         return;
     }
-    let head = now.char_indices().zip(next.chars()).find(|((_, a), b)| a != b).map_or(now.len().min(next.len()), |((at, _), _)| at);
-    let tail: usize = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum();
-    let (range, put) = (head..now.len() - tail, next[head..next.len() - tail].to_owned());
-    input.update(cx, |i, cx| i.apply_review(range, put, window, cx));
+    let (range, put) = difference(&now, &next);
+    input.update(cx, |i, cx| {
+        let caret = i.cursor();
+        let caret = if caret >= range.end { caret + put.len() - range.len() } else { caret.min(range.start) };
+        i.apply_review(range, put.to_owned(), window, cx);
+        i.set_cursor(caret, window, cx);
+    });
+}
+
+/// The stretch of now that isn't in next, and what next has there.
+fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
+    let head = now.chars().zip(next.chars()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum::<usize>();
+    let tail = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b);
+    let tail = tail.map(|(c, _)| c.len_utf8()).sum::<usize>();
+    (head..now.len() - tail, &next[head..next.len() - tail])
 }
 
 /// A page's box's text as Markdown (its bullets "-" again).
@@ -364,6 +375,20 @@ pub fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_is_put_in_where_it_differs() {
+        let put = |now: &str, next: &str| {
+            let (range, put) = difference(now, next);
+            assert_eq!(format!("{}{put}{}", &now[..range.start], &now[range.end..]), next);
+            (range, put.to_owned())
+        };
+        assert_eq!(put("• one\n• two", "• one\n• 1½\n• two"), (12..12, "1½\n• ".to_owned()));
+        assert_eq!(put("aa", "aaa"), (2..2, "a".to_owned()));
+        assert_eq!(put("é\nè", "è"), (0..3, String::new()));
+        assert_eq!(put("", "new").0, 0..0);
+        assert_eq!(put("gone", "").0, 0..4);
+    }
 
     #[test]
     fn rows_of_a_page_are_its_lines_bytes() {

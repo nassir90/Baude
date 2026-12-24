@@ -2820,11 +2820,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         queued.extend(self.scene_queued.iter().cloned());
         // (and what its host holds for it, over them: held answers, P314-1)
         let held = Rc::new(self.held_shown());
+        let unanswered_at = |id: &str| queued_chat.as_ref().and_then(|c| self.unanswered_by(&c.host, id));
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
             .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_deref().unwrap_or_default()))))
-            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, self.unanswered_as(&t.id).unwrap_or_default()))))
+            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).unwrap_or_default()))))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
         // or go, its height no longer theirs)
@@ -2840,7 +2841,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         }
         // (what's said under those queued that their host hasn't confirmed it has)
         let unanswered: std::collections::BTreeMap<String, String> =
-            queued.iter().filter_map(|t| Some((t.id.clone(), self.unanswered_as(&t.id)?))).collect();
+            queued.iter().filter_map(|t| Some((t.id.clone(), unanswered_at(&t.id)?))).collect();
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
         // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz; the

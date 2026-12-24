@@ -629,6 +629,7 @@ impl Shell {
             Some(program) => restart::exec_at(program, &args),
             None => restart::exec_self(&args),
         };
+        restart::forget();
         self.toast(error.to_string(), cx);
     }
 

@@ -110,6 +110,28 @@ fn a_message_still_queued_and_sent_again_as_an_ordinary_one_is_taken_once() {
 }
 
 #[test]
+fn a_queued_message_deleted_elsewhere_stays_deleted_when_its_sent_again_late() {
+    let lab = Lab::new();
+    let sid = lab.head().start();
+    assert_eq!(lab.head().ask(message(&sid, SECOND, "wait here"))["op"], "accepted");
+    lab.head().hang_up_after(queued(&sid, FIRST, "buy milk"));
+    std::thread::sleep(Duration::from_millis(300));
+    let mut phone = lab.head();
+    let left = phone.ask(json!({"op":"queue","session":sid,"drop":[FIRST]}));
+    assert_eq!(left["queue"]["turns"].as_array().unwrap().len(), 0, "{left}");
+    let again = lab.head().ask(queued(&sid, FIRST, "buy milk"));
+    assert_eq!(again["queue"]["turns"].as_array().unwrap().len(), 0, "{again}");
+    // (taken out to be sent now, as the phone does: sent)
+    let third = "aaaaaaaa-0000-4000-8000-000000000003";
+    phone.ask(queued(&sid, third, "and bread"));
+    phone.ask(json!({"op":"queue","session":sid,"drop":[third]}));
+    assert_eq!(phone.ask(message(&sid, third, "and bread"))["op"], "accepted");
+    fs::write(lab.home.join("go"), "").unwrap();
+    assert_eq!(lab.told("buy milk"), 0);
+    assert_eq!(lab.told("and bread"), 1);
+}
+
+#[test]
 fn a_reply_whose_answer_was_lost_is_taken_once() {
     let lab = Lab::new();
     let sid = lab.head().start();

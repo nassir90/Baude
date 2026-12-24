@@ -267,6 +267,12 @@ pub struct Unanswered {
     pub id: String,
     pub to: SentTo,
     pub text: String,
+    /// For its chat's queue (crate::outbox::Message::queued).
+    #[serde(default)]
+    pub queued: bool,
+    /// A reply's: the chat whose box has its words if its ask won't take them.
+    #[serde(default)]
+    pub chat: Option<HostItem>,
     #[serde(default)]
     pub files: Vec<KeptFile>,
 }
@@ -358,10 +364,17 @@ pub fn keep(state: &RestartState) -> std::io::Result<()> {
     let path = own_state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
     // SAFETY: set on the window's thread just before this process execs itself; nothing else reads it meanwhile.
     unsafe { std::env::set_var(STATE_VAR, &path) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    // (what's written and attached in it: its person's to read alone)
+    crate::record::store::write_whole(&path, &serde_json::to_vec(state)?, Some(0o600))
+}
+
+/// What keep wrote let go of: this process goes on after all.
+pub fn forget() {
+    if let Some(path) = own_state_path() {
+        let _ = std::fs::remove_file(path);
     }
-    std::fs::write(path, serde_json::to_vec(state)?)
+    // SAFETY: as keep's.
+    unsafe { std::env::remove_var(STATE_VAR) };
 }
 
 /// What the last process kept, taken (read once, then gone).
@@ -781,7 +794,7 @@ fn placed_on_a_display_only() {
 fn a_message_not_answered_for_is_kept_whole_and_is_no_draft() {
     let chat = HostItem { host: "h".into(), id: "c".into() };
     let file = crate::inboxask::Attachment { name: "a.png".into(), media_type: "image/png".into(), data: vec![0, 255, 7] };
-    let sent = Unanswered { id: "m1".into(), to: SentTo::Chat(chat), text: "buy milk".into(), files: vec![file.clone().into()] };
+    let sent = Unanswered { id: "m1".into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: true, chat: None, files: vec![file.clone().into()] };
     let mut kept = RestartDrafts::default();
     kept.unanswered.push(sent.clone());
     let state = kept.finish(vec![]);

@@ -1,7 +1,10 @@
 //! `voice:lost-answer:CASE` (#743): a message its host took whose answer was lost on the way (scenes/lossy.sh drops it,
 //! and the connection, and stays away a while), typed and sent as a person does. chat: to the open chat; queued: while
 //! its agent's at a turn; ask: a reply from an ask's own box; meta: Meta's first message, its chat started with it;
-//! restart: to the open chat, the app restarted while its host's away (what it keeps, taken up again). Shown sent the whole time, said to be unconfirmed while
+//! restart: to the open chat, the app restarted while its host's away (what it keeps, taken up again); joined: queued
+//! behind another, both given to its agent as one while the host's away (FAKE_STEP_S: its turn over by then); deleted:
+//! queued, and deleted before its answer's known to be lost; closed (no lossy.sh): a reply taken up after a restart, its ask
+//! gone, its words then in its chat's box. Shown sent the whole time, said to be unconfirmed while
 //! its host's away, never back in the box, and there once after. Each says what it saw on stderr, "lost-answer CASE
 //! passed" last; the window while the host's away is drawn beside the snapshot (its name and -away).
 
@@ -19,7 +22,7 @@ impl Shell {
     pub(super) fn scene_lost_answer(&mut self, case: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
-            let busy = case == "queued";
+            let busy = matches!(case.as_str(), "queued" | "joined" | "deleted");
             let mut calm = 0;
             while calm < 5 {
                 wait(cx, 100).await;
@@ -30,10 +33,29 @@ impl Shell {
                 } else { s.history_key.is_some() && !s.shown.is_empty() && s.chat_busy() == busy }).unwrap_or(false);
                 calm = if ready { calm + 1 } else { 0 };
             }
+            if case == "closed" {
+                let _ = owner.update(cx, |s, cx| {
+                    let chat = s.view.selected_chat.clone().unwrap();
+                    let to = client_core::restart::SentTo::Ask(client_core::state::HostItem { host: chat.host.clone(), id: "gone".into() });
+                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new() };
+                    s.resume_unanswered(vec![kept], cx);
+                });
+                wait(cx, 3000).await;
+                let boxed = owner.update(cx, |s, cx| s.composer.read(cx).value().to_string()).unwrap();
+                assert_eq!(boxed, WORDS);
+                return eprintln!("lost-answer closed passed: its words are in the chat's box");
+            }
             let meta = case == "meta";
             let ask = (case == "ask").then(|| {
                 owner.update(cx, |s, _| s.inbox_inputs.open.clone()).unwrap().expect("an ask open in the Inbox")
             });
+            if case == "joined" {
+                let _ = owner.update_in(cx, |s, window, cx| {
+                    s.composer.update(cx, |i, cx| i.set_value("And bread", window, cx));
+                    s.send(window, cx);
+                });
+                wait(cx, 700).await;
+            }
             let _ = owner.update_in(cx, |s, window, cx| match &ask {
                 Some(ask) => {
                     let input = s.inbox_inputs.writes.get(ask).cloned().expect("its box");
@@ -51,6 +73,15 @@ impl Shell {
                 }
             });
             let sent = Instant::now();
+            if case == "deleted" {
+                wait(cx, 100).await;
+                let _ = owner.update(cx, |s, cx| {
+                    let (chat, m) = (s.view.selected_chat.clone().unwrap(), s.outbox.iter().next().expect("on its way"));
+                    assert!(m.going());
+                    let id = m.id.clone();
+                    s.queue_change(chat, super::QueueChange::Drop(id), cx);
+                });
+            }
             // (what the person sees: how often it's shown, what's in the box, and whether it's said to be unconfirmed)
             let look = |s: &mut Shell, cx: &mut Context<Shell>| {
                 let (boxed, shown, said) = match &ask {
@@ -69,14 +100,14 @@ impl Shell {
                         (s.meta.input.read(cx).value().to_string(), said + first, going)
                     }
                     None => {
-                        let shown = s.scene_drawn(cx).iter().filter(|t| *t == WORDS).count();
+                        let shown = s.scene_drawn(cx).iter().filter(|t| t.contains(WORDS)).count();
                         (s.composer.read(cx).value().to_string(), shown, s.scene_unanswered())
                     }
                 };
                 (boxed, shown, said)
             };
             let (mut last, mut away, mut confirmed) = (None, false, None);
-            while sent.elapsed() < Duration::from_secs(12) {
+            while sent.elapsed() < Duration::from_secs(if case == "joined" { 26 } else { 12 }) {
                 let now = owner.update(cx, look).unwrap();
                 if last.as_ref() != Some(&now) {
                     eprintln!("lost-answer {case}: {} ms: box {:?}, shown {} times, {:?}", sent.elapsed().as_millis(), now.0, now.1, now.2);
@@ -109,8 +140,9 @@ impl Shell {
                 wait(cx, 50).await;
             }
             let (_, shown, said) = last.unwrap();
-            assert!(away, "its answer wasn't lost");
-            assert_eq!((shown, said), (1, None));
+            let deleted = case == "deleted";
+            assert!(away != deleted, "its answer wasn't lost");
+            assert_eq!((shown, said), (usize::from(!deleted), None));
             assert_eq!(owner.update(cx, |s, _| s.outbox.iter().filter(|m| !m.arrived()).count()).unwrap(), 0);
             eprintln!("lost-answer {case} passed: confirmed {} ms after it was sent", confirmed.unwrap_or_default());
         }).detach();
@@ -118,7 +150,6 @@ impl Shell {
 
     /// What's said under a message shown in the open chat, if one's unconfirmed.
     fn scene_unanswered(&self) -> Option<String> {
-        let ids: Vec<String> = self.outbox.iter().map(|m| m.id.clone()).collect();
-        ids.iter().find_map(|id| self.unanswered_as(id))
+        self.outbox.iter().find_map(|m| self.unanswered(m))
     }
 }

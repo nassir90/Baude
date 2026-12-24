@@ -794,9 +794,10 @@ class Info(Obj):
             with an error; one that doesn't say would refuse a request with one.
         lists_changes (boolean): true: it takes a subscribe's changes; one that doesn't say would refuse a
             subscribe with it.
-        takes_once (boolean): true: it takes an inbox_say's id, and an inbox_say or a start sent again by the
-            same id (id, start_key) is answered and not done twice; one that doesn't say would refuse an
-            inbox_say with one, and start another chat.
+        takes_once (boolean): true: it takes an inbox_say's id, and an inbox_say, a queue's add or a start sent
+            again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't
+            say would refuse an inbox_say with one, may queue a message its agent has had, and start another
+            chat.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.

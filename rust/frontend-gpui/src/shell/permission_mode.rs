@@ -175,5 +175,12 @@ mod tests {
         assert!(changes.notice(&b, None, "default").is_none());
         let (message, failed) = changes.notice(&a, None, "auto").unwrap();
         assert!(failed && message.contains("unavailable") && message.contains("Auto"));
+        let saved = changes.begin(a.clone(), "bypassPermissions".into(), SettingReplies::from_end(&history));
+        changes.delivered(&a, saved, Ok("saved".into()));
+        history.push_live(serde_json::json!({"type":"control_response","response":{"request_id":"saved","subtype":"error","next_permission_mode":"bypassPermissions"}}));
+        assert!(changes.follow(|_| Some(&history)).is_empty());
+        let (message, failed) = changes.notice(&a, Some("sonnet"), "default").unwrap();
+        assert!(!failed && message.contains("Manual") && message.contains("next time"));
+        assert!(changes.notice(&a, Some("sonnet"), "bypassPermissions").is_none());
     }
 }

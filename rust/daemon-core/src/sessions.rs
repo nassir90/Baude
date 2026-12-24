@@ -293,6 +293,21 @@ fn prepare_mode(session: &mut Session, mode: String) {
     }
 }
 
+/// A failed spawn must leave both the old mode and the saved choice intact.
+fn launch_local<T, E>(session: &mut Session, deferred: bool, spawn: impl FnOnce(&Session) -> Result<T, E>) -> Result<T, E> {
+    if !deferred {
+        return spawn(session);
+    }
+    let previous = session.meta.mode.replace("bypassPermissions".into());
+    let result = spawn(session);
+    if result.is_ok() {
+        session.meta.bypass_on_restart = false;
+    } else {
+        session.meta.mode = previous;
+    }
+    result
+}
+
 pub(crate) fn cancel_routes(session: &mut Session, mut reply: impl FnMut(u64, wire::Claude)) {
     session.pending_modes.clear();
     for (conn, request_id) in std::mem::take(&mut session.routes).into_values() {
@@ -322,6 +337,7 @@ fn finish_mode(session: &mut Session, route: &str, accepted: bool, error: Option
         // particular a policy denial must never elevate the next process.
         if !change.superseded && change.mode == "bypassPermissions"
             && program(session.meta.model.as_deref()) == "claude"
+            && crate::models::proxied(session.meta.model.as_deref()).is_none()
             && error == Some("Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions")
         {
             session.meta.bypass_on_restart = true;
@@ -1790,24 +1806,13 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             crate::proxied::release(session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(session.session_id()));
         }
         let deferred = session.meta.bypass_on_restart && program_name == "claude";
-        let previous = deferred.then(|| session.meta.mode.replace("bypassPermissions".into()));
-        let spawned = Agent::spawn(
-            session,
-            resumed,
-            told,
-            bot_folder.as_deref(),
-            server.agents.clone(),
-            tools,
-        );
-        if let Some(previous) = previous {
-            if spawned.is_ok() {
-                session.meta.bypass_on_restart = false;
-                let _ = session.save(&server.dir);
-            } else {
-                session.meta.mode = previous;
-            }
+        let agent = launch_local(session, deferred, |session| {
+            Agent::spawn(session, resumed, told, bot_folder.as_deref(), server.agents.clone(), tools)
+        })?;
+        if deferred {
+            let _ = session.save(&server.dir);
         }
-        spawned?
+        agent
     });
     session.tools_changed = false;
     server
@@ -3602,6 +3607,18 @@ mod tests {
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(session.meta.bypass_on_restart && unsafe_session(&session));
         assert!(sent.try_recv().is_err() && session.asks.contains_key("waiting"));
+        let mut restart = Session::default();
+        restart.meta = serde_json::from_slice(&serde_json::to_vec(&session.meta).unwrap()).unwrap();
+        assert!(restart.meta.bypass_on_restart);
+        let failed = launch_local(&mut restart, true, |chat| {
+            assert_eq!(chat.meta.mode.as_deref(), Some("bypassPermissions"));
+            Err::<(), _>("spawn failed")
+        });
+        assert!(failed.is_err() && restart.meta.bypass_on_restart);
+        assert_eq!(restart.meta.mode.as_deref(), Some("default"));
+        launch_local(&mut restart, true, |_| Ok::<_, ()>(())).unwrap();
+        assert_eq!(restart.meta.mode.as_deref(), Some("bypassPermissions"));
+        assert!(!restart.meta.bypass_on_restart);
         prepare_mode(&mut session, "plan".into());
         assert!(!session.meta.bypass_on_restart);
         request_mode(&mut session.pending_modes, "old".into(), "bypassPermissions".into());

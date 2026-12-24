@@ -753,7 +753,7 @@ impl Client {
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
     pub async fn control(&self, session: &str, request: &ControlRequest) -> Result<String, Error> {
         let request_id = Uuid::new_v4().to_string();
-        self.send_agent_msg(
+        let sent = self.send_agent_msg(
             session,
             &ControlEnvelope {
                 kind: "control_request",
@@ -761,7 +761,13 @@ impl Client {
                 request,
             },
         )
-        .await?;
+        .await;
+        // A delivery timeout leaves the mode undecided. Keep the ID so
+        // the picker can still match a late agent response.
+        if matches!(request, ControlRequest::SetPermissionMode { .. }) && matches!(sent, Err(Error::Timeout)) {
+            return Ok(request_id);
+        }
+        sent?;
         Ok(request_id)
     }
 

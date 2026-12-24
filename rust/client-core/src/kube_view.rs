@@ -178,6 +178,21 @@ pub fn ns_summary(shown: Option<&[String]>) -> String {
     }
 }
 
+/// A refresh must not pick a different cluster while the user is
+/// deciding what should replace the one that disappeared.
+pub fn keep_removed(asked: Option<&str>, removed: Option<&str>) -> bool {
+    asked.is_none() && removed.is_some()
+}
+
+#[test]
+fn refresh_keeps_the_removed_picker_until_a_context_is_chosen() {
+    assert!(!keep_removed(None, None));
+    for _ in ["file absent", "file restored"] {
+        assert!(keep_removed(None, Some("lab")));
+    }
+    assert!(!keep_removed(Some("studio"), Some("lab")));
+}
+
 /// The ordinary empty view only has a status line. Explicit requests
 /// for inexistent contexts also explain what happened in the body.
 pub fn context_heading(empty: bool, asked: bool, status: &str) -> Option<String> {

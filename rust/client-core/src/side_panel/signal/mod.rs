@@ -126,8 +126,7 @@ pub struct Signal {
     tools_socket: Mutex<Option<std::path::PathBuf>>,
     /// The host its chats run on (what it asks about databases and the catalogue), and what it said.
     host: Mutex<Option<live::Host>>,
-    live: Mutex<live::Live>,
-    discovery: Mutex<live::Discovery>,
+    discovery: Arc<live::Discovery>,
     /// The language servers (lsp.rs), started as code names need them.
     code: Mutex<lsp::Code>,
 }
@@ -184,8 +183,7 @@ impl Signal {
             session: Mutex::new(None),
             tools_socket: Mutex::new(None),
             host: Mutex::new(None),
-            live: Mutex::new(live::Live::default()),
-            discovery: Mutex::default(),
+            discovery: Arc::default(),
             code: Mutex::new(lsp::Code::default()),
         });
         let worker = Arc::downgrade(&signal);
@@ -260,14 +258,14 @@ impl Signal {
         // (nothing drawn is of these, so nobody's told: a redraw for each reply scrolled into sight otherwise)
         remember_shown(&mut self.state.lock().unwrap().shown_texts, text);
         if self
-            .live
+            .discovery.live
             .lock()
             .unwrap()
             .catalogue
             .as_ref()
             .is_none_or(|c| c.0.elapsed() > live::TTL)
         {
-            self.live.lock().unwrap().catalogue =
+            self.discovery.live.lock().unwrap().catalogue =
                 Some((std::time::Instant::now(), self.catalogue_now()));
             self.post(Job::Catalogue);
         }
@@ -625,7 +623,7 @@ fn work(
                 });
             }
             Job::Catalogue => {
-                signal.live.lock().unwrap().catalogue = None; // (read afresh below)
+                signal.discovery.live.lock().unwrap().catalogue = None; // (read afresh below)
                 let cat = signal.catalogue();
                 let tables = signal.databases().0;
                 // (the names the replies shown have that the catalogue knows: linked from what it says, nothing

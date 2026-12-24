@@ -253,6 +253,11 @@ pub trait KubeOps: ResCore {
         if let Some(e) = error {
             return k.frame.say(format!("{}: {e}", k.host_name));
         }
+        if kube_view::keep_removed(asked.as_deref(), k.removed.as_deref()) {
+            k.frame.body = Body::Own("removed");
+            let gone = k.removed.as_deref().unwrap_or_default();
+            return k.frame.say(say("kube.removed_status", &[("context", gone.into())]));
+        }
         if let Some(reason) = kube_view::unavailable_context(&k.contexts, asked.as_deref(), &place, &mut k.rows) {
             k.scene = None;
             if names == 0 && asked.is_none() && k.context.is_none() && k.removed.is_none() {
@@ -260,10 +265,6 @@ pub trait KubeOps: ResCore {
                 return k.frame.say(reason);
             }
             return self.kube_clear_context(asked, reason, cx);
-        }
-        // (the one shown was removed: no other is picked for you)
-        if asked.is_none() && let Some(gone) = k.removed.clone() {
-            return k.frame.say(say("kube.removed_status", &[("context", gone.as_str().into())]));
         }
         let last = if here { last_ctx.map(|c| (c, last_server.unwrap_or_default())) } else { k.host.as_ref().and_then(|h| k.last_context.get(h).cloned()) };
         // (the context shown, if there is one and it's still there: kept)
@@ -400,9 +401,11 @@ pub trait KubeOps: ResCore {
         k.page = None;
         k.custom.clear();
         k.namespaces.clear();
+        let had_context = k.context.is_some();
         let previous = k.context.take().or_else(|| name.clone());
-        let heading = kube_view::context_heading(k.none_yet, name.is_some(), &reason);
-        k.removed = name.or_else(|| previous.clone()).or_else(|| k.removed.clone());
+        let missing_config = k.none_yet && name.is_some() && !had_context;
+        let heading = kube_view::context_heading(missing_config, name.is_some(), &reason);
+        k.removed = if missing_config { None } else { name.or_else(|| previous.clone()) };
         k.server.clear();
         k.sections.clear();
         k.generation += 1;
@@ -415,7 +418,7 @@ pub trait KubeOps: ResCore {
         k.frame.read();
         k.frame.body = match heading {
             None => Body::Empty,
-            Some(title) if k.none_yet => Body::Error { title, why: String::new(), fix: String::new(), said: String::new(), more: false },
+            Some(title) if missing_config => Body::Error { title, why: String::new(), fix: String::new(), said: String::new(), more: false },
             Some(_) => Body::Own("removed"),
         };
         k.frame.say(reason);

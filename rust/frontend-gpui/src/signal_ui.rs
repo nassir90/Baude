@@ -54,7 +54,7 @@ pub trait SignalHost: Sized + 'static {
         }
     }
     fn signal_unresolved(&mut self, surface: &str, detail: Option<core::Ref>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(r) = detail.filter(|r| r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column"))) {
+        if let Some(r) = detail.filter(|r| r.data.db.is_some() || r.locations.iter().any(|l| matches!(l.role.as_str(), "table" | "column"))) {
             show_definition(self, r, window, cx);
         } else {
             show_ref(self, surface, cx);
@@ -1203,6 +1203,22 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
     cx.notify();
 }
 
+fn begin_lookup<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>) -> u64 {
+    let id = shell.signal_state().picks.begin();
+    let name = surface.to_owned();
+    cx.spawn(async move |weak, cx| {
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        let _ = weak.update(cx, |this, cx| {
+            let state = this.signal_state();
+            if state.picks.waiting(id) {
+                state.looking = Some(say("references.looking_for", &[("name", name.into())]));
+                cx.notify();
+            }
+        });
+    }).detach();
+    id
+}
+
 /// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
 /// (or the database), its popover.
 fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: &mut Context<H>) {
@@ -1211,7 +1227,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
     let message = with(|w| w.message.clone());
     let target = page::db_target(&signal, surface, message.as_deref());
     let name = surface.to_owned();
-    let id = shell.signal_state().picks.begin();
+    let id = begin_lookup(shell, surface, cx);
     cx.spawn(async move |weak, cx| {
         let s2 = signal.clone();
         let found = cx
@@ -1222,6 +1238,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
             .await;
         let _ = weak.update(cx, |this, cx| {
             if !this.signal_state().picks.finish(id) { return; }
+            this.signal_state().looking = None;
             let opened = found.is_some_and(|(t, c)| {
                 this.signal_open_database(
                     &t.container,
@@ -1281,18 +1298,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
     let connection = host.as_deref().and_then(|h| shell.signal_client(h))
         .map(|client| core::live::Host { client, runtime: shell.signal_runtime() });
-    let id = shell.signal_state().picks.begin();
-    let name = surface.clone();
-    cx.spawn(async move |weak, cx| {
-        cx.background_executor().timer(Duration::from_millis(250)).await;
-        let _ = weak.update(cx, |this, cx| {
-            let state = this.signal_state();
-            if state.picks.waiting(id) {
-                state.looking = Some(say("references.looking_for", &[("name", name.into())]));
-                cx.notify();
-            }
-        });
-    }).detach();
+    let id = begin_lookup(shell, &surface, cx);
     let lookup = cx.background_executor().spawn(async move {
         let pick = page::destination_on(&folder, &surface, connection);
         (folder, surface, pick)

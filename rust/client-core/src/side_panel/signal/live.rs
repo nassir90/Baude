@@ -105,16 +105,24 @@ impl Lookup<'_> {
 }
 
 #[derive(Default)]
-struct Scan {
-    tables: Vec<Table>,
-    dbs: Vec<Database>,
-    problem: Option<String>,
+pub(super) struct Scan {
+    pub(super) tables: Vec<Table>,
+    pub(super) dbs: Vec<Database>,
+    pub(super) problem: Option<String>,
 }
 
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Discovery {
+    pub(super) live: std::sync::Mutex<Live>,
+    cache: std::sync::Mutex<Cache>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Cache {
+    started: Option<Instant>,
     servers: Option<(Instant, Result<Vec<Database>, String>)>,
     schemas: BTreeMap<Database, (Instant, Result<Vec<Table>, String>)>,
 }
@@ -123,61 +131,157 @@ fn fresh<T>((at, reply): &(Instant, Result<T, String>)) -> bool {
     at.elapsed() < if reply.is_ok() { TTL } else { FAILURE_TTL }
 }
 
+impl Cache {
+    fn ready(&self) -> bool {
+        match &self.servers {
+            Some(entry) if fresh(entry) => match &entry.1 {
+                Err(_) => true,
+                Ok(dbs) => dbs.iter().all(|key| self.schemas.get(key).is_some_and(fresh)),
+            },
+            _ => false,
+        }
+    }
+
+    fn snapshot(&self) -> Scan {
+        let mut result = Scan::default();
+        match self.servers.as_ref().filter(|entry| fresh(entry)) {
+            None => result.problem = Some(crate::copy::say("references.no_server_list", &[])),
+            Some((_, Err(reason))) => result.problem = Some(reason.clone()),
+            Some((_, Ok(dbs))) => {
+                result.dbs = dbs.clone();
+                let mut errors = Vec::new();
+                for key in dbs {
+                    match self.schemas.get(key).filter(|entry| fresh(entry)) {
+                        Some((_, Ok(tables))) => result.tables.extend_from_slice(tables),
+                        Some((_, Err(message))) => errors.push(message.clone()),
+                        None => errors.push(no_schema(key)),
+                    }
+                }
+                result.problem = (!errors.is_empty()).then(|| errors.join("
+"));
+            }
+        }
+        result
+    }
+
+    fn needed(&mut self) -> Vec<Database> {
+        let Some((_, Ok(dbs))) = &self.servers else { return Vec::new() };
+        let present: std::collections::BTreeSet<_> = dbs.iter().collect();
+        self.schemas.retain(|key, _| present.contains(key));
+        let mut todo: Vec<_> = dbs.iter().filter(|key| !self.schemas.get(*key).is_some_and(fresh)).cloned().collect();
+        // Untried databases precede expired successes and previously failed requests.
+        todo.sort_by_key(|key| self.schemas.get(key).map(|(at, r)| (r.is_err(), *at)));
+        todo
+    }
+}
+
+const REQUEST_LIMIT: Duration = Duration::from_secs(30);
+const PICK_LIMIT: Duration = Duration::from_secs(10);
+
+// Release waiters even if the host runtime shuts down mid-scan.
+struct Flight(std::sync::Arc<Discovery>);
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let mut cache = self.0.cache.lock().unwrap();
+        cache.started = None;
+        self.0.publish(&cache);
+        self.0.changed.notify_all();
+    }
+}
+
 impl Discovery {
-    async fn scan<F, Fut>(&mut self, budget: Duration, ask: F) -> Scan
+    // Only the calling worker waits. All picks share one deadline, and the
+    // host runtime keeps completing requests after the first partial answer.
+    fn read<F, Fut>(self: &std::sync::Arc<Self>, runtime: &tokio::runtime::Handle,
+        budget: Duration, request_limit: Duration, ask: F) -> Scan
+    where
+        F: Fn(Databases) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<DatabasesReply, String>> + Send + 'static,
+    {
+        let mut cache = self.cache.lock().unwrap();
+        if cache.started.is_none() && !cache.ready() {
+            cache.started = Some(Instant::now());
+            drop(cache);
+            let flight = Flight(self.clone());
+            runtime.spawn(async move {
+                flight.0.scan(request_limit, ask).await;
+                drop(flight);
+            });
+            cache = self.cache.lock().unwrap();
+        }
+        if let Some(started) = cache.started {
+            let left = budget.saturating_sub(started.elapsed());
+            cache = self.changed.wait_timeout_while(cache, left, |c| c.started == Some(started)).unwrap().0;
+        }
+        self.publish(&cache)
+    }
+
+    fn publish(&self, cache: &Cache) -> Scan {
+        let found = cache.snapshot();
+        let mut view = self.discovery.live.lock().unwrap();
+        view.problem = found.problem.clone();
+        view.databases = cache.servers.as_ref().and_then(|(at, r)| r.as_ref().ok().map(|_| (*at, found.tables.clone(), found.dbs.clone())));
+        if let Some((_, entries)) = &mut view.catalogue {
+            add_tables(entries, &found.tables);
+        }
+        found
+    }
+
+    async fn scan<F, Fut>(&self, limit: Duration, ask: F)
     where
         F: Fn(Databases) -> Fut,
         Fut: std::future::Future<Output = Result<DatabasesReply, String>>,
     {
         use futures_util::{stream, StreamExt};
-        use tokio::time::timeout_at;
-        let deadline = tokio::time::Instant::now() + budget;
-        if !self.servers.as_ref().is_some_and(fresh) {
-            let reply = timeout_at(deadline, ask(crate::db_view::servers())).await
+        use tokio::time::timeout;
+        if !self.cache.lock().unwrap().servers.as_ref().is_some_and(fresh) {
+            let reply = timeout(limit, ask(crate::db_view::servers())).await
                 .unwrap_or_else(|_| Err(crate::copy::say("references.no_server_list", &[])))
                 .and_then(database_order);
-            self.servers = Some((Instant::now(), reply));
+            self.cache.lock().unwrap().servers = Some((Instant::now(), reply));
         }
-        let mut result = Scan::default();
-        match &self.servers.as_ref().unwrap().1 {
-            Err(reason) => return Scan { problem: Some(reason.clone()), ..result },
-            Ok(dbs) => result.dbs = dbs.clone(),
-        }
-        let present: std::collections::BTreeSet<_> = result.dbs.iter().collect();
-        self.schemas.retain(|key, entry| fresh(entry) && present.contains(key));
-        {
-            let needed: Vec<_> = result.dbs.iter().filter(|key| !self.schemas.contains_key(*key)).collect();
-            let requests = stream::iter(needed).map(|key| {
-                let req = ask(crate::db_view::schema(&key.0, &key.2));
-                async move { (key, req.await) }
-            }).buffer_unordered(3);
-            futures_util::pin_mut!(requests);
-            while let Ok(Some((key, reply))) = timeout_at(deadline, requests.next()).await {
-                let value = reply.map_err(|e| format!("{}/{}: {e}", key.0, key.2)).and_then(|schema| {
-                    if let Some(reason) = schema.error.filter(|e| !e.is_empty()) {
-                        return Err(format!("{}/{}: {reason}", key.0, key.2));
-                    }
-                    Ok(schema.tables.unwrap_or_default().into_iter().map(|t| Table {
-                        container: key.0.clone(), engine: key.1.clone(), database: key.2.clone(),
-                        schema: t.schema, name: t.name,
-                        columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
-                    }).collect())
-                });
-                self.schemas.insert(key.clone(), (Instant::now(), value));
+        let needed = self.cache.lock().unwrap().needed();
+        let requests = stream::iter(needed).map(|key| {
+            let req = ask(crate::db_view::schema(&key.0, &key.2));
+            async move {
+                let reply = timeout(limit, req).await;
+                (key, reply)
             }
+        }).buffer_unordered(3);
+        futures_util::pin_mut!(requests);
+        while let Some((key, reply)) = requests.next().await {
+            let value = reply.map_err(|_| no_schema(&key)).and_then(|r| r.map_err(|e| format!("{}/{}: {e}", key.0, key.2))).and_then(|schema| {
+                if let Some(reason) = schema.error.filter(|e| !e.is_empty()) {
+                    return Err(format!("{}/{}: {reason}", key.0, key.2));
+                }
+                Ok(schema.tables.unwrap_or_default().into_iter().map(|t| Table {
+                    container: key.0.clone(), engine: key.1.clone(), database: key.2.clone(),
+                    schema: t.schema, name: t.name,
+                    columns: t.columns.unwrap_or_default().into_iter().map(|c| c.name).collect(),
+                }).collect())
+            });
+            self.cache.lock().unwrap().schemas.insert(key, (Instant::now(), value));
         }
-        // Completion order is irrelevant, including when a previous failure is retried.
-        let mut errors = Vec::new();
-        for key in &result.dbs {
-            let (_, reply) = self.schemas.entry(key.clone()).or_insert_with(|| (Instant::now(), Err(no_schema(key))));
-            match reply {
-                Ok(tables) => result.tables.extend_from_slice(tables),
-                Err(message) => errors.push(message.clone()),
-            }
-        }
-        result.problem = (!errors.is_empty()).then(|| errors.join("\n"));
-        result
     }
+}
+
+fn add_tables(cat: &mut BTreeMap<String, Entry>, tables: &[Table]) {
+        for t in tables {
+            let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
+                kind: "symbol".into(),
+                ..Entry::default()
+            });
+            let what = if t.engine == "arango" {
+                "Database collection"
+            } else {
+                "Database table"
+            };
+            if !entry.sources.iter().any(|(w, _)| w == what) {
+                entry
+                    .sources
+                    .push((what.into(), format!("{}, {}", t.database, t.engine)));
+            }
+        }
 }
 
 fn no_schema(key: &Database) -> String {
@@ -232,36 +336,20 @@ impl Signal {
         (found.tables, found.dbs)
     }
 
-    // Only workers take this lock. Concurrent callers share the scan and
-    // recheck its snapshot without holding the render-facing live lock.
-    fn read_databases(&self) -> Scan {
-        let mut discovery = self.discovery.lock().unwrap();
-        {
-            let state = self.live.lock().unwrap();
-            if let Some((at, tables, dbs)) = &state.databases
-                && at.elapsed() < if state.problem.is_some() { FAILURE_TTL } else { TTL }
-            {
-                return Scan { tables: tables.clone(), dbs: dbs.clone(), problem: state.problem.clone() };
+    pub(super) fn read_databases(&self) -> Scan {
+        let Some(host) = self.host.lock().unwrap().clone() else {
+            let state = self.discovery.live.lock().unwrap();
+            let mut found = Scan { problem: state.problem.clone(), ..Default::default() };
+            if let Some((at, tables, dbs)) = &state.databases && at.elapsed() < TTL {
+                found.tables = tables.clone();
+                found.dbs = dbs.clone();
             }
-        }
-        if let Some(entry @ (_, Err(reason))) = discovery.servers.as_ref() && fresh(entry) {
-            return Scan { problem: Some(reason.clone()), ..Default::default() };
-        }
-        let Some(host) = self.host.lock().unwrap().clone() else { return Scan::default() };
-        let discovery = &mut *discovery;
-        let found = std::thread::scope(|s| {
-            s.spawn(|| {
-                let client = &host.client;
-                host.runtime.block_on(discovery.scan(Duration::from_secs(10), |req| async move {
-                    client.call::<_, DatabasesReply>(&req).await.map_err(|e| e.to_string())
-                }))
-            }).join().unwrap_or_else(|_| Scan { problem: Some(crate::copy::say("references.no_server_list", &[])), ..Default::default() })
-        });
-        let mut state = self.live.lock().unwrap();
-        state.problem = found.problem.clone();
-        state.databases = (found.problem.is_none() || !found.dbs.is_empty())
-            .then(|| (Instant::now(), found.tables.clone(), found.dbs.clone()));
-        found
+            return found;
+        };
+        self.discovery.read(&host.runtime, PICK_LIMIT, REQUEST_LIMIT, move |req| {
+            let client = host.client.clone();
+            async move { client.call::<_, DatabasesReply>(&req).await.map_err(|e| e.to_string()) }
+        })
     }
 
     pub(super) fn find_table(&self, table: Option<&str>, column: Option<&str>) -> Result<Option<Table>, String> {
@@ -371,7 +459,7 @@ impl Signal {
     /// The catalogue of the folder (lookup.items, made by the host: Catalogue): its names and where each is known from,
     /// and the running databases' tables. Asked again after TTL.
     pub fn catalogue(&self) -> BTreeMap<String, Entry> {
-        if let Some((at, cat)) = &self.live.lock().unwrap().catalogue
+        if let Some((at, cat)) = &self.discovery.live.lock().unwrap().catalogue
             && at.elapsed() < TTL
         {
             return cat.clone();
@@ -393,33 +481,19 @@ impl Signal {
         self.publish_catalogue(cat)
     }
 
-    fn publish_catalogue(&self, mut cat: BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
-        self.live.lock().unwrap().catalogue = Some((Instant::now(), cat.clone()));
-        for t in self.databases().0 {
-            let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
-                kind: "symbol".into(),
-                ..Entry::default()
-            });
-            let what = if t.engine == "arango" {
-                "Database collection"
-            } else {
-                "Database table"
-            };
-            if !entry.sources.iter().any(|(w, _)| w == what) {
-                entry
-                    .sources
-                    .push((what.into(), format!("{}, {}", t.database, t.engine)));
-            }
-        }
-        let mut state = self.live.lock().unwrap();
-        state.catalogue = Some((Instant::now(), cat.clone()));
-        cat
+    fn publish_catalogue(&self, cat: BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+        self.discovery.live.lock().unwrap().catalogue = Some((Instant::now(), cat));
+        let found = self.read_databases();
+        let mut state = self.discovery.live.lock().unwrap();
+        let Some((_, entries)) = &mut state.catalogue else { return BTreeMap::new() };
+        add_tables(entries, &found.tables);
+        entries.clone()
     }
 
     /// Palette rows from the same cached snapshot used for picking. A running
     /// table needs its database coordinates as well as the catalogue entry.
     pub(crate) fn palette_refs(&self) -> Vec<Ref> {
-        let state = self.live.lock().unwrap();
+        let state = self.discovery.live.lock().unwrap();
         let Some((_, entries)) = &state.catalogue else { return Vec::new() };
         let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
         let by_name: BTreeMap<_, _> = tables.iter().rev().map(|t| (t.name.as_str(), t)).collect();
@@ -432,7 +506,7 @@ impl Signal {
 
     /// The catalogue as it was last read (nothing asked: the main loop's).
     pub fn catalogue_now(&self) -> BTreeMap<String, Entry> {
-        self.live
+        self.discovery.live
             .lock()
             .unwrap()
             .catalogue
@@ -613,7 +687,7 @@ mod scan_tests {
 
     #[tokio::test]
     async fn database_order_survives_reversed_replies_and_partial_retry() {
-        let mut cache = Discovery::default();
+        let discovery = Discovery::default();
         let calls = Cell::new(0);
         let schema = |req: Databases| {
             let count = &calls;
@@ -621,48 +695,87 @@ mod scan_tests {
                 let Some(db) = req.database else { return Ok(servers()) };
                 count.set(count.get()+1);
                 if db == "a" { tokio::time::sleep(Duration::from_millis(5)).await; }
-                if db == "e" {
-                    return serde_json::from_str(r#"{"op":"databases","error":"permission denied"}"#).map_err(|e| e.to_string());
-                }
+                if db == "e" { return Err("permission denied".into()); }
                 serde_json::from_str(r#"{"op":"databases","tables":[{"name":"user","schema":"sales"}]}"#).map_err(|e| e.to_string())
             }
         };
         for _ in 0..2 {
-            let found = cache.scan(Duration::from_secs(1), schema).await;
+            discovery.scan(Duration::from_secs(1), schema).await;
+            let found = discovery.cache.lock().unwrap().snapshot();
             assert_eq!(found.tables[0].database, "a");
             assert!(found.problem.unwrap().contains("permission denied"));
         }
         assert_eq!(calls.get(), 5);
-        for (at, result) in cache.schemas.values_mut() {
-            if result.is_err() { *at -= FAILURE_TTL; }
-        }
-        cache.scan(Duration::from_secs(1), schema).await;
+        let key = ("alpha".into(),"postgres".into(),"a".into());
+        let original = {
+            let mut cache = discovery.cache.lock().unwrap();
+            for (at, result) in cache.schemas.values_mut() {
+                if result.is_err() { *at -= FAILURE_TTL; }
+            }
+            cache.schemas[&key].0
+        };
+        discovery.scan(Duration::from_secs(1), schema).await;
         assert_eq!(calls.get(), 6);
+        let mut cache = discovery.cache.lock().unwrap();
+        assert_eq!(cache.schemas[&key].0, original);
+        cache.schemas.get_mut(&key).unwrap().0 -= TTL;
+        assert!(!cache.ready());
+        assert_eq!(cache.needed(), vec![key]);
     }
 
     #[tokio::test]
     async fn failed_server_list_expires_without_publishing_an_empty_success() {
-        let mut cache = Discovery::default();
+        let discovery = Discovery::default();
         for _ in 0..2 {
-            let failure = cache.scan(Duration::from_secs(1), |_| async {
-                serde_json::from_str(r#"{"op":"databases","error":"no running databases"}"#).map_err(|e| e.to_string())
-            }).await;
-            assert_eq!(failure.problem.as_deref(), Some("no running databases"));
-            cache.scan(Duration::from_secs(1), |_| async { panic!("retried while failure fresh") }).await;
-            cache.servers.as_mut().unwrap().0 -= FAILURE_TTL;
+            discovery.scan(Duration::from_secs(1), |_| async { Err("no running databases".into()) }).await;
+            assert_eq!(discovery.cache.lock().unwrap().snapshot().problem.as_deref(), Some("no running databases"));
+            discovery.scan(Duration::from_secs(1), |_| async { panic!("retried while failure fresh") }).await;
+            discovery.cache.lock().unwrap().servers.as_mut().unwrap().0 -= FAILURE_TTL;
         }
-        let count = Cell::new(0);
-        let timeout = cache.scan(Duration::from_millis(25), |req| {
-            let issued = &count;
-            async move {
-                if req.database.is_none() { return Ok(servers()) }
-                issued.set(issued.get()+1);
-                std::future::pending().await
+    }
+
+    #[test]
+    fn overlapping_picks_share_work_and_late_schemas_survive_the_deadline() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let discovery = Arc::new(Discovery::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let ask = {
+            let calls = calls.clone();
+            let gate = gate.clone();
+            move |req: Databases| {
+                let gate = gate.clone();
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match req.database.as_deref() {
+                        None => return Ok(servers()),
+                        Some("a") => gate.notified().await,
+                        Some("b" | "c") => return std::future::pending().await,
+                        _ => {}
+                    }
+                    serde_json::from_str(r#"{"op":"databases","tables":[{"name":"user","schema":"sales"}]}"#).map_err(|e| e.to_string())
+                }
             }
-        }).await;
-        assert_eq!(count.get(),3);
-        let message = timeout.problem.unwrap();
-        assert!(message.contains("alpha") && message.contains("other"));
+        };
+        let pick = || discovery.read(rt.handle(), Duration::from_millis(100), Duration::from_millis(500), ask.clone());
+        std::thread::scope(|s| {
+            let first = s.spawn(pick);
+            let second = s.spawn(pick);
+            for answer in [first.join().unwrap(), second.join().unwrap()] {
+                assert!(answer.tables.is_empty());
+                assert!(answer.problem.unwrap().contains("alpha"));
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst),4);
+        gate.notify_one();
+        let (cache, _) = discovery.changed.wait_timeout_while(discovery.cache.lock().unwrap(),
+            Duration::from_secs(3), |c| c.started.is_some()).unwrap();
+        assert!(cache.started.is_none());
+        drop(cache);
+        let later = pick();
+        assert_eq!(later.tables.iter().map(|t| t.database.as_str()).collect::<Vec<_>>(), ["a","d","e"]);
+        assert_eq!(calls.load(Ordering::SeqCst),6);
     }
 
     #[test]
@@ -670,17 +783,18 @@ mod scan_tests {
         let dir = tempfile::tempdir().unwrap();
         let reader = Signal::for_folder(dir.path().to_str().unwrap(), true);
         {
-            let mut state = reader.live.lock().unwrap();
-            state.problem = Some("no running databases".into());
-            state.databases = Some((Instant::now(), vec![], vec![]));
+            let mut cache = reader.discovery.cache.lock().unwrap();
+            cache.servers = Some((Instant::now(), Err("no running databases".into())));
+            reader.discovery.publish(&cache);
         }
         let entries = ["k8s","branch","issue"].into_iter().map(|kind| {
             (kind.to_owned(), Entry { kind: kind.into(), ..Default::default() })
         }).collect();
         reader.publish_catalogue(entries);
+        assert!(reader.discovery.live.lock().unwrap().databases.is_none());
         assert_eq!(reader.palette_refs().len(),3);
         let _ = super::super::page::hover(&reader, "branch");
-        assert!(reader.discovery.lock().unwrap().servers.is_none());
+        assert!(reader.discovery.cache.lock().unwrap().started.is_none());
     }
 
 }

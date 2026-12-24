@@ -138,13 +138,20 @@ fn code_in(folder: &Path, exe: &Path) -> u64 {
 /// or standalone build, and use the same release comparison as the updater.
 pub fn suite_restart(name: &str) -> Option<Ready> {
     let app = this_app();
-    if running_code(app) == 0 {
+    restart_candidate(app, name, running_code(app), crate::prefs::updates_allowed(), || build_info(app).this())
+}
+
+fn restart_candidate(app: App, name: &str, running: u64, enabled: bool, build: impl FnOnce() -> This) -> Option<Ready> {
+    if !enabled || running == 0 {
         return None;
     }
-    let built = build_info(app);
-    let Found::Ready(mut ready) = installed_offer(app, &built.this(), &installed(app)?) else {
+    let Found::Ready(mut ready) = installed_offer(app, &build(), &installed(app)?) else {
         return None;
     };
+    // Only Baude can show the unverified-package warning.
+    if name != "baude" && ready.sha256.is_none() {
+        return None;
+    }
     ready.program = suite_program(&ready.program, name)?;
     Some(ready)
 }
@@ -508,7 +515,7 @@ fn installed_offer(app: App, this: &This, i: &Installed) -> Found {
             name: i.version_name.clone(),
             code: i.version_code,
             commit: i.commit.clone(),
-            sha256: i.sha256.clone(),
+            sha256: i.sha256.clone().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
             size: i.size,
             published_at: i.published_at.clone(),
             release_url: i.release_url.clone(),
@@ -865,6 +872,55 @@ mod tests {
         assert_eq!(verify_after_restart(App::Gpui), None);
         unsafe { std::env::remove_var("BAUDE_APPS_DIR") };
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_restart_uses_only_the_named_install() {
+        let _one = crate::app_list::ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let prior = std::env::var_os("BAUDE_APPS_DIR");
+        // SAFETY: serialized with the other install-directory tests.
+        unsafe { std::env::set_var("BAUDE_APPS_DIR", temp.path()) };
+        let app = App::Gpui;
+        let build = || This::Code(1055, Some("abcdef".into()));
+        let pick = |name| restart_candidate(app, name, 1055, true, build);
+        for code in [1054, 1055, 1056, 1057] {
+            let folder = version_folder(app, code);
+            std::fs::create_dir_all(&folder).unwrap();
+            let program = folder.join(app.exe());
+            std::fs::write(&program, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let install = |code: u64, commit: &str, checksum: Option<String>| {
+            let item = Installed { version_code: code, commit: Some(commit.into()), sha256: checksum, ..Default::default() };
+            std::fs::write(installed_file(app), serde_json::to_vec(&item).unwrap()).unwrap();
+        };
+        assert!(pick("baude").is_none());
+        for (code, id) in [(1054, "fedcba"), (1055, "fedcba"), (1056, "abcdef")] {
+            install(code, id, Some("a".repeat(64)));
+            assert!(pick("baude").is_none());
+        }
+        install(1056, "fedcba", None);
+        assert!(pick("baude").unwrap().sha256.is_none());
+        assert!(restart_candidate(app, "baude", 0, true, build).is_none());
+        assert!(restart_candidate(app, "baude", 1055, false, build).is_none());
+        install(1056, "fedcba", Some("a".repeat(64)));
+        assert!(pick("record").is_none());
+        let offer = pick("baude").unwrap();
+        assert_eq!(offer.program, version_folder(app, 1056).join(app.exe()));
+        drop(offer);
+        assert!(!receipt_file(app).exists());
+        assert!(suite_restart("baude").is_none()); // checkout test executable
+        unsafe {
+            match prior {
+                Some(dir) => std::env::set_var("BAUDE_APPS_DIR", dir),
+                None => std::env::remove_var("BAUDE_APPS_DIR"),
+            }
+        }
     }
 
     #[test]

@@ -61,7 +61,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
-                Overlay::Update(_) => self.update_dialog_view(i, look, window, cx),
+                Overlay::Update(..) => self.update_dialog_view(i, look, window, cx),
                 Overlay::GroupEditor => frontend_gpui::host_pages::HostPagesOps::group_view(self, look, cx).unwrap_or_else(|| div().into_any_element()),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
@@ -567,7 +567,7 @@ impl Shell {
     /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back, drafts too.
     pub(super) fn restart_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ready) = client_core::app_update::suite_restart("baude") {
-            self.ask_update(ready, cx);
+            self.confirm_update(ready, true, cx);
         } else {
             self.restart_onto(None, window, cx);
         }

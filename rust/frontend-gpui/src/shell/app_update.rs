@@ -162,15 +162,19 @@ impl Shell {
 
     /// Update to <version> pressed: what it'd move from and to asked first (BaudeInternal#701), never a restart unasked.
     pub(super) fn ask_update(&mut self, ready: app_update::Ready, cx: &mut Context<Self>) {
-        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
-        self.area.overlays.push(super::area::Overlay::Update(ready));
+        self.confirm_update(ready, false, cx);
+    }
+
+    pub(super) fn confirm_update(&mut self, ready: app_update::Ready, manual: bool, cx: &mut Context<Self>) {
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
+        self.area.overlays.push(super::area::Overlay::Update(ready, manual));
         cx.notify();
     }
 
     /// Restart & Update: what it goes for written down (checked as it starts again), then restarted onto it; back here,
     /// it didn't go.
     fn restart_update(&mut self, ready: app_update::Ready, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
+        self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
         let _ = app_update::record_update_intent(App::Gpui, running_build(), &ready);
         self.restart_onto(Some(ready.program.clone()), window, cx);
         app_update::forget_update_intent(App::Gpui);
@@ -182,9 +186,10 @@ impl Shell {
     /// off a checkout's own build, that it moves off it; Later and Restart & Update.
     pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         use super::prefs_kit::{self as kit, Response};
-        let Some(super::area::Overlay::Update(ready)) = self.area.overlays.get(i) else {
+        let Some(super::area::Overlay::Update(ready, manual)) = self.area.overlays.get(i) else {
             return div().into_any_element();
         };
+        let manual = *manual;
         let ready = ready.clone();
         let built = running_build();
         let field = |label: String, value: AnyElement| {
@@ -297,16 +302,20 @@ impl Shell {
         }
         let go = ready.clone();
         let responses = vec![
-            kit::response("update-later", say("update_bar.later", &[]), Response::Plain)
+            kit::response("update-later", say(if manual { "update_bar.restart_current" } else { "update_bar.later" }, &[]), Response::Plain)
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(_)));
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
+                    if manual {
+                        this.restart_onto(None, window, cx);
+                    }
                     cx.notify();
                 }))
                 .into_any_element(),
             kit::response("update-go", say("update_bar.restart_update", &[]), Response::Suggested)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.restart_update(go.clone(), window, cx)))
+                .when(go.sha256.is_none(), |button| button.opacity(0.45))
+                .when(go.sha256.is_some(), |button| button.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.restart_update(go.clone(), window, cx))))
                 .into_any_element(),
         ];
         kit::alert(

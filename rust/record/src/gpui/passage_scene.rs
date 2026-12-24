@@ -3,6 +3,25 @@
 use super::*;
 use gpui::{MouseButton as B, PlatformInput as E};
 
+async fn frame(cx: &mut gpui::AsyncWindowContext) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    cx.on_next_frame(move |_, _| { let _ = tx.send(()); });
+    rx.await.expect("reader window closed");
+}
+
+async fn wait_for_rows(scroll: &gpui::ScrollHandle, cx: &mut gpui::AsyncWindowContext) {
+    for _ in 0..60 {
+        scroll.scroll_to_top_of_item(28);
+        frame(cx).await;
+        if [30, 32].iter().all(|&ix| scroll.bounds_for_item(ix).is_some_and(|b| {
+            b.size.height > px(0.) && scroll.bounds().contains(&(b.origin + scroll.offset() + gpui::point(px(42.), px(10.))))
+        })) {
+            return;
+        }
+    }
+    panic!("reader did not lay out the selected rows");
+}
+
 impl Record {
     pub(super) fn passage_scene(&mut self, mode: String, window: &mut Window, cx: &mut Context<Self>) {
         if mode == "bars" {
@@ -27,11 +46,7 @@ impl Record {
         let scroll = self.chat_scroll.clone();
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
-            let pause = Duration::from_millis(180);
-            cx.background_executor().timer(pause).await;
-            scroll.scroll_to_top_of_item(28);
-            let _ = weak.update(cx, |_, cx| cx.notify());
-            cx.background_executor().timer(pause).await;
+            wait_for_rows(&scroll, cx).await;
             if mode == "shared" {
                 // Use the ordinary Baude chat selection path, with no Record picks.
                 let start = scroll.bounds_for_item(30).unwrap().origin + scroll.offset() + gpui::point(px(42.), px(31.));
@@ -39,7 +54,7 @@ impl Record {
                     gpui_kit::text::set_chat_selection(window.window_handle().window_id(), Some((start, start + gpui::point(px(100.), px(0.)))));
                     cx.notify();
                 });
-                cx.background_executor().timer(pause * 2).await;
+                frame(cx).await;
                 let _ = weak.update_in(cx, |_, window, _| {
                     let pieces = gpui_kit::text::shared_pieces(window.window_handle().window_id());
                     eprintln!("Ordinary chat selection {pieces:?}");
@@ -72,8 +87,15 @@ impl Record {
                     E::MouseUp(gpui::MouseUpEvent { position: end, button: B::Left, click_count: 1, modifiers, ..Default::default() }),
                     E::MouseMove(gpui::MouseMoveEvent { position: end + gpui::point(px(41.), px(50.)), ..Default::default() }),
                 ] {
+                    if matches!(&event, E::MouseUp(_)) {
+                        for _ in 0..60 {
+                            let ready = cx.update(|w,c| gpui_kit::text::selected_text_view(w.window_handle().window_id(), c).is_some()).unwrap();
+                            if ready { break; }
+                            frame(cx).await;
+                        }
+                    }
                     let _ = cx.update(|w,c| { w.dispatch_event(event,c); });
-                    cx.background_executor().timer(pause).await;
+                    frame(cx).await;
                 }
                 let _ = weak.update(cx, |this, _| eprintln!("Record selection {step} {:?}", this.meta.passages.label()));
             }
@@ -82,11 +104,14 @@ impl Record {
                 let _ = weak.update(cx, |_, cx| cx.notify());
             }
             if matches!(mode.as_str(), "wide" | "remove") {
+                let old_width = scroll.bounds().size.width;
                 let _ = weak.update(cx, |this,cx| { this.side = false; cx.notify(); });
-                cx.background_executor().timer(pause * 2).await;
-                scroll.scroll_to_top_of_item(28);
-                let _ = weak.update(cx, |_,cx| cx.notify());
-                cx.background_executor().timer(pause * 2).await;
+                for _ in 0..60 {
+                    frame(cx).await;
+                    if scroll.bounds().size.width > old_width { break; }
+                }
+                assert!(scroll.bounds().size.width > old_width);
+                wait_for_rows(&scroll, cx).await;
                 if mode == "remove" {
                     let position = scroll.bounds_for_item(30).unwrap().origin + scroll.offset() + gpui::point(px(65.),px(10.));
                     let modifiers = gpui::Modifiers { platform:true, ..Default::default() };
@@ -96,7 +121,7 @@ impl Record {
                         E::MouseUp(gpui::MouseUpEvent { position, button:B::Left, click_count:1, modifiers, ..Default::default() }),
                     ] {
                         let _ = cx.update(|w,c| { w.dispatch_event(event,c); });
-                        cx.background_executor().timer(pause).await;
+                        frame(cx).await;
                     }
                     let _ = weak.update(cx, |this,_| {
                         assert_eq!(this.meta.marks.count(), 1);

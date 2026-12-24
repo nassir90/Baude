@@ -53,6 +53,9 @@ pub(super) struct MetaPanel {
     input: Entity<InputState>,
     pub(super) passages: record_meta::Passages,
     pub(super) reading: bool,
+    pub(super) marks: gpui_kit::text::PassageMarks,
+    pub(super) source_chat: String,
+    pub(super) adding: bool,
     failed: Vec<(Option<String>, record_meta::Passages, String)>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
@@ -100,6 +103,9 @@ impl MetaPanel {
             input,
             passages: Default::default(),
             reading: false,
+            marks: Default::default(),
+            source_chat: String::new(),
+            adding: false,
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
@@ -430,6 +436,7 @@ impl Record {
                 self.network.read(|app| client_core::meta::remember_limit(app, &chat));
             }
             input.update(cx, |i, cx| i.set_value("", window, cx));
+            self.meta.marks.clear();
             self.meta.passages = Default::default();
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
@@ -486,6 +493,7 @@ impl Record {
         };
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
+        self.meta.marks.clear();
         let passages = std::mem::take(&mut self.meta.passages);
         let source = self.current.clone();
         input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -521,6 +529,7 @@ impl Record {
                 this.meta.starting = false;
                 if !matches!(&done, Ok(Ok(_))) {
                     if (passages.page.is_none() || source == this.current) && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
+                        this.meta.marks.clear();
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| i.set_value(question, window, cx));
                     } else {
@@ -768,6 +777,7 @@ impl Record {
                         if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
                             this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft));
                         }
+                        this.meta.marks.clear();
                         this.meta.passages = passages;
                         input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
                         cx.notify();
@@ -779,12 +789,13 @@ impl Record {
                 Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
                     .rounded(px(8.)).bg(theme.background)
                     .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().border_l_2().border_color(theme.primary)
+                        .child(div().flex_1().min_w_0().border_l_3().border_color(theme.secondary_active)
                             .pl(px(8.)).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
                         .child(Button::new("remove-meta-passage").ghost().small()
                             .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
                             .tooltip(say("record_meta.drop_quote", &[]))
                             .on_click(cx.listener(|this, _, window, cx| {
+                                this.meta.marks.clear();
                                 this.meta.passages = Default::default();
                                 this.meta.input.update(cx, |i, cx| i.focus(window, cx));
                                 cx.notify();

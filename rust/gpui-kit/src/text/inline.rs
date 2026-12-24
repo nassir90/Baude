@@ -452,6 +452,24 @@ impl Element for Inline {
             self.layout_selections(&text_layout, window, cx);
 
         state.selection = selection;
+        if let Some(view) = GlobalState::global(cx).text_view_state()
+            && let Some(reader) = &view.read(cx).reading
+        {
+            let selected = state.selection.map(|s| s.start..s.end);
+            reader.line(&self.text, &text_layout, selected.clone(), |bytes, number| {
+                if Some(&bytes) != selected.as_ref() {
+                    Self::paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
+                }
+                if let Some(n) = number && let Some(at) = text_layout.position_for_index(bytes.start) {
+                    let label = format!("[{n}]");
+                    let mut run = window.text_style().to_run(label.len());
+                    run.color = cx.theme().primary;
+                    let line = window.text_system().shape_line(label.into(), px(10.), &[run], None);
+                    let pos = point(bounds.left() - line.width - px(3.), at.y);
+                    let _ = line.paint(pos, text_layout.line_height(), gpui::TextAlign::Left, None, window, cx);
+                }
+            });
+        }
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)
         // (only a view under the shared selection: what it finds is what that selection shades)
         if let Some((at, whole)) = GlobalState::global(cx)

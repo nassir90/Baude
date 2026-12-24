@@ -115,9 +115,17 @@ pub struct Passages {
 }
 
 impl Passages {
-    pub fn note(page: &str, selected: &str) -> Option<Self> {
-        let text = crate::markdown_box::to_markdown(selected);
-        if text.trim().chars().count() <= 2 { return None; }
+    pub fn note(page: &str, body: &str, range: std::ops::Range<usize>) -> Option<Self> {
+        let selected = body.get(range.clone())?;
+        if selected.trim().chars().count() <= 2 { return None; }
+        // Keep the fence and line-start context. Display bullets and Markdown
+        // dashes have the same character count but different UTF-8 lengths.
+        let text = if selected.contains(['•', '◦']) {
+            let from = body[..range.start].chars().count();
+            crate::markdown_box::to_markdown(body).chars().skip(from).take(selected.chars().count()).collect()
+        } else {
+            selected.to_owned()
+        };
         let mut result = Self::default();
         result.pick(&text, false);
         result.page = Some(page.to_owned());
@@ -216,13 +224,18 @@ fn selected_passages_round_trip_as_one_quote() {
 
 #[test]
 fn selected_notes_send_markdown_without_the_label() {
-    assert!(Passages::note("Home", "\n  ").is_none());
-    assert!(Passages::note("Home", "éé").is_none());
-    let note = Passages::note("Home", "• Ship Monday").unwrap();
-    let msg = note.message("Change", "Home.md", true, &[]);
+    let note = |text: &str| Passages::note("Home", text, 0..text.len());
+    let fenced = "• List\n```\n• literal\n```";
+    let at = fenced.find("• literal").unwrap();
+    let code = Passages::note("Home", fenced, at..at+"• literal".len()).unwrap();
+    assert_eq!(code.picks, ["• literal"]);
+    assert!(note("\n  ").is_none());
+    assert!(note("éé").is_none());
+    let selected = note("• Ship Monday").unwrap();
+    let msg = selected.message("Change", "Home.md", true, &[]);
     assert!(msg.contains("<selection page=\"Home\" file=\"Home.md\">\n- Ship Monday\n</selection>"));
     assert!(msg.contains("old_text"));
-    let long = Passages::note("Home", &"long ".repeat(1400)).unwrap();
+    let long = note(&"long ".repeat(1400)).unwrap();
     assert!(!long.message("Change", "", true, &[]).contains("old_text"));
     assert_eq!(said_of(&msg), "> Home · - Ship Monday\n\nChange");
 }

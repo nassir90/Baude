@@ -1,3 +1,5 @@
+mod passages;
+pub use passages::PassageMarks;
 mod format;
 mod hooks;
 mod inline;

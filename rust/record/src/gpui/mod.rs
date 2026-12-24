@@ -1663,15 +1663,18 @@ impl Record {
             if note.text != input { return; }
             let state = input.read(cx);
             let range = state.selection_range();
-            if range.is_empty() { last = None; return; }
+            if range.is_empty() {
+                if last.take().is_some() && this.meta.passages.page.as_ref() == Some(&note.page) {
+                    this.meta.passages = Default::default();
+                    cx.notify();
+                }
+                return;
+            }
             if last.as_ref() == Some(&range) { return; }
             last = Some(range.clone());
-            if let Some(selected) = state.value().get(range)
-                && let Some(passage) = client_core::record::meta::Passages::note(&note.page, selected)
-            {
-                this.meta.passages = passage;
-                cx.notify();
-            }
+            this.meta.marks.clear();
+            this.meta.passages = client_core::record::meta::Passages::note(&note.page, &state.value(), range).unwrap_or_default();
+            cx.notify();
         });
         self._subscriptions.push(observed);
         let renamed = cx.subscribe_in(
@@ -2426,7 +2429,7 @@ impl Record {
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
-            let at = (0..c.records.items.len()).position(|i| view == said_id(&c.chat.path, i).to_string())?;
+            let at = (0..c.records.items.len()).position(|i| said_view(&view, &c.chat.path, i))?;
             let it = &c.records.items[at];
             // (its words as Python's citation has them: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
@@ -2451,7 +2454,7 @@ impl Record {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let passage = picked.and_then(|(view, passage)| {
-            (0..c.records.items.len()).any(|i| view == said_id(&c.chat.path, i).to_string()).then_some(passage)
+            (0..c.records.items.len()).any(|i| said_view(&view, &c.chat.path, i)).then_some(passage)
         });
         let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
             return self.toast("Select a passage to bookmark first", window, cx);
@@ -3098,17 +3101,35 @@ impl Record {
 
     /// Observe the text view's own selection. Copy, Cite and Bookmark continue
     /// to use that live selection even after the composer has kept a passage.
-    fn quote_selected(&mut self, _: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn quote_selected(&mut self, ev: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.meta.reading) || !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
-        let Some((view, text)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) else { return };
-        if (0..chat.records.items.len()).any(|i| {
-            let key = said_id(&chat.chat.path, i).to_string();
-            view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
-        }) {
-            self.meta.passages.pick(&text, false);
-            cx.notify();
+        let add = self.meta.adding && self.meta.source_chat == chat.chat.path && self.meta.passages.page.is_none();
+        let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
+            .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, &chat.chat.path, i)));
+        let marks = &self.meta.marks;
+        let quote = &mut self.meta.passages;
+        if let Some((view, words)) = live.filter(|(_, t)| t.trim().chars().count() > 2) {
+            let Some(removed) = marks.replace_intersections(&view, add) else { return };
+            if !add {
+                *quote = Default::default();
+                self.meta.source_chat = chat.chat.path.clone();
+            } else {
+                for index in removed { quote.picks.remove(index); }
+            }
+            let count = quote.picks.len();
+            quote.pick(&words, true);
+            if quote.picks.len() > count { marks.keep(); }
+        } else if add {
+            if let Some(index) = marks.remove_at(ev.position) {
+                quote.picks.remove(index);
+                quote.limited = false;
+            }
+        } else {
+            marks.clear();
+            *quote = Default::default();
         }
+        cx.notify();
     }
 
     fn page_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3328,6 +3349,8 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.res_settings.zoom_default() as f32));
+                let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
+                self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
                     .records
                     .items
@@ -3346,7 +3369,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                            .selectable(true),
+                                            .selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
@@ -3356,11 +3379,11 @@ impl Record {
                             let path = c.chat.path.clone();
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", said_id(&path, i))), md.to_owned(), window, cx)
-                                    .selectable(true)
+                                    .selectable(true).passage_marks(marks.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).into_any_element()
+                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3369,7 +3392,7 @@ impl Record {
                             .py_1()
                             .child(
                                 TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
-                                    .selectable(true),
+                                    .selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -3412,7 +3435,10 @@ impl Record {
                 }
                 div()
                     .id("chat")
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.meta.reading = true))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
+                        this.meta.reading = true;
+                        this.meta.adding = ev.modifiers.control || ev.modifiers.platform;
+                    }))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
@@ -4086,6 +4112,11 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 
 /// A chat's message's text view, named by its chat and its place in it (what a citation finds the selection's
 /// message by: the same place in another chat isn't it).
+fn said_view(view: &str, path: &str, index: usize) -> bool {
+    let key = said_id(path, index).to_string();
+    view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+}
+
 fn said_id(chat: &str, i: usize) -> gpui::ElementId {
     gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
 }

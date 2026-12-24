@@ -7,23 +7,6 @@
   "opens": [
     "Each text block of an assistant message, live (streamed) or from history"
   ],
-  "code": [
-    "markdownview.py:MarkdownView",
-    "markdownview.py:markdown_parse",
-    "markdownview.py:_inline_markup",
-    "markdownview.py:_emphasis",
-    "markdownview.py:link_markup",
-    "markdownview.py:link_paths",
-    "markdownview.py:resolve_path",
-    "markdownview.py:resolve_link",
-    "markdownview.py:on_label_link",
-    "markdownview.py:open_code",
-    "markdownview.py:bullet_for",
-    "chatfind.py:ChatSelection",
-    "windowdrafts.py:WindowDrafts.render_assistant",
-    "windowsignal.py:WindowSignal.reply_view",
-    "recordreader.py:Reader._add"
-  ],
   "copy": [
     "references",
     "images"
@@ -187,14 +170,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "30-markdown-gallery",
-    "36-auto-links",
-    "97-chat-selection",
-    "02-turn-complete",
-    "62-full-width",
-    "63-zoomed",
-    "63-file-uri-links"
   ]
 }

@@ -7,21 +7,6 @@
   "opens": [
     "the 'Tasks' tab (alarm-clock icon) in the side panel's switcher, visible only while the open chat is a Bot"
   ],
-  "code": [
-    "taskspage.py:TasksPage",
-    "taskspage.py:TasksPage.draw_list",
-    "taskspage.py:TasksPage.open_task",
-    "taskspage.py:TasksPage.open_run",
-    "taskspage.py:TasksPage.change",
-    "taskspage.py:TasksPage.run_form",
-    "taskspage.py:TasksPage.add_trigger",
-    "taskspage.py:TasksPage.edit_form",
-    "baudelib/tasks.py",
-    "sidepanel.py:SidePanel.bot_changed",
-    "taskspage.py:TasksPage.bind",
-    "baudelib/taskvars.py",
-    "sdk/python/_baudetask_vars.py"
-  ],
   "copy": [
     "tasks",
     "common",

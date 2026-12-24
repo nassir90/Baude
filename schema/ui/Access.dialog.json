@@ -9,25 +9,12 @@
     "Settings… → Access (the dialog's page switcher; the phone's: the bar at Settings' foot)"
   ],
   "code": [
-    "accessview.py:Page",
-    "baudelib/access.py:Access",
     "Access.kt:PillFlow",
     "Access.kt:ToField",
-    "accessview.py:Pills",
-    "accessview.py:RuleField",
-    "accessview.py:RuleRow",
-    "baudelib/serverrun.py:ServerRunning.access_op",
-    "baudelib/serverrun.py:ServerRunning.handle",
     "Access.kt:AccessPage",
     "Access.kt:AccessRule",
     "PhoneAccess.kt:PhoneAccess",
-    "PhoneHost.kt:PhoneHost",
-    "accessview.py:meta_settings",
-    "meta.py:shared_settings",
-    "accessview.py:host_row",
-    "accessview.py:narrow",
-    "metatools.py:MetaTools.set_setting",
-    "baudelib/mesh.py:Mesh.opener"
+    "PhoneHost.kt:PhoneHost"
   ],
   "copy": [
     "access",

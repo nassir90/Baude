@@ -7,20 +7,6 @@
     "☰ → Settings…",
     "key Cmd+, (macOS) / Ctrl+, (elsewhere); the key again while it is open leaves it"
   ],
-  "code": [
-    "baudewindow.py:SettingsDialog",
-    "baudewindow.py:BaudeWindow.open_settings",
-    "theming.py:settings_code_font",
-    "theming.py:settings_accent",
-    "themelook.py:settings_row",
-    "themelook.py:apply",
-    "theming.py:follow_accent",
-    "theming.py:settings_switch",
-    "theming.py:settings_size",
-    "theming.py:notifications_row",
-    "update.py:settings_row",
-    "update.py:version_row"
-  ],
   "copy": [
     "window",
     "meta_settings",

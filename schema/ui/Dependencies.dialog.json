@@ -9,19 +9,9 @@
     "Settings… → Dependencies (the dialog's page switcher; the phone's: the bar at Settings' foot)"
   ],
   "code": [
-    "depsview.py:Page",
-    "depsview.py:grouped",
-    "depsview.py:row",
-    "depsview.py:ask",
-    "baudelib/deps.py:report",
-    "baudelib/deps.py:PROBES",
-    "baudelib/serverrun.py:ServerRunning.handle",
     "Deps.kt:DepsPage",
     "Deps.kt:DepRow",
     "Settings.kt:SettingsScreen",
-    "decidersview.py:Group",
-    "decidersview.py:status",
-    "baudelib/deciders.py:Deciders",
     "Deciders.kt:DecidersGroup"
   ],
   "copy": [
@@ -160,10 +150,6 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "39d-dependencies",
-    "39g-dependencies-end"
   ],
   "removed": [
     {

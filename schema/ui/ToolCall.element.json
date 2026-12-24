@@ -6,36 +6,6 @@
   "opens": [
     "Each tool_use (or server_tool_use) block of an assistant message, live as it streams or from history"
   ],
-  "code": [
-    "toolcards.py:ToolCard",
-    "toolcards.py:summarize_tool",
-    "toolcards.py:tool_display",
-    "toolcards.py:tool_label",
-    "baudelib/toolnames.py",
-    "toolcards.py:tool_input_view",
-    "toolcards.py:_kv_rows",
-    "toolcards.py:_value_widget",
-    "toolcards.py:_path_label",
-    "toolcards.py:humanize",
-    "toolcards.py:said_nothing",
-    "toolcards.py:answer_line",
-    "toolcards.py:answer_result",
-    "toolcards.py:read_tail",
-    "windowview.py:WindowView.tool_card",
-    "windowdrafts.py:WindowDrafts.render_assistant",
-    "windowdrafts.py:WindowDrafts.render_tool_results",
-    "windowremote.py:WindowRemote.cut_short",
-    "windowview.py:WindowView.jump_to_card",
-    "sidepanel.py:SidePanel.link_card",
-    "widgets.py:Disclosure",
-    "widgets.py:_card_status",
-    "widgets.py:_status_icon",
-    "widgets.py:Spinner",
-    "toolcards.py:ToolCard.offer_background",
-    "windowdrafts.py:WindowDrafts.offers_background",
-    "windowdrafts.py:WindowDrafts.send_to_background",
-    "windowsignal.py:WindowSignal.task_from_result"
-  ],
   "copy": [
     "meta",
     "common",
@@ -305,21 +275,5 @@
       "name": "jumped to",
       "shows": "When a background task's ending line is clicked, the chat scrolls back to the card (opening its group) and the card flashes with an accent tint (12%) for about 1.4s."
     }
-  ],
-  "scenes": [
-    "02-turn-complete",
-    "03-working",
-    "20-tool-views",
-    "21-output-text",
-    "21b-output-long",
-    "21c-write-long",
-    "21d-command-no-description",
-    "22-output-error",
-    "23-output-image",
-    "24-output-collapsed",
-    "25-image-read",
-    "52-resumed-image-read",
-    "53d-live-tail",
-    "71-background-finished"
   ]
 }

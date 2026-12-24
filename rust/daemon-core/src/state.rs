@@ -586,6 +586,7 @@ impl Session {
         &self,
         bot_of: Option<wire::BotOf>,
         browser: wire::BotRef,
+        delivery_hold: Option<String>,
     ) -> ListingSnapshot {
         let working = self.busy && self.asks.is_empty();
         let state = if self.process.is_none() {
@@ -649,12 +650,14 @@ impl Session {
             asks,
             bot_of,
             browser,
+            delivery_hold,
         }
     }
 }
 
 /// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.
 pub(crate) struct ListingSnapshot {
+    delivery_hold: Option<String>,
     elsewhere: bool,
     meta: crate::meta::Shared,
     scan: TranscriptInfo,
@@ -701,6 +704,7 @@ impl ListingSnapshot {
             effort: Some(meta.effort.clone()),
             mode: Some(meta.mode.clone()),
             next_permission_mode: meta.next_permission_mode.clone(),
+            delivery_hold: self.delivery_hold,
             group: Some(meta.group.clone()),
             created: Some(Some(number(born))),
             said: Some(Some(number(match info.said.or(meta.said) {
@@ -876,14 +880,25 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
                     .ok()
                     .map(|st| mtime(&st));
             }
-            Some((
-                sid,
-                Session {
-                    meta: meta.into(),
-                    scan,
-                    ..Session::default()
-                },
-            ))
+            let mut session = Session { meta: meta.into(), scan, ..Session::default() };
+            // Only the old on-disk format lacks attribution. Stamp it once
+            // before startup can resume a turn, leaving newer writers intact.
+            let mut migrated = false;
+            let meta = &mut *session.meta;
+            if meta.queue_writers.is_empty() && let Some(queue) = &meta.queue {
+                for turn in &queue.turns {
+                    meta.queue_writers.insert(turn.id.clone(), crate::agent_access::Writer::Host);
+                    migrated = true;
+                }
+            }
+            if let Some(af) = &mut meta.autofix && af.writer.is_none() {
+                af.writer = Some(crate::agent_access::Writer::Host);
+                migrated = true;
+            }
+            if migrated && let Err(e) = session.save(dir) {
+                eprintln!("baude-server: saving delivery writers for {sid}: {e}");
+            }
+            Some((sid, session))
         })
         .collect()
 }

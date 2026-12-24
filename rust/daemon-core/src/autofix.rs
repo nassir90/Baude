@@ -263,7 +263,7 @@ fn github_repo(top: &Path) -> Option<String> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    writer: Option<crate::agent_access::Writer>,
+    pub(crate) writer: Option<crate::agent_access::Writer>,
     pub repo: String,
     pub number: i64,
     #[serde(default)]

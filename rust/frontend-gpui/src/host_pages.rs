@@ -276,7 +276,14 @@ pub trait HostPagesOps: HostPagesHost {
     /// A page shown: what it asks of its hosts, asked (again).
     fn page_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.hp().page {
-            Page::General => {}
+            Page::General => {
+                let settings = self.settings_now();
+                if let Some(change) = self.res_network().read(|app| {
+                    client_core::meta_settings::local_models_change(&settings, app)
+                }) {
+                    self.save_settings(change);
+                }
+            }
             Page::Subscriptions => self.subs_shown(cx),
             Page::Dependencies => self.deps_shown(window, cx),
             Page::Telemetry => self.telemetry_shown(cx),

@@ -14,8 +14,9 @@ use baude_wire::types as wire;
 use crate::meta::WaitOn;
 
 static HOST: Mutex<Option<Weak<crate::ownwatch::ServerLock>>> = Mutex::new(None);
-/// The waits followed now: (the waiting chat, the chat it waits on, its key).
-static FOLLOWING: Mutex<BTreeSet<(String, String, Option<String>)>> = Mutex::new(BTreeSet::new());
+/// Match the persisted registration, including the target host.
+type FollowKey = (String, Option<String>, String, Option<String>);
+static FOLLOWING: Mutex<BTreeSet<FollowKey>> = Mutex::new(BTreeSet::new());
 
 /// How long a notify wait is kept for (meshtools' NOTIFY_S): when it was made is its until less this.
 const NOTIFY_S: f64 = 86400.0;
@@ -26,8 +27,8 @@ const RESUME_MAX_S: f64 = 6.0 * 3600.0;
 /// was made this recently (one in flight as the host's updated onto this).
 const UNFOLLOWED_GRACE_S: f64 = 600.0;
 
-fn followed(sid: &str, w: &WaitOn) -> (String, String, Option<String>) {
-    (sid.to_owned(), w.session.clone(), w.key.clone())
+fn followed(sid: &str, w: &WaitOn) -> FollowKey {
+    (sid.to_owned(), w.host.clone(), w.session.clone(), w.key.clone())
 }
 
 /// The same wait (sessions.rs's too): on the same chat of the same host, by the same key.
@@ -183,9 +184,14 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
                 .get(sid)
                 .is_none_or(|s| s.deleting.is_some() || s.meta.archived)
         {
-            drop(server);
             return done();
         }
+        // The network read may span a replacement or cancellation. Use
+        // the latest registration for both attribution and displayed sender.
+        let Some(current) = server.sessions[sid].meta.waits_on.iter().find(|other| same(other, &w)) else {
+            return done();
+        };
+        w = current.clone();
         let sender = wire::StoredSender {
             kind: if w.kind == crate::meta::WaitKind::Chat {
                 wire::StoredSenderKind::Chat
@@ -209,7 +215,8 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
                 s.meta.waits_on.push(kept);
                 let _ = s.save(&dir);
             }
-            crate::reports::add(&mut server, sid, &got.text, sender, None);
+            crate::reports::add_from(&mut server, sid, &got.text, sender, None,
+                w.writer.clone().unwrap_or(crate::agent_access::Writer::Unknown));
             drop(server);
             continue;
         }
@@ -220,18 +227,17 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
             // (taken up again as the host started, its chat's had a later turn since: let go of, nothing sent)
             let _ = s.save(&dir);
             eprintln!("baude-server: {sid}: its wait on {} let go of: that chat has moved on since", w.session);
-            drop(server);
             return done();
         }
         if w.notify && got.quiet {
             // (ran out, or ended saying nothing: nothing told a chat that didn't wait on it)
             let _ = s.save(&dir);
             eprintln!("baude-server: {sid}: its wait on {} over: {}", w.session, got.text);
-            drop(server);
             return done();
         } else if w.notify {
             let _ = s.save(&dir);
-            crate::reports::add(&mut server, sid, &got.text, sender, None);
+            crate::reports::add_from(&mut server, sid, &got.text, sender, None,
+                w.writer.clone().unwrap_or(crate::agent_access::Writer::Unknown));
         } else {
             // (a wait its own call was at, cut short by the host's stop: held for it, what the call would have given,
             // till a head sends it or drops it; its agent isn't woken for it)
@@ -253,7 +259,7 @@ fn answer_wait(sid: &str, mut w: WaitOn, resumed: bool) {
         }
         server.dirty = true;
         eprintln!("baude-server: {sid}: the answer of {} to be sent it", w.session);
-        drop(server);
+        // Clear the guard before unlocking so a new registration is followed.
         return done();
     }
 }

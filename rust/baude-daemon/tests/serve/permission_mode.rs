@@ -1,4 +1,4 @@
-use super::{ask, serve};
+use super::serve;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
@@ -23,7 +23,10 @@ impl Head {
 
     fn ask(&mut self, mut input: Value) -> Value {
         input["req"] = json!(42);
-        ask(&mut self.0, &mut self.1, &input.to_string())
+        writeln!(self.0, "{input}").unwrap();
+        // An idle mode change can reply before its transport acknowledgement.
+        // Never mistake that earlier acknowledgement for the next request.
+        self.until(|event| event["req"] == 42)
     }
 
     fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
@@ -32,10 +35,10 @@ impl Head {
             let mut line = String::new();
             assert_ne!(self.1.read_line(&mut line).unwrap(), 0);
             let event: Value = serde_json::from_str(&line).unwrap();
-            assert_ne!(event["op"], "error", "{event}");
             if matches(&event) {
                 return event;
             }
+            assert_ne!(event["op"], "error", "{event}");
         }
         panic!("no matching event");
     }
@@ -190,6 +193,45 @@ done
     (home, caller)
 }
 
+const TURN: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+fn queued_request(sid: &str) -> Value {
+    json!({"op":"queue","session":sid,"add":[{"id":TURN,"text":"queued","content":"queued"}]})
+}
+
+fn ordinary_request(sid: &str) -> Value {
+    json!({"op":"input","session":sid,"msg":{"type":"user","message":{"role":"user","content":"hello"}}})
+}
+
+fn assert_denied(head: &mut Head, request: Value, cap: &str) {
+    let reply = head.ask(request);
+    assert_eq!(reply["denied"], cap, "{reply}");
+    assert_eq!(reply["code"], "access_denied");
+    if cap == "shell" {
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("shell access"),
+            "{reply}"
+        );
+    }
+}
+
+fn assert_denied_sends(head: &mut Head, sid: &str, id: &str, cap: &str) {
+    assert_denied(head, ordinary_request(sid), cap);
+    assert_denied(head, queued_request(sid), cap);
+    assert_denied(
+        head,
+        json!({"op":"held","session":sid,"id":id,"send":true}),
+        cap,
+    );
+    let discard = json!({"op":"held","session":sid,"id":id,"send":false});
+    assert_eq!(head.ask(discard.clone())["op"], "held");
+    assert_eq!(head.ask(discard)["op"], "error");
+}
+
 #[test]
 fn held_send_checks_the_destination_and_keeps_denied_messages() {
     let (home, caller) = restricted_writer();
@@ -215,27 +257,35 @@ fn held_send_checks_the_destination_and_keeps_denied_messages() {
     let _daemon = serve(home, &socket);
     let mut owner = Head::new(&socket, None);
     let mut restricted = Head::new(&socket, Some(caller));
-    let mut held = |session: &str, id: &str, send: bool| {
-        restricted.ask(json!({"op":"held","session":session,"id":id,"send":send}))
-    };
     for sid in [elevated, saved] {
-        let denied = held(sid, "note", true);
-        assert_eq!(denied["denied"], "shell", "{denied}");
-        // Only the explicit discard may consume the held message.
-        assert_eq!(held(sid, "note", false)["op"], "held");
-        assert_eq!(held(sid, "note", false)["op"], "error");
+        assert_inbox_and_wait_denied(&socket, &mut restricted, sid, caller);
+        assert_denied_sends(&mut restricted, sid, "note", "shell");
     }
+    for kind in ["initialize", "rewind_conversation"] {
+        assert_denied(
+            &mut restricted,
+            json!({"op":"input","session":saved,
+            "msg":{"type":"control_request","request_id":"r","request":{"subtype":kind}}}),
+            "shell",
+        );
+    }
+    assert_eq!(
+        owner.listing(saved)["next_permission_mode"],
+        "bypassPermissions"
+    );
     owner.listing(manual);
-    let sent = held(manual, "note", true);
+    let sent = restricted.ask(json!({"op":"held","session":manual,"id":"note","send":true}));
     assert_eq!(sent["op"], "held", "{sent}");
     owner.until(|e| e["msg"]["type"] == "result");
-    assert_eq!(held(manual, "note", false)["op"], "error");
+    assert_eq!(
+        restricted.ask(json!({"op":"held","session":manual,"id":"note"}))["op"],
+        "error"
+    );
     owner.choose(manual, "bypassPermissions");
     owner.until(|e| e["op"] == "accepted" && e["req"] == 43);
-    let denied = held(manual, "later", true);
+    assert_inbox_and_wait_denied(&socket, &mut restricted, manual, caller);
+    assert_denied_sends(&mut restricted, manual, "later", "shell");
     fs::write(release, "").unwrap();
-    assert_eq!(denied["denied"], "shell", "{denied}");
-    assert_eq!(held(manual, "later", false)["op"], "held");
 }
 
 #[test]
@@ -270,4 +320,959 @@ fn permission_mode_exit_and_shell_gate_on_pending_input() {
     let listing = owner.listing(&elevated);
     assert_eq!(listing["mode"], "plan");
     assert!(listing.get("next_permission_mode").is_none());
+}
+
+#[test]
+fn bot_sends_need_browser_write_even_with_shell() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let bot = "44444444-4444-4444-8444-444444444444";
+    fs::write(
+        home.path().join("state/access.json"),
+        r#"{"rules":{"shell":{"who":"everybody"},"browser_write":{"who":"nobody"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        home.path().join(format!("state/sessions/{bot}.json")),
+        json!({
+            "id":bot,"bot":{"name":"Sample"},"held":[{"id":"note","text":"synthetic"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _daemon = serve(home, &socket);
+    let mut head = Head::new(&socket, Some(caller));
+    assert_denied_sends(&mut head, bot, "note", "browser_write");
+}
+
+#[test]
+fn restricted_settings_and_autofix_do_not_change_a_manual_chat() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let sid = owner.start();
+    let mut head = Head::new(&socket, Some(caller));
+    let before = owner.listing(&sid);
+    for kind in [
+        "apply_flag_settings",
+        "mcp_set_servers",
+        "update_environment_variables",
+        "future_control",
+    ] {
+        assert_denied(
+            &mut head,
+            json!({"op":"input","session":sid,
+            "msg":{"type":"control_request","request_id":"settings","request":{"subtype":kind,"settings":{"effortLevel":"low","other":true}}}}),
+            "shell",
+        );
+    }
+    assert_denied(
+        &mut head,
+        json!({"op":"autofix","session":sid,"on":true}),
+        "shell",
+    );
+    assert_eq!(owner.listing(&sid)["effort"], before["effort"]);
+}
+
+#[test]
+fn restricted_inbox_answers_and_permission_text_leave_the_ask_open() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let bot = "44444444-4444-4444-8444-444444444444";
+    fs::write(
+        home.path().join(format!("state/sessions/{bot}.json")),
+        json!({
+            "id":bot,"bot":{"name":"Sample"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let sid = owner.start_in("bypassPermissions");
+    let mut source = Head::new(&socket, Some(&sid));
+    let raised = source.ask(json!({"op":"inbox_raise","session":sid,"body":"Select a color","buttons":[{"label":"Blue"}]}));
+    let aid = raised["ask"].as_str().expect("ask");
+    let mut head = Head::new(&socket, Some(caller));
+    for action in [
+        json!({"op":"inbox_route","ask":aid,"bot":bot,"note":"example"}),
+        json!({"op":"inbox_press","ask":aid,"button":0}),
+        json!({"op":"inbox_say","ask":aid,"text":"example"}),
+    ] {
+        assert_denied(&mut head, action, "shell");
+    }
+    let answer = |behavior: &str| {
+        json!({"op":"input","session":sid,"msg":{"type":"control_response",
+        "response":{"subtype":"success","request_id":"pending","response":{"behavior":behavior,"message":"example"}}}})
+    };
+    assert_denied(&mut head, answer("allow"), "shell");
+    assert_denied(&mut head, answer("deny"), "shell");
+    let reply = owner.ask(json!({"op":"inbox_press","ask":aid,"button":0}));
+    assert_ne!(reply["op"], "error", "{reply}");
+}
+
+#[test]
+fn queue_rechecks_the_original_member_after_restart() {
+    queue_across_restart(false);
+}
+
+#[test]
+fn queued_writer_loses_shell_before_restart() {
+    queue_across_restart(true);
+}
+
+fn queue_across_restart(revoked: bool) {
+    let (home, caller) = restricted_writer();
+    if revoked {
+        fs::write(
+            home.path().join("state/access.json"),
+            r#"{"rules":{"shell":{"who":"everybody"}}}"#,
+        )
+        .unwrap();
+    }
+    let socket = home.path().join("run/host.sock");
+    let cli = home.path().join("claude");
+    // Keep a Manual turn open so the restricted writer can enqueue.
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *control_request*)
+        id=$(echo "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+        printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    esac
+done
+"#).unwrap();
+    let state = home.path().join("state/sessions");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let mode = if revoked {
+        "bypassPermissions"
+    } else {
+        "default"
+    };
+    let start = owner.ask(json!({"op":"start","mode":mode,"attach":true,"prompt":"hello"}));
+    let sid = start["session"]["id"].as_str().unwrap();
+    let mut writer = Head::new(&socket, Some(caller));
+    let queued = writer.ask(queued_request(sid));
+    assert_eq!(queued["queue"]["turns"][0]["id"], TURN, "{queued}");
+    assert!(queued["queue"].get("queue_writers").is_none());
+    // In one case the destination changes, in the other the member
+    // loses shell access while the same mode remains in force.
+    if !revoked {
+        owner.choose(sid, "bypassPermissions");
+        assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    }
+    let saved = fs::read(state.join(format!("{sid}.json"))).unwrap();
+    let (next, _) = restricted_writer();
+    let sock = next.path().join("run/host.sock");
+    fixture_agent(next.path(), false);
+    let log = next.path().join("received");
+    fs::write(
+        next.path().join(format!("state/sessions/{sid}.json")),
+        saved,
+    )
+    .unwrap();
+    let _restarted = serve(next, &sock);
+    let mut local = Head::new(&sock, None);
+    let after = local.ask(json!({"op":"attach","session":sid,"live":true}));
+    assert_eq!(after["session"]["mode"], "bypassPermissions", "{after}");
+    assert_eq!(after["queue"]["turns"][0]["id"], TURN, "{after}");
+    assert!(
+        after["session"]["delivery_hold"]
+            .as_str()
+            .unwrap()
+            .contains("Shell access"),
+        "{after}"
+    );
+    assert_denied(
+        &mut local,
+        json!({"op":"queue","session":sid,"upto":TURN}),
+        "shell",
+    );
+    let kept = local.ask(json!({"op":"attach","session":sid,"live":true}));
+    assert_eq!(kept["queue"]["turns"][0]["id"], TURN, "{kept}");
+    assert!(!log.exists());
+    if revoked {
+        allowed(
+            &mut local,
+            json!({"op":"access_set","capability":"shell","rule":{"who":"everybody"}}),
+        );
+    } else {
+        local.choose(sid, "plan");
+        assert_eq!(local.reply("plan")["subtype"], "success");
+    }
+    let delivered = received(&log, &["queued"]);
+    assert_eq!(delivered.matches("queued").count(), 1);
+    let ready = local.ask(json!({"op":"attach","session":sid,"live":true}));
+    assert!(ready["session"]["delivery_hold"].is_null(), "{ready}");
+    assert!(
+        ready["queue"]["turns"].as_array().unwrap().is_empty(),
+        "{ready}"
+    );
+}
+
+#[test]
+fn paused_held_and_ordinary_messages_keep_their_member() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let sid = "44444444-4444-4444-8444-444444444444";
+    let path = home.path().join(format!("state/sessions/{sid}.json"));
+    fs::write(
+        &path,
+        json!({"id":sid,"mode":"default","cwd":home.path(),
+        "held":[{"id":"note","text":"first"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let _daemon = serve(home, &socket);
+    let mut local = Head::new(&socket, None);
+    let off =
+        local.ask(json!({"op":"accounts","what":"disable","id":"","provider":"claude","on":true}));
+    assert_ne!(off["op"], "error", "{off}");
+    let mut writer = Head::new(&socket, Some(caller));
+    let held = writer.ask(json!({"op":"held","session":sid,"id":"note","send":true}));
+    assert_eq!(held["op"], "held", "{held}");
+    let accepted = writer.ask(ordinary_request(sid));
+    assert_eq!(accepted["op"], "accepted", "{accepted}");
+    let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["queue_paused"], true, "{state}");
+    let turns = state["queue"]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["text"], "first");
+    for turn in turns {
+        let id = turn["id"].as_str().unwrap();
+        assert_eq!(
+            state["queue_writers"][id]["Member"]["id"],
+            "22222222-2222-4222-8222-222222222222"
+        );
+    }
+}
+
+#[test]
+fn restricted_question_answers_and_send_now_keep_the_pending_items() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let cli = home.path().join("claude");
+    // A live question in a busy turn keeps a second ask's comment pending.
+    fs::write(&cli, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
+      *user*) echo '{"type":"control_request","request_id":"color","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Color?","options":[{"label":"Blue"}]}]}}}' ;;
+    esac
+done
+"#).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let start =
+        owner.ask(json!({"op":"start","mode":"bypassPermissions","attach":true,"prompt":"hello"}));
+    let sid = start["session"]["id"].as_str().unwrap();
+    owner.until(|e| e["msg"]["request_id"] == "color");
+    let list = owner.ask(json!({"op":"inbox"}));
+    let question = list["asks"][0]["id"].as_str().expect("question");
+    let mut writer = Head::new(&socket, Some(caller));
+    let mut source = Head::new(&socket, Some(sid));
+    let raised = source.ask(json!({"op":"inbox_raise","session":sid,"body":"Another choice","buttons":[{"label":"Blue"}]}));
+    let ask = raised["ask"].as_str().unwrap();
+    let comment = owner.ask(json!({"op":"inbox_say","ask":ask,"text":"not yet"}));
+    assert_ne!(comment["op"], "error", "{comment}");
+    for action in [
+        json!({"op":"inbox_say","ask":question,"text":"example"}),
+        json!({"op":"inbox_press","ask":question,"button":0}),
+        json!({"op":"inbox_send_now","ask":ask,"comment":""}),
+    ] {
+        assert_denied(&mut writer, action, "shell");
+    }
+    let pending = owner.ask(json!({"op":"inbox"}));
+    assert!(
+        pending["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == ask && a["comments"][0]["pending"] == true),
+        "{pending}"
+    );
+    let answer = owner.ask(json!({"op":"inbox_press","ask":question,"button":0}));
+    assert_ne!(answer["op"], "error", "{answer}");
+}
+
+fn wait_for(sid: &str, target: &str) -> Value {
+    json!({"op":"waits_on","session":sid,"on":{"session":target,"notify":true,"title":"Example","kind":"chat"}})
+}
+
+fn assert_inbox_and_wait_denied(socket: &Path, head: &mut Head, sid: &str, caller: &str) {
+    let mut source = Head::new(socket, Some(sid));
+    let raised = source
+        .ask(json!({"op":"inbox_raise","session":sid,"body":"Example","buttons":[{"label":"OK"}]}));
+    let ask = raised["ask"].as_str().expect("ask");
+    for request in [
+        wait_for(sid, caller),
+        json!({"op":"inbox_press","ask":ask,"button":0}),
+        json!({"op":"inbox_say","ask":ask,"text":"example"}),
+        json!({"op":"inbox_dismiss","ask":ask}),
+    ] {
+        assert_denied(head, request, "shell");
+    }
+}
+
+fn control(sid: &str, kind: &str, settings: Value) -> Value {
+    json!({"op":"input","session":sid,"msg":{"type":"control_request","request_id":kind,
+        "request":{"subtype":kind,"settings":settings}}})
+}
+
+fn allowed(head: &mut Head, request: Value) -> Value {
+    let reply = head.ask(request.clone());
+    assert_ne!(reply["op"], "error", "{request}: {reply}");
+    reply
+}
+
+#[test]
+fn manual_preferences_and_reading_live_commands_do_not_require_shell() {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let manual = owner.start();
+    let elevated = owner.start_in("bypassPermissions");
+    let mut member = Head::new(&socket, Some(caller));
+    for raw in [
+        json!({"effortLevel":"low"}),
+        json!({"fastMode":true}),
+        json!({"effortLevel":"high","fastMode":false}),
+    ] {
+        allowed(&mut member, control(&manual, "apply_flag_settings", raw));
+    }
+    assert_eq!(owner.listing(&manual)["effort"], "high");
+    assert_denied(
+        &mut member,
+        control(&elevated, "apply_flag_settings", json!({"fastMode":true})),
+        "shell",
+    );
+    allowed(&mut member, control(&elevated, "stop_task", json!({})));
+    allowed(&mut member, control(&elevated, "initialize", json!({})));
+}
+
+fn fixture_agent(home: &Path, busy: bool) {
+    fs::write(home.join("claude"), r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *control_request*)
+      id=$(echo "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    *user*)
+      printf '%s\n' "$line" >> "$HOME/received"
+      if [ ! -f "$HOME/busy" ]; then echo '{"type":"result","subtype":"success","result":"ok"}'; fi ;;
+  esac
+done
+"#).unwrap();
+    if busy {
+        fs::write(home.join("busy"), "").unwrap();
+    }
+}
+
+fn received(path: &Path, markers: &[&str]) -> String {
+    for _ in 0..300 {
+        let log = fs::read_to_string(path).unwrap_or_default();
+        if markers.iter().all(|m| log.contains(m)) {
+            return log;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("expected {markers:?} in {:?}", fs::read_to_string(path));
+}
+
+#[test]
+fn permitted_inbox_comment_skips_a_held_writer_then_releases_only_their_part() {
+    let (home, caller) = restricted_writer();
+    fixture_agent(home.path(), true);
+    let log = home.path().join("received");
+    let socket = home.path().join("run/host.sock");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let start = owner.ask(json!({"op":"start","mode":"default","attach":true,"prompt":"hello"}));
+    let sid = start["session"]["id"].as_str().unwrap();
+    let mut source = Head::new(&socket, Some(sid));
+    let raised = source
+        .ask(json!({"op":"inbox_raise","session":sid,"body":"Example","buttons":[{"label":"OK"}]}));
+    let ask = raised["ask"].as_str().unwrap();
+    let mut member = Head::new(&socket, Some(caller));
+    allowed(
+        &mut member,
+        json!({"op":"inbox_say","ask":ask,"text":"member-part"}),
+    );
+    owner.choose(sid, "bypassPermissions");
+    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    allowed(
+        &mut owner,
+        json!({"op":"inbox_say","ask":ask,"text":"owner-part"}),
+    );
+    let pending = owner.ask(json!({"op":"inbox"}));
+    let comments = &pending["asks"][0]["comments"];
+    let send = |i: usize| json!({"op":"inbox_send_now","ask":ask,"comment":comments[i]["id"]});
+    assert_denied(&mut owner, send(0), "shell");
+    allowed(&mut owner, send(1));
+    let first = received(&log, &["owner-part"]);
+    assert!(!first.contains("member-part"), "{first}");
+    let mut other = Head::new(&socket, None);
+    assert!(
+        other.listing(sid)["delivery_hold"]
+            .as_str()
+            .unwrap()
+            .contains("Inbox reply")
+    );
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    allowed(&mut owner, send(0));
+    let both = received(&log, &["member-part"]);
+    assert_eq!(both.matches("owner-part").count(), 1);
+    assert!(other.listing(sid)["delivery_hold"].is_null());
+}
+
+#[test]
+fn legacy_owner_queue_limit_reset_autofix_and_inbox_deliver_on_upgrade() {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let state = home.path().join("state");
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    let queued = "33333333-3333-4333-8333-333333333333";
+    let reset = "44444444-4444-4444-8444-444444444444";
+    let fix = "55555555-5555-4555-8555-555555555555";
+    let inbox = "66666666-6666-4666-8666-666666666666";
+    let waiting = "88888888-8888-4888-8888-888888888888";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let at = now + 5.0;
+    let queue = |text: &str| json!({"rev":1,"turns":[{"id":TURN,"text":text,"content":text}]});
+    for (id, mut spec) in [
+        (queued, json!({"queue":queue("original-queue")})),
+        (
+            reset,
+            json!({"queue":queue("after-reset"),"queue_paused":true,"resume_at":at}),
+        ),
+        (
+            fix,
+            json!({"autofix":{"repo":"example/test","number":1,"next":now+3600.0,"waiting":[
+            {"kind":"check","name":"failed-build","url":"example"},
+            {"kind":"comment","id":"123","who":"Reviewer","url":"example","body":"review-item"}]}}),
+        ),
+        (inbox, json!({})),
+        (
+            waiting,
+            json!({
+                "waits_on":[{"session":queued,"kind":"chat","notify":true,"followed":true,
+                    "until":now+86400.0,"skip":0}],
+                "reports":[{"id":"99999999-9999-4999-8999-999999999999","text":"legacy-report",
+                    "retry":now+3.0,"at":now}]
+            }),
+        ),
+    ] {
+        spec["id"] = json!(id);
+        spec["cwd"] = json!(home.path());
+        spec["mode"] = json!("auto");
+        fs::write(state.join(format!("sessions/{id}.json")), spec.to_string()).unwrap();
+    }
+    fs::write(
+        state.join("usage_seen.json"),
+        json!({"":{"five_hour":{"percent":100.0,"resets":at,"seen":now}}}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(state.join("inbox")).unwrap();
+    fs::write(state.join("inbox/asks.json"),json!({"asks":[{
+        "id":"77777777-7777-4777-8777-777777777777","session":inbox,"at":now,"status":"answered","_tell":true,
+        "versions":[{"n":1,"at":now,"body":"Choose","buttons":[{"label":"saved-answer"}]}],
+        "answer":{"button":0,"label":"saved-answer","at":now}
+    }]}).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    allowed(
+        &mut owner,
+        json!({"op":"accounts","what":"auto_resume","provider":"claude","id":"","on":true}),
+    );
+    let disk = |id: &str| {
+        serde_json::from_slice::<Value>(
+            &fs::read(state.join(format!("sessions/{id}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(disk(reset)["queue_writers"][TURN], "Host");
+    assert_eq!(disk(fix)["autofix"]["writer"], "Host");
+    assert_eq!(disk(waiting)["waits_on"][0]["writer"], "Host");
+    assert_eq!(disk(waiting)["reports"][0]["writer"], "Host");
+    assert!(owner.listing(reset)["delivery_hold"].is_null());
+    let sent = received(
+        &log,
+        &[
+            "original-queue",
+            "after-reset",
+            "failed-build",
+            "review-item",
+            "saved-answer",
+            "legacy-report",
+        ],
+    );
+    for marker in [
+        "original-queue",
+        "after-reset",
+        "failed-build",
+        "review-item",
+        "saved-answer",
+        "legacy-report",
+    ] {
+        assert_eq!(sent.matches(marker).count(), 1, "{sent}");
+    }
+}
+
+fn tool(dir: &Path, name: &str, script: &str) {
+    let path = dir.join(name);
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn local_owner_and_unrestricted_member_can_send_configure_and_follow() {
+    for local in [true, false] {
+        let (home, caller) = restricted_writer();
+        let tools = home.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        tool(
+            &tools,
+            "git",
+            r#"#!/bin/sh
+case "$3" in
+  rev-parse) echo "$HOME" ;;
+  symbolic-ref) echo main ;;
+  remote) echo https://github.com/example/test.git ;;
+  *) exit 1 ;;
+esac
+"#,
+        );
+        tool(
+            &tools,
+            "gh",
+            r#"#!/bin/sh
+if [ "$2" = list ]; then
+  echo '[{"number":42,"title":"Review","headRepositoryOwner":{"login":"example"}}]'
+else
+  echo '{}'
+fi
+"#,
+        );
+        fixture_agent(home.path(), false);
+        if !local {
+            fs::write(
+                home.path().join("state/access.json"),
+                r#"{"rules":{"shell":{"who":"everybody"},"browser_write":{"who":"everybody"}}}"#,
+            )
+            .unwrap();
+        }
+        let sid = "33333333-3333-4333-8333-333333333333";
+        let bot = "44444444-4444-4444-8444-444444444444";
+        let cached = "55555555-5555-4555-8555-555555555555";
+        for (id, mut spec) in [
+            (sid, json!({"held":[{"id":"note","text":"held-note"}]})),
+            (bot, json!({"bot":{"name":"Sample"}})),
+            (cached, json!({"init":{"commands":[{"name":"example"}]}})),
+        ] {
+            spec["id"] = json!(id);
+            spec["mode"] = json!("bypassPermissions");
+            spec["cwd"] = json!(home.path());
+            fs::write(
+                home.path().join(format!("state/sessions/{id}.json")),
+                spec.to_string(),
+            )
+            .unwrap();
+        }
+        let socket = home.path().join("run/host.sock");
+        let log = home.path().join("received");
+        let _daemon = serve(home, &socket);
+        let mut actor = Head::new(&socket, (!local).then_some(caller));
+        // Even when shell is restricted, the cached list never starts an agent.
+        let mut member = Head::new(&socket, Some(caller));
+        allowed(&mut member, control(cached, "initialize", json!({})));
+        assert_eq!(member.listing(cached)["state"], "stopped");
+        allowed(&mut actor, control(sid, "initialize", json!({})));
+        for kind in [
+            "apply_flag_settings",
+            "mcp_set_servers",
+            "update_environment_variables",
+        ] {
+            allowed(&mut actor, control(sid, kind, json!({"other":true})));
+        }
+        let af = allowed(&mut actor, json!({"op":"autofix","on":true,"session":sid}));
+        assert_eq!(af["autofix"]["number"], 42, "{af}");
+        allowed(
+            &mut actor,
+            json!({"op":"held","session":sid,"id":"note","send":true}),
+        );
+        allowed(&mut actor, queued_request(sid));
+        allowed(&mut actor, ordinary_request(bot));
+        let mut source = Head::new(&socket, Some(sid));
+        let raised = allowed(
+            &mut source,
+            json!({"op":"inbox_raise","session":sid,"body":"Example","buttons":[{"label":"choice"}]}),
+        );
+        let id = &raised["ask"];
+        allowed(
+            &mut actor,
+            json!({"op":"inbox_route","ask":id,"bot":bot,"note":"bot-note"}),
+        );
+        allowed(
+            &mut actor,
+            json!({"op":"inbox_say","ask":id,"text":"chat-reply"}),
+        );
+        received(
+            &log,
+            &["held-note", "queued", "hello", "bot-note", "chat-reply"],
+        );
+        allowed(&mut actor, wait_for(sid, caller));
+    }
+}
+
+fn epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+#[test]
+fn owner_queues_behind_a_held_writer_and_receives_the_change_once() {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    fs::write(home.path().join(format!("state/sessions/{sid}.json")),json!({
+        "id":sid,"mode":"bypassPermissions","cwd":home.path(),
+        "queue":{"rev":1,"turns":[{"id":TURN,"text":"held-first","content":"held-first"}]},
+        "queue_writers":{(TURN):{"Member":{"id":"22222222-2222-4222-8222-222222222222","verified":true}}}
+    }).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    assert!(owner.listing(sid)["delivery_hold"].is_string());
+    let request = json!({"op":"queue","session":sid,"req":44,"add":[{
+        "id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","text":"owner-second","content":"owner-second"}]});
+    writeln!(owner.0, "{request}").unwrap();
+    let changed = owner.until(|v| {
+        v["op"] == "queue_changed"
+            && v["queue"]["turns"]
+                .as_array()
+                .is_some_and(|ts| ts.len() == 2)
+    });
+    assert_eq!(changed["session"], sid);
+    let reply = owner.until(|v| v["req"] == 44);
+    assert_eq!(
+        reply["queue"]["turns"].as_array().unwrap().len(),
+        1,
+        "{reply}"
+    );
+    assert_eq!(reply["queue"]["turns"][0]["id"], TURN);
+    assert!(!received(&log, &["owner-second"]).contains("held-first"));
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    let delivered = received(&log, &["held-first"]);
+    assert_eq!(delivered.matches("owner-second").count(), 1);
+    assert_eq!(delivered.matches("held-first").count(), 1);
+}
+
+#[test]
+fn revised_ask_delivers_the_owners_button_separately_from_a_held_comment() {
+    let (home, caller) = restricted_writer();
+    fixture_agent(home.path(), true);
+    let busy = home.path().join("busy");
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let start = allowed(
+        &mut owner,
+        json!({"op":"start","mode":"default","attach":true,"prompt":"hello"}),
+    );
+    let sid = start["session"]["id"].as_str().unwrap();
+    let mut source = Head::new(&socket, Some(sid));
+    let raised = allowed(
+        &mut source,
+        json!({"op":"inbox_raise","session":sid,"body":"Example","buttons":[{"label":"OK"}]}),
+    );
+    let id = &raised["ask"];
+    let mut member = Head::new(&socket, Some(caller));
+    allowed(
+        &mut member,
+        json!({"op":"inbox_say","ask":id,"text":"member-comment"}),
+    );
+    allowed(
+        &mut source,
+        json!({"op":"inbox_revise","ask":id,"body":"Updated","buttons":[{"label":"owner-choice"}]}),
+    );
+    owner.choose(sid, "bypassPermissions");
+    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    fs::remove_file(busy).unwrap();
+    allowed(&mut owner, ordinary_request(sid));
+    owner.until(|e| e["msg"]["type"] == "result");
+    allowed(&mut owner, json!({"op":"inbox_press","ask":id,"button":0}));
+    let first = received(&log, &["owner-choice"]);
+    assert!(!first.contains("member-comment"), "{first}");
+    assert!(
+        owner.listing(sid)["delivery_hold"]
+            .as_str()
+            .unwrap()
+            .contains("Inbox reply")
+    );
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    let delivered = received(&log, &["member-comment"]);
+    assert_eq!(delivered.matches("owner-choice").count(), 1, "{delivered}");
+    assert_eq!(delivered.matches("member-comment").count(), 1);
+    assert!(owner.listing(sid)["delivery_hold"].is_null());
+}
+
+#[test]
+fn wait_report_keeps_its_member_across_mode_change_and_restart() {
+    wait_report(false);
+}
+
+#[test]
+fn replacing_a_members_wait_uses_the_owners_registration() {
+    wait_report(true);
+}
+
+fn wait_report(replace: bool) {
+    let (home, caller) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let cli = home.path().join("claude");
+    let script=fs::read_to_string(&cli).unwrap().replace("    *user*)",r#"    *wait-source*)
+      i=0; while [ ! -f "$HOME/release" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done
+      echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"wait-result"}]}}'
+      echo '{"type":"result","subtype":"success","result":"wait-result"}' ;;
+    *user*)"#);
+    fs::write(cli, script).unwrap();
+    let socket = home.path().join("run/host.sock");
+    let path = home.path().join("state/sessions");
+    let log = home.path().join("received");
+    let release = home.path().join("release");
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    let sid = owner.start();
+    let target = allowed(
+        &mut owner,
+        json!({"op":"start","attach":true,"prompt":"wait-source"}),
+    );
+    let source = target["session"]["id"].as_str().unwrap();
+    let mut member = Head::new(&socket, Some(caller));
+    let mut wait = wait_for(&sid, source);
+    wait["on"]["until"] = json!(epoch() + 60.0);
+    // This is the first turn and the source has no previous result to skip.
+    wait["on"]["skip"] = json!(0);
+    allowed(&mut member, wait.clone());
+    let file = path.join(format!("{sid}.json"));
+    let disk = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        disk()["waits_on"][0]["writer"]["Member"]["id"],
+        "22222222-2222-4222-8222-222222222222"
+    );
+    if replace {
+        wait["on"]["title"] = json!("Latest registration");
+        allowed(&mut owner, wait);
+        assert_eq!(disk()["waits_on"][0]["writer"], "Host");
+    }
+    owner.choose(&sid, "bypassPermissions");
+    assert_eq!(owner.reply("bypassPermissions")["subtype"], "success");
+    // Let the host attach to the source before it emits a reply.
+    std::thread::sleep(Duration::from_millis(350));
+    fs::write(release, "").unwrap();
+    if replace {
+        let delivered = received(&log, &["wait-result"]);
+        assert_eq!(delivered.matches("wait-result").count(), 1);
+        assert!(owner.listing(&sid)["delivery_hold"].is_null());
+        return;
+    }
+    for _ in 0..200 {
+        if disk()["reports"][0]["text"].is_string() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let saved = disk();
+    assert_eq!(saved["reports"][0]["text"], "wait-result", "{saved}");
+    assert_eq!(
+        saved["reports"][0]["writer"]["Member"]["id"],
+        "22222222-2222-4222-8222-222222222222"
+    );
+    assert!(!fs::read_to_string(log).unwrap().contains("wait-result"));
+    let (next, _) = restricted_writer();
+    fixture_agent(next.path(), false);
+    let sock = next.path().join("run/host.sock");
+    let next_log = next.path().join("received");
+    fs::write(
+        next.path().join(format!("state/sessions/{sid}.json")),
+        saved.to_string(),
+    )
+    .unwrap();
+    let _restarted = serve(next, &sock);
+    let mut local = Head::new(&sock, None);
+    let listing = local.listing(&sid);
+    assert!(
+        listing["delivery_hold"]
+            .as_str()
+            .unwrap()
+            .contains("Chat report"),
+        "{listing}"
+    );
+    assert!(!next_log.exists());
+    local.choose(&sid, "plan");
+    assert_eq!(local.reply("plan")["subtype"], "success");
+    let sent = received(&next_log, &["wait-result"]);
+    assert_eq!(sent.matches("wait-result").count(), 1);
+    assert!(local.listing(&sid)["delivery_hold"].is_null());
+}
+
+#[test]
+fn management_writer_can_deny_a_waiting_tool_without_shell() {
+    denial_payload("bypassPermissions", false, false);
+    denial_payload("auto", false, false);
+    denial_payload("default", true, false);
+}
+
+#[test]
+fn restricted_question_text_stays_pending_and_permitted_denials_keep_the_message() {
+    denial_payload("bypassPermissions", false, true);
+    denial_payload("default", false, false);
+}
+
+fn denial_payload(mode: &str, bot: bool, question: bool) {
+    let (home, caller) = restricted_writer();
+    let socket = home.path().join("run/host.sock");
+    let log = home.path().join("received");
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let mut spec = json!({"id":sid,"cwd":home.path(),"mode":mode});
+    if bot {
+        spec["bot"] = json!({"name":"Example"});
+        fs::write(
+            home.path().join("state/access.json"),
+            r#"{"rules":{"shell":{"who":"everybody"},"browser_write":{"who":"nobody"}}}"#,
+        )
+        .unwrap();
+    }
+    fs::write(
+        home.path().join(format!("state/sessions/{sid}.json")),
+        spec.to_string(),
+    )
+    .unwrap();
+    let tool = if question { "AskUserQuestion" } else { "Bash" };
+    fs::write(home.path().join("claude"),r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+      *initialize*) echo '{"type":"control_response","response":{"request_id":"baude_1","subtype":"success","response":{}}}' ;;
+      *control_response*) printf '%s\n' "$line" >> "$HOME/received" ;;
+      *user*) echo '{"type":"control_request","request_id":"pending","request":{"subtype":"can_use_tool","tool_name":"TOOL","input":{"questions":[{"question":"Color?","options":[{"label":"Blue"}]}]}}}' ;;
+    esac
+done
+"#.replace("TOOL", tool)).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut local = Head::new(&socket, None);
+    local.listing(sid);
+    allowed(&mut local, ordinary_request(sid));
+    local.until(|e| e["msg"]["request_id"] == "pending");
+    let mut member = Head::new(&socket, Some(caller));
+    let answer = |behavior: &str| {
+        json!({"op":"input","session":sid,"msg":{"type":"control_response",
+        "extra":"outside","response":{"request_id":"pending","subtype":"success","extra":"wrapper",
+        "response":{"behavior":behavior,"message":"Member text","extra":"inside","updatedInput":{"answer":"test"}}}}})
+    };
+    let cap = if bot { "browser_write" } else { "shell" };
+    assert_denied(&mut member, answer("allow"), cap);
+    if question {
+        assert_denied(&mut member, answer("deny"), cap);
+        let attached = allowed(&mut local, json!({"op":"attach","session":sid,"live":true}));
+        assert_eq!(attached["asks"][0]["request_id"], "pending", "{attached}");
+        assert!(!log.exists());
+        allowed(&mut local, answer("deny"));
+    } else {
+        allowed(&mut member, answer("deny"));
+    }
+    let sent = received(&log, &["deny"]);
+    let payload: Value = serde_json::from_str(sent.trim()).unwrap();
+    if question || (!bot && mode == "default") {
+        assert_eq!(payload["response"]["response"]["message"], "Member text");
+    } else {
+        assert_eq!(
+            payload,
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"pending",
+            "response":{"behavior":"deny","message":"Permission to use this tool was declined."}}})
+        );
+    }
+    let attached = allowed(&mut local, json!({"op":"attach","session":sid,"live":true}));
+    assert!(
+        attached["asks"].as_array().unwrap().is_empty(),
+        "{attached}"
+    );
+}
+
+#[test]
+fn failed_launch_after_a_partial_queue_retries_only_when_access_returns() {
+    let (home, _) = restricted_writer();
+    fixture_agent(home.path(), false);
+    let log = home.path().join("received");
+    let missing = home.path().join("missing");
+    let socket = home.path().join("run/host.sock");
+    let sid = "33333333-3333-4333-8333-333333333333";
+    let file = home.path().join(format!("state/sessions/{sid}.json"));
+    fs::write(&file,json!({
+        "id":sid,"mode":"bypassPermissions","cwd":missing,
+        "queue":{"rev":1,"turns":[{"id":TURN,"text":"held-first","content":"held-first"}]},
+        "queue_writers":{(TURN):{"Member":{"id":"22222222-2222-4222-8222-222222222222","verified":true}}}
+    }).to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut owner = Head::new(&socket, None);
+    assert!(owner.listing(sid)["delivery_hold"].is_string());
+    let request = json!({"op":"queue","session":sid,"req":44,"add":[{
+        "id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","text":"owner-second","content":"owner-second"}]});
+    writeln!(owner.0, "{request}").unwrap();
+    let changes = std::cell::Cell::new(0);
+    let count = |v: &Value| {
+        if v["op"] == "queue_changed" {
+            changes.set(changes.get() + 1)
+        }
+    };
+    let reply = owner.until(|v| {
+        count(v);
+        v["req"] == 44
+    });
+    assert_eq!(reply["op"], "queue", "{reply}");
+    assert_eq!(
+        reply["queue"]["turns"].as_array().unwrap().len(),
+        2,
+        "{reply}"
+    );
+    // One add, one removal for delivery, one restoration after the missing
+    // folder prevents launch. No new revisions or notifications on subsequent looks.
+    assert_eq!(changes.get(), 3);
+    std::thread::sleep(Duration::from_secs(2));
+    writeln!(
+        owner.0,
+        "{}",
+        json!({"op":"attach","session":sid,"live":true,"req":45})
+    )
+    .unwrap();
+    let later = owner.until(|v| {
+        count(v);
+        v["req"] == 45
+    });
+    assert_eq!(later["queue"], reply["queue"]);
+    assert_eq!(changes.get(), 3);
+    assert!(!log.exists());
+    fs::create_dir(&missing).unwrap();
+    owner.choose(sid, "plan");
+    assert_eq!(owner.reply("plan")["subtype"], "success");
+    let delivered = received(&log, &["held-first", "owner-second"]);
+    assert_eq!(delivered.matches("held-first").count(), 1);
+    assert_eq!(delivered.matches("owner-second").count(), 1);
+    assert!(delivered.find("held-first") < delivered.find("owner-second"));
+    let attached = allowed(&mut owner, json!({"op":"attach","session":sid,"live":true}));
+    assert_eq!(attached["queue"]["turns"], json!([]), "{attached}");
+    assert!(owner.listing(sid)["delivery_hold"].is_null());
 }

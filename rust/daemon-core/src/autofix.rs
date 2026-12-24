@@ -262,6 +262,8 @@ fn github_repo(top: &Path) -> Option<String> {
 /// What Auto-fix keeps in a chat's file: the pull request it follows, and what it's seen and is to send of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) writer: Option<crate::agent_access::Writer>,
     pub repo: String,
     pub number: i64,
     #[serde(default)]
@@ -714,7 +716,11 @@ fn send(server: &mut Server, sid: &str) {
     let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
                          "message": {"role": "user", "content": told(&af, &af.waiting)}});
     let from = sender(server);
-    let sent = crate::sessions::take_input(server, sid, message, Some(from));
+    let Some(destination) = server.sessions.get(sid) else { return };
+    let sent = af.writer.as_ref().unwrap_or(&crate::agent_access::Writer::Unknown)
+        .check(server, destination, true)
+        .map_err(crate::agent_access::reason)
+        .and_then(|_| crate::sessions::take_input(server, sid, message, Some(from)));
     let Some(session) = server.sessions.get_mut(sid) else {
         return;
     };
@@ -906,6 +912,10 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
     if on != Some(false) && session.meta.desktop {
         return Some(fail(say("autofix.not_desktop", &[]), None));
     }
+    let writer = crate::agent_access::Writer::from_connection(server, conn);
+    if on == Some(true) && let Err(cap) = writer.check(server, session, true) {
+        return Some(crate::agent_access::refusal(req, cap).into());
+    }
     let cwd = session.meta.cwd.clone();
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
@@ -923,6 +933,9 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
                         if !same {
                             let at = now();
                             s.meta.autofix = Some(Kept { since: at, next: at, ..pr });
+                        }
+                        if let Some(af) = s.meta.autofix.as_mut() {
+                            af.writer = Some(writer);
                         }
                     } else if on == Some(false) {
                         s.meta.autofix = None;

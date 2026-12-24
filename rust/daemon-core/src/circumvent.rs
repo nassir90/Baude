@@ -100,6 +100,7 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
     };
     // (its answer sent the chat as its turn ends: a wait the host follows)
     let wait = crate::meta::WaitOn {
+        writer: Some(crate::agent_access::Writer::from_connection(server, conn)),
         session: chat.clone(),
         host: None,
         kind: crate::meta::WaitKind::Chat,

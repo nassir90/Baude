@@ -644,6 +644,19 @@ mod finding_claude {
     }
 
     #[test]
+    fn settings_controls_at_the_agent_boundary() {
+        let mut adapter = Claude;
+        for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {
+            let mut io = Io::default();
+            let request = json!({"type":"control_request","request_id":"settings","request":{
+                "subtype":kind,"settings":{"effortLevel":"low"}}});
+            // The same stream adapter serves Claude, Apple and Pi.
+            adapter.input(request.clone(), &mut io);
+            assert_eq!(io.write, [request]);
+        }
+    }
+
+    #[test]
     fn chrome_is_asked_for_only_of_a_claude_that_knows_it_unless_turned_off() {
         let dir = tempfile::tempdir().unwrap();
         let new = runnable(dir.path(), "new-claude", b"#!/bin/sh\n# options: --chrome --fast-mode\n");

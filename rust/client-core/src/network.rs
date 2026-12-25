@@ -993,6 +993,32 @@ mod save_tests {
         AT_ONCE.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// A window's thread isn't in the runtime: Baude and Record both went down as a host was removed (BaudeInternal#762).
+    #[test]
+    fn a_host_is_added_turned_off_and_removed_from_a_windows_own_thread_and_nothing_waits_for_it() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let network = {
+            let _inside = runtime.enter();
+            Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap()
+        };
+        let path = Some(home.path().join("gone.sock").to_string_lossy().into_owned());
+        let host = network.add(Where { via: WhereVia::Unix, path, ..Where::default() }, true).expect("added");
+        network.deactivate(&host, true);
+        network.deactivate(&host, false);
+        let (net, to) = (network.clone(), host.clone());
+        let waiting = runtime.spawn(async move {
+            let sent = crate::resend::Sent { host: &to, id: "m1", again: true, needs_once: false };
+            net.answered(sent, |_, _| async { Ok(()) }).await
+        });
+        let unanswered = || network.read(|app| app.unanswered.contains("m1"));
+        for _ in 0..200 { if unanswered() { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert!(unanswered() && !network.removed(&host), "it waits for its host while that's only away");
+        network.remove(&host);
+        let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
+        assert!(ended.is_err() && network.removed(&host) && !unanswered());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn servers_json_is_saved_off_the_callers_thread_one_save_at_a_time() {
         let home = tempfile::tempdir().unwrap();

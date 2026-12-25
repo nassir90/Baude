@@ -21,8 +21,8 @@ const LONG: usize = 40;
 pub struct Entry {
     pub value: String,
     pub label: String,
-    /// What its server or program calls it, shown under the pointer; None: its value.
-    pub slug: Option<String>,
+    /// What it's called where it runs: its tooltip's.
+    pub slug: String,
     /// Why it can't be picked here; None: it can.
     pub not_here: Option<String>,
 }
@@ -61,10 +61,9 @@ pub fn palette<T: 'static>(
         .into_iter()
         .flat_map(|(fam, members)| members.into_iter().map(move |e| (fam.clone(), e)))
         .map(|(fam, e)| {
-            let slug = e.slug.as_deref().unwrap_or(&e.value);
             // (its slug; its name whole where that's cut and is its slug)
-            let named = if slug != e.label {
-                Some(slug)
+            let named = if e.slug != e.label {
+                Some(e.slug.as_str())
             } else {
                 (e.label.chars().count() > LONG).then_some(e.label.as_str())
             };

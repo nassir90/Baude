@@ -21,7 +21,6 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
-pub(super) use frontend_gpui::picture::format_of;
 use frontend_gpui::{media::{self, pdf::PdfView, play::{self, Playing}}, picture::is_svg};
 use super::{
     Shell,
@@ -31,11 +30,13 @@ use super::{
 
 /// A picture as it's shown and acted on: its bytes, what it's called, and the file it came from if there is one. A
 /// file's bytes can be left empty (a folder's pictures, Files): read as it's shown (Lightbox::read_shown).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Shown {
     pub data: Arc<[u8]>,
     pub name: String,
     pub path: Option<String>,
+    /// The host path is on, with the chat there that read it: None, this machine.
+    pub from: Option<(String, String)>,
     /// The web address it was fetched from (a picture a reply names on the web): Open in Browser.
     pub url: Option<String>,
     /// A file a reply links, or one of Files' that isn't a picture: data's its preview, drawn till it's open.
@@ -49,6 +50,16 @@ impl Shown {
             (None, None) => Arc::ptr_eq(&self.data, &other.data),
             _ => false,
         }
+    }
+
+    /// The file it came from, if that's on this machine.
+    fn file(&self) -> Option<&std::path::Path> {
+        self.path.as_deref().filter(|_| self.from.is_none()).map(std::path::Path::new)
+    }
+
+    /// It's this machine's: its file's, or it came with none.
+    fn here(&self) -> bool {
+        self.from.is_none() && self.media.as_ref().is_none_or(|f| f.from.is_none())
     }
 
     fn kind(&self) -> Kind {
@@ -159,6 +170,9 @@ pub struct Lightbox {
     focus: FocusHandle,
     /// The linked file shown, as far as it's opened; None: a picture that isn't one.
     stage: Option<Stage>,
+    /// The file the picture shown was read from, where that's a better copy of it than the chat has (Shell::original):
+    /// drawn in its place, copied for it.
+    full: Option<Arc<[u8]>>,
 }
 
 #[cfg(feature = "snapshot")]
@@ -176,7 +190,7 @@ pub(super) fn files(paths: &[String]) -> Vec<Shown> {
         .map(|p| {
             let other = Kind::of(p).filter(|k| *k != Kind::Image).and_then(|_| File::here(p.as_ref()));
             other.map_or_else(
-                || Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), url: None, media: None },
+                || Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), ..Shown::default() },
                 |file| file.shown(),
             )
         })
@@ -212,39 +226,44 @@ pub(super) fn size_said(n: usize) -> String {
 
 /// A file of it: the one it came from, else its bytes written to the temporary folder (opened or shown in its folder).
 fn file_of(shown: &Shown) -> Option<std::path::PathBuf> {
-    if let Some(path) = shown.path.as_deref().filter(|p| std::path::Path::new(p).is_file()) {
+    if let Some(path) = shown.file().filter(|p| p.is_file()) {
         return Some(path.into());
     }
-    let ext = match format_of(&shown.data) {
-        gpui::ImageFormat::Jpeg => "jpg",
-        gpui::ImageFormat::Gif => "gif",
-        gpui::ImageFormat::Webp => "webp",
-        _ => "png",
-    };
-    let digest = frontend_gpui::ui::hash(&shown.data);
-    let dir = std::env::temp_dir().join("baude-images");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{digest:016x}.{ext}"));
-    if !path.is_file() {
-        std::fs::write(&path, &shown.data).ok()?;
-    }
-    Some(path)
+    frontend_gpui::picture::kept(&shown.data)
 }
 
-pub fn copy(shown: &Shown, cx: &mut App) {
-    // (a linked picture's own file: what's held is its preview)
-    let whole = shown.media.as_ref().and_then(File::local).and_then(|p| std::fs::read(p).ok());
-    if let Some(data) = whole {
-        return cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format_of(&data), data)));
-    }
-    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format_of(&shown.data), shown.data.to_vec())));
+/// It copied: the file it came from, if that's the better copy of it (Shell::original), and said.
+pub fn copy(shown: &Shown, shell: &gpui::WeakEntity<Shell>, cx: &mut App) {
+    let _ = shell.update(cx, |this, cx| {
+        let full = this.lightbox.as_ref().filter(|l| l.items.get(l.at).is_some_and(|s| s.same(shown))).and_then(|l| l.full.clone());
+        let file = shown.media.as_ref().and_then(File::local);
+        let original = if full.is_some() || file.is_some() { Task::ready(full) } else { this.original(shown, cx) };
+        let own = Arc::clone(&shown.data);
+        cx.spawn(async move |weak, cx| {
+            // (a linked picture's own file: what's held is its preview)
+            let whole = match file {
+                Some(file) => cx.background_spawn(async move { std::fs::read(file).ok() }).await,
+                None => None,
+            };
+            let data = match whole {
+                Some(data) => data,
+                None => original.await.unwrap_or(own).to_vec(),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                frontend_gpui::picture::copy(data, cx);
+                this.toast(say("images.copied", &[]), cx);
+            });
+        })
+        .detach();
+    });
 }
 
 /// It opened in the app the system opens it with.
-fn open_outside(shown: &Shown, shell: &gpui::WeakEntity<Shell>, cx: &mut App) {
-    match &shown.media {
-        Some(file) => drop(shell.update(cx, |this, cx| this.open_file_outside(file, cx))),
-        None => launch(shown, false, cx),
+pub(super) fn open_outside(shown: &Shown, shell: &gpui::WeakEntity<Shell>, cx: &mut App) {
+    match (&shown.media, &shown.from, &shown.path) {
+        (Some(file), ..) => drop(shell.update(cx, |this, cx| this.open_file_outside(file, cx))),
+        (None, Some(from), Some(path)) => drop(shell.update(cx, |this, cx| this.open_picture_outside(from.clone(), path.into(), Arc::clone(&shown.data), cx))),
+        _ => launch(shown, false, cx),
     }
 }
 
@@ -337,7 +356,7 @@ pub(super) fn with_menu(
     use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
     el.context_menu(move |menu, _, _| {
         let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
-        let (s1, s3, k1, a1) = (shell.clone(), shell.clone(), key.clone(), among.clone());
+        let (s1, s2, s3, k1, a1) = (shell.clone(), shell.clone(), shell.clone(), key.clone(), among.clone());
         let plays = matches!(me.kind(), Kind::Video | Kind::Audio);
         let view = if plays { say("linked_media.play", &[]) } else { say("common.view", &[]) };
         let menu = menu
@@ -346,10 +365,10 @@ pub(super) fn with_menu(
             }))
             // (a linked picture's, once its preview's come: what's copied is read then)
             .when(me.kind() == Kind::Image && me.media.as_ref().is_none_or(|f| f.local().is_some()), |menu| {
-                menu.item(PopupMenuItem::new(say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&m2, cx)))
+                menu.item(PopupMenuItem::new(say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&m2, &s2, cx)))
             })
             .item(PopupMenuItem::new(say("images.open_with_default_app", &[])).on_click(move |_, _, cx| open_outside(&m3, &s3, cx)))
-            .when(me.media.as_ref().is_none_or(|f| f.from.is_none()), |menu| {
+            .when(me.here(), |menu| {
                 menu.item(PopupMenuItem::new(say("images.open_in_folder", &[])).on_click(move |_, _, cx| launch(&m4, true, cx)))
             });
         // (a web picture's: the original where it came from)
@@ -372,14 +391,16 @@ impl Shell {
     /// Every picture of what's drawn, in order, and the files its replies link (the large view steps through them).
     pub(super) fn pictures(&self) -> Vec<Shown> {
         let mut out = Vec::new();
+        // (this chat's own: what's drawn last may be another's, on another host)
+        let base = self.link_base();
         for block in self.shown.iter() {
             if let client_core::history::ChatBlock::Reply(text) = block.as_ref() {
                 // (a reply's linked files among them, where it links them)
-                out.extend(linked_media::of_reply(text).iter().map(File::shown));
+                out.extend(linked_media::of_reply(text, base.as_ref()).iter().map(File::shown));
             }
             client_core::pictures::visit_chat_images(std::slice::from_ref(block), |tool, image| {
                 out.push(match tool {
-                    Some(tool) => shown_of(tool, image),
+                    Some(tool) => shown_from(tool, image, base.as_ref()),
                     None => shown_sent(image),
                 });
             });
@@ -409,14 +430,14 @@ impl Shell {
                 }
                 // (what came isn't a picture (a page, nothing): said, not shown blank)
                 let got = got.and_then(|data| {
-                    (!data.is_empty() && (is_svg(&data) || image::guess_format(&data).is_ok()))
+                    frontend_gpui::picture::is_picture(&data)
                         .then_some(data)
                         .ok_or_else(|| say("images.not_a_picture", &[("url", url.as_str().into())]))
                 });
                 let _ = weak.update(cx, |this, cx| match got {
                     Ok(data) => {
                         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).map(|n| n.split(['?', '#']).next().unwrap_or(n).to_owned()).unwrap_or_else(|| say("images.untitled", &[]));
-                        let shown = Shown { data: Arc::from(data), name, path: None, url: Some(url.clone()), media: None };
+                        let shown = Shown { data: Arc::from(data), name, url: Some(url.clone()), ..Shown::default() };
                         this.open_picture_among(&shown, None, None, window, cx);
                     }
                     Err(why) => {
@@ -454,9 +475,12 @@ impl Shell {
                 });
             });
         }
-        let all = among.unwrap_or_else(|| self.pictures());
+        let mut all = among.unwrap_or_else(|| self.pictures());
         let (items, at) = match all.iter().position(|s| s.same(me)) {
-            Some(at) => (all, at),
+            Some(at) => {
+                all[at] = me.clone();
+                (all, at)
+            }
             None => (vec![me.clone()], 0),
         };
         let focus = cx.focus_handle();
@@ -492,10 +516,43 @@ impl Shell {
             press: None,
             focus,
             stage: None,
+            full: None,
         };
         self.lightbox = Some(lightbox);
         self.lightbox_enter(cx);
         cx.notify();
+    }
+
+    /// The file a picture was read from, where that's a better copy of it (client_core::pictures::original: a tool's is
+    /// made smaller for the model); a host's brought here for it, if it's small enough to be fetched unasked.
+    fn original(&self, shown: &Shown, cx: &mut Context<Self>) -> Task<Option<Arc<[u8]>>> {
+        let Some(path) = shown.path.clone().filter(|_| shown.media.is_none() && shown.url.is_none() && !shown.data.is_empty()) else {
+            return Task::ready(None);
+        };
+        let own = Arc::clone(&shown.data);
+        let file = match &shown.from {
+            None => Task::ready(Some(PathBuf::from(path))),
+            Some(from) => self.light_file(from.clone(), path.into(), cx),
+        };
+        cx.background_spawn(async move { client_core::pictures::original(&own, &file.await?).map(Arc::from) })
+    }
+
+    /// The picture shown drawn from its original once that's read, if there's a better one: the same picture, so where it
+    /// is, its zoom and what's looked at stay; only sharper.
+    fn sharpen(&mut self, cx: &mut Context<Self>) {
+        // (this view of it, by its keys' handle: an earlier one's, read late, isn't this one's)
+        let Some((shown, focus, at)) = self.lightbox.as_ref().and_then(|l| Some((l.items.get(l.at)?.clone(), l.focus.clone(), l.at))) else { return };
+        let original = self.original(&shown, cx);
+        cx.spawn(async move |weak, cx| {
+            let Some(full) = original.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                let Some(l) = this.lightbox.as_mut().filter(|l| l.focus == focus && l.at == at && l.closing.is_none()) else { return };
+                l.sizes[at] = dims(&full);
+                l.full = Some(full);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The file now shown opened, if it's a linked one: brought here, then a picture drawn whole, a video or a sound
@@ -521,10 +578,15 @@ impl Shell {
         }
         let Some(l) = self.lightbox.as_mut() else { return };
         l.stage = None;
+        l.full = None;
         let Some(shown) = l.items.get(l.at) else { return };
+        // (its own size again, till a better copy's read again)
+        if shown.media.is_none() && !shown.data.is_empty() {
+            l.sizes[l.at] = shown.size();
+        }
         let Some(file) = shown.media.clone() else {
             if !shown.data.is_empty() {
-                return;
+                return self.sharpen(cx);
             }
             let Some(path) = shown.path.clone() else { return };
             let at = l.at;
@@ -722,7 +784,7 @@ impl Shell {
     }
 
     /// Zoomed to z about the point at (in window coordinates), as much of the picture under it kept there.
-    fn lightbox_zoom(&mut self, z: f32, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn lightbox_zoom(&mut self, z: f32, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
         let stage = stage(window);
         if !self.lightbox_zooms() {
             return;
@@ -820,11 +882,12 @@ impl Shell {
         };
         let title = shown.path.clone().unwrap_or_else(|| shown.name.clone());
         let kind = shown.kind();
-        let bytes = shown.media.as_ref().map_or(shown.data.len(), |f| f.size as usize);
+        let full = l.full.clone();
+        let bytes = shown.media.as_ref().map_or(full.as_ref().unwrap_or(&shown.data).len(), |f| f.size as usize);
         let whole = matches!(l.stage, None | Some(Stage::Picture));
         let info = if kind == Kind::Image && whole { format!("{}×{} · {}", iw as u32, ih as u32, size_said(bytes)) } else { size_said(bytes) };
         let title = shown.media.as_ref().filter(|f| f.from.is_some()).map_or(title, |f| f.path.to_string_lossy().into_owned());
-        let here = shown.media.as_ref().is_none_or(|f| f.from.is_none());
+        let here = shown.here();
         let shell = cx.entity().downgrade();
         let focus = l.focus.clone();
         let zoomed = l.zoom > 1.;
@@ -834,6 +897,7 @@ impl Shell {
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         };
         let (s1, s2, s3) = (shown.clone(), shown.clone(), shown.clone());
+        let to_copy = shell.clone();
         // (clear of the Mac's close, minimise and zoom buttons at the window's corner, as the header is: its title was
         // under them; full screen, they're hidden)
         let bar = row()
@@ -845,7 +909,7 @@ impl Shell {
             .opacity(e)
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::BOLD).child(title))
             .child(div().text_color(gpui::white().opacity(0.7)).child(info))
-            .when(kind == Kind::Image && whole, |bar| bar.child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, cx))))
+            .when(kind == Kind::Image && whole, |bar| bar.child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, &to_copy, cx))))
             .when(here, |bar| {
                 bar.child(
                     button("lightbox-folder", say("images.show_in_folder", &[]), say("images.open_its_folder", &[]))
@@ -907,10 +971,18 @@ impl Shell {
         // (inside the stage, which clips it zoomed; flying, it's drawn over the whole window)
         let inner = if flying { Point::default() } else { stage_box.origin };
         // (a video's looping GIF by its path: played a frame at a time, as in the ask behind it)
-        let looping = shown.path.as_deref().map(std::path::Path::new).filter(|p| frontend_gpui::looping_video::is_looping(p));
+        let looping = shown.file().filter(|p| frontend_gpui::looping_video::is_looping(p));
         let opened = if flying { None } else { self.lightbox_opened(&shown, to, stage_box, window, cx) };
         let controls = opened.as_ref().is_some_and(|(_, controls)| controls.is_some());
-        let picture = img(looping.map_or_else(|| frontend_gpui::picture::source(&shown.data), |gif| gif.to_owned().into()))
+        // (decoded for how large it's shown open, not on its way there; a linked one's preview till its file's decoded)
+        let drawn = || {
+            let meanwhile = match &full {
+                Some(_) => Some(Arc::clone(&shown.data)),
+                None => shown.media.as_ref().map(|f| f.shown().data).filter(|d| !d.is_empty()),
+            };
+            frontend_gpui::picture::source_at(full.as_ref().unwrap_or(&shown.data), to.size.height, meanwhile)
+        };
+        let picture = img(looping.map_or_else(drawn, |gif| gif.to_owned().into()))
             .absolute()
             .left(rect.origin.x - inner.x)
             .top(rect.origin.y - inner.y)
@@ -1170,12 +1242,21 @@ impl Shell {
 
 /// A picture the person sent, as it's shown (it came with no file's name).
 pub fn shown_sent(image: &client_core::history::ToolImage) -> Shown {
-    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None, url: None, media: None }
+    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), ..Shown::default() }
 }
 
-/// A tool's picture as the large view shows it: named for the file it read, if it read one.
+/// A tool's picture as the large view shows it, in the chat being drawn.
 pub fn shown_of(tool: &client_core::history::ToolCall, image: &client_core::history::ToolImage) -> Shown {
+    shown_from(tool, image, super::md_links::base().as_ref())
+}
+
+/// A tool's picture in base's chat: named for the file it read, if it read one, which is on that chat's host.
+fn shown_from(tool: &client_core::history::ToolCall, image: &client_core::history::ToolImage, base: Option<&super::md_links::Base>) -> Shown {
     let path = client_core::tool_view::read_path(tool);
+    let from = match base {
+        Some(super::md_links::Base::Remote { host, session, .. }) if path.is_some() => Some((host.clone(), session.clone())),
+        _ => None,
+    };
     Shown {
         data: Arc::clone(&image.data),
         name: path
@@ -1183,8 +1264,8 @@ pub fn shown_of(tool: &client_core::history::ToolCall, image: &client_core::hist
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
             .unwrap_or_else(|| say("images.untitled", &[])),
         path,
-        url: None,
-        media: None,
+        from,
+        ..Shown::default()
     }
 }
 
@@ -1221,3 +1302,28 @@ fn clamp(l: &mut Lightbox, stage: Bounds<Pixels>) {
     l.pan.y = l.pan.y.clamp(-ry, ry);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::super::md_links::Base;
+    use super::*;
+    use client_core::history::{ToolCall, ToolImage};
+
+    #[test]
+    fn a_picture_read_on_another_host_is_that_hosts() {
+        let tool = |input| ToolCall {
+            id: "a".into(), name: "Read".into(), input, description: String::new(), body: String::new(), output: None,
+            images: Vec::new(), failed: false, ended: true, interrupted: false,
+        };
+        let image = ToolImage { media_type: "image/png".into(), data: Arc::from(vec![1u8]) };
+        let read = tool(serde_json::json!({"file_path": "/tmp/shot.png"}));
+        let there = Base::Remote { host: "other".into(), session: "s".into(), folder: None, home: None };
+        let from = |tool: &ToolCall, base: Option<&Base>| {
+            let shown = shown_from(tool, &image, base);
+            (shown.file().map(std::path::Path::to_path_buf), shown.from)
+        };
+        // (never the file at that path on this machine)
+        assert_eq!(from(&read, Some(&there)), (None, Some(("other".into(), "s".into()))));
+        assert_eq!(from(&read, Some(&Base::Here("/tmp".into()))), (Some("/tmp/shot.png".into()), None));
+        assert_eq!(from(&tool(serde_json::json!({})), Some(&there)), (None, None));
+    }
+}

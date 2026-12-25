@@ -26,8 +26,6 @@ const OFFERED: [(&str, &str); 4] = [
 pub struct MetaModel {
     pub value: String,
     pub label: String,
-    /// What claude or its server calls it (claude-opus-5-5 for opus), where that's said.
-    pub slug: Option<String>,
     pub efforts: Vec<String>,
     /// (provider id, its host's name, the provider's name).
     pub provider: Option<(String, String, String)>,
@@ -65,16 +63,15 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                 .into_iter()
                 .filter(|m| !m.value.is_empty() && m.value != "default")
                 .map(|m| {
+                    let label = m.name();
                     let efforts = if m.supports_effort == Some(true) {
                         m.supported_effort_levels.unwrap_or_default()
                     } else {
                         vec![]
                     };
-                    let label = m.display_name.unwrap_or_else(|| m.value.clone());
                     MetaModel {
                         value: m.value,
                         label,
-                        slug: m.resolved_model,
                         efforts,
                         provider: None,
                     }
@@ -88,61 +85,54 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
             .map(|(value, label)| MetaModel {
                 value: (*value).into(),
                 label: (*label).into(),
-                slug: None,
                 efforts: vec![],
                 provider: None,
             })
             .collect();
     }
-    let hosts = crate::host_filter::host_list(app, crate::host_filter::Listed::Reached)
-        .into_iter()
-        .filter(|h| h.alive)
-        .filter_map(|h| Some((app.hosts.remotes.get(&h.remote)?, h.local(), h.name)));
-    for (host, local, name) in hosts {
-        let Some(info) = host.info.as_ref() else {
-            continue;
-        };
-        // Meta starts on this host. Include its Codex catalog alongside Claude.
-        if local {
-            for m in crate::models::models_from_info(info) {
-                if crate::models::program(&m.value) == "codex" && !out.iter().any(|e| e.value == m.value) {
-                    out.push(MetaModel {
-                        label: m.display_name.unwrap_or_else(|| m.value.clone()),
-                        value: m.value,
-                        slug: m.resolved_model,
-                        efforts: m.supported_effort_levels.unwrap_or_default(),
-                        provider: None,
-                    });
-                }
-            }
-        }
-        for provider in info.providers.iter().flatten() {
-            let pid = provider.id.as_str();
-            let pname = provider.name.as_deref().unwrap_or(pid);
-            for model in provider.models.iter().flatten() {
-                if model.tools == Some(false) {
-                    continue;
-                }
-                let value = model.value.as_str();
+    // Meta starts on this machine: its Codex models alongside Claude's, its providers', then those it reaches on the
+    // mesh's other hosts, each by what this machine runs it as.
+    let local = app.hosts.remotes.values().find(|host| host.mine() && host.alive()).and_then(|host| host.info.as_ref());
+    if let Some(info) = local {
+        for m in crate::models::models_from_info(info) {
+            if crate::models::program(&m.value) == "codex" && !out.iter().any(|e| e.value == m.value) {
                 out.push(MetaModel {
-                    value: value.to_owned(),
-                    label: model
-                        .display_name
-                        .clone()
-                        .unwrap_or_else(|| value.to_owned()),
-                    slug: model.id.clone(),
-                    efforts: vec![],
-                    provider: Some((pid.to_owned(), name.clone(), pname.to_owned())),
+                    label: m.name(),
+                    value: m.value,
+                    efforts: m.supported_effort_levels.unwrap_or_default(),
+                    provider: None,
                 });
             }
+        }
+        let here = crate::host_filter::host_list(app, crate::host_filter::Listed::Reached)
+            .into_iter()
+            .find(|h| h.local())
+            .map(|h| h.name)
+            .unwrap_or_default();
+        let mut add = |value: &str, model: &crate::wire::types::ProviderModel, provider: (String, String, String)| {
+            if model.tools != Some(false) && !model.value.is_empty() {
+                let label = crate::models::RawModel::from(model).name();
+                out.push(MetaModel { value: value.to_owned(), label, efforts: vec![], provider: Some(provider) });
+            }
+        };
+        for provider in info.providers.iter().flatten() {
+            let name = provider.name.as_deref().unwrap_or(&provider.id);
+            for model in provider.models.iter().flatten() {
+                add(&model.value, model, (provider.id.clone(), here.clone(), name.to_owned()));
+            }
+        }
+        for m in crate::provider_picker::elsewhere(info) {
+            // (its provider named apart from the same one here: Ollama on each of two hosts)
+            let id = format!("{}/{}", m.member, m.provider.id);
+            let name = m.provider.name.as_deref().unwrap_or(&m.provider.id);
+            add(&m.value, m.model, (id, m.host.to_owned(), name.to_owned()));
         }
     }
     let picked = model(settings);
     if !out.iter().any(|m| m.value == picked) && entry(&picked, &out).is_none() {
         out.push(MetaModel {
-            label: picked.clone(),
+            label: crate::models::unlisted_name(&picked),
             value: picked,
-            slug: None,
             efforts: vec![],
             provider: None,
         });
@@ -184,12 +174,21 @@ pub fn uses_codex(settings: &Settings) -> bool {
     crate::models::program(&model(settings)) == "codex"
 }
 
-/// A chat of Meta's keeps its provider and whether it runs commands: either changed since (or not known), Meta needs a
-/// new one.
+/// Whether a chat of Meta's goes on with the model picked now: one of the same program's; on a local model or another
+/// host's, that very one.
+pub fn goes_on(settings: &Settings, current: Option<&crate::wire::types::Session>) -> bool {
+    use crate::models::runs_on;
+    let picked = model(settings);
+    current.and_then(|s| s.model.as_ref()?.as_deref()).is_none_or(|on| {
+        on == picked || runs_on(on) == runs_on(&picked) && !matches!(runs_on(on), "pi" | "apple")
+    })
+}
+
+/// A chat of Meta's keeps its model's program and whether it runs commands: either changed since (or not known), Meta
+/// needs a new one.
 pub fn compatible(settings: &Settings, id: &str, current: Option<&crate::wire::types::Session>) -> bool {
-    let provider = |value: &str| crate::models::runs_on(value) == crate::models::runs_on(&model(settings));
     settings.meta_started.as_ref().and_then(|s| s.get(id)) == Some(&runs_commands(settings))
-        && current.and_then(|s| s.model.as_ref()?.as_deref()).is_none_or(provider)
+        && goes_on(settings, current)
 }
 
 /// A chat of Meta's kept as begun, with whether it runs commands (the last 20: older ones are listed in the left bar
@@ -269,7 +268,7 @@ pub fn runs_commands(settings: &Settings) -> bool {
 /// Meta's model's name as Model lists it.
 pub fn model_name(settings: &Settings, offered: &[MetaModel]) -> String {
     let value = model(settings);
-    entry(&value, offered).map_or(value, |m| m.label.clone())
+    entry(&value, offered).map_or_else(|| crate::models::unlisted_name(&value), |m| m.label.clone())
 }
 
 /// Effort's subtitle: only where its model takes none (a state the row can't otherwise show).
@@ -355,6 +354,42 @@ pub fn ellipsize(text: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn another_hosts_model_is_offered_as_this_machine_runs_it() {
+        let local = Where { via: WhereVia::Local, ..Default::default() };
+        let mut remote = Remote::new(0, "local".into(), local, FoundBy::Local);
+        remote.link = LinkState::Connected;
+        remote.info = Some(serde_json::from_value(json!({
+            "id": "here",
+            "providers": [{"id": "ollama", "name": "Ollama", "models": [{"value": "ollama/small", "tools": true}]}],
+            "mesh": {"members": [{"id": "studio", "name": "Studio", "providers": [
+                {"id": "ollama", "name": "Ollama", "http": true, "models": [
+                    {"id": "small", "value": "ollama/small"}, {"id": "big", "value": "ollama/big"},
+                    {"id": "mute", "value": "ollama/mute", "tools": false}
+                ]}
+            ]}]}
+        })).unwrap());
+        let mut app = AppState::default();
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut settings = Settings { meta_model: Some("ollama/small".into()), ..Default::default() };
+        let offered = models(&settings, &app);
+        let served: Vec<_> = offered.iter().filter(|m| m.provider.is_some()).map(|m| (m.label.as_str(), m.value.as_str())).collect();
+        assert_eq!(served, [
+            ("small", "ollama/small"),
+            ("small", "openai/mesh-studio-ollama/small"),
+            ("big", "openai/mesh-studio-ollama/big"),
+        ]);
+        assert_eq!(listed(&settings, &offered).iter().filter(|m| m.label == "small").count(), 1);
+        let (hosts, on) = providers(&settings, &offered).unwrap();
+        assert_eq!((hosts.len(), on.as_str()), (2, "ollama"));
+        let there = provider_model(&settings, &offered, &hosts[1].1[0].0).unwrap();
+        assert_eq!(there, "openai/mesh-studio-ollama/small");
+        settings.meta_model = Some(there);
+        assert_eq!(providers(&settings, &offered).unwrap().1, "studio/ollama");
+        // (nothing known of the model: its name still, not what it's run by)
+        assert_eq!(model_name(&settings, &[]), "small");
+    }
+
     use super::*;
     use crate::hosts::{FoundBy, Remote};
     use crate::state::LinkState;

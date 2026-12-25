@@ -165,3 +165,61 @@ fn instance(pipe: &Path, only_me: &crate::OnlyMe, first: bool) -> io::Result<Ser
     // SAFETY: only_me's attributes and descriptor live through the call, which copies them.
     unsafe { options.create_with_security_attributes_raw(pipe, only_me.as_ptr()) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn run<T>(what: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(what)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_answers_while_its_listened_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        assert!(!answers(&path));
+        run(async {
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            assert!(answers(&path));
+            let (mut client, _) = (connect(&path).await.unwrap(), listener.accept().await.unwrap());
+            client.write_all(b"x").await.unwrap();
+        });
+        assert!(!answers(&path));
+        assert_eq!(run(connect(&path)).unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+    }
+
+    /// Clients one after another and at once; its name taken till it and all it let in are gone; what's written just
+    /// before an end is let go of still read by the other.
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_takes_each_client_and_gives_up_its_name() {
+        let path = std::path::PathBuf::from(format!("pipe-test-{}", std::process::id()));
+        assert!(!answers(&path));
+        assert_eq!(run(connect(&path)).unwrap_err().kind(), io::ErrorKind::NotFound);
+        run(async {
+            let mut listener = PipeListener::bind(&path).unwrap();
+            assert!(PipeListener::bind(&path).is_err(), "it's taken");
+            let mut held = Vec::new();
+            for n in 0..5u8 {
+                let (client, server) = tokio::join!(connect(&path), listener.accept());
+                let (mut client, mut server) = (client.unwrap(), server.unwrap());
+                server.write_all(&[n; 200_000]).await.unwrap();
+                drop(server);
+                let mut got = Vec::new();
+                client.read_to_end(&mut got).await.unwrap();
+                assert_eq!(got, vec![n; 200_000]);
+                held.push(client);
+            }
+            drop(listener);
+            assert!(!answers(&path), "no one's let in any more");
+            assert!(PipeListener::bind(&path).is_err(), "its name's held by those still there");
+            let mut beside = PipeListener::bind_beside(&path).unwrap();
+            let (client, server) = tokio::join!(connect(&path), beside.accept());
+            assert!(crate::owned_by_me(&client.unwrap()).unwrap() && server.is_ok());
+        });
+        assert!(!answers(&path));
+    }
+}

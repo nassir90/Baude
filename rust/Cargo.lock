@@ -1085,14 +1085,19 @@ version = "0.1.0"
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "baude-children",
  "baude-git",
  "baude-kube",
  "baude-mcp",
+ "baude-pipe",
  "baude-providers",
  "baude-telemetry",
+ "baude-wire",
  "client-core",
  "daemon-core",
+ "image",
+ "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "tokio",

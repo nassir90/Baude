@@ -68,6 +68,14 @@
     "why_host": "Their {$level} on the host",
     "why_started": "They started it",
     "warn_no_sandbox": "{$chat}'s agent has no sandbox: whoever may write to it has Host Write",
-    "warn_payer": "Chats they start use {$owner}'s subscriptions"
+    "warn_payer": "Chats they start use {$owner}'s subscriptions",
+    "owner_set": "{$name} owns this host: they always have Host Write",
+    "no_change_id": "That change isn't in the log",
+    "not_known": "No operator or machine by that id is known here",
+    "warn_machine": "{$name} has no operator: whoever uses it has this level",
+    "bad_profile": "A profile needs a name of its own, not a built-in one's",
+    "many_profiles": "This host has as many profiles as it can keep",
+    "profile_used": "A chat uses that profile",
+    "no_profile": "There's no such profile here"
   }
 }

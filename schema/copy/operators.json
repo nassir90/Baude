@@ -40,6 +40,18 @@
     "leaderboard": "Leaderboard",
     "by_operator": "By Operator",
     "unknown_operator": "Not recorded",
-    "speaks": "This is from {$name}, an operator {$level}, not from {$owner}, whose chat it is."
+    "speaks": "This is from {$name}, an operator {$level}, not from {$owner}, whose chat it is.",
+    "no_key": "The operator's key isn't on this machine",
+    "bad_picture": "A picture is a PNG or a JPEG of 256 kB at most",
+    "bad_card": "The operator's card doesn't check",
+    "unknown": "That operator isn't known here",
+    "no_name": "An operator needs a name",
+    "taken": "That machine is another operator's",
+    "not_yours": "Only its own operator can claim it",
+    "unknown_machine": "That machine isn't known here",
+    "none_yet": "Set up an operator on this host first",
+    "no_address": "This host isn't on a Tailscale network, which an invitation needs",
+    "many_invites": "Too many invitations are waiting to be used",
+    "not_joined": "The invitation couldn't be used: {$why}"
   }
 }

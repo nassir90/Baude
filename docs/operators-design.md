@@ -13,11 +13,12 @@ The wire types are in `schema/types` (`Operator`, `Grant`, `Share`, `Presence`, 
 - A machine acts for **one** operator. Its card (`OperatorCard`), carried in its mesh record, holds the signed profile
   and a certificate: "this member, with this key, acts for this operator". Records pass through other people's hosts,
   so a host believes a card only if both signatures check, the certificate names the member and key it has pinned, and
-  the operator's key is the one it saw first.
+  the operator's id is their key's.
 - **Your own machines:** the machine with your key signs a card for another of your machines (`operator_claim`). That
   machine takes it from its own user, or, while it has no operator, from one who already has Host Write there.
 - **Somebody new:** `operator_invite` makes a code for one use within a day, carrying the level they'll have.
   `operator_join` on their machine uses it. Their machine links to the host that made it; no ssh account is involved.
+- **A machine that links here over ssh** has a shell here, so it's given Host Write by name, which says no more than is so.
 - **Who a connection is:** an app on the machine itself, over ssh, or through a Baude server paired with it is the
   machine's operator: it could read the files anyway. One through the mesh is the operator of the signed tunnel's
   member. An unsigned tunnel is nobody, and gets nothing.
@@ -28,6 +29,36 @@ The wire types are in `schema/types` (`Operator`, `Grant`, `Share`, `Presence`, 
   friends. They get nothing. Only an invitation, or a level set by name, admits an operator to a host.
 - A machine has one operator because its OS user does. Two people sharing one OS account can't be told apart by
   anything Baude checks, so it doesn't pretend to.
+
+### What's signed, exactly
+
+Every host has to agree on these, whatever it's written in.
+
+- **An operator's id**: the first 16 bytes of the SHA-256 of their public key (its 32 bytes, not its base64), as a UUID
+  with version 8 and the RFC 9562 variant set. An id either is that key's or it isn't.
+- **A card**: `profile` and `cert` are JSON texts, each signed as it is, by the operator's key (`profile_sig`,
+  `cert_sig`). `taken` is the member's own signature of the same `cert` text: nobody can make another's machine theirs.
+  All three must check, the certificate must name the member and the key pinned for it, and its operator must be the
+  profile's. The newest `at` of each is kept. A record that comes without its card changes nothing: the last card stays.
+- **A tunnel's `signed`** also has `card` (the opener's), `acting` (the id of the operator a chat there acts for, when a
+  chat opened it) and `most` (that chat's level). What's allowed is the least of what the opening machine may do, what
+  `acting` may do and `most`. `sender` only names; nothing is allowed by it.
+
+### An invitation, exactly
+
+- **The code**: base64url without padding of the JSON `{"v": 1, "id", "key", "name", "addresses", "invite", "secret",
+  "until"}`: the inviting member's id, its key (base64), its name, where it listens (`tailnet` addresses), the
+  invitation's id, 16 random bytes (base64url without padding), and when it runs out in seconds.
+- **The joiner** pins that key for that id, dials an address, and says the meeting's first line with two things more:
+  `{"meet": <its id>, "nonce", "invite": {"id": <the invitation's>, "host": <its HostHello, with its card>, "proof"}}`.
+  `proof` is the base64 of HMAC-SHA256, keyed with the secret's 16 bytes, of these lines joined with `\n` (none after the
+  last): `baude invite 1`, the inviter's id, the joiner's id, the joiner's key (base64), the nonce of this line.
+- **The inviter** finds the invitation by its id, checks the proof, and refuses if the joiner has no card that checks,
+  or another key is pinned for its id. The meeting then goes on as any other: each end signs both nonces with its key.
+  Only once the joiner's signature checks is its key pinned, its card taken, its operator given the level, and the
+  invitation gone. A copy of the first line is no use to anybody without the joiner's key.
+- The inviter keeps the secret (it's needed to check the proof) in a file only its user can read.
+- A host with no Tailscale address can't invite: it says so (`operators.no_address`).
 
 ## Access: one ladder
 
@@ -47,7 +78,8 @@ one named machine, each with a level. There are no denials and no order: the hig
 
 **Baude Write only means something because of the sandbox.** Chats started at that level get a sandboxed policy the
 starter can't loosen, on programs that have a sandbox (Claude Code and Codex); others are refused with the reason.
-They may not start in the home folder or above it. What's left is said wherever the level is offered: files changed in
+They may not start in the home folder or above it, nor where the
+programs' settings or keys are. What's left is said wherever the level is offered: files changed in
 the chat's folder run when somebody runs them.
 
 **Old rules** become grants when a host first starts with this: each member gets the highest level their old

@@ -56,6 +56,10 @@
         "null"
       ],
       "description": "The change it undid."
+    },
+    "only": {
+      "type": "boolean",
+      "description": "It was to whether only those a chat's shared with may use it: was and now are \"only\", or null for not, and who is empty."
     }
   },
   "required": [

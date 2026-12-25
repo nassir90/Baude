@@ -5,7 +5,7 @@
   "properties": {
     "id": {
       "type": "string",
-      "description": "Their id: a UUID made with their key."
+      "description": "Their id, made from their key: the first 16 bytes of its SHA-256 as a UUID (version 8)."
     },
     "name": {
       "type": "string",

@@ -17,6 +17,10 @@
     "operator": {
       "$ref": "Operator.json",
       "description": "Them."
+    },
+    "card": {
+      "$ref": "OperatorCard.json",
+      "description": "operator_claim's, for the member it named: signed by the operator, for that member to take (operator_claim's card, sent to it)."
     }
   },
   "required": [

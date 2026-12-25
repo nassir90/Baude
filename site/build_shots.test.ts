@@ -14,6 +14,7 @@ import {
   type DaemonFeed,
   publishApk,
   publishDaemon,
+  stageApps,
   stageDaemon,
 } from "./build_shots.ts";
 
@@ -290,6 +291,79 @@ describe("daemon site feed (GitHub Release URLs)", () => {
     });
   });
 
+  it("a target the release hasn't got yet is taken from the newest one that has it, never older than the live one", async () => {
+    const { repo } = makeTestGitRepo("rust-v0.1.125", 2);
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "rust", "lib.rs"), "// newer\n");
+    git("commit", "-qam", "newer");
+    git("tag", "rust-v0.1.126");
+    git("push", "-q", "origin", "main", "--tags");
+    const daemonDir = path.join(makeTmp("baude-site-mixed-"), "daemon");
+    const routes: Record<string, { body: string | Record<string, unknown> }> = {};
+    await withServer(routes, async (baseUrl) => {
+      const before = releaseAssets("rust-v0.1.125", "0.1.125", baseUrl);
+      const now = releaseAssets("rust-v0.1.126", "0.1.126", baseUrl);
+      Object.assign(routes, before.shaRoutes, now.shaRoutes);
+      // (0.1.126 has no Intel Mac package, and Linux arm64's has no checksum yet)
+      const got = now.assets.filter((a) => !a.name.includes("x86_64-apple-darwin") && a.name !== "baude-daemon-0.1.126-aarch64-unknown-linux-gnu.tar.gz.sha256");
+      const release = { tag_name: "rust-v0.1.126", assets: got };
+      routes["/api/releases/tags/rust-v0.1.126"] = { body: release };
+      routes["/api/releases?per_page=100"] = {
+        body: [{ tag_name: "rust-v0.1.127", assets: [] }, { tag_name: "rust-v0.1.125", assets: before.assets }, release] as unknown as Record<string, unknown>,
+      };
+      const kept = { target: "aarch64-unknown-linux-gnu", versionCode: 3, versionName: "live", file: "https://example.com/live.tar.gz", size: 1, sha256: "b".repeat(64) };
+      routes["/live.json"] = { body: { daemons: [kept, { ...kept, target: "x86_64-apple-darwin", versionCode: 1 }] } };
+      await stageDaemon("rust-v0.1.126", { folder: daemonDir, live: `${baseUrl}/live.json`, repo, api: `${baseUrl}/api/releases/tags` });
+      const { daemons } = JSON.parse(fs.readFileSync(path.join(daemonDir, "baude-daemon.json"), "utf8")) as DaemonFeed;
+      const by = new Map(daemons.map((d) => [d.target, d]));
+      assert.equal(by.get("aarch64-apple-darwin")?.versionCode, 3);
+      assert.match(by.get("aarch64-apple-darwin")?.file ?? "", /0\.1\.126/);
+      assert.equal(by.get("x86_64-apple-darwin")?.versionCode, 2);
+      assert.match(by.get("x86_64-apple-darwin")?.file ?? "", /0\.1\.125/);
+      assert.deepEqual(by.get("aarch64-unknown-linux-gnu"), kept);
+    });
+  });
+
+  it("stageApps takes each target from the newest release that has it", async () => {
+    const folder = makeTmp("baude-site-apps-");
+    const routes: Record<string, { body: string | Record<string, unknown> }> = {};
+    await withServer(routes, async (baseUrl) => {
+      const app = (n: number, target: string, ext: string) => {
+        const name = `baude-gpui-0.1.${n}-${target}.${ext}`;
+        routes[`/sums/${name}`] = { body: `${sha256Hex(name)}  ${name}\n` };
+        return [
+          { name, size: 5, browser_download_url: `https://example.com/${name}` },
+          { name: `${name}.sha256`, size: 1, browser_download_url: `${baseUrl}/sums/${name}` },
+        ];
+      };
+      const mac = "aarch64-apple-darwin", intel = "x86_64-apple-darwin", linux = "x86_64-unknown-linux-gnu";
+      const newest = { tag_name: "rust-v0.1.9", assets: app(9, mac, "zip") };
+      routes["/api/releases/tags/rust-v0.1.9"] = { body: newest };
+      routes["/api/releases?per_page=100"] = {
+        body: [
+          { tag_name: "rust-v0.1.7", assets: [...app(7, mac, "zip"), ...app(7, intel, "zip"), ...app(7, linux, "tar.gz")] },
+          newest,
+          { tag_name: "rust-v0.1.8", assets: app(8, linux, "tar.gz") },
+        ] as unknown as Record<string, unknown>,
+      };
+      assert.equal(await stageApps("rust-v0.1.9", folder, `${baseUrl}/api/releases/tags`, null), 3);
+      const { apps } = JSON.parse(fs.readFileSync(path.join(folder, "baude-apps.json"), "utf8")) as { apps: { target: string; versionName: string; versionCode: number }[] };
+      assert.deepEqual(apps.map((a) => [a.target, a.versionName, a.versionCode]), [[mac, "0.1.9", 1009], [intel, "0.1.7", 1007], [linux, "0.1.8", 1008]]);
+
+      // (GitHub's list not read: the live feed stands for what the release lacks. Its placeholder isn't news, and a package
+      // that isn't what its .sha256 says isn't there)
+      delete routes["/api/releases?per_page=100"];
+      const live = { app: "gpui", target: linux, versionCode: 1006, versionName: "0.1.6", file: "https://example.com/6.tar.gz", size: 1, sha256: "c".repeat(64) };
+      routes["/live.json"] = { body: { apps: [live, { ...live, target: mac, versionCode: 3 }] } };
+      const bad = app(9, intel, "zip").map((a) => ({ ...a, digest: `sha256:${"d".repeat(64)}` }));
+      routes["/api/releases/tags/rust-v0.1.9"] = { body: { ...newest, assets: [...newest.assets, ...bad], body: "Its packages are added as each is built." } };
+      assert.equal(await stageApps("rust-v0.1.9", folder, `${baseUrl}/api/releases/tags`, `${baseUrl}/live.json`), 2);
+      const again = (JSON.parse(fs.readFileSync(path.join(folder, "baude-apps.json"), "utf8")) as { apps: { target: string; versionCode: number; notes?: string }[] }).apps;
+      assert.deepEqual(again.map((a) => [a.target, a.versionCode]), [[mac, 1009], [linux, 1006]]);
+      assert.doesNotMatch(again[0].notes ?? "", /as each is built/);
+    });
+  });
+
   it("publishDaemon enforces live monotonicity and rejects insecure http:// URLs or empty feeds", async () => {
     const root = makeTmp("baude-site-pub-");
     const daemonDir = path.join(root, "daemon");
@@ -317,6 +391,18 @@ describe("daemon site feed (GitHub Release URLs)", () => {
         );
       },
     );
+
+    // (each target's own version, not only the highest: none goes back, and none goes)
+    const linux = "x86_64-unknown-linux-gnu";
+    for (const [staged, why] of [
+      [[validEntry, { ...validEntry, target: linux, versionCode: 7 }], /x86_64-unknown-linux-gnu's versionCode 7 is below the live one's, 9/],
+      [[validEntry], /has none for x86_64-unknown-linux-gnu/],
+    ] as const) {
+      fs.writeFileSync(path.join(daemonDir, "baude-daemon.json"), JSON.stringify({ daemons: staged }));
+      await withServer({ "/live.json": { body: { daemons: [validEntry, { ...validEntry, target: linux, versionCode: 9 }] } } }, async (baseUrl) => {
+        await assert.rejects(() => publishDaemon(daemonDir, outDir, `${baseUrl}/live.json`), why);
+      });
+    }
 
     // Insecure http:// URL rejected
     fs.writeFileSync(

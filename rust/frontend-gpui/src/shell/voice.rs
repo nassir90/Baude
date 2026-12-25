@@ -884,6 +884,14 @@ impl Shell {
                     break;
                 }
             }
+            // (SCENE_PRESS=1: the notice's own button pressed)
+            if std::env::var_os("SCENE_PRESS").is_some() {
+                let _ = owner.update_in(cx, |s, window, cx| {
+                    let button = s.area.toasts.last().and_then(|t| t.button.clone());
+                    let (_, action) = button.expect("a button on the notice");
+                    s.toast_action(action, window, cx);
+                });
+            }
             eprintln!("recording done, still listening: {}", owner.update(cx, |s, _| s.voice.dictation.is_some()).unwrap_or(false));
         })
         .detach();
@@ -1788,7 +1796,7 @@ impl Shell {
                         .child(say("deps.title", &[]))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.voice.menu = false;
-                            this.open_settings(Some("dependencies"), window, cx);
+                            this.open_voice_dependencies(window, cx);
                         })),
                 )
         });

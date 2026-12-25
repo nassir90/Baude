@@ -155,10 +155,13 @@ impl Shell {
         window.focus(&self.overlay_focus, cx);
     }
 
-    pub(super) fn toast_action(&mut self, action: ToastAction, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
-            ToastAction::OpenDependencies => self.open_settings(Some("dependencies"), window, cx),
+            ToastAction::OpenDependencies => {
+                self.area.toasts.retain(|t| !matches!(t.button, Some((_, ToastAction::OpenDependencies))));
+                self.open_voice_dependencies(window, cx);
+            }
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
             ToastAction::RestoreGroups(before, picked, used) => {
                 if used.replace(true) {

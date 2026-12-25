@@ -1385,7 +1385,7 @@ impl EmissionView {
             offer_pick: None,
         };
         if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = crate::scene::Backdrop::start(path);
+            let (backdrop, mut frames) = crate::scene::start(path);
             me.backdrop = Some(backdrop);
             cx.spawn(async move |this, cx| {
                 use futures::StreamExt;
@@ -1573,6 +1573,7 @@ impl Render for EmissionView {
         let viewport = window.viewport_size();
         if let Some(b) = self.backdrop.as_mut() {
             b.show(crate::scene::View {
+                still: cx.reduce_motion(),
                 size: (
                     f32::from(viewport.width).max(1.) as u32,
                     f32::from(viewport.height).max(1.) as u32,

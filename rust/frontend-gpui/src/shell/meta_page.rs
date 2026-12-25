@@ -1447,7 +1447,7 @@ impl Shell{
             button("meta-mic")
                 .bg(ink.opacity(0.14))
                 .hover(move |s| s.bg(ink.opacity(0.22)))
-                .opacity(if hearing { self.voice.controls.pulse() } else { 1. })
+                .opacity(if hearing { self.voice.controls.pulse(cx.reduce_motion()) } else { 1. })
                 .child(super::view::tinted(icon, ink))
                 .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(true,w,cx)))
                 .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))

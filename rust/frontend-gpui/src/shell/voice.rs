@@ -2107,7 +2107,7 @@ impl Shell {
                             .p(px(3.))
                             .bg(color.opacity(if stop { 0.22 } else { 0.14 }))
                             .opacity(if call.hearing() {
-                                self.voice.controls.pulse()
+                                self.voice.controls.pulse(cx.reduce_motion())
                             } else {
                                 1.
                             })

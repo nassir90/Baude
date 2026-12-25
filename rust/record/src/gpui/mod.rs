@@ -853,7 +853,7 @@ impl Record {
             }
         }
         if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
+            let (backdrop, mut frames) = frontend_gpui::scene::start(path);
             me.backdrop = Some(backdrop);
             cx.spawn(async move |this, cx| {
                 use futures_util::StreamExt;

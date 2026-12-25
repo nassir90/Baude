@@ -395,7 +395,7 @@ impl BotPointer {
                 };
                 at = Some((from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e));
             }
-            Some(Current::Tap) => {
+            Some(Current::Tap) if !self.still => {
                 let k = (now - self.step_t) / t.press;
                 scale = 1.0 - 0.18 * (std::f64::consts::PI * k.min(1.)).sin();
             }
@@ -621,6 +621,7 @@ mod tests {
             let x = look.at.unwrap().0;
             assert_eq!(x > 0. && x < 500., halfway, "still: {still}, at {x}");
             assert_eq!(look.rings.len(), usize::from(still), "the press shown where it's pressed");
+            assert!(!still || p.look_at(2.05).scale == 1., "its own size kept through a press");
         }
     }
 

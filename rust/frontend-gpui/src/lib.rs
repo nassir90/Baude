@@ -1,5 +1,11 @@
 //! GPUI adapters for the shared Baude desktop models.
 
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+pub mod large_blocks;
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+#[global_allocator]
+static ALLOCATOR: large_blocks::LargeBlocks = large_blocks::LargeBlocks;
+
 #[cfg(feature = "gpui")]
 pub mod assets;
 #[cfg(feature = "gpui")]

@@ -2482,6 +2482,8 @@ pub(crate) struct Start {
     pub effort: Option<String>,
     pub fast: bool,
     pub ephemeral: bool,
+    /// It only reads, whatever its mode: an app's Meta.
+    pub reads: bool,
     /// Its account's catalog (catalog()'s).
     pub catalog: Vec<Choice>,
     pub mode: String,
@@ -2508,6 +2510,8 @@ pub(crate) struct CodexWire {
     model: String,
     catalog: Vec<Choice>,
     read_only: bool,
+    /// An app's Meta: what it asks to do beyond reading is declined, never put to the user.
+    reads: bool,
     mode: String,
     writable: Vec<String>,
     effort: Option<String>,
@@ -2573,7 +2577,7 @@ pub(crate) fn spawn(
 
 /// A chat's Codex thread's Wire, as it starts.
 fn wire(start: Start) -> CodexWire {
-    let read_only = start.ephemeral;
+    let read_only = start.ephemeral || start.reads;
     let mode = if read_only {
         "default".to_owned()
     } else {
@@ -2613,6 +2617,7 @@ fn wire(start: Start) -> CodexWire {
         model: start.model,
         catalog,
         read_only,
+        reads: start.reads,
         mode,
         writable: start.writable,
         effort,
@@ -3401,7 +3406,12 @@ impl CodexWire {
             || params.available_decisions.as_ref().and_then(Loose::get).is_none_or(|a| {
                 a.is_empty() || a.iter().any(|d| d.get().is_some_and(|d| d == "accept"))
             });
+        let mcp = params.meta.is_some();
         self.asks.insert(rid.key(), (rid.clone(), params));
+        if self.reads && !mcp {
+            // (allowed, it would run outside its read-only sandbox)
+            return self.decide(io, Some(&rid), false);
+        }
         if self.mode == "bypassPermissions" && !self.read_only && accepts {
             // (Bypass Permissions asks nothing: what Codex still asks, with a thread's approvals as they were before
             // the mode changed (its MCP tools'), or a turn started before it did, allowed at once: BaudeInternal#697)
@@ -3953,6 +3963,7 @@ mod tests {
             effort: Some("high".into()),
             fast: false,
             ephemeral: false,
+            reads: false,
             catalog: catalog_of(&listed(&[
                 json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}),
@@ -4601,6 +4612,30 @@ mod tests {
         .map(|a| json!(auth_tokens(&serde_json::to_vec(&a).unwrap())));
         let f = json!({"usage": usage, "auth": auth});
         json!({"a": a, "b": b, "c": c, "d": d, "e": e, "f": f})
+    }
+
+    #[test]
+    fn an_apps_meta_only_reads_whatever_mode_its_started_in() {
+        let mut meta = start("codex/gpt-5.5", None);
+        (meta.reads, meta.mode) = (true, "bypassPermissions".into());
+        let w = wire(meta);
+        assert!(w.read_only && w.mode == "default");
+        // (what it asks to do outside its sandbox isn't the user's to allow; its app's own tools are asked about)
+        let mut w = w;
+        let mut io = Io::default();
+        for method in ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"] {
+            w.patches.insert("c1".into(), vec![]);
+            let params = serde_json::from_value(json!({"command": "touch x", "itemId": "c1"})).unwrap();
+            w.approval(&mut io, method, RpcId::Num(51), params);
+        }
+        assert!(io.emit.is_empty() && w.asks.is_empty());
+        assert_eq!(io.write, vec![json!({"id": 51, "result": {"decision": "decline"}}); 2]);
+        let params = json!({"serverName": "app", "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "show", "tool_params": {}}});
+        w.approval(&mut io, "mcpServer/elicitation/request", RpcId::Num(52), serde_json::from_value(params).unwrap());
+        assert_eq!(io.emit.len(), 1);
+        let mut chat = start("codex/gpt-5.5", None);
+        chat.mode = "bypassPermissions".into();
+        assert!(!wire(chat).read_only);
     }
 
     #[test]

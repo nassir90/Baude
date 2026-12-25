@@ -16,7 +16,7 @@ const MOST: Duration = Duration::from_secs(15);
 fn shoot(suffix: &str, window: &mut Window, cx: &mut gpui::App) {
     window.draw(cx).clear(cx);
     let to = std::env::args().skip_while(|a| a != "--snapshot").nth(1);
-    if let (Some(to), Ok(image)) = (to, crate::shell::snapshot_image(window)) {
+    if let (Some(to), Ok(image)) = (to, frontend_gpui::snapshot::image(window)) {
         let _ = image.save(to.replace(".png", &format!("{suffix}.png")));
     }
 }
@@ -58,10 +58,14 @@ impl Hands<'_> {
     }
 
     async fn click(&mut self, position: Point<gpui::Pixels>) {
+        self.click_count(position, 1).await;
+    }
+
+    async fn click_count(&mut self, position: Point<gpui::Pixels>, click_count: usize) {
         let button = MouseButton::Left;
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
-        self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
-        self.event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count, ..Default::default() }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count, ..Default::default() }));
         self.until("where the press was from forgotten with its click", |shell, _, _| shell.pressed_from.is_none()).await;
     }
 
@@ -165,13 +169,16 @@ impl Hands<'_> {
     async fn spotted(&mut self, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
         let start = Instant::now();
         loop {
-            let found = self.cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                let image = crate::shell::snapshot_image(window).ok()?;
+            let _ = self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            frontend_gpui::snapshot::presented(self.cx.background_executor()).await;
+            let found = self.cx.update(|window, _| {
+                let image = frontend_gpui::snapshot::image(window).ok()?;
                 let near = |p: &image::Rgba<u8>| (0..3).all(|i| p[i].abs_diff(colour[i]) <= 3);
                 let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);
+                // (the topmost of that colour: another lower down, as a link in the line over the message box, isn't it)
+                let mut first = None;
                 for (px, py, p) in image.enumerate_pixels() {
-                    if near(p) {
+                    if near(p) && py <= *first.get_or_insert(py) + 100 {
                         (n, x, y) = (n + 1, x + u64::from(px), y + u64::from(py));
                     }
                 }
@@ -470,13 +477,25 @@ impl Shell {
                     from = shell.list.logical_scroll_top().item_ix;
                     shell.chat_sel.as_ref().is_some_and(|s| s.selects())
                 }).await;
-                hands.event(held(gpui::point(middle.x, y)));
-                hands
-                    .until(&format!("held at the {edge}, the chat scrolls on"), |shell, _, _| {
-                        let now = shell.list.logical_scroll_top().item_ix;
-                        if up { now + 8 <= from } else { now >= from + 8 }
-                    })
-                    .await;
+                // (held still. The machine's own pointer can be read into the hidden window meanwhile: put back then only)
+                let at = gpui::point(middle.x, y);
+                let mut there = false;
+                for _ in 0..10 {
+                    hands.event(held(at));
+                    hands
+                        .until(&format!("held at the {edge}, the chat scrolls on"), |shell, window, _| {
+                            let now = shell.list.logical_scroll_top().item_ix;
+                            there = if up { now + 8 <= from } else { now >= from + 8 };
+                            there || window.mouse_position() != at
+                        })
+                        .await;
+                    if there {
+                        break;
+                    }
+                }
+                if !there {
+                    fail(&format!("held at the {edge}, its pointer its own"), hands.cx);
+                }
                 hands.until("what's scrolled past selected too", |shell, _, _| shell.sel_span().is_some_and(|(a, b)| a.0.abs_diff(b.0) > 12)).await;
                 if up {
                     let _ = hands.cx.update(|window, cx| shoot("", window, cx));
@@ -507,6 +526,101 @@ impl Shell {
                 hands.until(&format!("all of it copied from block {at}"), |shell, _, _| copied(&shell.chat_sel_text().unwrap_or_default()) == (1, 60, 60)).await;
             }
             eprintln!("select-edge passed");
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `copy-tools` and `copy-tools:frame` (#756), in a chat with one of each kind of card, some open and some folded, in
+    /// the Baude window or one of its own: what's copied of it is the same wherever it's scrolled to, all of it selected
+    /// or from the middle of one text to the middle of another.
+    pub(in crate::shell) fn scene_copy_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let main = self.window;
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            hands.until("the chat's cards", |shell, _, _| shell.shown.len() > 80 && shell.list.viewport_bounds().size.height > px(300.)).await;
+            hands.cx.background_executor().timer(Duration::from_secs(1)).await;
+            if hands.framed(main) {
+                eprintln!("copy-tools: in a window of its own");
+            }
+            let count = hands.owner.read_with(hands.cx, |shell, _| shell.shown.len()).unwrap_or(0);
+            let mut first = String::new();
+            for at in (0..count).step_by(3) {
+                hands.until("the whole chat selected", |shell, _, cx| {
+                    shell.list.set_follow_mode(gpui::FollowMode::Normal);
+                    shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                    shell.chat_select_all(cx);
+                    true
+                }).await;
+                // (drawn there twice over: a card measured as it's first drawn)
+                for _ in 0..2 {
+                    hands.until("drawn there", |_, _, cx| { cx.notify(); true }).await;
+                }
+                let mut read = String::new();
+                hands.until("copied", |shell, _, _| { read = shell.chat_sel_text().unwrap_or_default(); true }).await;
+                if at == 0 {
+                    first = read;
+                } else if read != first {
+                    let (a, b): (Vec<&str>, Vec<&str>) = (first.lines().collect(), read.lines().collect());
+                    let n = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+                    let near = |l: &[&str]| l[n.saturating_sub(2)..(n + 4).min(l.len())].join(" | ");
+                    fail(&format!("the same copied from the top and from block {at}: {} lines and {}, at the top {:?}, there {:?}", a.len(), b.len(), near(&a), near(&b)), hands.cx);
+                }
+            }
+            for word in ["cat plan.txt\nls beds\nnorth\nsouth", "ls opened", "mcp__garden__beds", "    return 3", "− b = 2", "+ c = 4", "one = 1", "second line", "how deep", "Two are empty.", "then leeks", "+ same\n+ same", "carrot 1\n", "carrot 90", "exit status 1", "opened.txt", "only its output", "Weed it all.", "It's weeded.", "Row 12", "Thanks, noted.", "gets the sun", "The path is next.", "All 14 checks", "Leave the south one.", "Which bed first?", "Look after", "The hose"] {
+                if !first.contains(word) {
+                    fail(&format!("{word:?} copied"), hands.cx);
+                }
+            }
+            for word in ["kept shut", "never copied", "baude-sender"] {
+                if first.contains(word) {
+                    fail(&format!("{word:?} left out"), hands.cx);
+                }
+            }
+            eprintln!("copy-tools: all {} lines, the same from {} places", first.lines().count(), count.div_ceil(3));
+            // (from partway through a text to partway through another; back up; and both ends in one card)
+            for (what, a, b) in [("down", (0, 0.5), (1, 0.6)), ("up", (13, 0.7), (10, 0.4)), ("in one card", (13, 0.4), (13, 0.8)), ("within two messages", (2, 0.3), (5, 0.3)), ("past a long output", (45, 0.5), (47, 0.5)), ("out of a long output", (46, 0.4), (48, 0.5))] {
+                hands.until("scrolled to it", |shell, _, _| {
+                    shell.list.scroll_to(gpui::ListOffset { item_ix: a.0.min(b.0), offset_in_item: px(0.) });
+                    true
+                }).await;
+                hands.until(&format!("selected {what}"), |shell, _, cx| {
+                    let place = |(ix, down): (usize, f32)| shell.list.bounds_for_item(ix).map(|b| gpui::point(b.center().x - px(200.).min(b.size.width / 2. - px(100.)), b.top() + b.size.height * down));
+                    let (Some(from), Some(to)) = (place(a), place(b)) else { return false };
+                    shell.chat_select_between(from, to, cx)
+                }).await;
+                hands.until("drawn", |_, _, _| true).await;
+                let (mut here, mut whole) = (String::new(), false);
+                hands.until("copied where it is", |shell, _, _| {
+                    here = shell.chat_sel_text().unwrap_or_default();
+                    whole = here.is_empty();
+                    true
+                }).await;
+                if whole {
+                    fail(&format!("something selected {what}"), hands.cx);
+                }
+                if what == "within two messages" && !(here.starts_with(|c: char| c != 'B') && here.contains("the front.") && !here.trim_end().ends_with("the front.")) {
+                    fail(&format!("part of each message, not {here:?}"), hands.cx);
+                }
+                eprintln!("copy-tools: {what}, {} lines from {:?}", here.lines().count(), here.chars().take(60).collect::<String>());
+                if what == "in one card" {
+                    let _ = hands.cx.update(|window, cx| shoot("", window, cx));
+                }
+                for at in [count - 1, 30, 0] {
+                    hands.until("scrolled away", |shell, _, _| {
+                        shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                        true
+                    }).await;
+                    hands.until("drawn there", |_, _, _| true).await;
+                    let mut read = String::new();
+                    hands.until("copied", |shell, _, _| { read = shell.chat_sel_text().unwrap_or_default(); true }).await;
+                    if read != here {
+                        fail(&format!("{what}, the same copied from block {at}: there {read:?}"), hands.cx);
+                    }
+                }
+            }
+            eprintln!("copy-tools passed");
             let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();
@@ -1052,5 +1166,85 @@ impl Shell {
             app.update(|cx| cx.quit());
         })
         .detach();
+    }
+}
+
+impl Shell {
+    /// One viewer, two recordings. Let × keep the first draft. Catch the next
+    /// recording's ↵ at the send decision so no message can reach an agent.
+    pub(in crate::shell) fn scene_viewer_mic(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let media = linked_media::File::here(path.as_ref()).expect("local media fixture").shown();
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx };
+            let _ = hands.owner.update(hands.cx, |shell, _| shell.voice.scene_foreground = true);
+            let speaker = hands.listen().await;
+            hands.until("opening media", |shell, window, cx| {
+                shell.composer.update(cx, |input, cx| input.focus(window, cx));
+                shell.open_picture(&media, None, window, cx);
+                true
+            }).await;
+            hands.cx.background_executor().timer(Duration::from_millis(850)).await;
+            let _ = hands.cx.update(|window, cx| shoot("-viewer", window, cx));
+            let size = hands.cx.update(|window, _| window.viewport_size()).unwrap();
+            let playback = matches!(media.media.as_ref().unwrap().kind, client_core::linked_media::Kind::Audio | client_core::linked_media::Kind::Video);
+            let at = |x, y| point(size.width - px(x), size.height - px(y) - px(if playback { 38. } else { 0. }));
+            hands.click(at(42., 27.)).await;
+            hands.until("voice card", |s, _, _| s.viewer_card().is_some()).await;
+            let _ = hands.cx.update(|window, cx| shoot("-open", window, cx));
+            hands.click(at(181., 35.)).await;
+            hands.until("paused", |s, _, _| s.voice.dictation.as_ref().is_some_and(|d| d.mic_muted())).await;
+            hands.click(at(181., 35.)).await;
+            hands.until("resumed", |s, _, _| s.voice.dictation.as_ref().is_some_and(|d| !d.mic_muted())).await;
+            hands.click(at(130., 59.)).await;
+            hands.until("session search has the keyboard", |s, w, cx| {
+                s.viewer_card().and_then(|c| c.search.as_ref()).is_some_and(|search| {
+                    gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(w)
+                })
+            }).await;
+            let _ = hands.cx.update(|window, cx| shoot("-search", window, cx));
+            hands.key("escape", false);
+            hands.key("escape", true);
+            hands.up("escape");
+            hands.until("card after search", |s, window, _| {
+                s.viewer_card().is_some_and(|c| c.search.is_none()) && s.lightbox_focus(window).is_some_and(|f| f.is_focused(window))
+            }).await;
+            hands.key("escape", false);
+            hands.key("escape", true);
+            hands.up("escape");
+            hands.until("viewer after card", |s, window, _| s.viewer_card().is_none() && s.lightbox_focus(window).is_some()).await;
+            hands.say(&speaker, "Still listening.", "Still listening.").await;
+            hands.click(at(42., 27.)).await;
+            let _ = hands.cx.update(|window, cx| shoot("-words", window, cx));
+            hands.until("caption expires", |s, _, _| s.widget_look().is_some_and(|look| look.caption.is_empty())).await;
+            hands.click(at(147., 35.)).await;
+            hands.until("× keeps the draft", |s, w, cx| {
+                s.voice.dictation.is_none() && s.lightbox_focus(w).is_some() && s.composer.read(cx).value().trim() == "Still listening."
+            }).await;
+            let _ = hands.owner.update(hands.cx, |s, cx| {
+                s.voice.epoch += 1;
+                s.voice.dictation = Some(baude_voice::Dictation::scripted(&s.composer.read(cx).value(), Duration::ZERO).0);
+                cx.notify();
+            });
+            hands.until("next recording collapsed", |s, _, _| s.viewer_card().is_none()).await;
+            hands.click(at(37., 27.)).await;
+            hands.click_count(at(37., 27.), 2).await;
+            hands.until("double-clicking the mic sends nothing", |s, _, cx| {
+                let draft = s.composer.read(cx).value();
+                let d = s.voice.dictation.as_mut().unwrap();
+                assert!(d.listening() && d.poll_editor(&draft).is_none());
+                s.viewer_card().is_some()
+            }).await;
+            hands.click(at(37., 35.)).await;
+            hands.until("↵ sends once and ends dictation", |s, w, cx| {
+                let draft = s.composer.read(cx).value();
+                let d = s.voice.dictation.as_mut().unwrap();
+                assert!(matches!(d.poll_editor(&draft), Some(Ok(SpaceAction::Send { now: false }))));
+                assert!(d.poll_editor(&draft).is_none());
+                assert!(s.dictation_leaves(&draft, false, cx).is_some());
+                s.voice.dictation.is_none() && s.lightbox_focus(w).is_some()
+            }).await;
+            eprintln!("voice:viewer-mic passed for {}", media.name);
+        }).detach();
     }
 }

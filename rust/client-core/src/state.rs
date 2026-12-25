@@ -51,6 +51,8 @@ pub struct HostState {
     pub link: LinkState,
     /// The order supplied by the host is newest first.
     pub chats: Vec<Session>,
+    /// Its chats have come on the connection there's now: one missing from them isn't there.
+    pub chats_listed: bool,
     pub inbox: Vec<InboxAsk>,
     /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
     pub inbox_listed: bool,
@@ -330,6 +332,7 @@ impl HostState {
                         }
                     }
                     self.chats = chats;
+                    self.chats_listed = true;
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
@@ -957,6 +960,8 @@ settings! {
     /// Meta's conversations, on this machine's host, oldest first: the last is the one its page goes on with; none of
     /// them listed in the left bar (they're Meta's page's).
     meta_chats: Vec<String>,
+    /// Whether each of those was started to run commands; one not here (an older version's) isn't gone on with.
+    meta_started: BTreeMap<String, bool>,
     /// Each chat's Signal switches (on, links), the most recently changed last.
     signal_chats: SignalChats,
     /// Signal's reader: its model and budget (dollars).

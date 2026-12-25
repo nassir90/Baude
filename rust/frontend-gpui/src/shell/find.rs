@@ -70,8 +70,8 @@ pub(super) fn said<'a>(block: &'a ChatBlock, disclosed: &std::collections::BTree
     let open = |key: String| disclosed.contains(&(key, false));
     match block {
         ChatBlock::User(text) => Cow::Borrowed(client_core::sender::said_by(text).map_or(text.as_str(), |(_, said)| said)),
-        ChatBlock::Compaction(c) if !c.summary.as_deref().is_some_and(|s| open(super::view::compaction_key(s))) => Cow::Borrowed(""),
-        ChatBlock::Fold { title, text } if !open(super::view::fold_key(title, text)) => Cow::Borrowed(""),
+        ChatBlock::Compaction(c) if c.summary.is_none() || !open(super::copied_text::compaction_key(c)) => Cow::Borrowed(""),
+        ChatBlock::Fold { title, text } if !open(super::copied_text::fold_key(title, text)) => Cow::Borrowed(""),
         _ => Cow::Borrowed(client_core::find::block_text(block)),
     }
 }

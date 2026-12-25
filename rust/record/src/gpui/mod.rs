@@ -16,7 +16,7 @@ use client_core::{
     copy::say,
     record::{
         BACKUP_EVERY_S, HOME, SAVE_MS, RIGHT_PAGES, TabTarget, backup_zip, book, hosted,
-        export::{export_zip, size_text, zip_sizes},
+        export::{export_zip, zip_sizes},
         pages::{LINK_RE, page_target, resolve_page, short_page},
         short_dir,
         store::{Notebook, OpenChat, Store},
@@ -115,6 +115,7 @@ pub fn run(launch: Launch) -> ExitCode {
                             gpui_theme::follow_appearance(window);
                         }
                         let view = cx.new(|cx| {
+                            link_hooks(window.window_handle().window_id(), cx.weak_entity(), cx);
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.scale = scale;
                             me.apply_sizes();
@@ -192,6 +193,11 @@ enum SignalView {
 }
 
 use client_core::record::meta::PageMark;
+
+/// An exported file's size, as the file manager will say it.
+fn size_said(n: usize) -> String {
+    client_core::size::said(Some(n as f64), client_core::size::Bytes::Decimal)
+}
 
 fn page_tint(mark: &PageMark, cx: &App) -> gpui::Hsla {
     use frontend_gpui::theme::{number_or, token_or};
@@ -346,6 +352,8 @@ pub struct Record {
     /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list):
     /// the dropdown's hosts, each one's notebooks and Bots' docs through it.
     network: client_core::network::Network,
+    /// A link right-clicked: its menu.
+    link_menu: Option<gpui_kit::menu::MenuAt>,
     /// The host picked's notebooks read at least once since it was picked; its first notebook to be opened once they
     /// are (picked from the dropdown), and now (they're in).
     read_once: bool,
@@ -535,6 +543,7 @@ impl Record {
             card_epoch: 0,
             feedback: Default::default(),
             fixes: Default::default(),
+            link_menu: None,
             res_views: Default::default(),
             res_settings,
             host_search: frontend_gpui::host_list::search(window, cx),
@@ -587,7 +596,7 @@ impl Record {
             review_at: None,
             decided: Default::default(),
         };
-        me.meta_connect(cx);
+        me.meta_connect(window, cx);
         // (settings.json followed, Baude's: the accent applied as it's picked (cross-faded, as Baude's), the theme
         // Record started with kept, for Theme's row to say a new one's from the next start)
         me.started_theme = me.res_settings.theme().map(str::to_owned);
@@ -785,6 +794,17 @@ impl Record {
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             me.meta_scene(text.to_owned(), window, cx);
         }
+        // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
+        #[cfg(feature = "snapshot")]
+        for (i, call) in launch.scene.iter().filter_map(|s| s.strip_prefix("meta-tool:")).enumerate() {
+            let (tool, args) = call.split_once(':').unwrap_or((call, "{}"));
+            let (tool, args) = (tool.to_owned(), args.to_owned());
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500 + 300 * i as u64)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.meta_tool_scene(&tool, &args, window, cx));
+            })
+            .detach();
+        }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {
             let text = text.replace("\\n", "\n");
@@ -918,7 +938,7 @@ impl Record {
                         cx.spawn_in(window, async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(2)).await;
                             let _ = this.update_in(cx, |this, window, cx| {
-                                if let Some(host) = this.host_pages.access.first().map(|a| a.host.clone()) {
+                                if let Some(host) = this.host_pages.access_listed.first().cloned() {
                                     this.edit_group(&host, None, window, cx);
                                 }
                             });
@@ -1725,7 +1745,7 @@ impl Record {
                         .flex_col()
                         .gap_2()
                         .when(!body.is_empty(), |el| {
-                            el.child(div().text_center().child(body.clone()))
+                            el.child(div().text_center().child(frontend_gpui::words::words("alert-body", body.clone())))
                         })
                         .child(Input::new(&entry))
                         .into_any_element(),
@@ -1778,7 +1798,7 @@ impl Record {
             Alert {
                 heading: heading.clone().into(),
                 body: (!body.is_empty())
-                    .then(|| div().text_center().child(body.clone()).into_any_element()),
+                    .then(|| div().w_full().text_center().child(frontend_gpui::words::words("alert-body", body.clone())).into_any_element()),
                 tall: if body.is_empty() { 0. } else { 44. },
                 cancel: say("common.cancel", &[]).into(),
                 ok: doing.clone().into(),
@@ -2793,7 +2813,7 @@ impl Record {
     fn copy_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::record::transcripts::plain_words;
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
-        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let picked = gpui_kit::text::selected_as_written(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
             // (this chat's own message: a selection left in another chat's names none of these)
             let at = (0..c.records.items.len()).position(|i| said_view(&view, c, i))?;
@@ -3073,8 +3093,8 @@ impl Record {
             cx.spawn(async move |this, cx| {
                 let (alone, whole) = task.await;
                 let said = match whole {
-                    Some(whole) => format!("{}, or {} with glossary and chats", size_text(alone), size_text(whole)),
-                    None => format!("{}; with glossary and chats, not known", size_text(alone)),
+                    Some(whole) => format!("{}, or {} with glossary and chats", size_said(alone), size_said(whole)),
+                    None => format!("{}; with glossary and chats, not known", size_said(alone)),
                 };
                 let _ = this.update(cx, |this, cx| {
                     if !this.accepts_settings(&visit) { return; }
@@ -3401,15 +3421,7 @@ impl Record {
         // (the host picked isn't there, or is deactivated: said over its notebooks, as they were last listed
         // (P211-3))
         let note = self.host_note().map(|said| {
-            div()
-                .mx(px(tree::MARGIN))
-                .mt(px(tree::SPACE))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(theme.warning.opacity(0.15))
-                .text_size(px(body * 0.85))
-                .child(said)
+            frontend_gpui::host_list::away_note(said, body * 0.85, &theme).mx(px(tree::MARGIN)).mt(px(tree::SPACE))
         });
         let sidebar = div()
             .w(px(SIDE_WIDTH))
@@ -3975,7 +3987,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                            .selectable(true).passage_marks(marks.clone()),
+                                            .links_from(found_links).selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
@@ -3986,11 +3998,11 @@ impl Record {
                             let red = c.unexplained.of(i, text);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .selectable(true).passage_marks(marks.clone()).red_words(red.clone())
+                                    .links_from(found_links).selectable(true).passage_marks(marks.clone()).red_words(red.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, red.as_ref(), &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).selectable(true).passage_marks(marks.clone()).red_words(red.clone()).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).links_from(found_links).selectable(true).passage_marks(marks.clone()).red_words(red.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -4000,7 +4012,7 @@ impl Record {
                             .child(
                                 TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                     .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .selectable(true).passage_marks(marks.clone()),
+                                    .links_from(found_links).selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -4127,6 +4139,14 @@ impl Render for Record {
             use client_core::prefs::GeneralSettings as _;
             self.window_logo.sync("record", self.res_settings.accent(), window);
         }
+        // (a chat's folder that's gone, a removed worktree, still says whose chat it is)
+        let folder = self.project.folder.clone().or_else(|| match self.tabs.get(self.selected) {
+            Some(Tab::Chat(open)) => Some(open.chat.cwd.clone()).filter(|cwd| !cwd.is_empty()),
+            _ => None,
+        });
+        frontend_gpui::link_pills::set_place(
+            self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())).zip(folder),
+        );
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         self.resume_meta_send(window, cx);
         if !self.project.loading && let Some(name) = self.project.pending.take() {
@@ -4167,6 +4187,7 @@ impl Render for Record {
             .name_card
             .as_ref()
             .map(|(item, at)| frontend_gpui::ref_list::card(&frontend_gpui::ref_list::Row { item: item.clone(), face: None }, *at, cx));
+        let link_menu = self.link_menu.as_ref().map(gpui_kit::menu::MenuAt::view);
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
@@ -4642,6 +4663,7 @@ impl Render for Record {
             .children(databases)
             .children(signal_pops)
             .children(name_card)
+            .children(link_menu)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
             .children(group_editor)
@@ -4689,6 +4711,25 @@ impl Record {
             return true;
         }
         in_meta && self.meta_cancel_revert(window, cx)
+    }
+
+    /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
+    fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::menu::{MenuAt, PopupMenu, PopupMenuItem};
+        let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
+        if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
+            items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
+            }));
+        }
+        self.link_menu = Some(MenuAt::open(
+            at,
+            None,
+            window,
+            cx,
+            |menu, _, _| items.into_iter().fold(menu, PopupMenu::item),
+            |this: &mut Self| this.link_menu = None,
+        ));
     }
 
     /// The chat read beside the notes: the tab shown if it's a chat, else the one read last.
@@ -5639,12 +5680,65 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
     }
 
     fn signal_find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
-        client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect()
+        found_links(text)
     }
 
-    fn signal_open_url(_this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
-        cx.open_url(url);
+    fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
+        if !open_feedback_issue(this, url, cx) {
+            cx.open_url(url);
+        }
     }
+
+    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
+        let copied = match link {
+            frontend_gpui::signal_ui::LinkAt::Url(url) => client_core::links::Copied::Link(url),
+            frontend_gpui::signal_ui::LinkAt::Name(copied) => copied,
+        };
+        let _ = this.update(cx, |this, cx| {
+            this.show_link_menu(copied, at, window, cx);
+        });
+    }
+}
+
+/// Links in Record's Markdown as Baude's replies have them: addresses in plain text linked, pull requests' as pills (where
+/// they stand asked of this machine's host), a right-click's menu.
+fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App) {
+    gpui_kit::text::set_link_finder(web_links);
+    let reached = me.clone();
+    frontend_gpui::link_pills::install(
+        move |host, cx| Some((reached.upgrade()?.read(cx).network.client(host)?, bots_runtime().handle().clone())),
+        cx,
+    );
+    let opened = me.clone();
+    gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
+    gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
+        in_window.window_handle().window_id() == window
+            && me
+                .update(cx, |this, cx| {
+                    this.show_link_menu(client_core::links::Copied::Link(url.to_owned()), at, in_window, cx);
+                })
+                .is_ok()
+    });
+}
+
+/// A link to an issue of Baude's own feedback, on Ongoing Feedback; false for any other.
+fn open_feedback_issue(me: &gpui::WeakEntity<Record>, url: &str, cx: &mut App) -> bool {
+    client_core::feedback::is_feedback_issue(url)
+        && me
+            .update(cx, |this, cx| {
+                this.open_fixes(cx);
+                frontend_gpui::fixes_ui::open_issue(this, url, cx);
+            })
+            .is_ok()
+}
+
+fn web_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect()
+}
+
+/// The web addresses in a chat's text, and the bare #12s that are its repository's pull requests.
+fn found_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    frontend_gpui::link_pills::with_bare(text, web_links(text))
 }
 
 /// Record's Settings as the host of Baude's host pages (frontend_gpui::host_pages): their state and Record's host

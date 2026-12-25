@@ -11,6 +11,10 @@ use gpui::{
     div,
 };
 
+#[path = "voice_viewer.rs"]
+mod viewer;
+pub(super) use viewer::ViewerCard;
+
 #[cfg(feature = "snapshot")]
 #[path = "voice_media_scene.rs"]
 mod media_scene;
@@ -40,6 +44,8 @@ pub(super) struct Voice {
     pub(super) drawer_frame: Option<gpui::AnyWindowHandle>,
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
+    #[cfg(feature = "snapshot")]
+    scene_foreground: bool,
     /// The floating card's window, while it's open.
     card: Option<gpui::AnyWindowHandle>,
     failed_card: Option<super::voice_widget::Look>,
@@ -102,7 +108,7 @@ impl Voice {
     }
 
     pub(super) fn widget_active(&self, epoch: u64) -> bool {
-        self.epoch == epoch && self.floating
+        self.epoch == epoch
             && (self.call.is_some() || self.dictation.as_ref().is_some_and(|d| d.listening()))
     }
 
@@ -160,6 +166,13 @@ impl Voice {
             self.stop();
         }
     }
+    /// The chat a call's in begun again as another (a New session moved to another host): its call goes with it.
+    pub fn moved(&mut self, old: &HostItem, new: &HostItem) {
+        if self.owner.as_ref() == Some(old) {
+            self.owner = Some(new.clone());
+            self.cursor = 0;
+        }
+    }
     pub fn bind_new(&mut self, chat: &HostItem, epoch: Option<u64>) {
         if self.dictation.is_some() && self.dictation_owner.is_none() {
             self.dictation_owner = Some(chat.clone());
@@ -182,7 +195,7 @@ impl Shell {
     /// The box dictated into sent, holding `current`: its words leave with it, dictation going on for the next message
     /// unless this ends it (`end`, the card's ↵, one stopped already).
     pub(super) fn dictation_leaves(&mut self, current: &str, end: bool, cx: &mut Context<Self>) -> Option<Leaves> {
-        let card = self.voice.floating.then(|| self.widget_look()).flatten();
+        let card = (self.voice.floating || self.viewer_card().is_some()).then(|| self.widget_look()).flatten();
         let words = baude_voice::Dictation::leave(&mut self.voice.dictation, current, end)?;
         let over = self.voice.dictation.is_none();
         if over {
@@ -944,6 +957,7 @@ impl Shell {
     pub(super) fn watch_dictation(&self, composer: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gesture) = &self.voice.dictation else { return };
         let mut ready = false;
+        let mut caption_visible = false;
         let started = gesture.started();
         let epoch = self.voice.epoch;
         let editor = self.voice.draft_target.is_some();
@@ -965,6 +979,8 @@ impl Shell {
                         let moved = chat && owner != this.voice.dictation_owner;
                         let blocked = chat && this.read_only().0;
                         let foreground = window.is_window_active();
+                        #[cfg(feature = "snapshot")]
+                        let foreground = foreground || this.voice.scene_foreground;
                         // Only the initial hold needs focus. The editor still owns its
                         // recording under a menu, image, page or another application.
                         let cancel = blocked || this.voice.call.is_some()
@@ -995,6 +1011,7 @@ impl Shell {
                         }
                         let input = wanted.map(|s| s.input);
                         let owner_open = this.box_key().is_some();
+                        let viewer = this.viewer_card().is_some();
                         let Some(d) = this.voice.dictation.as_mut() else {
                             return false;
                         };
@@ -1005,8 +1022,11 @@ impl Shell {
                         let showing = !d.label.is_empty();
                         let current = composer.read(cx).value();
                         let done = d.poll_editor(&current);
+                        // Expire the viewer card's last caption even if no more words arrive.
+                        let caption = viewer && d.recent_caption().is_some();
                         if done.is_some() || !d.recording() || d.rendered() != current.as_ref()
-                            || showing || ready != d.receiving() {
+                            || showing || ready != d.receiving() || caption_visible != caption {
+                            caption_visible = caption;
                             ready = d.receiving();
                             cx.notify();
                         }
@@ -1990,15 +2010,25 @@ struct VoiceWidget {
 }
 /// A button or picker from an earlier recording cannot act on a later one.
 struct WidgetActs {
+    floating: bool,
     owner: gpui::WeakEntity<Shell>,
     target: Option<HostItem>,
     epoch: u64,
 }
 
+impl WidgetActs {
+    fn active(&self, shell: &Shell) -> bool {
+        shell.voice.widget_active(self.epoch) && self.floating == shell.voice.floating
+            && (self.floating || shell.viewer_card().is_some())
+    }
+}
+
 impl super::voice_widget::Act for WidgetActs {
+    fn floating(&self) -> bool { self.floating }
+
     fn pause(&self, cx: &mut App) {
         let _ = self.owner.update(cx, |s, cx| {
-            if !s.voice.widget_active(self.epoch) { return; }
+            if !self.active(s) { return; }
             if let Some(call) = &s.voice.call {
                 call.set_mic_muted(!call.mic_muted());
             } else if let Some(d) = &mut s.voice.dictation {
@@ -2009,10 +2039,18 @@ impl super::voice_widget::Act for WidgetActs {
     }
 
     fn choose(&self, window: &mut Window, cx: &mut App) {
+        if !self.floating {
+            let _ = self.owner.update(cx, |s, cx| {
+                if self.active(s) { s.viewer_search(window, cx); }
+            });
+            return;
+        }
         let owner = self.owner.clone();
         let epoch = self.epoch;
-        let pick = Rc::new(move |item, cx: &mut App| {
+        let pick = Rc::new(move |item, picker: &mut Window, cx: &mut App| {
+            picker.remove_window();
             let Some(shell) = owner.upgrade() else { return };
+            if !shell.read(cx).voice.floating { return; }
             let handle = shell.read(cx).window;
             let _ = handle.update(cx, |_, window, cx| {
                 shell.update(cx, |s, cx| s.switch_voice(epoch, item, window, cx));
@@ -2023,7 +2061,7 @@ impl super::voice_widget::Act for WidgetActs {
 
     fn send(&self, cx: &mut App) {
         let _ = self.owner.update(cx, |s, cx| {
-            if s.voice.widget_active(self.epoch) && s.voice.widget_can_send()
+            if self.active(s) && s.voice.widget_can_send()
                 && s.voice.widget_target() == self.target.as_ref()
                 && let Some(d) = &mut s.voice.dictation
             {
@@ -2035,14 +2073,17 @@ impl super::voice_widget::Act for WidgetActs {
 
     fn end(&self, cx: &mut App) {
         let _ = self.owner.update(cx, |s, cx| {
-            if s.voice.epoch != self.epoch || !s.voice.floating { return; }
+            if s.voice.epoch != self.epoch || s.voice.floating != self.floating { return; }
             if s.voice.failed_card.take().is_some() {
                 s.float_voice(false, cx);
-            } else if let Some(d) = &mut s.voice.dictation {
-                d.release();
-                s.float_voice(false, cx);
-            } else {
-                s.hang_up(cx);
+            } else if self.active(s) {
+                if let Some(d) = &mut s.voice.dictation {
+                    d.release();
+                    s.float_voice(false, cx);
+                } else if s.voice.call.is_some() {
+                    s.hang_up(cx);
+                }
+                cx.notify();
             }
         });
     }
@@ -2156,7 +2197,7 @@ impl gpui::Render for VoiceWidget {
         };
         // A final caption expires even while Baude's window is covered.
         if !look.caption.is_empty() { window.request_animation_frame(); }
-        let acts = Rc::new(WidgetActs { owner: self.owner.clone(), epoch: self.epoch, target });
+        let acts = Rc::new(WidgetActs { floating: true, owner: self.owner.clone(), epoch: self.epoch, target });
         // This panel has no gpui_kit::Root to set the composer's rem size. The
         // window root stretches, so measure its natural-height child instead.
         window.set_rem_size(cx.theme().font_size);

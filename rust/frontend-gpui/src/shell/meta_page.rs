@@ -31,6 +31,7 @@ use gpui_kit::{
 
 use client_core::wire::types::SessionState;
 use frontend_gpui::chat_find::Scroller;
+use frontend_gpui::meta_forms::MetaFormsOps as _;
 
 use super::{
     Shell,
@@ -45,6 +46,8 @@ pub(super) enum Shown {
     None,
     /// A setting's row: its title, opening Settings.
     Setting(String),
+    /// A capability's access rules, a row a host.
+    Access { capability: String, hosts: Vec<client_core::host_filter::HostChoice> },
     /// Chats to open, as rows.
     Chats(Vec<HostItem>),
     /// Its changelog's link (show changelog).
@@ -249,7 +252,7 @@ impl meta::Env for GpuiEnv {
         self.cx
             .update(|cx| {
                 let window = shell.upgrade()?.read(cx).window;
-                window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_open(&id, &name, &values, window, cx))).ok()?.ok()
+                window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_open(&id, &name, &values, window, cx).map(|_| ()))).ok()?.ok()
             })
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
     }
@@ -262,6 +265,22 @@ impl meta::Env for GpuiEnv {
                 window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_fill(&id, &values, window, cx))).ok()?.ok()
             })
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
+    }
+
+    fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice], now: Option<client_core::access_rules::State>) {
+        self.cx.update(|cx| {
+            let Some(window) = self.shell.upgrade().map(|s| s.read(cx).window) else { return };
+            let _ = window.update(cx, |_, window, cx| {
+                self.shell.update(cx, |this, cx| {
+                    frontend_gpui::host_pages::HostPagesOps::access_want(this, hosts, window, cx);
+                    if let ([host], Some(now)) = (hosts, now) {
+                        frontend_gpui::host_pages::HostPagesOps::access_now(this, host, now);
+                    }
+                    this.meta.shown = Shown::Access { capability: capability.to_owned(), hosts: hosts.to_vec() };
+                    cx.notify();
+                })
+            });
+        });
     }
 
     fn show(&self, what: &str, items: &[HostItem]) {
@@ -543,9 +562,7 @@ impl Shell {
         self.meta.journal.next_turn();
         self.meta.shown = Shown::None;
         let chat = self.meta.chat().filter(|item| {
-            self.network.read(|app| client_core::meta_settings::compatible(
-                &self.area.settings, app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
-            ))
+            self.network.read(|app| client_core::meta_settings::compatible(&self.area.settings, &item.id, app.session(item)))
         });
         if text.is_empty() && chat.is_some() { return; }
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
@@ -593,6 +610,11 @@ impl Shell {
         }
         let (words, sent) = (text.clone(), id);
         let text = if untold { network.read(|app| meta::first_message(&self.area.settings, app, &text)) } else { text };
+        // (what the user did since its last turn; a new conversation knows nothing of the last one's)
+        let (fresh, commands) = (start.is_some(), client_core::meta_settings::runs_commands(&self.area.settings));
+        let told = if fresh { vec![] } else { self.meta.journal.take_told() };
+        let journal = Rc::clone(&self.meta.journal);
+        let text = meta::with_told(&text, &told);
         let task = self.runtime.spawn(client_core::meta::say_to(network, host.clone(), sent.clone(), start, chat, text));
         cx.spawn(async move |weak, cx| {
             let done = task.await;
@@ -601,17 +623,17 @@ impl Shell {
                 if !matches!(&done, Ok(Ok(_))) {
                     this.meta.untold |= untold;
                     this.meta.pending.failed(sequence);
+                    journal.untold(told);
                 }
                 match done {
                     Ok(Ok(Some(id))) => {
-                        // (the last 20 kept: older ones are listed in the left bar again)
                         let kept = id.clone();
-                        this.save_setting(|s| {
-                            let all = s.meta_chats.get_or_insert_with(Vec::new);
-                            all.push(kept);
-                            let over = all.len().saturating_sub(20);
-                            all.drain(..over);
-                        });
+                        this.save_setting(|s| client_core::meta_settings::began(s, &kept, commands));
+                        // (its changes and the forms left open were the last conversation's, as Rotate has it)
+                        if this.meta.link.chat.borrow().is_some() {
+                            this.meta.journal = Rc::default();
+                            this.meta_forms_drop_open();
+                        }
                         *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id });
                         // (the new conversation begun: a later resume may take it up again)
                         this.meta.fresh = false;
@@ -657,7 +679,9 @@ impl Shell {
                 match attached {
                     // (a send meanwhile started one of its own: that's the one)
                     // (rotated meanwhile: the new conversation's, not the last one's)
-                    Ok(Ok(())) if this.meta.chat().is_none() && !this.meta.fresh => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
+                    Ok(Ok(())) if this.meta.chat().is_none() && !this.meta.fresh => {
+                        *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last });
+                    }
                     Ok(Ok(())) => {}
                     // (gone, or not this host's: let go of, so the next message starts a new conversation)
                     _ => this.save_setting(|s| s.meta_chats.get_or_insert_with(Vec::new).retain(|c| *c != last)),
@@ -795,13 +819,14 @@ impl Shell {
             let tool = if undo { "undo" } else { "redo" };
             let order: Vec<String> = if undo { ids.into_iter().rev().collect() } else { ids };
             for id in order {
-                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": id}))).await;
+                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": &id}))).await;
                 if result.is_error {
                     let _ = weak.update(cx, |this, _| {
                         this.meta.note = Some(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
                     });
                     break;
                 }
+                journal.tell_undone(&id, undo);
             }
             let _ = weak.update(cx, |_, cx| cx.notify());
         })
@@ -882,7 +907,9 @@ impl Shell {
         let entity = cx.entity().downgrade();
         // (the window's opened cards: tool_cards::toggle measures Meta's list again while its page is shown)
         let disclosed = self.disclosed.clone();
-        let asks = Rc::new(super::tool_cards::Asks::default());
+        let asks = Rc::new(self.meta_asks());
+        // (what no call of its shown asks for, on its own at the end)
+        let unplaced = self.unplaced_ask_cards(&asks, &self.meta.blocks, metrics, cx);
         let dark = theme.mode.is_dark();
         // (its selection, as window points for its views to shade this frame)
         self.share_selection(window);
@@ -933,6 +960,13 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
                     .into_any_element(),
             ),
+            // (not while Settings, which has the same fields, is open over it)
+            Shown::Access { capability, hosts } => {
+                use frontend_gpui::host_pages::{HostPagesHost as _, HostPagesOps as _};
+                let look = frontend_gpui::prefs_kit::Look::of(cx);
+                let rows = if self.hp_open() { vec![] } else { self.access_rows(&hosts, &capability, look, cx) };
+                (!rows.is_empty()).then(|| div().mb(px(6.)).child(frontend_gpui::prefs_kit::group(None, None, rows, look)).into_any_element())
+            }
             // (Meta's changelog: its link, opening the app's changelog)
             Shown::Changelog => Some(
                 div()
@@ -958,7 +992,7 @@ impl Shell {
                                 // (only a host New session can start on: as GTK's pick_new_host)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.frame.new_hosts.iter().any(|h| h.remote == key) {
-                                        this.new_host = Some(key.clone());
+                                        this.pick_new_host(key.clone(), cx);
                                         this.refresh(cx);
                                     }
                                     cx.notify();
@@ -1076,7 +1110,7 @@ impl Shell {
         let (said, last) = (self.outgoing_meta_blocks(), self.meta.blocks.len());
         let going = {
             let (skin, disclosed) = (Rc::clone(&self.skin), self.disclosed.clone());
-            let (asks, entity) = (Rc::new(super::tool_cards::Asks::default()), cx.entity().downgrade());
+            let (asks, entity) = (Rc::new(self.meta_asks()), cx.entity().downgrade());
             column().w_full().flex_shrink_0().children(said.into_iter().enumerate().map(|(i, block)| {
                 super::view::transcript_item(&skin, &block, last, super::view::SAID_KEYS + KEYS + i, &disclosed, &asks, &entity, metrics, dark, window, cx)
             }).collect::<Vec<_>>())
@@ -1099,8 +1133,11 @@ impl Shell {
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
-                    .child(conversation),
+                    .relative()
+                    .child(conversation)
+                    .children(self.keep_sel_ends(window)),
             )
+            .children(unplaced)
             .child(going)
             .child(column()
                 .flex_shrink_0().w_full().px(px(10.)).pt(px(4.))
@@ -1175,7 +1212,9 @@ impl Shell{
             self.meta_composer(window, cx)
         };
         let next = (show_prompt && on).then(|| self.meta_composer(window, cx));
-        let forms = self.meta_forms_pinned(cx);
+        // (its conversation isn't in sight here: whatever it asks to run, over the forms)
+        let mut forms = self.unplaced_ask_cards(&self.meta_asks(), &[], Metrics::of(&self.package), cx);
+        forms.extend(self.meta_forms_pinned(cx));
         let echo = if !working && forms.is_empty() {
             reply.map(|text| self.meta_echo(text, window, cx))
         } else {

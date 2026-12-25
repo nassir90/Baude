@@ -12,6 +12,7 @@ meta-scenes = []
 baude-toolnames.workspace = true
 baude-clears.workspace = true
 baude-plaintext.workspace = true
+baude-units.workspace = true
 # (a paste's HTML: looked at with the parser gpui-kit uses, made Markdown by htmd (owner's pick, 2026-12-13))
 html5ever = "0.27"
 markup5ever_rcdom = "0.3.0"
@@ -87,7 +88,7 @@ objc2 = "0.6"
 security-framework = "3"
 tokio-socks = "0.5"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebsiteDataStore"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSURL", "NSGeometry", "NSArray", "NSUUID", "NSEnumerator", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSURL", "NSGeometry", "NSArray", "NSUUID", "NSEnumerator", "NSProcessInfo", "NSDateFormatter", "NSFormatter", "NSLocale"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder", "NSCursor", "NSWindow", "NSEvent", "NSGraphicsContext", "NSView"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

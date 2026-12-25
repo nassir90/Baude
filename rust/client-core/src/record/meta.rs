@@ -10,7 +10,11 @@ use baude_mcp::server::Tool;
 use baude_wire::types as wire;
 
 use super::{HOME, pages::relinked_pages, store::Notebook};
-use crate::{copy::say, state::Settings};
+use crate::{
+    copy::say,
+    meta_forms::{Field, Form, Kind, Values},
+    state::Settings,
+};
 
 /// Record's tools (tools/record_meta.json).
 const TOOLS: &str = include_str!("../../tools/record_meta.json");
@@ -41,6 +45,8 @@ pub fn start(settings: &Settings, cwd: &str, first: String) -> Result<wire::Star
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),
+        // (Record's Meta changes only its pages, with its own tools)
+        disallowed_tools: crate::meta::withheld(&model, false),
         model: Some(Some(model)),
         effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
         prompt: (!first.is_empty()).then_some(first),
@@ -307,6 +313,127 @@ impl NotebookContext {
 pub fn first_message(settings: &Settings, said: &str, told: &str, brief: &str) -> String {
     let full = crate::meta::fresh_prompt(settings, said, told);
     if full == said { crate::meta::fresh_prompt(settings, said, brief) } else { full }
+}
+
+// ---- its forms: brought up in Meta's page for the user to finish and submit
+
+/// The forms Record has: what each is for, as open_form lists them.
+pub const FORMS: [(&str, &str); 2] = [
+    ("new_page", "make a page in the notebook open (its name, the page it goes under, its text)"),
+    ("new_notebook", "make a notebook"),
+];
+/// The values that aren't fields: the notebook a new page goes in, and the host picked, as its form came up.
+const IN: &str = "notebook";
+const ON: &str = "host";
+
+fn form_book<'a>(values: &Values, books: &[&'a Notebook]) -> Option<&'a Notebook> {
+    let id = values.get(IN)?;
+    books.iter().find(|b| b.id == *id).copied()
+}
+
+/// A form by its name, as it is now: books are the picked host's notebooks.
+pub fn form(name: &str, values: &Values, books: &[&Notebook]) -> Option<Form> {
+    let named = |what| Field {
+        name: "name",
+        label: say("meta_app.its_name", &[]),
+        what,
+        kind: Kind::Text { placeholder: say("meta_app.its_name", &[]) },
+    };
+    Some(match name {
+        "new_page" => {
+            let pages = form_book(values, books).map(|b| ordered(&b.pages)).unwrap_or_default();
+            let top = (String::new(), say("record_meta.top", &[]));
+            Form {
+                name: "new_page",
+                heading: say("record_meta.new_page", &[]),
+                body: form_book(values, books).map(|b| b.full_name()).unwrap_or_default(),
+                verb: say("common.add", &[]),
+                fields: vec![
+                    named("the page's own name"),
+                    Field {
+                        name: "under",
+                        label: say("record_meta.under", &[]),
+                        what: "the page it goes under, or (the top)",
+                        kind: Kind::Choice(std::iter::once(top).chain(pages.into_iter().map(|p| (p.clone(), p.clone()))).collect()),
+                    },
+                    Field { name: "text", label: say("tasks.text", &[]), what: "what it says, in Markdown (or empty)", kind: Kind::Long },
+                ],
+            }
+        }
+        "new_notebook" => Form {
+            name: "new_notebook",
+            heading: say("record_meta.new_notebook", &[]),
+            body: String::new(),
+            verb: say("common.create", &[]),
+            fields: vec![named("the notebook's name")],
+        },
+        _ => return None,
+    })
+}
+
+/// A form's values as it opens on the host picked, a new page's for the notebook Meta knows is open: Err says why it
+/// can't be had now.
+pub fn form_opened(name: &str, given: &Values, host: &str, open: Option<&str>, books: &[&Notebook]) -> Result<Values, String> {
+    let mut values = Values::from([(ON.to_owned(), host.to_owned())]);
+    if name == "new_page" {
+        values.insert(IN.into(), open.ok_or("No notebook is open, or not the one you were told of: the user's next message says which is.")?.to_owned());
+    }
+    let Some(blank) = form(name, &values, books) else {
+        return Err(format!("No form {name:?}: they're {}.", FORMS.map(|(n, what)| format!("{n} ({what})")).join(", ")));
+    };
+    crate::meta_forms::give(&mut values, &blank, given);
+    Ok(crate::meta_forms::settled(&values, |v| form(name, v, books)))
+}
+
+/// What submitting a form makes: a page (its notebook's id, its whole name, its text), or a notebook of that name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Making {
+    Page { notebook: String, page: String, text: String },
+    Notebook(String),
+}
+
+/// What a form would make with these values on the host picked now, or what's still wrong with them.
+pub fn form_makes(name: &str, values: &Values, host: &str, books: &[&Notebook]) -> Result<Making, String> {
+    let get = |k: &str| values.get(k).map(String::as_str).unwrap_or_default();
+    if get(ON) != host {
+        return Err(say("record_meta.other_host", &[]));
+    }
+    match name {
+        "new_page" => {
+            let book = form_book(values, books).ok_or_else(|| say("record_meta.book_gone", &[]))?;
+            let own = page_name(get("name"));
+            if own.is_empty() {
+                return Err(say("record_meta.page_needs_name", &[]));
+            }
+            let page = page_name(&format!("{}:{own}", get("under")));
+            let there = book.pages.iter().any(|(p, text)| p.to_lowercase() == page.to_lowercase() && !text.trim().is_empty());
+            if there {
+                return Err(say("record_meta.page_exists", &[("name", page.as_str().into())]));
+            }
+            Ok(Making::Page { notebook: book.id.clone(), page, text: get("text").to_owned() })
+        }
+        "new_notebook" => free_book(get("name"), books.iter().copied()).map(Making::Notebook),
+        _ => Err(format!("No form {name}")),
+    }
+}
+
+/// name as a new notebook's, if none here has it.
+fn free_book<'a>(name: &str, mut books: impl Iterator<Item = &'a Notebook>) -> Result<String, String> {
+    let name = super::base_name(name);
+    if name.is_empty() {
+        return Err(say("record_meta.notebook_needs_name", &[]));
+    }
+    if books.any(|b| b.full_name().to_lowercase() == name.to_lowercase()) {
+        return Err(say("record_meta.notebook_exists", &[("name", name.as_str().into())]));
+    }
+    Ok(name)
+}
+
+/// A new notebook of that name, as Meta's add_notebook and the form make one.
+pub fn made_book(name: &str) -> Notebook {
+    let mut made = Notebook::new(name);
+    made.fresh = false;
+    made
 }
 
 // ---- the pages: changed at once, each change saying what it was before
@@ -1071,15 +1198,8 @@ pub fn run(tool: &str, args: serde_json::Value, books: &mut [&mut Notebook], ope
             Ran::Pages(change, said)
         }
         "add_notebook" => {
-            let name = super::base_name(&a.name);
-            if name.is_empty() {
-                return Err("A notebook's name is needed.".into());
-            }
-            if books.iter().any(|b| b.full_name().to_lowercase() == name.to_lowercase()) {
-                return Err(format!("There's a notebook called {name} already."));
-            }
-            let mut made = Notebook::new(&name);
-            made.fresh = false;
+            let name = free_book(&a.name, books.iter().map(|b| &**b))?;
+            let made = made_book(&name);
             let said = format!(
                 "Made the notebook {name} (action {action}); add_page notebook and move_pages to_notebook put pages in it."
             );
@@ -1123,7 +1243,7 @@ mod tests {
     #[test]
     fn record_tools_listed() {
         let names: Vec<String> = tools().into_iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 12);
         assert!(names.contains(&"propose_edit".to_owned()) && names.contains(&"move_pages".to_owned()));
         assert!(system_prompt().contains(TO_LEARN));
     }
@@ -1351,4 +1471,30 @@ mod tests {
         assert_eq!(host_elsewhere(&serde_json::json!({"moves": [{"from_host": "Desk"}]}), &picked), Some("Desk".to_owned()));
         assert_eq!(decide("nb", "a", true).accept, true);
     }
+}
+
+#[test]
+fn its_forms_make_pages_and_notebooks_not_there_yet() {
+    let mut book = Notebook::new("Work");
+    book.pages = [("Home", "hi"), ("Plans", "x"), ("Plans:Later", "")].map(|(p, t)| (p.to_owned(), t.to_owned())).into();
+    let books = [&book];
+    let given = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Values>();
+    assert!(form_opened("new_page", &Values::new(), "here", None, &books).is_err());
+    assert!(form_opened("nope", &Values::new(), "here", None, &books).unwrap_err().contains("new_page"));
+    // (which notebook isn't Meta's to say, a page under it is by any case)
+    let mut values = form_opened("new_page", &given(&[("under", "plans"), ("notebook", "other"), ("host", "other")]), "here", Some(&book.id), &books).unwrap();
+    assert_eq!(values["under"], "Plans");
+    assert_eq!(form_makes("new_page", &values, "here", &books), Err(say("record_meta.page_needs_name", &[])));
+    values.insert("name".into(), " Later ".into());
+    let made = Making::Page { notebook: book.id.clone(), page: "Plans:Later".into(), text: String::new() };
+    assert_eq!(form("new_page", &values, &books).unwrap().body, "Work");
+    assert_eq!(form_makes("new_page", &values, "here", &books), Ok(made), "one that's there but empty is taken");
+    values.insert("under".into(), String::new());
+    values.insert("name".into(), "plans".into());
+    assert!(form_makes("new_page", &values, "here", &books).is_err());
+    assert!(form_makes("new_page", &values, "here", &[]).is_err(), "its notebook not here now");
+    let new = |name| form_opened("new_notebook", &given(&[("name", name)]), "here", None, &books).unwrap();
+    assert!(form_makes("new_notebook", &new("work"), "here", &books).is_err());
+    assert_eq!(form_makes("new_notebook", &new("Notes"), "den", &[]), Err(say("record_meta.other_host", &[])), "made on the host it came up for");
+    assert_eq!(form_makes("new_notebook", &new(" My  notes "), "here", &books), Ok(Making::Notebook("My notes".into())));
 }

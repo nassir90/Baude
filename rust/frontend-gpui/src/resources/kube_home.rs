@@ -194,7 +194,7 @@ pub trait KubeHomeOps: ResCore {
         let (top, full) = kube_view::spark_top(peak, allocatable, k.home.full[n]);
         k.home.full[n] = full;
         let last = samples.last().map_or(0., |s| s.0);
-        let fmt = move |v: Option<f64>| if memory { kube_view::fmt_bytes(v) } else { kube_view::fmt_cores(v) };
+        let fmt = move |v: Option<f64>| if memory { client_core::size::iec(v) } else { kube_view::fmt_cores(v) };
         // (the sample nearest where it's hovered, within two samples' time)
         let hovered = k.home.hover.filter(|(c, _)| *c == n).and_then(|(_, at)| {
             let t = last - 60. * minutes * (1. - f64::from(at));

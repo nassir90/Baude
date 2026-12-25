@@ -71,13 +71,7 @@ impl Shell {
     pub(super) fn scene_dictation_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked() else { return };
         self.voice.scene_foreground = true;
-        cx.spawn_in(window, async move |_, cx| {
-            // (a window off the screen draws only when it's told to)
-            while cx.update(|window, cx| window.draw(cx).clear(cx)).is_ok() {
-                cx.background_executor().timer(Duration::from_millis(60)).await;
-            }
-        })
-        .detach();
+        Self::scene_keep_drawn(window, cx);
         thread_local! { static OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
         let first = !OPENED.replace(true);
         if std::env::var_os(AGAIN).is_some() {
@@ -104,8 +98,21 @@ impl Shell {
         }
     }
 
+    /// A window off the screen draws only when it's told to.
+    fn scene_keep_drawn(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |_, cx| {
+            while cx.update(|window, cx| window.draw(cx).clear(cx)).is_ok() {
+                cx.background_executor().timer(Duration::from_millis(60)).await;
+            }
+        })
+        .detach();
+    }
+
     fn scene_dictate_and_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked() else { return };
+        if asked.state == State::Frame {
+            Self::scene_keep_drawn(window, cx);
+        }
         if asked.state == State::Pane {
             let pane = serde_json::json!({"row": [{"pane": "chat"}, {"kind": "chat", "chat": asked.other, "focused": true}]});
             let spec = serde_json::from_value(pane).expect("a layout");
@@ -217,7 +224,8 @@ impl Shell {
             let start = Instant::now();
             let (mut last, mut on_at, mut boxed_at) = (String::new(), None, None);
             let mut still = Instant::now();
-            while start.elapsed() < most && !(on_at.is_some() && last.contains("carrots") && still.elapsed() > Duration::from_secs(3)) {
+            let early = asked.state != State::Window;
+            while start.elapsed() < most && !(early && on_at.is_some() && last.contains("carrots") && still.elapsed() > Duration::from_secs(3)) {
                 cx.background_executor().timer(Duration::from_millis(30)).await;
                 let Ok((text, on)) = owner.update(cx, |s, cx| {
                     (s.composer.read(cx).value().to_string(), s.voice.dictation.as_ref().is_some_and(|d| d.listening()))

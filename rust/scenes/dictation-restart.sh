@@ -30,6 +30,8 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on menu-stopped menu-ha
     how=${case%%-*} state=${case#*-}
     for n in $(seq "${RUNS:-1}"); do
         name=$case-$n
+        # (new files: macOS kills one written over after it's been run)
+        rm -f "$bins"/*
         cp "$bin" "$bins/baude"
         models= seconds=16
         case $how in
@@ -46,7 +48,7 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on menu-stopped menu-ha
         export BAUDE_SCENE_RESTART="{\"how\":$go,\"state\":\"$state\",\"say\":\"$sandbox/say.pcm\",\"after\":\"$sandbox/after.pcm\",\"shot\":\"$out/$name.png\",\"other\":\"$(id refactor)\"${models:+,\"models\":\"$models\"}}"
         printf '{"restart_on_rebuild": %s}' "$([ "$how" = rebuilt ] && echo true || echo false)" >"$XDG_CONFIG_HOME/baude/settings.json"
         run_app() {
-            "$bins/baude" --cwd "$HOME/projects/sessions-proj" --session "$(id login)" --size "$size" "$@" >>"$out/$name.log" 2>&1 </dev/null &
+            "$bins/baude" --cwd "$HOME/projects/sessions-proj" --session "$(id login)" --size "${SIZE:-1250x760}" "$@" >>"$out/$name.log" 2>&1 </dev/null &
             local app=$!
             for _ in $(seq 400); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
             kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 200 s"

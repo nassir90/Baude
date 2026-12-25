@@ -307,7 +307,7 @@ impl Terminal {
             match event {
                 TermEvent::PtyWrite(text) => self.send_input(text.as_bytes()),
                 TermEvent::Title(title) => {
-                    self.title = Some(title);
+                    self.title = Some(title).filter(|title| !client_core::terminal::untitled(title));
                     cx.emit(Emitted::Titled);
                 }
                 TermEvent::ResetTitle => {
@@ -449,7 +449,7 @@ impl Terminal {
             match (&self.hosted, self.argv.first()) {
                 (Some(h), _) => h.name.clone(),
                 (None, Some(program)) => {
-                    std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                    std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().trim_end_matches(".exe").to_owned()).unwrap_or_default()
                 }
                 (None, None) => String::new(),
             }

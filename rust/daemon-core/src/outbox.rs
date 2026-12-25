@@ -57,6 +57,23 @@ impl Shown {
     }
 }
 
+/// How many chats a part of a listing has: about as much as goes on a mesh link at a time.
+const PART: usize = 32;
+
+/// A subscribe's answer, all its chats, as its parts: the first with its req and what the host is.
+pub(crate) fn in_parts(whole: wire::Sessions) -> Vec<wire::Sessions> {
+    let mut left = whole.sessions.unwrap_or_default();
+    let mut first = Some((whole.req, whole.server));
+    let mut parts = Vec::new();
+    while first.is_some() || !left.is_empty() {
+        let rest = left.split_off(PART.min(left.len()));
+        let (req, server) = first.take().unwrap_or_default();
+        parts.push(wire::Sessions { req, server, more: Some(!rest.is_empty()), changed: Some(left), ..Default::default() });
+        left = rest;
+    }
+    parts
+}
+
 /// What's queued, in the order it's sent.
 enum Queued {
     Message(Value),
@@ -224,6 +241,23 @@ mod tests {
 
     fn listing(text: &str) -> Arc<[u8]> {
         text.as_bytes().into()
+    }
+
+    #[test]
+    fn a_whole_listing_in_parts_says_it_all_once_and_which_is_the_last() {
+        let whole = |n: usize| -> wire::Sessions {
+            let chats: Vec<_> = (0..n).map(|i| json!({"id": i.to_string()})).collect();
+            serde_json::from_value(json!({"op": "sessions", "req": 7, "server": {"id": "h"}, "sessions": chats})).unwrap()
+        };
+        for n in [0, 1, PART, PART + 1, 3 * PART] {
+            let parts = in_parts(whole(n));
+            let ids: Vec<_> = parts.iter().flat_map(|p| p.changed.iter().flatten()).map(|s| s.id.clone()).collect();
+            assert_eq!(ids, (0..n).map(|i| i.to_string()).collect::<Vec<_>>());
+            let (last, others) = parts.split_last().unwrap();
+            assert!(last.more == Some(false) && others.iter().all(|p| p.more == Some(true)));
+            let firsts: Vec<_> = parts.iter().map(|p| p.req.is_some() && p.server.is_some()).collect();
+            assert!(firsts[0] && !firsts[1..].contains(&true));
+        }
     }
 
     #[test]

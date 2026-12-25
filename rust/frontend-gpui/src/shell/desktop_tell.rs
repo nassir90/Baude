@@ -100,7 +100,7 @@ impl Shell {
                 let Ok(ours) = weak.update(cx, |this, cx| this.meta_answers(cx)) else { return };
                 if ours {
                     cx.update(|cx| {
-                        cx.activate(true);
+                        frontend_gpui::app_window::activate(cx);
                         Self::open_told(&weak, handle, item, cx);
                     });
                 }

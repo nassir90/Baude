@@ -308,6 +308,10 @@ mod lost_answer;
 mod sign_in_card;
 
 #[cfg(unix)]
+#[path = "serve/account_mid_turn.rs"]
+mod account_mid_turn;
+
+#[cfg(unix)]
 #[path = "serve/permission_mode.rs"]
 mod permission_mode;
 

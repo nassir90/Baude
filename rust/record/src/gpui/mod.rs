@@ -88,7 +88,7 @@ pub fn run(launch: Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    gpui_platform::application()
+    frontend_gpui::app_window::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             if cfg!(windows) {

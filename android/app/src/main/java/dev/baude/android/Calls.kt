@@ -18,6 +18,11 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     val base = name.substringAfterLast("__")
     var input by mutableStateOf(input)
     var state by mutableStateOf("running")
+    /** Of a turn that's over: its chat was listed idle since it was read, or it's marked as stopped. */
+    var over = false
+    /** Interrupted while it ran, by nothing but a listing that may be from before its turn (settle): listed may set it
+     * going again. */
+    var guessed = false
     var decision by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Out>()
     val images = mutableStateListOf<HeldPicture>()
@@ -237,6 +242,7 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
             val since = lines.takeLastWhile { it.kind != "you" }
             val cut = since.any { l -> l.kind == "call" && calls.byId[l.text]?.state.let { it == "running" || it == "interrupted" } }
             if (!cut) lines.add(Line("note", Wording.ChatNotes.interrupted, line.uuid))
+            for (l in since) if (l.kind == "call") calls.byId[l.text]?.over = true
         }
     }
 }
@@ -246,6 +252,25 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
 fun settle(calls: ChatCalls, state: String?) {
     if (state != "idle" && state != "stopped") return
     for (call in calls.byId.values) {
+        if (call.state == "running") call.guessed = !call.over
         if (call.state == "running" || state == "stopped" && call.state == "background") call.state = "interrupted"
     }
 }
+
+/** (its host lists its session, at work or not) At work: the calls since you last wrote that settle took for over by a
+ * listing from before their turn (a chat opened as the app comes back, a call read before its turn's listed) going on
+ * again. Not: every call there is, over. */
+fun listed(calls: ChatCalls, lines: List<Line>, working: Boolean) {
+    if (!working) return calls.byId.values.forEach { it.over = true }
+    for (call in sinceYou(calls, lines)) if (call.guessed && !call.over && call.state == "interrupted") call.state = "running"
+}
+
+/** (a message of yours read after these lines) Their calls are of a turn that's over: one with no result by then was cut
+ * off, its host gone in it, and says so whatever its chat's at now. (Its result, if it comes after all, is taken as any
+ * is.) */
+fun overtaken(calls: ChatCalls, lines: List<Line>) {
+    for (call in sinceYou(calls, lines)) if (call.state == "running") call.state = "interrupted"
+}
+
+private fun sinceYou(calls: ChatCalls, lines: List<Line>) =
+    lines.takeLastWhile { it.kind != "you" }.mapNotNull { if (it.kind == "call") calls.byId[it.text] else null }

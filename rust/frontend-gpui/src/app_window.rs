@@ -1,7 +1,40 @@
 //! How the suite's windows open: Baude's, Record's, Emission's and Multiplex's, and those moved out of them.
 
 use client_core::restart::{Place, placed};
-use gpui::{App, Bounds, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, point, px, size};
+use gpui::{AnyWindowHandle, App, Bounds, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, point, px, size};
+
+/// The app each of the suite's programs runs as. A test's, scene's, render's or bench's (client_core::dock::kept_off)
+/// is one with no tile on macOS's Dock and no menu bar, from its start: it can still open windows.
+pub fn application() -> gpui::Application {
+    // (macOS only: elsewhere Headless has no windows at all)
+    if cfg!(target_os = "macos") && client_core::dock::kept_off() {
+        return gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless);
+    }
+    gpui_platform::application()
+}
+
+/// The app made the one in front. Never a test's (client_core::dock::kept_off).
+pub fn activate(cx: &App) {
+    if !client_core::dock::kept_off() {
+        cx.activate(true);
+    }
+}
+
+/// The app and this window of it brought in front of the others. Never a test's.
+pub fn to_front(window: impl Into<AnyWindowHandle>, cx: &mut App) {
+    if client_core::dock::kept_off() {
+        return;
+    }
+    activate(cx);
+    among_ours(window, cx);
+}
+
+/// This window brought in front of the app's others, the app left where it is. Never a test's.
+pub fn among_ours(window: impl Into<AnyWindowHandle>, cx: &mut App) {
+    if !client_core::dock::kept_off() {
+        let _ = window.into().update(cx, |_, window, _| window.activate_window());
+    }
+}
 
 /// Where a window opens: at the size asked for on the command line, in the corner; else at its usual size, in the middle.
 pub fn place(asked: Option<(i32, i32)>, usual: (f32, f32), cx: &App) -> Bounds<Pixels> {
@@ -55,6 +88,31 @@ pub fn options(bounds: Bounds<Pixels>, app_id: Option<&str>) -> WindowOptions {
         titlebar: Some(gpui_kit::TitleBar::title_bar_options()),
         window_decorations: Some(WindowDecorations::Client),
         app_id: app_id.map(str::to_owned),
+        focus: !client_core::dock::kept_off(),
         ..Default::default()
     }
+}
+
+/// Each of the suite's programs is made by application, so none started by a test gets a tile on the Dock.
+#[cfg(test)]
+#[test]
+fn every_app_is_made_here() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let rust = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = vec![];
+    for app in ["frontend-gpui", "record", "multiplex", "emission"] {
+        sources(&rust.join(app).join("src"), &mut files);
+    }
+    let made = concat!("gpui_platform::", "application()");
+    let made_in: Vec<_> = files.iter().filter(|f| std::fs::read_to_string(f).unwrap().contains(made)).collect();
+    assert_eq!(made_in, [&rust.join("frontend-gpui/src/app_window.rs")]);
 }

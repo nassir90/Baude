@@ -66,7 +66,6 @@ pub mod keys;
 pub mod kube_contexts;
 pub mod kube_view;
 pub mod sender;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod emission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod feedback;

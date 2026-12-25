@@ -4,10 +4,12 @@
 //! frontends draw what look() says; the shapes (arrow_at, hint_at, chevrons) and the glow's pixels (glow_frame) are
 //! worked out here.
 
-use std::{collections::BTreeMap, sync::OnceLock, time::Instant};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use baude_wire::types::{PointerEvent, PointerEventKind};
 use serde::Deserialize;
+
+use crate::rt::Instant;
 
 /// schema/tokens' pointer group, read once.
 pub struct Tokens {

@@ -33,6 +33,25 @@ impl Home {
 
     #[cfg(target_arch = "wasm32")]
     pub fn enter(&self) {}
+
+    /// [`spawn`] in it, from any thread.
+    pub fn spawn(&self, future: impl Future<Output = ()> + MaybeSend + 'static) -> Task {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _here = self.enter();
+        spawn(future)
+    }
+
+    /// [`detach`] in it, from any thread.
+    pub fn detach(&self, future: impl Future<Output = ()> + MaybeSend + 'static) {
+        std::mem::forget(self.spawn(future));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<tokio::runtime::Handle> for Home {
+    fn from(handle: tokio::runtime::Handle) -> Self {
+        Self(handle)
+    }
 }
 
 /// A running task, stopped when this is dropped.

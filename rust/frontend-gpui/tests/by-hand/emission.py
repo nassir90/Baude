@@ -36,6 +36,10 @@ class Site(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# (as profiles.rs names a Bot's profile)
+PROFILES = uuid.UUID(int=0x6b1f0d3e_3c4e_4f51_9b0e_7a1e5e6d2c11)
+
+
 def until(what, read, ok=bool, seconds=20):
     end = time.monotonic() + seconds
     while True:
@@ -55,6 +59,13 @@ class App:
             (root / key).mkdir(mode=0o700, exist_ok=True)
             self.env[key] = str(root / key)
         self.env["CFFIXED_USER_HOME"] = self.env["HOME"]
+        # (a Bot with a browser of its own, which isn't running)
+        self.bot = str(uuid.uuid4())
+        self.bots = str(uuid.uuid5(PROFILES, "bot:" + self.bot))
+        kept = root / "XDG_DATA_HOME/baude/emission"
+        kept.mkdir(parents=True)
+        (kept / "profiles.json").write_text(json.dumps({"profiles": [{"name": "Juniper", "id": self.bots, "bot": self.bot}]}))
+        self.kept = kept
         self.sock = str(root / "hand.sock")
         self.log = open(root / "app.log", "w")
         self.proc = subprocess.Popen([binary, "--profile", name, "--size", "1000x700", url],

@@ -9,8 +9,9 @@
 //   HAND=SOCKET: a line in, a line of JSON out: key cmd+c | text WORDS | click X Y | clip | clip WORDS | views | sheet |
 //   press BUTTON | under X Y | shot PATH | opened | windows | js CODE. (X, Y from the front window's top left.)
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
-#import <dlfcn.h>
 #import <objc/runtime.h>
 #import <sys/socket.h>
 #import <sys/un.h>
@@ -178,16 +179,79 @@ static void walk(NSView *v, void (^each)(NSView *)) {
     for (NSView *s in v.subviews.copy) walk(s, each);
 }
 
+// The frame the app drew last, kept so it can be read: with the display asleep nothing puts the window together, and
+// there's no picture of it to be had from the window server.
+static id<CAMetalDrawable> drawn;
+static void keep_frames(void) {
+    Class layer = CAMetalLayer.class;
+    IMP next = class_getMethodImplementation(layer, @selector(nextDrawable)), only = class_getMethodImplementation(layer, @selector(setFramebufferOnly:));
+    put(layer, @selector(setFramebufferOnly:), ^(CAMetalLayer *l, BOOL b) { ((void (*)(id, SEL, BOOL))only)(l, @selector(setFramebufferOnly:), NO); });
+    put(layer, @selector(nextDrawable), ^id(CAMetalLayer *l) {
+        ((void (*)(id, SEL, BOOL))only)(l, @selector(setFramebufferOnly:), NO);
+        id<CAMetalDrawable> d = ((id (*)(id, SEL))next)(l, @selector(nextDrawable));
+        if (l == front.contentView.layer || [front.contentView.layer.sublayers containsObject:l] || !front) @synchronized (layer) { drawn = d; }
+        return d;
+    });
+}
+
+static CGImageRef frame(void) {
+    id<MTLTexture> from;
+    @synchronized (CAMetalLayer.class) { from = drawn.texture; }
+    if (!from) return NULL;
+    id<MTLDevice> gpu = from.device;
+    NSUInteger w = from.width, h = from.height, row = w * 4;
+    id<MTLBuffer> to = [gpu newBufferWithLength:row * h options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> work = [[gpu newCommandQueue] commandBuffer];
+    id<MTLBlitCommandEncoder> copy = [work blitCommandEncoder];
+    [copy copyFromTexture:from sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:to destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * h];
+    [copy endEncoding];
+    [work commit];
+    [work waitUntilCompleted];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef c = CGBitmapContextCreate(to.contents, w, h, 8, row, space, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst);
+    CGImageRef image = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    CGColorSpaceRelease(space);
+    return image;
+}
+
+// The window as it's seen: the app's own frame, and each page shown over it where it is. (Off the main thread: a page
+// gives its picture on it.)
 static id shot(NSString *path) {
-    typedef CGImageRef (*Take)(CGRect, uint32_t, uint32_t, uint32_t);
-    Take take = (Take)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
-    if (!take) return @"no window pictures here";
-    CGImageRef image = take(CGRectNull, 1 << 3, (uint32_t)front.windowNumber, 1 << 0);
-    if (!image) return @"no picture of the window";
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-    CGImageRelease(image);
+    __block CGImageRef under = NULL;
+    __block NSSize size;
+    __block NSArray<WKWebView *> *pages;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        under = frame();
+        size = front.contentView.frame.size;
+        NSMutableArray *found = [NSMutableArray new];
+        walk(front.contentView, ^(NSView *v) { if ([v isKindOfClass:WKWebView.class] && !v.hiddenOrHasHiddenAncestor) [found addObject:v]; });
+        pages = found;
+    });
+    if (!under) return @"nothing drawn yet";
+    NSMutableArray *over = [NSMutableArray new];
+    for (WKWebView *page in pages) {
+        dispatch_semaphore_t came = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSRect at = [page convertRect:page.bounds toView:nil];
+            [page takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *failed) {
+                if (image) [over addObject:@[image, [NSValue valueWithRect:at]]];
+                dispatch_semaphore_signal(came);
+            }];
+        });
+        dispatch_semaphore_wait(came, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC));
+    }
+    size_t wide = CGImageGetWidth(under), high = CGImageGetHeight(under);
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:wide pixelsHigh:high bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    rep.size = size;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [[[NSImage alloc] initWithCGImage:under size:size] drawInRect:NSMakeRect(0, 0, size.width, size.height)];
+    for (NSArray *one in over) [(NSImage *)one[0] drawInRect:[one[1] rectValue]];
+    [NSGraphicsContext restoreGraphicsState];
+    CGImageRelease(under);
     [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
-    return @[@(rep.pixelsWide), @(rep.pixelsHigh)];
+    return @[@(wide), @(high), @(over.count)];
 }
 
 // A page's own answer (the front window's first page shown): it comes to the main thread later, so it's waited for here.
@@ -218,7 +282,6 @@ static id done(NSString *line) {
         if (rest.length) { [mine clearContents]; [mine setString:rest forType:NSPasteboardTypeString]; }
         return [mine stringForType:NSPasteboardTypeString] ?: NSNull.null;
     } else if ([op isEqual:@"opened"]) return opened;
-    else if ([op isEqual:@"shot"]) return shot(rest);
     else if ([op isEqual:@"views"]) {
         NSMutableArray *pages = [NSMutableArray new];
         double high = front.contentView.frame.size.height;
@@ -267,8 +330,9 @@ static void serve(const char *path) {
             while (fgets(line, sizeof line, io)) {
                 NSString *said = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
                 __block NSData *json;
-                if ([said hasPrefix:@"js "]) {
-                    json = [NSJSONSerialization dataWithJSONObject:@[asked([said substringFromIndex:3])] options:0 error:nil];
+                BOOL js = [said hasPrefix:@"js "];
+                if (js || [said hasPrefix:@"shot "]) {
+                    json = [NSJSONSerialization dataWithJSONObject:@[js ? asked([said substringFromIndex:3]) : shot([said substringFromIndex:5])] options:0 error:nil];
                     fwrite(json.bytes, 1, json.length, io);
                     fputc('\n', io);
                     fflush(io);
@@ -302,6 +366,7 @@ __attribute__((constructor)) static void begin(void) {
         keys_as_in_front();
         own_clipboard();
         open_nothing();
+        keep_frames();
         serve(path);
     }
 }

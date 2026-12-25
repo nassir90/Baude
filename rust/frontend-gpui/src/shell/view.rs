@@ -544,8 +544,10 @@ impl Render for Shell {
             let calls = std::mem::take(&mut self.tool_scenes);
             self.meta_tools_run(calls, cx);
         }
+        // (before the header, which has the bar's start in it once none of the left bar's drawn)
+        let sidebar_shown = self.sidebar_moves(window);
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
-        let sidebar = self.sidebar_moves(window).then(|| {
+        let sidebar = sidebar_shown.then(|| {
             let bar = self.sidebar_view(&skin, metrics, cx);
             match self.sidebar_slide {
                 None => bar.into_any_element(),
@@ -3405,7 +3407,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     el.child(
                         // (cut short as the chat narrows, as the folder is, never holding it wide)
                         flat("tasks-indicator")
-                            .flex_shrink()
+                            .flex_shrink_1()
                             .min_w_0()
                             .child(
                                 div()

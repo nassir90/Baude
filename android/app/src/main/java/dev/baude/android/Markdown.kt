@@ -448,6 +448,27 @@ internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, fil
         }
     }
 
+private fun linesMarkup(text: String, place: ChatPlace?, pills: Boolean) =
+    text.split("\n").joinToString("\n") { inlineMarkup(it, place, pills) }
+
+/** What a markdown text is drawn as: the words of each paragraph, item, cell and code block, without their marks and
+ * their links' addresses, as Found is given them. */
+fun drawnWords(text: String, place: ChatPlace?): List<String> {
+    fun words(t: String, pills: Boolean = true) =
+        annotate(linesMarkup(t, place, pills), Color.Unspecified, {}, { _, _, _ -> }, {}, Color.Unspecified, Color.Unspecified).text
+    return cachedBlocks(text).flatMap { b ->
+        when (b) {
+            is Block.Para -> listOf(words(b.lines.joinToString("\n")))
+            is Block.Heading -> listOf(words(b.text))
+            is Block.Item -> listOf(words(b.text))
+            is Block.Quote -> listOf(words(b.text))
+            is Block.Code -> listOf(b.code)
+            is Block.Table -> b.rows.flatten().map { words(it, pills = false) }
+            Block.Rule, is Block.Image -> emptyList()
+        }
+    }
+}
+
 private val inlineCache = LruCache<List<Any?>, AnnotatedString>(1024)
     .also { c -> MemorySnap.hold("markdown.inline") { MemorySnap.Held(c.size().toLong()) } }
 
@@ -462,7 +483,7 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
     val signal = if (place?.sid != null) SignalNames.version.intValue * 1000 + SignalChats.version.intValue else 0
     return remember(text, place, known, signal, c.accent, pills) {
         val key = listOf(text, place, known, signal, c.accent, pills)
-        inlineCache.get(key) ?: annotate(text.split("\n").joinToString("\n") { inlineMarkup(it, place, pills) }, c.accent,
+        inlineCache.get(key) ?: annotate(linesMarkup(text, place, pills), c.accent,
             { url -> try { uri.openUri(url) } catch (_: Exception) {} },
             { path, line, dir -> place?.let { FileLinks.open(Wanted(it.hostId, path, line, dir, it.sid)) } },
             { name -> SignalLinks.tap(name) }, c.added.copy(alpha = 0.28f), c.removed.copy(alpha = 0.24f))

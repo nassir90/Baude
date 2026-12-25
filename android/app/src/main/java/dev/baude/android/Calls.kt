@@ -20,6 +20,9 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     var state by mutableStateOf("running")
     /** Of a turn that's over: its chat was listed idle since it was read, or it's marked as stopped. */
     var over = false
+    /** Interrupted while it ran, by nothing but a listing that may be from before its turn (settle): listed may set it
+     * going again. */
+    var guessed = false
     var decision by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Out>()
     val images = mutableStateListOf<HeldPicture>()
@@ -249,6 +252,7 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
 fun settle(calls: ChatCalls, state: String?) {
     if (state != "idle" && state != "stopped") return
     for (call in calls.byId.values) {
+        if (call.state == "running") call.guessed = !call.over
         if (call.state == "running" || state == "stopped" && call.state == "background") call.state = "interrupted"
     }
 }
@@ -260,6 +264,15 @@ fun listed(calls: ChatCalls, lines: List<Line>, working: Boolean) {
     if (!working) return calls.byId.values.forEach { it.over = true }
     for (l in lines.takeLastWhile { it.kind != "you" }) {
         val call = (if (l.kind == "call") calls.byId[l.text] else null) ?: continue
-        if (!call.over && call.state == "interrupted") call.state = "running"
+        if (call.guessed && !call.over && call.state == "interrupted") call.state = "running"
+    }
+}
+
+/** (a message of yours read) The calls before it are of a turn that's over: one listed set going again, the turn listed
+ * at work before its message was read, is interrupted after all. */
+fun overtaken(calls: ChatCalls) {
+    for (call in calls.byId.values) {
+        if (call.guessed && call.state == "running") call.state = "interrupted"
+        call.guessed = false
     }
 }

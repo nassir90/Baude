@@ -1,11 +1,13 @@
 package dev.baude.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
@@ -64,8 +66,11 @@ val LocalFindLine = compositionLocalOf<Line?> { null }
 /** Where a match is: the line it's in, and which of its matches it is. */
 class Match(val line: Line, val lineIndex: Int, val nth: Int)
 
-private fun texts(chat: Chat, line: Line): List<String> = when (line.kind) {
-    "you", "bot", "note", "error" -> listOf(line.text)
+/** The texts a line's drawn as, if any may have the query (q: a reply that hasn't it at all isn't read as markdown). */
+private fun texts(chat: Chat, line: Line, q: String, place: ChatPlace?): List<String> = when (line.kind) {
+    "you", "bot" -> shownOf(line, line.uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" })
+        .takeIf { it.contains(q, ignoreCase = true) }?.let { drawnWords(it, place) }.orEmpty()
+    "note", "error" -> listOf(line.text)
     "gitnote" -> listOf(runCatching { org.json.JSONObject(line.text).optString("text") }.getOrDefault(""))
     "call" -> chat.calls.byId[line.text]?.let { call ->
         (if (call.inputOpen) listOf(call.input.toString()) else emptyList()) + (if (call.outputOpen) call.outputs.map { it.text } else emptyList())
@@ -74,12 +79,12 @@ private fun texts(chat: Chat, line: Line): List<String> = when (line.kind) {
 }
 
 /** Every place the query is, in the order it stands (any case), at most MOST. */
-fun findMatches(chat: Chat, query: String): List<Match> {
+fun findMatches(chat: Chat, query: String, place: ChatPlace?): List<Match> {
     if (query.isBlank()) return emptyList()
     val out = ArrayList<Match>()
     for ((i, line) in chat.lines.withIndex()) {
         var nth = 0
-        for (t in texts(chat, line)) for (at in placesOf(query, t)) {
+        for (t in texts(chat, line, query, place)) for (at in placesOf(query, t)) {
             if (out.size == Find.MOST) return out
             out.add(Match(line, i, nth++))
         }
@@ -101,36 +106,61 @@ fun itemIndex(chat: Chat, lineIndex: Int): Int {
     return items - 1
 }
 
-/** One text drawn in the line stepped to: where its matches start in it, and where it's drawn. */
-class FindSpot(val starts: List<Int>) {
+/** One text drawn in the line stepped to: where its matches start in it (each length long), and where it's drawn. */
+class FindSpot(val starts: List<Int>, private val length: Int) {
     val requester = BringIntoViewRequester()
     var layout: TextLayoutResult? = null
     var at: LayoutCoordinates? = null
+
+    /** The ith match in the text's own place: all of it, or what's on its first line. */
+    fun box(i: Int): Rect? {
+        val l = layout ?: return null
+        val from = starts[i].coerceAtMost(l.layoutInput.text.length - 1)
+        val to = (from + length).coerceAtMost(l.getLineEnd(l.getLineForOffset(from))).coerceAtLeast(from + 1)
+        return l.getPathForRange(from, to.coerceAtMost(l.layoutInput.text.length)).getBounds()
+    }
 }
 
 /** The texts drawn in the line stepped to that have what's being found, and the match that's stepped to. */
 class FindSpots {
     val spots = ArrayList<FindSpot>()
     var current by mutableStateOf<Pair<FindSpot, Int>?>(null) // (its text, and which of that text's)
+    var view: LayoutCoordinates? = null // (the conversation's place)
+    var bringing = false // (it's scrolled by bring, not by the reader)
+        private set
 
-    /** The line's nth match shaded as the one, and scrolled into view below what's covered at the top, a code block's
-     * own scrolling too. Is it drawn? */
-    suspend fun bring(nth: Int, covered: Float): Boolean {
+    /** The line's nth match made the current one, once it's drawn: is it? */
+    suspend fun mark(nth: Int, rtl: Boolean): Boolean {
         repeat(FRAMES) {
             withFrameNanos { }
-            val drawn = spots.filter { it.layout != null && it.at?.isAttached == true }
-                .sortedWith(compareBy({ it.at!!.positionInRoot().y }, { it.at!!.positionInRoot().x }))
+            val drawn = spots.filter { it.layout != null && it.at?.isAttached == true }.sortedWith(compareBy(
+                { it.at!!.positionInRoot().y }, { s -> s.at!!.positionInRoot().x.let { if (rtl) -it else it } }))
             if (drawn.isEmpty()) return@repeat
-            // (the message's own text may have some that aren't drawn, a link's address: the last there is)
-            val (spot, i) = drawn.flatMap { s -> s.starts.indices.map { s to it } }.let { it[nth.coerceAtMost(it.size - 1)] }
-            current = spot to i
-            val layout = spot.layout!!
-            val box = layout.getBoundingBox(spot.starts[i].coerceAtMost(layout.layoutInput.text.length - 1))
-            spot.requester.bringIntoView(Rect(box.left, box.top - covered - box.height, box.right,
-                box.bottom + box.height * 3)) // (clear of the fade over the chat's foot)
+            // (a tool's input is searched as it's sent, and drawn in its own way: the last there is, if fewer are)
+            current = drawn.flatMap { s -> s.starts.indices.map { s to it } }.let { it[nth.coerceAtMost(it.size - 1)] }
             return true
         }
         return false
+    }
+
+    /** The current match scrolled into view: in what scrolls inside its message (a code block), then the chat, clear of
+     * what's covered at its top and of the fade at its foot. */
+    suspend fun bring(list: LazyListState, covered: Float) {
+        val (spot, i) = current ?: return
+        val box = spot.box(i) ?: return
+        bringing = true
+        try {
+            spot.requester.bringIntoView(box)
+        } finally {
+            bringing = false
+        }
+        withFrameNanos { }
+        val port = view?.takeIf { it.isAttached } ?: return
+        val y = (spot.at?.takeIf { it.isAttached } ?: return).positionInRoot().y - port.positionInRoot().y
+        val from = covered + box.height
+        val to = port.size.height - box.height * 3
+        val by = if (y + box.top < from) y + box.top - from else (y + box.bottom - to).coerceIn(0f, maxOf(0f, y + box.top - from))
+        if (by != 0f) list.animateScrollBy(by)
     }
 
     private companion object {
@@ -140,15 +170,19 @@ class FindSpots {
 
 val LocalFindSpots = compositionLocalOf<FindSpots?> { null }
 
+/** Is what's drawn the line that has the match stepped to? */
+@Composable
+fun steppedTo() = LocalFindCurrent.current.let { it != null && it === LocalFindLine.current }
+
 /** A text drawn with what's being found in it shaded, the match stepped to more: draw, with it so, what's put on it
  * (inside any padding) and what's told its layout. */
 @Composable
 fun Found(text: AnnotatedString, draw: @Composable (AnnotatedString, Modifier, (TextLayoutResult) -> Unit) -> Unit) {
     val q = LocalFind.current
     val starts = remember(q, text) { if (q.isBlank()) emptyList() else placesOf(q, text.text).toList() }
-    val line = LocalFindLine.current
-    val spots = LocalFindSpots.current?.takeIf { starts.isNotEmpty() && line != null && LocalFindCurrent.current === line }
-    val spot = remember(starts) { FindSpot(starts) }
+    val here = steppedTo()
+    val spots = LocalFindSpots.current?.takeIf { starts.isNotEmpty() && here }
+    val spot = remember(starts) { FindSpot(starts, q.length) }
     DisposableEffect(spots, spot) {
         spots?.spots?.add(spot)
         onDispose { spots?.spots?.remove(spot) }
@@ -184,7 +218,7 @@ fun FindBar(chat: Chat, matches: List<Match>, modifier: Modifier = Modifier) {
             if (q.isEmpty()) Text(Wording.Find.placeholder, style = Type.body, color = c.dim)
             BasicTextField(field, { now ->
                 field = now
-                if (now.text != q) { Find.query[key] = now.text; Find.at[key] = 0 }
+                if (now.text != Find.query[key].orEmpty()) { Find.query[key] = now.text; Find.at[key] = 0 }
             }, singleLine = true, textStyle = Type.body.copy(color = c.fg),
                 cursorBrush = SolidColor(c.accentBg), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { step(1) }),

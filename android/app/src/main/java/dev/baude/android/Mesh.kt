@@ -1398,6 +1398,7 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
+                        overtaken(chat.calls)
                         for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
                         if (line.uuid != null) chat.queued.removeAll { it.tried && it.uuid == line.uuid } // (taken

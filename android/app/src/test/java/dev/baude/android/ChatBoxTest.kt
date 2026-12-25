@@ -8,15 +8,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import dev.baude.android.screenshots.FixtureConnection
@@ -92,16 +97,23 @@ class ChatBoxTest {
     }
 
     @Test fun metasBoxAsTheAppsMadeAgain() {
-        val meta = Chat("h1", "m1").also { it.sender = { _, _ -> } }
-        meta.typed = "Which hosts are up?"
-        Queue.save(meta)
+        fun fresh() = Meta::class.java.getDeclaredField("loaded").apply { isAccessible = true }.set(Meta, false)
+        Meta.chat = Chat("h1", "m1").also { it.sender = { _, _ -> } }
+        Meta.chat.typed = "Which hosts are up?"
+        Queue.save(Meta.chat)
         val kept = File(activity.filesDir, "drafts")
         val until = System.currentTimeMillis() + 5000 // (written on a thread of its own)
         while (kept.listFiles().orEmpty().none { it.name.endsWith(".json") } && System.currentTimeMillis() < until) Thread.sleep(20)
         Mesh.drafts.clear()
         Queue.loadDrafts(activity.filesDir)
-        assertEquals("whatever its conversation's on now", "Which hosts are up?", Queue.takeMeta())
-        assertEquals(null, Queue.takeMeta())
+        Meta.chat = Chat("", "")
+        fresh()
+        Meta.restore()
+        assertEquals("whatever its conversation's on now", "Which hosts are up?", Meta.chat.draft.value)
+        Meta.chat = Chat("", "")
+        fresh()
+        Meta.restore()
+        assertEquals("put back once", null, Meta.chat.draft.value)
     }
 
     /** Drawn a frame at a time, each laid out, as a phone does: find goes by where a match is drawn. */
@@ -123,31 +135,60 @@ class ChatBoxTest {
         assertEquals("what's typed next goes in their place", TextRange(0, 7), field.config[SemanticsProperties.TextSelectionRange])
     }
 
-    /** Where text's drawn on the screen, if any of it is in sight. */
-    private fun seen(text: String) = parts(screen).firstOrNull { n ->
-        n.config.getOrNull(SemanticsProperties.Text)?.any { text in it.text } == true && n.boundsInRoot.height > 0 }?.boundsInRoot
+    /** Where text's drawn on the screen: its own words' place, not its block's, whether it's in sight or not. */
+    private fun place(text: String): Rect? = parts(screen).firstNotNullOfOrNull { n ->
+        val all = n.config.getOrNull(SemanticsProperties.Text)?.firstOrNull { text in it.text } ?: return@firstNotNullOfOrNull null
+        val laid = ArrayList<TextLayoutResult>()
+        n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(laid)
+        val at = all.text.indexOf(text)
+        laid.firstOrNull()?.getPathForRange(at, at + text.length)?.getBounds()?.translate(n.positionInRoot)
+    }
+
+    /** The words shaded as the match stepped to, with what's after them. */
+    private fun current() = parts(screen).flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty() }.flatMap { t ->
+        t.spanStyles.filter { kotlin.math.abs(it.item.background.alpha - 0.5f) < 0.01f }.map { t.text.substring(it.start).take(12) }
+    }
+
+    private fun step(n: Int) {
+        Find.at[Find.key(chat)] = n
+        stepped()
+    }
+
+    private fun inSight(what: String, text: String) {
+        val bar = boxes().first { written(it) == Find.query[Find.key(chat)] }.boundsInRoot.bottom
+        val foot = boxes().first { written(it) != Find.query[Find.key(chat)] }.boundsInRoot.top
+        val at = place(text)
+        assertTrue("$what: $at between $bar and $foot", at != null && at.top >= bar && at.bottom <= foot)
+        assertTrue("$what: $at across", at!!.left >= 0 && at.right <= screen.width)
+        assertEquals("$what: the only one shaded so", 1, current().size)
+        assertTrue("$what: ${current()}", current().single().startsWith(text.take(6)))
+    }
 
     @Test fun eachMatchIsInSight() {
-        chat.lines.add(Line("you", "Where does the trellis go?"))
-        chat.lines.add(Line("bot", (1..60).joinToString("\n\n") { if (it == 40) "A second trellis here." else "Bed $it is dug." } +
-            "\n\n```\n" + (1..80).joinToString("\n") { "row_$it = 1" } + "\ntrellis = 180\n```"))
+        val far = "x".repeat(120)
+        chat.lines.add(Line("you", "trellis: where does it go?"))
+        chat.lines.add(Line("bot", (1..60).joinToString("\n\n") { if (it == 40) "trellis two, [there](https://garden.example/trellis)." else "Bed $it is dug." } +
+            "\n\n```\ntrellis_a = 1\n" + (1..80).joinToString("\n") { "row_$it = 1" } + "\n$far trellis_b = 180\n```\n\n| Part | Count |\n|---|---|\n| Post | trellis c |"))
         find("trellis")
-        val bar = boxes().first { written(it) == "trellis" }.boundsInRoot.bottom
-        val box = boxes().first { written(it) != "trellis" }.boundsInRoot.top
-        fun inSight(what: String, text: String) {
-            val at = seen(text)
-            assertTrue("$what: $at between $bar and $box", at != null && at.top >= bar && at.bottom <= box)
+        assertEquals("a link's address isn't drawn, so isn't found", 5, findMatches(chat, "trellis", null).size)
+        val all = listOf("trellis: where", "trellis two", "trellis_a", "trellis_b", "trellis c")
+        inSight("the chat's very first message", all[0])
+        for (n in listOf(1, 2, 3, 4, 3, 2, 1, 0)) { // (down, and back up: a code block's first line isn't under the bar)
+            step(n)
+            inSight("match $n", all[n])
         }
-        inSight("the chat's very first message, below the bar", "Where does")
-        for ((n, text) in listOf(1 to "A second trellis", 0 to "Where does", 1 to "A second trellis")) {
-            Find.at[Find.key(chat)] = n
-            stepped()
-            inSight("match $n", text)
-        }
-        Find.at[Find.key(chat)] = 2
-        stepped()
-        val code = seen("trellis = 180")
-        assertTrue("the code block's end in sight, its own scrolling too: $code", code != null && code.bottom <= box)
+    }
+
+    /** A long message from another agent, cut under Show more: the match past the cut is shown. */
+    @Test fun aMatchPastTheCutIsInSight() {
+        val head = "<baude-sender kind=\"bot\" name=\"Juniper\">A message from Juniper</baude-sender>\n\n"
+        val line = Line("you", head + (1..60).joinToString("\n\n") { if (it == 50) "Juniper's own bed." else "Bed $it is dug." }, "u1")
+        chat.lines.add(line)
+        chat.lines.add(Line("bot", "Thanks."))
+        chat.senders["u1"] = Msg.StoredSender(name = "Juniper", kind = "bot")
+        find("Juniper")
+        assertEquals("not the line its agent alone reads", 1, findMatches(chat, "Juniper", null).size)
+        inSight("past the cut", "Juniper's own")
     }
 
     /** Where a long message was being read, its pages put beside the chat: the same words, drawn narrower. */
@@ -167,7 +208,8 @@ class ChatBoxTest {
         stepped()
         Find.open[Find.key(chat)] = false
         stepped()
-        fun top() = (1..80).first { seen("Bed $it ") != null }
+        fun top() = (1..80).first { n -> parts(screen).any { p ->
+            p.boundsInRoot.height > 0 && p.config.getOrNull(SemanticsProperties.Text)?.any { it.text.startsWith("Bed $n ") } == true } }
         val before = top()
         assertTrue("$before", before in 20..40)
         for (now in listOf(true, false)) {
@@ -177,28 +219,57 @@ class ChatBoxTest {
         }
     }
 
+    /** Two panes on one chat, one closed: the other's place is still kept as it goes. */
+    @Test fun itsPlaceAfterAnotherPaneOfItCloses() {
+        chat.lines.add(Line("bot", (1..80).joinToString("\n\n") { "Bed $it is dug." }))
+        chat.lines.add(Line("you", "Thanks"))
+        chat.loaded.value = true
+        val shown = mutableStateListOf(1, 2)
+        activity.setContent { BaudeTheme { Row { for (n in shown) key(n) { Box(Modifier.width(190.dp).fillMaxHeight()) { ChatPage(chat, "Beds") } } } } }
+        stepped()
+        Find.query[Find.key(chat)] = "Bed 40 "
+        Find.open[Find.key(chat)] = true
+        stepped()
+        Find.open[Find.key(chat)] = false
+        stepped()
+        shown.remove(2)
+        stepped()
+        ChatPlaces.keep("h1/beds", LazyListState(), true) // (what the other left, gone: only its own can be there now)
+        shown.remove(1)
+        stepped()
+        assertTrue("kept as it went", ChatPlaces.left("h1/beds") != null)
+    }
+
     /** A chat opened by a listing from before its turn: its call was taken for cut short, and goes on. */
     @Test fun aCallGoesOnOnceItsChatIsListedAtWork() {
-        val calls = ChatCalls()
-        val lines = ArrayList<Line>()
-        fun call(id: String) = took(calls, lines, Line("call", "", said = JSONObject().put("id", id).put("name", "Bash").put("input", JSONObject())))
-        call("old")
-        settle(calls, "idle")
-        lines.add(Line("you", "Build it"))
+        fun call(id: String) = Mesh.take(chat, listOf(Line("call", "", said = JSONObject().put("id", id).put("name", "Bash").put("input", JSONObject()))))
+        fun state(id: String) = chat.calls.byId[id]!!.state
+        fun you(text: String) = Mesh.take(chat, listOf(Line("you", text, text)))
+        call("died") // (its host ended in it: no word of that)
+        settle(chat.calls, "idle")
+        listed(chat.calls, chat.lines, working = true) // (what you've sent, listed at work before it's read)
+        you("Build it")
+        assertEquals("an earlier turn's, once your message is read", "interrupted", state("died"))
         call("new")
-        settle(calls, "idle")
-        assertEquals("interrupted", calls.byId["new"]!!.state)
-        listed(calls, lines, working = true)
-        assertEquals("running", calls.byId["new"]!!.state)
-        assertEquals("an earlier turn's stays cut", "interrupted", calls.byId["old"]!!.state)
-        listed(calls, lines, working = false)
-        settle(calls, "idle")
-        listed(calls, lines, working = true) // (the next turn, before what you wrote for it is read)
-        assertEquals("one whose turn ended stays so", "interrupted", calls.byId["new"]!!.state)
+        settle(chat.calls, "idle")
+        assertEquals("interrupted", state("new"))
+        listed(chat.calls, chat.lines, working = true)
+        assertEquals("running", state("new"))
+        assertEquals("interrupted", state("died"))
+        listed(chat.calls, chat.lines, working = false)
+        settle(chat.calls, "idle")
+        listed(chat.calls, chat.lines, working = true) // (the next turn, before what you wrote for it is read)
+        assertEquals("one whose turn ended stays so", "interrupted", state("new"))
         call("stopped")
-        settle(calls, "idle")
-        took(calls, lines, Line("stopped", ""))
-        listed(calls, lines, working = true)
-        assertEquals("and one that was stopped", "interrupted", calls.byId["stopped"]!!.state)
+        settle(chat.calls, "idle")
+        Mesh.take(chat, listOf(Line("stopped", "")))
+        listed(chat.calls, chat.lines, working = true)
+        assertEquals("and one that was stopped", "interrupted", state("stopped"))
+        you("Watch it")
+        call("behind")
+        chat.calls.byId["behind"]!!.state = "background"
+        settle(chat.calls, "stopped")
+        listed(chat.calls, chat.lines, working = true)
+        assertEquals("one in the background isn't taken for one running", "interrupted", state("behind"))
     }
 }

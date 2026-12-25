@@ -82,6 +82,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
@@ -147,7 +148,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft not in the box yet: what's there isn't it)
         chat.sync.typed(markdown) // (every box's rules: HostDraft)
     }
-    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.flushDraft(chat) } } // (left: saved now)
+    androidx.compose.runtime.DisposableEffect(chat) {
+        onDispose { // (left: saved now; Meta's is this phone's alone, and its chat's never let go of)
+            Mesh.flushDraft(chat)
+            if (chat.sender != null) Queue.save(chat)
+        }
+    }
     var revealed by remember(chat) { mutableStateOf<String?>(null) } // (the message whose revert button's shown)
     val placeKey = if (chat.sender == null) "${chat.hostId}/${chat.sid}" else null // (a host's chat's place is kept)
     val left = remember(chat) { // (where it was left; none: at its end. This page in another's place, its pages put beside
@@ -163,10 +169,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     var restored by remember(chat) { mutableStateOf(left == null) } // (the kept place put back, or no longer wanted)
     var settled by remember(chat) { mutableStateOf(false) } // (read to its end a moment ago: new things glide in)
     var touched by remember(chat) { mutableStateOf(false) } // (moved by the reader: a drag, or its fling)
+    val spots = remember(chat) { FindSpots() }
     val reader = remember(chat) { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
         override fun onPreScroll(available: androidx.compose.ui.geometry.Offset,
                                  source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-            if (list.isScrollInProgress) { // (the list's own, not a code block's scrolling inside it)
+            if (list.isScrollInProgress && !spots.bringing) { // (the list's own, not a code block's scrolling inside it)
                 touched = true
                 revealed = null
             }
@@ -316,10 +323,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         val keep = { if (placed && restored && placeKey != null) ChatPlaces.keep(placeKey, list, follow) }
         chat.keepPlace = keep
         onDispose {
-            if (chat.keepPlace === keep) { // (else another page has it now: its place is that one's)
-                keep()
-                chat.keepPlace = null
-            }
+            if (chat.keepPlace === keep || chat.keepPlace == null) keep() // (else another page has it now: its place is that one's)
+            if (chat.keepPlace === keep) chat.keepPlace = null
         }
     }
     LaunchedEffect(chat.jump.value) { // (Made by this chat: the call it names, its group opened)
@@ -357,22 +362,38 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val finding = Find.open[findKey] == true && chat.sender == null
     val findQuery = if (finding) Find.query[findKey].orEmpty() else ""
     var findBarHeight by remember { mutableStateOf(0.dp) } // (what the bar covers at the top: the chat begins below it)
-    val matches = remember(findQuery, chat.lines.size) { findMatches(chat, findQuery) }
+    val chatPlace = LocalChatPlace.current
+    val matches = remember(findQuery, chat.lines.size, chat.senders.size, chatPlace) { findMatches(chat, findQuery, chatPlace) }
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val findAt = (Find.at[findKey] ?: 0).coerceIn(0, maxOf(0, matches.size - 1))
-    val spots = remember(chat) { FindSpots() }
     LaunchedEffect(findQuery, findAt, matches.size) { // (stepped to: its message in view, then the match itself in it)
         spots.current = null
         val match = matches.getOrNull(findAt) ?: return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { placed }.first { it } // (put back where it was left first, if it was)
+        restored = true
         follow = false
-        val row = itemIndex(chat, match.lineIndex) + earlierRows(chat)
-        if (list.layoutInfo.visibleItemsInfo.none { it.index == row }) list.animateScrollToItem(row)
-        if (!spots.bring(match.nth, with(density) { findBarHeight.toPx() })) list.animateScrollToItem(row)
+        repeat(3) { // (cut off by a scroll that's not the reader's, what's before it put above: again)
+            try {
+                val at = chat.lines.indexOfFirst { it === match.line }
+                if (at < 0) return@LaunchedEffect
+                val row = itemIndex(chat, at) + earlierRows(chat)
+                if (list.layoutInfo.visibleItemsInfo.none { it.index == row }) list.animateScrollToItem(row)
+                if (spots.mark(match.nth, rtl)) spots.bring(list, with(density) { findBarHeight.toPx() }) else list.animateScrollToItem(row)
+                return@LaunchedEffect
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
+            if (touched) {
+                spots.mark(match.nth, rtl)
+                return@LaunchedEffect
+            }
+        }
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalImageOpener provides openImage,
         LocalImageItem provides { key: String -> Viewer.item(chat, key) }, LocalFind provides findQuery,
         LocalFindCurrent provides matches.getOrNull(findAt)?.line, LocalFindSpots provides spots) {
     Column(Modifier.fillMaxSize().inside(c)) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x; spots.view = it }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
         Conversation(chat, name, session, working, list, side, if (finding) findBarHeight else 0.dp, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
             follow = { follow = it }, revealed = revealed, reveal = { revealed = it }, revert = if (!canRevert) null else { line ->
@@ -1041,6 +1062,9 @@ suspend fun toEnd(list: androidx.compose.foundation.lazy.LazyListState, glide: B
  * store says is another's. */
 val SAID_BY = Regex("""\A<baude-sender(?: [a-z_]+="[^"<>]*")*>[^<]*</baude-sender>(?:\n\n|\n|\z)""")
 
+/** What a line says as it's shown: another's message (from) without that line, or as its store says to show it. */
+fun shownOf(line: Line, from: Msg.StoredSender?) = if (from == null) line.text else SAID_BY.replace(from.shown ?: line.text, "").trim()
+
 /** A line of the chat: from (a message of yours) who it's from instead, if its host's sender store says it's
  * another's: where yours are, grey, as Baude draws it, with "from <who>" small at its top (a link to that chat, if it
  * names one: a task's, to its run on its Bot's Tasks page), and what the store says is shown of it in place of its
@@ -1057,7 +1081,7 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
             from.name.takeIf { !from.session.isNullOrBlank() && from.kind == "bot" }, // (a Bot's only: #568 #570)
             head = { FromLine(from, waits) }) {
             SelectionContainer {
-                val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
+                val shown = shownOf(line, from)
                 val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
                 if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
                 else Prose(shown, under = c.raised.compositeOver(c.inside))
@@ -1076,6 +1100,7 @@ fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Com
                 body: @Composable () -> Unit) {
     val c = LocalBaude.current
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) } // (kept as it scrolls away)
+    val whole = open || steppedTo() // (a match in it may be past the cut)
     var tall by remember { mutableStateOf(false) }
     val cut = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.roundToPx() }
     LaunchedEffect(face?.pictureKey) { face?.let { Mesh.picture(it) } }
@@ -1091,11 +1116,11 @@ fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Com
             Box(Modifier.clipToBounds().layout { m, cons ->
                 val p = m.measure(cons.copy(maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
                 if ((p.height > cut) != tall) tall = p.height > cut
-                val h = if (!open && p.height > cut) cut else p.height
+                val h = if (!whole && p.height > cut) cut else p.height
                 layout(p.width, h) { p.place(0, 0) }
             }) { body() }
-            if (tall) Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.bold, color = c.fg,
-                modifier = Modifier.padding(top = 6.dp).clickable { open = !open })
+            if (tall) Text(if (whole) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.bold, color = c.fg,
+                modifier = Modifier.padding(top = 6.dp).clickable { open = !whole })
         }
     }
 }
@@ -1158,8 +1183,10 @@ private fun SaidLine(line: Line, revert: RevertOffer? = null, unacked: Boolean =
         "metacall" -> MetaCallLine(line.text)
         "action" -> MetaAction(line.text)
         "login" -> Logins.all[line.text]?.let { LoginCard(it) }
-        "note", "error" -> Text(line.text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth())  // (.sysnote: 0.85em, faded)
+        "note", "error" -> Found(remember(line.text) { AnnotatedString(line.text) }) { shown, spot, laid -> // (.sysnote: 0.85em, faded)
+            Text(shown, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, onTextLayout = laid,
+                modifier = Modifier.fillMaxWidth().then(spot))
+        }
         "gitnote" -> GitNote(line.text)
         else -> SelectionContainer { androidx.compose.runtime.CompositionLocalProvider(LocalShowsLinked provides true) { Prose(line.text) } }
     }
@@ -1181,7 +1208,9 @@ private fun GitNote(json: String) {
             GitPages.focus(SignalLinks.hostId, SignalLinks.sid, branch, null, folder)
         }) { append(Wording.Signal.showInGit) }
     }
-    Text(text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    Found(text) { shown, spot, laid ->
+        Text(shown, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().then(spot), onTextLayout = laid)
+    }
 }
 
 /** What was picked, as it's sent (a picture as Baude makes one: prepare), or why it can't be read. A picture or a PDF the

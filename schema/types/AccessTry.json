@@ -12,7 +12,7 @@
     },
     "who": {
       "type": "string",
-      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine with no operator), \"operators\" (every operator but the host's own) or \"unclaimed\" (every machine with no operator)."
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
     },
     "level": {
       "anyOf": [

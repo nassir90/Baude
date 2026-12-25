@@ -45,8 +45,14 @@
     "parts": {
       "type": "boolean",
       "description": "It takes a long frame in parts (part)."
+    },
+    "operator": {
+      "$ref": "OperatorCard.json",
+      "description": "Who it acts for."
     }
   },
-  "required": ["id"],
+  "required": [
+    "id"
+  ],
   "additionalProperties": false
 }

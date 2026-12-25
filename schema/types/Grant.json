@@ -5,7 +5,7 @@
   "properties": {
     "who": {
       "type": "string",
-      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine with no operator), \"operators\" (every operator but the host's own) or \"unclaimed\" (every machine with no operator)."
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
     },
     "level": {
       "type": "string",
@@ -16,7 +16,7 @@
         "baude_write",
         "host_write"
       ],
-      "description": "none; baude_read: its chats, their transcripts, its Bots' browsers watched, its usage; host_read: its files, clusters, containers and databases read too (the transcripts are among its files); baude_write: chats started, whose agents run in a sandbox, and its models used (an agent reads the machine for whoever it works for); host_write: everything its user can do: a shell, any agent, these rules."
+      "description": "none; baude_read: its chats, their transcripts, its Bots' browsers watched, its usage; host_read: its files, clusters, containers and databases read too (the transcripts are among its files); baude_write: chats started, whose agents run in a sandbox, and its models and subscriptions used, at its owner's cost (an agent reads the machine for whoever it works for); host_write: everything its user can do: a shell, any agent, these rules."
     },
     "by": {
       "type": [

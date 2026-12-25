@@ -32,6 +32,10 @@
     "since": {
       "type": "number",
       "description": "Since when it's been in front, in seconds since the epoch."
+    },
+    "name": {
+      "type": "string",
+      "description": "Their name."
     }
   },
   "required": [

@@ -16,7 +16,11 @@
     },
     "tokens": {
       "type": "integer",
-      "description": "Every token of them."
+      "description": "Input that wasn't read from a cache, and output."
+    },
+    "output": {
+      "type": "integer",
+      "description": "Of them, tokens written."
     }
   },
   "required": [

@@ -21,6 +21,11 @@ The wire types are in `schema/types` (`Operator`, `Grant`, `Share`, `Presence`, 
 - **Who a connection is:** an app on the machine itself, over ssh, or through a Baude server paired with it is the
   machine's operator: it could read the files anyway. One through the mesh is the operator of the signed tunnel's
   member. An unsigned tunnel is nobody, and gets nothing.
+- **A machine passes nobody on.** A connection that came through the mesh can't be relayed further: it would arrive as
+  this machine. What a chat here does elsewhere carries, inside the signed tunnel, the operator it acts for, and the
+  other host allows the lower of the two.
+- **Hearing of somebody isn't admitting them.** Records spread through the mesh, so your hosts learn of your friend's
+  friends. They get nothing. Only an invitation, or a level set by name, admits an operator to a host.
 - A machine has one operator because its OS user does. Two people sharing one OS account can't be told apart by
   anything Baude checks, so it doesn't pretend to.
 
@@ -37,8 +42,8 @@ four levels, and each contains the ones before it because it can reach them anyw
 | **Baude Write** | Start chats, whose agents are sandboxed; use its models | An agent reads the machine for whoever it works for |
 | **Host Write** | A shell, any agent without a sandbox, changing clusters, containers, subscriptions, themes, updates, and these rules | A shell can do all of it, and can edit the rules |
 
-A host has an owner (its operator, never refused) and a list of grants: an operator, every operator, one machine, or
-machines with no operator, each with a level. There are no denials and no order: the highest that applies counts.
+A host has an owner (its operator, never refused) and a list of grants: an operator, every operator admitted here, or
+one named machine, each with a level. There are no denials and no order: the highest that applies counts.
 
 **Baude Write only means something because of the sandbox.** Chats started at that level get a sandboxed policy the
 starter can't loosen, on programs that have a sandbox (Claude Code and Codex); others are refused with the reason.
@@ -47,8 +52,12 @@ the chat's folder run when somebody runs them.
 
 **Old rules** become grants when a host first starts with this: each member gets the highest level their old
 capabilities really reached (Shell or Access Rules write: Host Write; Agent Spawn, Agent Management write or
-Providers: Baude Write; Kubernetes, Docker or Databases read: Host Read; the rest: Baude Read). "Everybody" becomes
-"machines with no operator", so nothing stops working, and nobody invited later inherits it.
+Providers: Baude Write; Kubernetes, Docker or Databases read: Host Read; the rest: Baude Read). "Everybody" becomes one
+grant for each machine the host already knows, by name. It never becomes a rule for machines with no operator: anyone
+could then have it by leaving their card out. A machine that once showed a card is never treated as having none.
+
+**Baude Write spends the owner's subscriptions**, and the level says so. Accounts of each operator's own on a shared
+host are a later step.
 
 ## Sharing a chat or a Bot
 
@@ -103,6 +112,12 @@ Every change is kept in `access-log.jsonl` with who made it, and any one can be 
 - **Prompts** (permission, questions) go to everybody who may write. The first answer counts and says who gave it.
 - **Drafts** are per operator, so two people writing in one chat don't overwrite each other.
 
+- **Asks** in the Inbox are for the operator whose message began the turn, or the chat's own. Others who may write can
+  answer; it says who did.
+- **Notifications** are silenced only by your own app being in front, never by somebody else looking at the chat.
+- **Shared docs** and notebooks from another operator's host are never told to your agents or made skills by themselves:
+  that would let one person write another's agents' instructions.
+
 ## Presence
 
 An app says which chat is in front and whether its box is being written in (`presence_set`). The host tells every app
@@ -119,3 +134,11 @@ week, month and year; a leaderboard.
 
 - **New session:** hosts where you have Baude Write or more.
 - **Mesh:** every host of every operator, grouped by operator, with your level on each.
+
+## What this doesn't cover yet
+
+- **A host between two others can read what it passes on.** Tunnels are signed when they open, not encrypted from end to
+  end. Links are direct where they can be; sealing the relayed ones is its own piece of work.
+- **A Baude server's account** is the paired host's owner. Accounts for several operators need the account carried to
+  the host.
+- **Subscriptions per operator** on one host, and a burn rate that counts a turn before it ends.

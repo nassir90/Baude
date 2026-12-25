@@ -37,7 +37,7 @@
       "items": {
         "type": "string"
       },
-      "description": "What else to know, in words: an agent with no sandbox, a machine with no operator."
+      "description": "What else to know, in words: an agent with no sandbox, whose subscriptions its models spend."
     }
   },
   "required": [

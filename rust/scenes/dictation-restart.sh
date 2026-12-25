@@ -65,6 +65,8 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         [ "$how" = quit ] && BAUDE_SCENE_RESTARTED=1 run_app
         echo "== $name"
         grep "restart-scene" "$out/$name.log" || true
+        # (quit with nothing being dictated: nothing was tried)
+        [ "$case" = quit-on ] && ! grep -q "before: microphone true" "$out/$name.log" && { echo "$name failed: it never dictated"; status=1; }
     done
 done
 exit $status

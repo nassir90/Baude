@@ -4,6 +4,7 @@
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
 
 #[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{
     cell::RefCell,
@@ -420,6 +421,16 @@ impl Shell {
         !self.meta.asks.is_empty()
     }
 
+    /// Whether a message to Meta is being reverted, and not sent.
+    pub(super) fn meta_reverting(&self) -> bool {
+        self.meta.reverting.is_some()
+    }
+
+    /// What's in Meta's box, for a restart.
+    pub(super) fn meta_typed(&self, cx: &gpui::App) -> String {
+        revert::kept(&self.meta.reverting, &self.meta.input.read(cx).value())
+    }
+
     /// Whether Meta's at a turn (one with no conversation of its own, a scene's calls, counts as at one).
     fn meta_working(&self) -> bool {
         let Some(chat) = self.meta.chat() else { return true };
@@ -794,6 +805,7 @@ impl Shell {
     /// conversation read again if its transcript's grown.
     pub(super) fn meta_refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_meta_history(cx);
+        self.meta_forms_recheck();
         if !self.meta.pending.text().is_empty() && let Some(chat) = self.meta.chat() {
             let state = self.network.read(|app| app.session(&chat).and_then(|s| s.state));
             let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();

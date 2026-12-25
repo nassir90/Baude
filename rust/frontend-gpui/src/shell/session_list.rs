@@ -30,8 +30,9 @@ const BEYOND: f32 = 300.;
 /// The room above the first row, and under the last.
 const ABOVE: f32 = 8.;
 const BELOW: f32 = 12.;
-/// Between a skin's cards.
+/// Between a skin's cards, and what most of them have around their rows.
 const CARDS_APART: f32 = 8.;
+const CARD_ROUND: f32 = 18.;
 
 /// What's drawn at a place of the list: of the group at `group` of the frame's.
 enum Item {
@@ -59,6 +60,20 @@ impl Item {
         (&group.key, row.map(|row| (group.rows[row].host.as_str(), group.rows[row].chat.id.as_str())))
     }
 
+    /// How tall it's taken to be till it's drawn.
+    fn tall(&self, groups: &[SidebarGroup], dressed: bool) -> f32 {
+        let row = |group: usize, row: usize| {
+            let of = &groups[group];
+            tree::SPACE + if is_bot(of, &of.rows[row]) { tree::BOT_ROW } else { tree::ROW }
+        };
+        let own = match self {
+            Item::Heading { .. } => tree::HEADER_TOP + tree::SPACE + tree::ROW,
+            Item::Row { group, row: at } => row(*group, *at),
+            Item::Card { group, rows, .. } => CARD_ROUND + rows.clone().map(|at| row(*group, at)).sum::<f32>(),
+        };
+        own + if dressed { CARDS_APART } else { 0. }
+    }
+
     fn key(&self, groups: &[SidebarGroup]) -> Key {
         let (group, chat) = self.named(groups);
         Key { group: group.to_owned(), chat: chat.map(|(host, id)| HostItem { host: host.to_owned(), id: id.to_owned() }) }
@@ -69,6 +84,11 @@ impl Key {
     fn is(&self, (group, chat): (&str, Option<(&str, &str)>)) -> bool {
         self.group == group && self.chat.as_ref().map(|c| (c.host.as_str(), c.id.as_str())) == chat
     }
+}
+
+/// Whether a row's drawn as a Bot's: twice as tall, its picture beside it.
+fn is_bot(group: &SidebarGroup, row: &desktop::SidebarRow) -> bool {
+    (group.bots && row.depth == 0) || row.bot_row()
 }
 
 /// Where the list is, and what it held as last drawn.
@@ -95,20 +115,32 @@ impl Default for SessionList {
 impl SessionList {
     /// The list told what it holds now. What was in sight stays where it was: a chat that comes up to the top as it's
     /// written in, or goes, moves nothing under the pointer. A list at its top stays there.
-    fn holds(&mut self, keys: Vec<Key>, focus: impl Fn() -> FocusHandle) {
-        let (at, down) = self.held(&keys);
+    /// (tall: how tall the one at a place is taken to be, if it wasn't in sight)
+    fn holds(&mut self, keys: Vec<Key>, tall: impl Fn(usize) -> f32, focus: impl Fn() -> FocusHandle) {
+        let (mut at, mut down) = self.held(&keys);
+        let known: HashMap<Key, Pixels> = self.in_sight().map(|(n, at)| (self.keys[n].clone(), at.size.height)).collect();
         let head = self.keys.iter().zip(&keys).take_while(|(a, b)| a == b).count();
         let tail = self.keys[head..].iter().rev().zip(keys[head..].iter().rev()).take_while(|(a, b)| a == b).count();
         self.focus.retain(|group, _| keys.iter().any(|k| k.chat.is_none() && k.group == *group));
-        let handles: Vec<_> = keys[head..keys.len() - tail]
-            .iter()
-            .map(|k| k.chat.is_none().then(|| self.focus.entry(k.group.clone()).or_insert_with(&focus).clone()))
-            .collect();
-        self.list.splice_focusable(head..self.keys.len() - tail, handles);
+        for heading in keys.iter().filter(|k| k.chat.is_none() && !self.focus.contains_key(&k.group)).collect::<Vec<_>>() {
+            self.focus.insert(heading.group.clone(), focus());
+        }
+        self.list.splice(head..self.keys.len() - tail, keys.len() - tail - head);
         self.keys = keys;
         self.guess();
-        self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
-        self.list.scroll_by(-down);
+        // (up from it to the one at the list's top, by how tall each is)
+        while down > px(0.) && at > 0 {
+            at -= 1;
+            down -= known.get(&self.keys[at]).copied().unwrap_or_else(|| px(tall(at)));
+        }
+        self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: (-down).max(px(0.)) });
+    }
+
+    /// The items any of which is in sight, as last drawn, and where each is.
+    fn in_sight(&self) -> impl Iterator<Item = (usize, gpui::Bounds<Pixels>)> + '_ {
+        let foot = self.list.viewport_bounds().bottom();
+        let from = self.list.logical_scroll_top().item_ix;
+        (from..self.keys.len()).map_while(move |n| Some((n, self.list.bounds_for_item(n).filter(|at| at.top() < foot)?)))
     }
 
     /// What's not been drawn yet taken to be as tall as a chat's row, so the list's about as long as it is and a wheel
@@ -127,18 +159,10 @@ impl SessionList {
         }
         let now: HashMap<&Key, usize> = keys.iter().enumerate().map(|(n, k)| (k, n)).collect();
         let before: std::collections::HashSet<&Key> = self.keys.iter().collect();
-        let seen = self.list.viewport_bounds();
         let mut first = None;
-        for (n, key) in self.keys.iter().enumerate().skip(top.item_ix) {
-            let down = if n == top.item_ix {
-                -top.offset_in_item
-            } else {
-                match self.list.bounds_for_item(n) {
-                    Some(at) if at.top() < seen.bottom() => at.top() - seen.top(),
-                    _ => break,
-                }
-            };
-            let Some(&at) = now.get(key) else { continue };
+        for (n, bounds) in self.in_sight() {
+            let down = bounds.top() - self.list.viewport_bounds().top();
+            let Some(&at) = now.get(&self.keys[n]) else { continue };
             first = first.or(Some((at, down)));
             let was_next = self.keys[n + 1..].iter().find(|k| now.contains_key(k));
             let next = keys[at + 1..].iter().find(|k| before.contains(k));
@@ -162,6 +186,34 @@ impl SessionList {
             headings.next()?
         };
         Some((at, self.focus.get(&key.group)?.clone()))
+    }
+
+    /// The headings Tab stops at that aren't in sight, over the list and under it: its first and last, and the one with
+    /// the focus.
+    fn stops_beyond(&self, window: &Window) -> (Vec<&str>, Vec<&str>) {
+        let headings = || self.keys.iter().enumerate().filter(|(_, k)| k.chat.is_none());
+        let focused = headings().find(|(_, k)| self.focus.get(&k.group).is_some_and(|f| f.is_focused(window)));
+        let ends: std::collections::BTreeMap<_, _> = headings().next().into_iter().chain(focused).chain(headings().next_back()).collect();
+        let Some(last) = self.in_sight().last().map(|(n, _)| n) else { return Default::default() };
+        let top = self.list.logical_scroll_top().item_ix;
+        let of = |out: &dyn Fn(usize) -> bool| ends.iter().filter(|(n, _)| out(**n)).map(|(_, k)| k.group.as_str()).collect();
+        (of(&|n| n < top), of(&|n| n > last))
+    }
+
+    /// The heading whose arrow has the focus scrolled to.
+    fn show_focused(&self, window: &Window) -> bool {
+        let at = self.keys.iter().position(|k| k.chat.is_none() && self.focus.get(&k.group).is_some_and(|f| f.is_focused(window)));
+        at.inspect(|at| self.show(*at)).is_some()
+    }
+
+    /// A chat's row scrolled to, if it's listed and out of sight.
+    pub(super) fn show_chat(&self, item: &HostItem) {
+        if !self.in_sight().any(|(n, _)| self.keys[n].chat.as_ref() == Some(item))
+            && self.list.viewport_bounds().size.height > px(0.)
+            && let Some(at) = self.keys.iter().position(|k| k.chat.as_ref() == Some(item))
+        {
+            self.show(at);
+        }
     }
 
     /// Scrolled to an item, if any of it's out of sight.
@@ -197,7 +249,7 @@ struct Look {
 
 impl Shell {
     /// The chats' list in the left bar, told what it holds now.
-    pub(super) fn session_list_view(&mut self, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn session_list_view(&mut self, skin: &Rc<Skin>, metrics: Metrics, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dressed = skin.look.dressed();
         let searching = !self.view.sidebar_query.trim().is_empty();
         let items = self.session_items(skin, searching);
@@ -206,7 +258,7 @@ impl Shell {
             && self.sessions.keys.iter().zip(&items).all(|(key, item)| key.is(item.named(groups)));
         if !same {
             let keys = items.iter().map(|item| item.key(groups)).collect();
-            self.sessions.holds(keys, || cx.focus_handle().tab_stop(true).tab_index(0));
+            self.sessions.holds(keys, |at| items[at].tall(groups, dressed), || cx.focus_handle().tab_stop(true).tab_index(0));
         } else if self.sessions.list.viewport_bounds().size.width != self.sessions.wide.get() {
             self.sessions.guess();
         }
@@ -231,7 +283,22 @@ impl Shell {
                     && self.area.scene.as_ref().is_some_and(|(s, _)| matches!(s.as_str(), "sidebar-pick" | "sidebar-drop"))),
         };
         let draw = cx.processor(move |this, at: usize, _, cx| this.session_item(&look, at, cx));
-        div().id("session-list").flex_1().min_h_0().child(gpui::list(self.sessions.list.clone(), draw).size_full())
+        // (Tab stops only at what's drawn: the headings out of sight it'd go to next, nothing of them seen)
+        let stop = |group: &str, cx: &mut Context<Self>| {
+            let group = self.frame.groups.iter().find(|g| g.key == group)?;
+            let folded = self.view.folded_groups.contains(&group.key) && !searching;
+            Some(div().h(px(0.)).flex_shrink_0().overflow_hidden().child(self.heading_arrow(group, folded, cx.theme().foreground, cx)))
+        };
+        let (over, under) = self.sessions.stops_beyond(window);
+        let over: Vec<_> = over.into_iter().filter_map(|group| stop(group, cx)).collect();
+        let under: Vec<_> = under.into_iter().filter_map(|group| stop(group, cx)).collect();
+        column()
+            .id("session-list")
+            .flex_1()
+            .min_h_0()
+            .children(over)
+            .child(gpui::list(self.sessions.list.clone(), draw).w_full().flex_1().min_h_0())
+            .children(under)
     }
 
     /// What the list holds: each group's heading, then its rows unless it's folded; under a skin each top-level chat
@@ -261,7 +328,7 @@ impl Shell {
                 // (the rows under it may be hidden))
                 let first = &of.rows[rows.start];
                 let id = &first.chat.id;
-                let bot = ((of.bots && first.depth == 0) || first.bot_row()) && !first.dead;
+                let bot = is_bot(of, first) && !first.dead;
                 let bot_look = look.bot_look(id).filter(|_| bot);
                 let picked = bot_look.map_or_else(|| look.card_for(id, kids, bot), |l| l.0.to_owned());
                 let mut kept = self.cards_kept.borrow_mut();
@@ -291,7 +358,10 @@ impl Shell {
     fn session_item(&self, look: &Look, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let of = |group: usize| self.frame.groups.get(group);
         let drawn = match look.items.get(at) {
-            Some(Item::Heading { group }) => of(*group).map(|g| self.group_heading(g, look, look.items[..at].iter().all(|i| !matches!(i, Item::Heading { .. })), cx)),
+            Some(Item::Heading { group }) => of(*group).map(|g| {
+                let first = !look.items[..at].iter().any(|i| matches!(i, Item::Heading { .. }));
+                self.group_heading(g, look, first, cx)
+            }),
             Some(Item::Row { group, row }) => of(*group).map(|g| self.session_row(g, *row, look, None, cx)),
             Some(Item::Card { group, rows, kind, bot }) => of(*group).map(|g| {
                 let ink = look.skin.look.paper_of(kind).map_or(cx.theme().foreground, |p| hsla(p.ink));
@@ -325,6 +395,26 @@ impl Shell {
         true
     }
 
+    /// The heading whose arrow has just got the focus scrolled to, if it's one.
+    pub(super) fn show_heading(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.sessions.show_focused(window) {
+            cx.notify();
+        }
+    }
+
+    /// A heading's arrow, which folds its group.
+    fn heading_arrow(&self, group: &SidebarGroup, folded: bool, ink: Hsla, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let key = group.key.clone();
+        tree::fold_button(SharedString::from(format!("fold:{}", group.key)), folded, ink)
+            .when_some(self.sessions.focus.get(&group.key), |el, focus| el.track_focus(focus))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.view.folded_groups.remove(&key) {
+                    this.view.folded_groups.insert(key.clone());
+                }
+                cx.notify();
+            }))
+    }
+
     /// A chat's row; on a skin's card: the card's ink, and whether it's the card's first.
     fn session_row(&self, group: &SidebarGroup, at: usize, look: &Look, card: Option<(Hsla, bool)>, cx: &mut Context<Self>) -> AnyElement {
         let chat_row = &group.rows[at];
@@ -343,7 +433,7 @@ impl Shell {
         let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
         let title = desktop::chat_title(&chat_row.chat);
         let depth = chat_row.depth;
-        let is_bot = (group.bots && depth == 0) || chat_row.bot_row();
+        let is_bot = is_bot(group, chat_row);
         let a_bot = chat_row.chat.bot.as_ref().and_then(Option::as_ref);
         let sub_bot = a_bot.is_some() && depth > 0;
         let picture = a_bot
@@ -353,7 +443,12 @@ impl Shell {
             .and_then(|stamp| self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
         let geometry = tree::Geometry::of(&group.rows, at, group.bots);
         let item = chat.clone();
-        let ink = if chat_row.asleep { dim } else { theme.foreground };
+        // (a theme that sets a row's words in a colour of their own (XP's, and the selected one's in XP and
+        // IceWM): everything on the row is drawn in it, dimmed where it'd be dim)
+        let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
+        let row_ink = label.color.map(hsla).filter(|_| !dressed);
+        let dim = row_ink.map_or(dim, |ink| ink.opacity(0.7));
+        let ink = if chat_row.asleep { dim } else { row_ink.unwrap_or(theme.foreground) };
         let line_colour = ink.opacity(0.35);
         let avatar = |size: f32| -> AnyElement {
             match picture.clone() {
@@ -379,9 +474,10 @@ impl Shell {
                 .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
         };
         let dot = match chat_row.dot {
-            Dot::Working => Some((theme.foreground.opacity(0.55), say("common.working", &[]))),
+            Dot::Working => Some((row_ink.unwrap_or(theme.foreground).opacity(0.55), say("common.working", &[]))),
             Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
-            Dot::Done => Some((gpui::rgb(0x3584e4).into(), say("sidebar.finished", &[]))),
+            // (blue on a selected row's blue isn't seen: its words' colour there)
+            Dot::Done => Some((row_ink.filter(|_| active).unwrap_or(gpui::rgb(0x3584e4).into()), say("sidebar.finished", &[]))),
             Dot::Inactive => None,
         };
         let line = line
@@ -394,6 +490,7 @@ impl Shell {
                     .items_center()
                     .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
+                    .when_some(row_ink.filter(|_| active || !self.meta.marked.contains(chat)), |el, ink| el.text_color(ink))
                     // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                     .when(chat_row.asleep, |el| el.text_color(dim))
                     // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished
@@ -404,11 +501,6 @@ impl Shell {
                             || (chat_row.chat.archived == Some(true) && group.key != "archived"),
                         |el| el.text_color(dim),
                     )
-                    // XP sets the selection background on the row and its ink on the child label.
-                    .when(active && !dressed, |el| {
-                        let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
-                        el.when_some(label.color, |el, color| el.text_color(hsla(color)))
-                    })
                     // (what's searched for shaded in its name, found.match's tint)
                     .child(super::fade_text::fade_text_found(title.clone(), look.found.clone())),
             )
@@ -428,7 +520,7 @@ impl Shell {
                     div()
                         .id(SharedString::from(format!("voice:{}:{}", chat.host, chat.id)))
                         .flex_shrink_0()
-                        .child(tinted("adwaita/audio-volume-high-symbolic.svg", theme.primary))
+                        .child(tinted("adwaita/audio-volume-high-symbolic.svg", row_ink.unwrap_or(theme.primary)))
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
                 )
             })
@@ -439,7 +531,7 @@ impl Shell {
                         .flex_shrink_0()
                         .px(px(5.))
                         .rounded(px(4.))
-                        .bg(theme.foreground.opacity(0.08))
+                        .bg(row_ink.unwrap_or(theme.foreground).opacity(if row_ink.is_some() { 0.2 } else { 0.08 }))
                         .text_size(px(11.))
                         .text_color(dim)
                         .child(say("sidebar.held", &[])),
@@ -493,6 +585,10 @@ impl Shell {
         let (over, target, name) = (chat.clone(), chat.clone(), title.clone());
         let hover_parents = ancestors.clone();
         let live_drag = self.chat_drag.clone();
+        // (a tint over the row's own ground; where the theme gives its words a colour, on the page's: a tint alone
+        // would leave them on the bar's)
+        let tinted_ground = |tint: Hsla| if row_ink.is_some() && !active { theme.background.blend(tint) } else { tint };
+        let target_ink = tinted_ground(target_ink);
         let rowed = |el: gpui::Stateful<Div>| {
             if pending {
                 return el.opacity(0.5);
@@ -502,7 +598,7 @@ impl Shell {
             })
             .cursor_pointer()
             // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
-            .when(picked, |el| el.bg(theme.primary.opacity(0.22)))
+            .when(picked, |el| el.bg(tinted_ground(theme.primary.opacity(0.22))))
             .when(cut, |el| el.opacity(0.45))
             // (pointed out by Meta (highlight_chats): its words in the accent till the next, as GTK's .accent)
             .when(marked, |el| el.text_color(theme.primary))
@@ -616,25 +712,29 @@ impl Shell {
         let theme = cx.theme().clone();
         let (dressed, folder_ink, skin) = (look.dressed, look.folder_ink, &look.skin);
         let folded = self.view.folded_groups.contains(&group.key) && !look.searching;
-        let key = group.key.clone();
         let hover_group = SharedString::from(format!("heading:{}", group.key));
-        let (colour, opacity) = if group.current {
+        // (the package's own CSS for a heading: its words' colour, and what the row's painted with, XP's white slab)
+        let list = Node::new("list", &["navigation-sidebar"]);
+        let heading = Node::new("row", &[]).at(first, false);
+        let folder = Node::new("label", if group.current { &["sidebar-folder", "current"] } else { &["sidebar-folder"] });
+        let words = skin.css(&[FRAME, SIDEBAR, list, heading, folder]);
+        let slab = Some(skin.css(&[FRAME, SIDEBAR, list, heading])).filter(|css| !dressed && css.has_background());
+        // (none of its own for the current folder's: that stays the accent)
+        let plain = || skin.css(&[FRAME, SIDEBAR, list, heading, Node::new("label", &["sidebar-folder"])]).color;
+        let own = words.color.filter(|c| !dressed && !(group.current && plain() == Some(*c))).map(hsla).map(|c| {
+            if slab.is_some() { c } else { Hsla { a: c.a, ..frontend_gpui::theme::seen_on(c, theme.sidebar, theme.foreground) } }
+        });
+        let folder_ink = folder_ink.or(own.filter(|_| slab.is_some()));
+        let (colour, opacity) = if let Some(own) = own {
+            (own, 1.)
+        } else if group.current {
             (if dressed { skin.gold() } else { theme.link }, 1.)
         } else {
             (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
         };
-        let arrow = tree::fold_button(
-            SharedString::from(format!("fold:{}", group.key)), folded, folder_ink.unwrap_or(theme.foreground),
-        )
-            .when_some(self.sessions.focus.get(&group.key), |el, focus| el.track_focus(focus))
+        let arrow = self.heading_arrow(group, folded, folder_ink.unwrap_or(theme.foreground), cx)
             .opacity(if folded { 0.75 } else { 0. })
-            .group_hover(hover_group.clone(), |s| s.opacity(0.75))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.view.folded_groups.remove(&key) {
-                    this.view.folded_groups.insert(key.clone());
-                }
-                cx.notify();
-            }));
+            .group_hover(hover_group.clone(), |s| s.opacity(0.75));
         // (its +: a new chat in the folder, on its host; one here only while the folder's still there)
         let plus = group
             .start_in
@@ -669,7 +769,12 @@ impl Shell {
                     }))
             });
         let tooltip = if group.tooltip.is_empty() { group.title.clone() } else { group.tooltip.clone() };
-        row()
+        let face = row();
+        let face = match &slab {
+            Some(css) => skin.dress(face, css),
+            None => face,
+        };
+        face
             .id(SharedString::from(format!("group:{}", group.key)))
             .group(hover_group)
             .gap(px(2.))
@@ -741,10 +846,18 @@ mod tests {
             let _ = window;
             let draw = move |at: usize, _: &mut Window, _: &mut gpui::App| {
                 made.set(made.get() + 1);
-                let tall = if keys[at].chat.is_some() { tree::SPACE + tree::ROW } else { 35. };
-                div().w_full().h(px(tall)).into_any_element()
+                div().w_full().h(px(tall(&keys[at]))).into_any_element()
             };
             div().size_full().child(gpui::list(self.sessions.list.clone(), draw).size_full())
+        }
+    }
+
+    /// A heading's height, a chat's, and one in ten a card's.
+    fn tall(key: &Key) -> f32 {
+        match &key.chat {
+            None => 35.,
+            Some(chat) if chat.id.ends_with('7') => 150.,
+            Some(_) => tree::SPACE + tree::ROW,
         }
     }
 
@@ -770,7 +883,8 @@ mod tests {
 
     fn hold(bar: &gpui::Entity<Bar>, keys: Vec<Key>, cx: &mut VisualTestContext) {
         bar.update(cx, |bar, cx| {
-            bar.sessions.holds(keys, || cx.focus_handle());
+            let heights: Vec<f32> = keys.iter().map(tall).collect();
+            bar.sessions.holds(keys, |at| heights[at], || cx.focus_handle());
             cx.notify();
         });
         cx.run_until_parked();
@@ -804,19 +918,19 @@ mod tests {
             bar.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
             let made = bar.read_with(cx, |bar, _| bar.made.get());
-            assert!((15..=30).contains(&made), "{by}: {made} rows made");
+            assert!((8..=30).contains(&made), "{by}: {made} rows made");
         }
     }
 
     #[gpui::test]
     fn a_wheel_goes_to_the_end_and_back(cx: &mut TestAppContext) {
         let (bar, cx) = open(cx);
-        for _ in 0..40 {
+        for _ in 0..60 {
             turn(1_000., cx);
         }
         let last = down(&bar, &chat(999), cx).expect("the last row in sight");
         assert!((last + tree::SPACE + tree::ROW - TALL).abs() < 1., "{last}");
-        for _ in 0..40 {
+        for _ in 0..60 {
             turn(-1_000., cx);
         }
         assert_eq!(down(&bar, &heading("folder0"), cx), Some(0.));
@@ -825,26 +939,35 @@ mod tests {
     #[gpui::test]
     fn what_is_in_sight_stays_as_chats_come_and_go(cx: &mut TestAppContext) {
         let (bar, cx) = open(cx);
-        turn(3_010., cx);
+        // (whatever's cut at the top: a chat, a heading, a card with most of it out of sight)
+        for by in [3_000., 40., 40., 40., 40., 60., 60., 400., 57.] {
+            hold(&bar, thousand(), cx);
+            turn(by, cx);
+            cx.run_until_parked();
+            stays(&bar, cx);
+        }
+    }
+
+    fn stays(bar: &gpui::Entity<Bar>, cx: &mut VisualTestContext) {
         let first = bar.read_with(cx, |bar, _| bar.sessions.list.logical_scroll_top().item_ix);
         let seen = thousand()[first + 3].clone();
-        let was = down(&bar, &seen, cx).expect("in sight");
+        let was = down(bar, &seen, cx).expect("in sight");
         // (one far under what's in sight up to the top, as it's written in)
         let mut keys = thousand();
         let up = keys.remove(first + 400);
         keys.insert(1, up);
-        hold(&bar, keys.clone(), cx);
-        assert_eq!(down(&bar, &seen, cx), Some(was));
+        hold(bar, keys.clone(), cx);
+        assert_eq!(down(bar, &seen, cx), Some(was));
         // (the first in sight itself up to the top)
         let at = bar.read_with(cx, |bar, _| bar.sessions.list.logical_scroll_top().item_ix);
         let up = keys.remove(at);
         keys.insert(1, up);
-        hold(&bar, keys.clone(), cx);
-        assert_eq!(down(&bar, &seen, cx), Some(was));
+        hold(bar, keys.clone(), cx);
+        assert_eq!(down(bar, &seen, cx), Some(was));
         // (a whole group over it folded)
         keys.retain(|k| k.group != "folder0" || k.chat.is_none());
-        hold(&bar, keys, cx);
-        assert_eq!(down(&bar, &seen, cx), Some(was));
+        hold(bar, keys, cx);
+        assert_eq!(down(bar, &seen, cx), Some(was));
     }
 
     #[gpui::test]
@@ -860,7 +983,8 @@ mod tests {
     #[gpui::test]
     fn a_heading_folded_stays_under_the_pointer(cx: &mut TestAppContext) {
         let (bar, cx) = open(cx);
-        turn(2_700., cx);
+        let at = thousand().iter().take_while(|k| **k != heading("folder1")).map(tall).sum::<f32>();
+        turn(at - 200., cx);
         let was = down(&bar, &heading("folder1"), cx).expect("in sight");
         let mut keys = thousand();
         keys.retain(|k| k.group != "folder1" || k.chat.is_none());
@@ -886,6 +1010,13 @@ mod tests {
             let down = down(&bar, &heading(group), cx).expect("in sight");
             assert!((0. ..TALL).contains(&down), "{group}: {down}");
         }
+        // (scrolled into the middle of a group: the first and the last heading, and the one with the focus, are stops)
+        turn(1_000., cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let (over, under) = bar.read(cx).sessions.stops_beyond(window);
+            assert_eq!((over, under), (vec!["folder0", "folder1"], vec!["folder9"]));
+        });
         cx.update(|window, cx| {
             let first = bar.read(cx).sessions.focus["folder0"].clone();
             window.focus(&first, cx);

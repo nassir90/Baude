@@ -133,7 +133,7 @@ impl Shell {
     }
 
     pub(super) fn bar_cost(step: f32, after: Duration, window: AnyWindowHandle, cx: &mut Context<Self>) {
-        cycle_probe::stay_awake();
+        frontend_gpui::snapshot::stay_awake();
         cx.spawn(async move |weak, cx| {
             Watch { weak, window, frames: Vec::new() }.run(step, after, cx).await;
             cx.update(|cx| cx.quit());

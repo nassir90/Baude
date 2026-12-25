@@ -4,7 +4,7 @@
 //! restart paused while it's open; Restart (once nothing's running), Force Restart (now). Restarting the app itself
 //! (☰ → Restart Baude) puts every window back as it was, drafts too.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
 
 use baude_wire::types::{
     Busy, Error as WireError, Quit, QuitOp, Quitting, Restart, RestartDo,
@@ -19,6 +19,7 @@ use crate::{
     host_ask,
     panes::{LayoutSpec, Node, PaneId, PaneSpec, Side},
     restart_status,
+    side_panel::tasks::{AnswerKey, FormValue},
     state::HostItem,
 };
 
@@ -203,11 +204,24 @@ impl RestartState {
     }
 }
 
+/// Where a window was, as a restart keeps it, whichever app's (BaudeInternal#708).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    pub size: Option<(i32, i32)>,
+    /// Where its top-left corner was: screen points from the main screen's top-left, y down (None: the head can't
+    /// tell, as GTK on Wayland and X11 can't; the window manager places it then).
+    pub position: Option<(i32, i32)>,
+    /// Whether it was maximized (its size then the one it has unmaximized).
+    pub maximized: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WindowState {
+    #[serde(flatten)]
+    pub place: Place,
     pub cwd: String,
     pub session: Option<String>,
-    pub size: Option<(i32, i32)>,
     pub panel: bool,
     /// Its panes (None: its chat alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,22 +232,89 @@ pub struct WindowState {
     pub wells: Vec<crate::wells::WellState>,
     #[serde(default)]
     pub active: crate::wells::WellId,
-    /// Where its top-left corner was: screen points from the main screen's top-left, y down (None: the head can't
-    /// tell, as GTK on Wayland and X11 can't; the window manager places it then). BaudeInternal#708.
-    #[serde(default)]
-    pub position: Option<(i32, i32)>,
-    /// Whether it was maximized (its size then the one it has unmaximized).
-    #[serde(default)]
-    pub maximized: bool,
     /// Its Inbox (None: neither shown nor with an ask open in a tab).
     #[serde(default)]
     pub inbox: Option<InboxState>,
     /// The dictation going into a chat's box in it (None: its microphone was off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation: Option<DictationState>,
+    /// What's written or picked in it and not sent, besides its chats' drafts.
+    #[serde(default, deserialize_with = "or_none")]
+    pub unfinished: Unfinished,
     /// What's written in its box where that's a new session's: no chat's draft, so only this has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_session: Option<String>,
+}
+
+/// Nothing where it can't be read (another version's): the rest of what's kept isn't lost with it.
+fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Unfinished, D::Error> {
+    let read = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(read).unwrap_or_default())
+}
+
+/// What a window has written or picked in it and not sent, besides its chats' drafts, which are every window's
+/// (BaudeInternal#778).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Unfinished {
+    /// Meta's box, where it was shown, and the forms Meta brought up, still open.
+    pub meta: String,
+    pub meta_shown: Option<MetaShown>,
+    pub meta_forms: Vec<MetaFormKept>,
+    /// The Inbox's replies, by ask, and what's attached to each.
+    pub replies: Vec<(HostItem, String)>,
+    pub reply_files: Vec<(HostItem, KeptFile)>,
+    /// The Inbox's asks' forms: each field's value.
+    pub answers: Vec<(AnswerKey, FormValue)>,
+    /// The proposal each ask's form was last filled from, by ask: not filled again, over what was changed since.
+    pub filled_from: BTreeMap<String, String>,
+    /// The agents' questions being answered in their chats.
+    pub questions: Vec<QuestionsKept>,
+    /// The side questions, by chat.
+    pub side_questions: Vec<(HostItem, crate::side_panel::side_questions::KeptQuestions)>,
+}
+
+/// Where Meta was shown: over the window's foot, or on its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetaShown {
+    Drawer,
+    Page,
+}
+
+/// A form of Meta's, as a restart found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MetaFormKept {
+    pub id: String,
+    pub name: String,
+    pub values: crate::meta_forms::Values,
+}
+
+/// An agent's questions half answered: whose, the request that asked them, and each one's answer so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuestionsKept {
+    pub chat: HostItem,
+    pub request: String,
+    pub answers: Vec<QuestionKept>,
+}
+
+/// One question: its words, the places of the options picked, whether Other is, and what's written in Other's box.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuestionKept {
+    pub question: String,
+    pub picked: BTreeSet<usize>,
+    pub other: bool,
+    pub own: String,
+}
+
+impl Unfinished {
+    /// The answers kept for these questions of a request, taken. A request's ID may be used again by its agent started
+    /// over: other questions than those kept get none of it.
+    pub fn take_answers(&mut self, chat: &HostItem, request: &str, questions: &[String]) -> Option<Vec<QuestionKept>> {
+        let at = self.questions.iter().position(|q| q.chat == *chat && q.request == request)?;
+        let kept = self.questions.swap_remove(at).answers;
+        kept.iter().map(|a| &a.question).eq(questions).then_some(kept)
+    }
 }
 
 /// A dictation as a restart found it (BaudeInternal#773): the microphone was on, and comes back on by itself in the
@@ -311,7 +392,7 @@ fn own_state_path() -> Option<PathBuf> {
 }
 
 /// Kept for the next process (written whole, then it's exec'd, told the file by STATE_VAR).
-pub fn keep(state: &RestartState) -> std::io::Result<()> {
+pub fn keep(state: &impl Serialize) -> std::io::Result<()> {
     let path = own_state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
     // SAFETY: set on the window's thread just before this process execs itself; nothing else reads it meanwhile.
     unsafe { std::env::set_var(STATE_VAR, &path) };
@@ -364,7 +445,15 @@ pub(crate) fn use_copy() {
 /// What the last process kept, taken (read once, then gone).
 pub fn take() -> Option<RestartState> {
     // (the file the process before named, else the one place an older build kept it)
-    let path = std::env::var_os(STATE_VAR).map(PathBuf::from).or_else(state_path)?;
+    take_from(std::env::var_os(STATE_VAR).map(PathBuf::from).or_else(state_path)?)
+}
+
+/// What the last process of an app other than Baude kept, taken: only from the file it named.
+pub fn take_named<T: serde::de::DeserializeOwned>() -> Option<T> {
+    take_from(PathBuf::from(std::env::var_os(STATE_VAR)?))
+}
+
+fn take_from<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
     // SAFETY: read once as the window comes back, before any other thread looks at the environment.
     unsafe { std::env::remove_var(STATE_VAR) };
     let bytes = std::fs::read(&path).ok()?;
@@ -378,7 +467,7 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
     if let Some(session) = &window.session {
         args.extend(["--session".to_owned(), session.clone()]);
     }
-    if let Some((w, h)) = window.size {
+    if let Some((w, h)) = window.place.size {
         args.extend(["--size".to_owned(), format!("{w}x{h}")]);
     }
     if window.panel {
@@ -391,7 +480,7 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
 /// drags it by: its top MIN_SHOWN points, at least MIN_SHOWN of them wide) is still on one of the displays (each
 /// (x, y, width, height) in the same points: the main screen's top-left, y down); else None, for the head to place it
 /// (a display unplugged, or moved, since). BaudeInternal#708.
-pub fn placed(window: &WindowState, displays: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+pub fn placed(window: &Place, displays: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
     const MIN_SHOWN: i32 = 40;
     let (x, y) = window.position?;
     let (w, h) = window.size.unwrap_or((MIN_SHOWN, MIN_SHOWN));
@@ -786,8 +875,45 @@ fn a_dictation_comes_back_with_its_window_and_only_soon() {
 }
 
 #[test]
+fn whats_unfinished_comes_back_with_its_window_and_only_for_the_same_questions() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let field = crate::side_panel::tasks::Field { name: "when".into(), label: None, kind: "text".into(), choices: None, default: None, required: None };
+    let answer = |question: &str| QuestionKept { question: question.into(), picked: [1].into(), other: true, own: "both".into() };
+    let questions = |request: &str| QuestionsKept { chat: chat.clone(), request: request.into(), answers: vec![answer("Where?"), answer("When?")] };
+    let unfinished = Unfinished {
+        meta: "Which chats".into(),
+        meta_shown: Some(MetaShown::Drawer),
+        meta_forms: vec![MetaFormKept { id: "f1".into(), name: "new_group".into(), values: [("name".to_owned(), "Rel".to_owned())].into() }],
+        replies: vec![(chat.clone(), "Not yet".into())],
+        reply_files: vec![(chat.clone(), KeptFile::from(Attached::File(crate::filesend::GivenFile::new("a.mp4".into(), 5, "/films/a.mp4".into()))))],
+        answers: vec![(AnswerKey::new(&chat, &field), FormValue::Text("Monday".into()))],
+        filled_from: [("ask".to_owned(), "a model".to_owned())].into(),
+        questions: vec![questions("r1"), questions("r2")],
+        side_questions: vec![(chat.clone(), crate::side_panel::side_questions::KeptQuestions { draft: "And why".into(), ..Default::default() })],
+    };
+    let state = RestartState { windows: vec![WindowState::default(), WindowState { unfinished: unfinished.clone(), ..Default::default() }], ..Default::default() };
+    let mut back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(back.windows[0].unfinished, Unfinished::default());
+    let back = &mut back.windows[1].unfinished;
+    assert_eq!(*back, unfinished);
+    let asked = |q: &[&str]| q.iter().map(|q| (*q).to_owned()).collect::<Vec<_>>();
+    let other = HostItem { host: "h".into(), id: "d".into() };
+    assert_eq!(back.take_answers(&other, "r1", &asked(&["Where?", "When?"])), None);
+    assert_eq!(back.take_answers(&chat, "r1", &asked(&["Where?", "When?"])), Some(questions("r1").answers));
+    assert_eq!(back.take_answers(&chat, "r1", &asked(&["Where?", "When?"])), None);
+    assert_eq!(back.take_answers(&chat, "r2", &asked(&["Why?"])), None);
+    assert!(back.questions.is_empty());
+    // (kept by a version before this)
+    let old: WindowState = serde_json::from_str(r#"{"cwd":"/a","session":null,"size":null,"panel":false}"#).unwrap();
+    assert_eq!(old.unfinished, Unfinished::default());
+    // (another version's, with something here this one can't read: only that's lost)
+    let other: WindowState = serde_json::from_str(r#"{"cwd": "/a", "session": null, "size": null, "panel": false, "unfinished": {"meta": "x", "meta_shown": "corner"}}"#).unwrap();
+    assert_eq!((other.cwd.as_str(), other.unfinished), ("/a", Unfinished::default()));
+}
+
+#[test]
 fn every_window_after_the_first_is_opened_again() {
-    let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
+    let window = |cwd: &str| WindowState { cwd: cwd.into(), place: Place { size: Some((800, 600)), ..Default::default() }, ..Default::default() };
     let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], ..Default::default() };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);
@@ -797,7 +923,7 @@ fn every_window_after_the_first_is_opened_again() {
 
 #[test]
 fn placed_on_a_display_only() {
-    let at = |position: Option<(i32, i32)>| WindowState { size: Some((800, 600)), position, ..Default::default() };
+    let at = |position: Option<(i32, i32)>| Place { size: Some((800, 600)), position, ..Default::default() };
     let main = (0, 0, 1440, 900);
     let right = (1440, 0, 1920, 1080);
     // (where it was, on the main screen or a second)
@@ -812,7 +938,7 @@ fn placed_on_a_display_only() {
     assert_eq!(placed(&at(Some((-700, 100))), &[main]), Some((-700, 100)));
     // (not kept, as GTK on Wayland; a size that's no size)
     assert_eq!(placed(&at(None), &[main]), None);
-    assert_eq!(placed(&WindowState { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
+    assert_eq!(placed(&Place { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
 }
 
 #[cfg(test)]

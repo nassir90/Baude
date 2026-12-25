@@ -2,6 +2,7 @@
 //! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::composer_corner::{self, Corner, HOLD_WORDS};
 #[allow(unused_imports)]
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
@@ -45,7 +46,7 @@ pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)>
 
 /// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
-pub(super) const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
+pub(super) const SIDEBAR: Node = Node::new("box", &["baude-sidebar", "session-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
 pub(super) const SIDEBAR_WIDTH: f32 = 250.;
@@ -339,9 +340,13 @@ impl Render for Shell {
         if !self.put_in_box.is_empty() {
             self.put_back(window, cx);
         }
-        if let Some(path) = self.scene_path.take() {
-            if self.scene_host_hold {
-                self.begin_host_press(gpui::point(px(207.), px(76.)), window, cx);
+        // (host-hold: once its button is drawn)
+        let button = self.host_button_bounds.get();
+        if self.scene_path.is_some() && self.scene_host_hold && button.is_none() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        } else if let Some(path) = self.scene_path.take() {
+            if self.scene_host_hold && let Some(button) = button {
+                self.begin_host_press(button.center(), window, cx);
             }
             self.area_ready(path, window, cx);
         }
@@ -576,7 +581,7 @@ impl Render for Shell {
         let sidebar_shown = self.sidebar_moves(window);
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = sidebar_shown.then(|| {
-            let bar = self.sidebar_view(&skin, metrics, cx);
+            let bar = self.sidebar_view(&skin, metrics, window, cx);
             match self.sidebar_slide {
                 None => bar.into_any_element(),
                 // (sliding, it goes past the window's left edge whole, its right edge the chat's)
@@ -1360,7 +1365,23 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let size = (metrics.bar - 6.).min(34.);
         let icon_button = |id: &'static str| Button::new(id).custom(clear.clone()).size(px(size));
         let label_button =
-            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.));
+            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.)).flex_shrink(1.).min_w_0();
+        // (too narrow for all of it: the model by its mark alone, "Low" for "Low effort", and the title only what's left.
+        // Reckoned from the words, not from what's drawn: that would change it back)
+        let long = |text: &str| text.chars().count() as f32 * metrics.body * 0.55;
+        let effort_name = effort.as_deref().map(chat::effort_label).unwrap_or_else(|| say("meta_settings.effort", &[]));
+        let pickers = [provider.as_ref().map(|p| p.face()), account.as_ref().and_then(|p| p.choices.get(p.picked)).map(|c| c.label.clone()),
+            Some(model_name.clone()), Some(effort_name.clone()), Some(mode_label.clone())];
+        let wanted = pickers.iter().flatten().map(|words| long(words) + 46.).sum::<f32>() + 5. * 38. + long(&title).min(140.);
+        let room = self.header_width.get() - self.header_left.get();
+        let tight = room > 0. && room < wanted;
+        let effort_name = if tight { effort_name.trim_end_matches(" effort").to_owned() } else { effort_name };
+        let label_button = |id: &'static str| label_button(id).when(tight, |b| b.px(px(6.)));
+        // (a picker's place: it gives way in a narrow bar, its words cut, never past its icons)
+        let gives = |least: f32, el: gpui::Stateful<Div>, menu: Option<AnyElement>| {
+            hang(el.flex_shrink(1.).min_w_0().w_full(), menu).flex_shrink(1.).min_w(px(least))
+        };
+        let words = |text: String| div().min_w_0().truncate().child(text);
         // (where the package paints none, GTK's flat header button: a shade while it's on)
         let plain = |look: &super::skin::CssLook, on: bool| !look.rest.has_background() && on;
         let wear = |id: &'static str, look: &super::skin::CssLook, on: bool, button: Button| {
@@ -1385,13 +1406,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 label_button(id).child(
                     row()
+                        .min_w_0()
                         .gap(px(6.))
                         .text_color(ink)
-                        .child(label)
+                        .child(words(label))
                         .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
                 )
             };
         let title_font = skin.font("title");
+        let title_room = (title.chars().count() as f32 * metrics.body * 0.62).min(140.) + 16.;
         let (l, r) = (self.header_left.get(), self.header_right.get());
         let (title_left, title_right) = if self.header_width.get() - 2. * l.max(r) - 16. >= 160. {
             (l.max(r) + 8., l.max(r) + 8.)
@@ -1470,12 +1493,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 menu_for(Menu::Health),
             ));
         let right = row()
-            .gap(px(4.))
+            .min_w_0()
+            .gap(px(if tight { 2. } else { 4. }))
             .pr(px(4.))
             .when_some(provider, |el, picker| {
                 let enabled = picker.choices.len() > 1;
                 let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
-                el.child(hang(
+                el.child(gives(
+                42.,
                     wear("provider", &provider_look, false,
                         dropdown("provider-button", &provider_look, picker.face(), enabled)
                             .tooltip(say(tip, &[]))
@@ -1487,7 +1512,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .when_some(account, |el, picker| {
                 let label = picker.choices.get(picker.picked).map(|c| c.label.clone()).unwrap_or_default();
-                el.child(hang(
+                el.child(gives(
+                42.,
                     wear(
                         "account",
                         &account_look,
@@ -1525,7 +1551,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         })),
                 )))
             })
-            .child(hang(
+            .child(gives(
+                if tight { 50. } else { 64. },
                 wear(
                     "model",
                     &model_look,
@@ -1534,12 +1561,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .tooltip(model_slug.unwrap_or_else(|| say("common.model", &[])))
                         .child(
                             row()
+                                .min_w_0()
                                 .gap(px(6.))
                                 .text_color(ink_of(&model_look))
                                 .when(!model_name.is_empty(), |el| {
                                     el.child(svg().path(model_icon).size(px(16.)).flex_shrink_0().text_color(ink_of(&model_look)))
                                 })
-                                .child(model_name)
+                                .when(!tight, |el| el.child(words(model_name)))
                                 .child(tinted(
                                     "adwaita/pan-down-symbolic.svg",
                                     ink_of(&model_look),
@@ -1557,7 +1585,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Model),
             ))
-            .child(hang(
+            .child(gives(
+                42.,
                 wear(
                     "effort",
                     &effort_look,
@@ -1565,10 +1594,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     dropdown(
                         "effort-button",
                         &effort_look,
-                        effort
-                            .as_deref()
-                            .map(chat::effort_label)
-                            .unwrap_or_else(|| say("meta_settings.effort", &[])),
+                        effort_name,
                         has_efforts,
                     )
                     .tooltip(say("chat_header.effort_tip", &[]))
@@ -1580,7 +1606,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Effort),
             ))
-            .child(hang(
+            .child(gives(
+                42.,
                 wear(
                     "mode",
                     &mode_look,
@@ -1651,7 +1678,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(
+                                // (no room for a word of it: none, not a lone "…")
+                                .children((self.header_width.get() - title_left - title_right >= 40.).then(||
                                     div()
                                         .min_w_0()
                                         .truncate()
@@ -1659,8 +1687,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                         .when_some(title_font, |el, font| {
                                             el.font_family(font).text_size(px(metrics.body * 1.5))
                                         })
-                                        .child(title),
-                                ),
+                                        .child(title)
+                                )),
                         )
                         // (a sidebar the window's whole height (the skin's): the start drawn at its top, the bar's own
                         // start empty)
@@ -1670,7 +1698,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         } else {
                             measured(left, self.header_left.clone())
                         })
-                        .child(measured(right, self.header_right.clone())),
+                        // (room kept for the title: the pickers after it give way first)
+                        .child(div().flex_shrink(if tight { 50. } else { 1. }).w(px(title_room)).min_w_0())
+                        .child(measured(right, self.header_right.clone()).min_w_0().flex_shrink(1.)),
                 ),
         )
     }
@@ -1717,9 +1747,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         &mut self,
         skin: &Rc<Skin>,
         metrics: Metrics,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let sessions = self.session_list_view(skin, metrics, cx);
+        let sessions = self.session_list_view(skin, metrics, window, cx);
         let theme = cx.theme().clone();
         let look = &skin.look;
         let dressed = look.dressed();
@@ -1785,6 +1816,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 .child(label)
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
+        let filter_ink = skin.css(&[FRAME, SIDEBAR, Node::new("label", &["dim-label"])]).color.map(hsla).unwrap_or(dim);
         let filters = row()
             .w_full()
             .justify_center()
@@ -1792,7 +1824,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .gap(px(2.))
             .mt(px(2.))
             .text_size(px(metrics.caption))
-            .text_color(dim)
+            .text_color(filter_ink)
             .child(hang(
                 flat("hosts").h(px(34.)).selected(self.menu == Some(Menu::Hosts))
                     .child(
@@ -1800,13 +1832,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         row()
                             .gap(px(4.))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(dim)
+                            .text_color(filter_ink)
                             .text_size(px(metrics.caption))
                             .child(filter_label(
                                 &say("subscriptions.all_hosts", &[]),
                                 self.view.sidebar_hosts.len(),
                             ))
-                            .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
+                            .child(tinted("adwaita/pan-down-symbolic.svg", filter_ink)),
                     )
                     .opens_on_press(self.menu == Some(Menu::Hosts), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Hosts),
@@ -1818,14 +1850,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         row()
                             .gap(px(4.))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(dim)
+                            .text_color(filter_ink)
                             .text_size(px(metrics.caption))
                             .child(if self.view.sidebar_groups.is_empty() {
                                 say("sidebar.all_groups", &[])
                             } else {
                                 filter_label(&say("sidebar.groups", &[]), self.view.sidebar_groups.len())
                             })
-                            .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
+                            .child(tinted("adwaita/pan-down-symbolic.svg", filter_ink)),
                     )
                     .opens_on_press(self.menu == Some(Menu::Groups), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
@@ -4002,14 +4034,20 @@ fn queued_turns(
                 )
             })
             .child(
-                div()
+                column()
                     .max_w(relative(0.86))
+                    .gap(px(4.))
                     .text_size(px(m.body))
                     .rounded(px(bubble))
                     .bg(theme.foreground.opacity(0.07))
                     .text_color(theme.foreground.opacity(0.55))
                     .px(px(12.))
                     .py(px(pad))
+                    // (another chat's, or a task's: who it's from, as it'll say once it's sent)
+                    .when_some(turn.sender.as_ref().and_then(Option::as_ref), |el, from| {
+                        let from = client_core::held::sender_of(from).from_line().join(" · ");
+                        el.child(div().text_size(px(m.caption)).text_color(theme.muted_foreground).text_right().child(from))
+                    })
                     .child(words),
             );
         // (each in the chat's column, as far from the one above as two sent messages are: C-20)

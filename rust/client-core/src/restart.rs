@@ -228,6 +228,32 @@ pub struct WindowState {
     /// Its Inbox (None: neither shown nor with an ask open in a tab).
     #[serde(default)]
     pub inbox: Option<InboxState>,
+    /// The dictation going into a chat's box in it (None: its microphone was off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation: Option<DictationState>,
+}
+
+/// A dictation as a restart found it (BaudeInternal#773): the microphone was on, and comes back on by itself in the
+/// same chat's box. Its words are that chat's draft's. Its models aren't kept: they're the chat's voice settings'.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DictationState {
+    pub chat: HostItem,
+    /// Dictate →: sent by itself after a pause.
+    pub hands_free: bool,
+    /// Paused on its card: it comes back paused.
+    pub paused: bool,
+    /// When the app went down, in seconds since the epoch.
+    pub at: f64,
+}
+
+impl DictationState {
+    /// The longest after the app went down that the microphone still comes on by itself: later, nobody's waiting on it.
+    pub const SOON: f64 = 60.;
+
+    /// Whether it may still come back on now (never by a clock set back since).
+    pub fn due(&self, now: f64) -> bool {
+        (0. ..=Self::SOON).contains(&(now - self.at))
+    }
 }
 
 impl WindowState {
@@ -678,6 +704,22 @@ fn restart_round_trip_preserves_windows_and_their_host_specific_drafts() {
     for host in ["one", "two"] {
         let chat = HostItem { host: host.into(), id: "shared-id".into() };
         assert_eq!(restored_drafts[&Some(chat)], format!("draft on {host}"));
+    }
+}
+
+#[test]
+fn a_dictation_comes_back_with_its_window_and_only_soon() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let dictation = DictationState { chat, hands_free: true, paused: false, at: 1000. };
+    let on = WindowState { dictation: Some(dictation.clone()), ..Default::default() };
+    let state = RestartState { windows: vec![WindowState::default(), on], ..Default::default() };
+    let json = serde_json::to_string(&state).unwrap();
+    assert_eq!(json.matches("dictation").count(), 1, "{json}");
+    let back: RestartState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.windows[0].dictation, None);
+    assert_eq!(back.windows[1].dictation.as_ref(), Some(&dictation));
+    for (now, due) in [(999., false), (1000., true), (1060., true), (1061., false), (90_000., false)] {
+        assert_eq!(dictation.due(now), due, "{now}");
     }
 }
 

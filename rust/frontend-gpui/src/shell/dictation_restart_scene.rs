@@ -211,12 +211,13 @@ impl Shell {
 
     /// The restarted process: its box and microphone followed for a while, said, and drawn.
     fn scene_came_back(&mut self, asked: Asked, first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // (longer than a restart may take to be come back from, for one that shouldn't)
+        // (over sooner once it's on and what's said after is written; one that stays off is watched for all of it)
         let most = Duration::from_secs(std::env::var("BAUDE_SCENE_AFTER_S").ok().and_then(|s| s.parse().ok()).unwrap_or(16));
         cx.spawn_in(window, async move |owner, cx| {
             let start = Instant::now();
             let (mut last, mut on_at, mut boxed_at) = (String::new(), None, None);
-            while start.elapsed() < most {
+            let mut still = Instant::now();
+            while start.elapsed() < most && !(on_at.is_some() && last.contains("carrots") && still.elapsed() > Duration::from_secs(3)) {
                 cx.background_executor().timer(Duration::from_millis(30)).await;
                 let Ok((text, on)) = owner.update(cx, |s, cx| {
                     (s.composer.read(cx).value().to_string(), s.voice.dictation.as_ref().is_some_and(|d| d.listening()))
@@ -227,6 +228,9 @@ impl Shell {
                 }
                 if on && on_at.is_none() {
                     on_at = Some(start.elapsed());
+                }
+                if text != last {
+                    still = Instant::now();
                 }
                 last = text;
             }

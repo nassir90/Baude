@@ -502,6 +502,39 @@ impl Dictation {
         gesture
     }
 
+    /// Begun by itself after `text`, no key held: as it was before the app restarted (paused, if it was).
+    pub fn resumed(text: &str, hands_free: bool, paused: bool) -> Self {
+        let mut d = Self::gesture(text);
+        d.hands_free = hands_free;
+        d.muted.store(paused, Ordering::Relaxed);
+        d.released = Some(Tier::Dictate);
+        d
+    }
+
+    /// Ended as the app goes down, its box holding `current`: the microphone off, and what the box is to keep, waiting
+    /// a moment for the last words. The recogniser too slow for that, they're kept as captioned; with no caption of
+    /// them yet it's given longer, as they'd be lost.
+    pub fn finish(mut self, current: &str) -> String {
+        const CAPTIONED: Duration = Duration::from_secs(2);
+        const UNHEARD: Duration = Duration::from_secs(8);
+        self.edited(current);
+        self.asked = false;
+        self.release();
+        let since = Instant::now();
+        loop {
+            match self.poll() {
+                Some(Ok(SpaceAction::Draft(text))) => return text,
+                Some(Err(_)) => return self.recovery_draft(),
+                _ => {}
+            }
+            let captioned = self.pending_phrases <= 1 && self.preview.unsent().is_some();
+            if since.elapsed() >= if captioned { CAPTIONED } else { UNHEARD } {
+                return self.recovery_draft();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn is_hands_free(&self) -> bool {
         self.hands_free
     }
@@ -2104,4 +2137,40 @@ fn a_failure_keeps_every_word_heard() {
     // (gone on to another chat: failures are told there, once)
     let old = d.retarget("").unwrap();
     assert!(!old.tells_failures() && d.tells_failures());
+}
+
+#[test]
+fn a_restart_keeps_the_last_words_and_waits_no_longer_than_it_must() {
+    let said = |decode, fail: bool| {
+        let (mut d, speaker) = Dictation::scripted("Milk.", Duration::from_millis(decode));
+        speaker.say("and a dozen eggs");
+        while d.preview.unsent().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+            assert_eq!(d.poll_editor(&d.rendered.clone()), None);
+        }
+        if fail {
+            speaker.lose();
+        }
+        let (at, shown) = (Instant::now(), d.rendered.clone());
+        (d.finish(&shown), at.elapsed())
+    };
+    assert_eq!(said(300, false).0, "Milk. and a dozen eggs");
+    // (never given, or not in time: as captioned)
+    assert_eq!(said(0, true).0, "Milk. and a dozen");
+    let (text, took) = said(20_000, false);
+    assert_eq!(text, "Milk. and a dozen");
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    // (a send asked for just then doesn't go: what it had stays in the box)
+    let (mut d, _speaker) = Dictation::scripted("Milk.", Duration::ZERO);
+    d.send();
+    assert_eq!(d.finish("Milk. Bread."), "Milk. Bread.");
+}
+
+#[test]
+fn a_resumed_dictation_begins_by_itself_as_it_was() {
+    for (hands_free, paused) in [(false, false), (true, true)] {
+        let d = Dictation::resumed("Milk.", hands_free, paused);
+        assert!(d.needs_input() && !d.recording());
+        assert_eq!((d.is_hands_free(), d.mic_muted(), d.rendered()), (hands_free, paused, "Milk."));
+    }
 }

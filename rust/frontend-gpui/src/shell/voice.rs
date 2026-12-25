@@ -15,6 +15,9 @@ use gpui::{
 mod viewer;
 pub(super) use viewer::ViewerCard;
 
+#[path = "voice_restart.rs"]
+mod restart;
+
 #[cfg(feature = "snapshot")]
 #[path = "voice_media_scene.rs"]
 mod media_scene;
@@ -72,6 +75,8 @@ pub(super) struct Voice {
     enter_at: Option<std::time::Instant>,
     pub(super) dictation: Option<baude_voice::Dictation>,
     pub(super) dictation_owner: Option<HostItem>,
+    /// A restart's dictation, till its chat's box is back to go on in (voice_restart.rs).
+    resuming: Option<client_core::restart::DictationState>,
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,

@@ -157,6 +157,8 @@ struct Launch {
     layout: Option<client_core::panes::LayoutSpec>,
     /// A restart's Inbox: its page shown, its asks' tabs put back (inbox.rs put_inbox).
     inbox: Option<client_core::restart::InboxState>,
+    /// A restart's dictation, begun again once its chat's box is back (voice_restart.rs).
+    dictation: Option<client_core::restart::DictationState>,
 }
 
 impl Launch {
@@ -285,6 +287,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(first) = first {
                 launch.layout = first.layout();
                 launch.inbox = first.inbox;
+                launch.dictation = first.dictation;
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
@@ -308,6 +311,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     panel: other.panel,
                     layout: other.layout(),
                     inbox: other.inbox.clone(),
+                    dictation: other.dictation.clone(),
                     ..Launch::default()
                 };
                 let bounds = restored_bounds(&other, bounds, cx);
@@ -1720,6 +1724,9 @@ impl Shell {
         }
         shell.restored_drafts();
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
+        if let Some(kept) = launch.dictation.take() {
+            shell.resume_dictation(kept, window, cx);
+        }
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {

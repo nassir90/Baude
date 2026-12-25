@@ -219,6 +219,33 @@ pub fn lock_profile(pid: &str) -> bool {
     true
 }
 
+/// The home socket's place (what a host asks to show a Bot's browser in Baude), held by one Baude of those on the same
+/// data folder, as a profile is by one Emission. Let go of when dropped, or as its process goes.
+pub struct Home(());
+
+impl Home {
+    /// None: another live Baude has it. (One from before it was held so has its socket answered to, and no lock.)
+    pub fn take(socket: &std::path::Path) -> Option<Self> {
+        if !lock_profile(HOME) {
+            return None;
+        }
+        let home = Self(());
+        #[cfg(unix)]
+        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return None;
+        }
+        Some(home)
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        unlock_profile(HOME);
+    }
+}
+
+const HOME: &str = "home";
+
 pub fn unlock_profile(pid: &str) {
     if let Some(held) = HELD.lock().expect("locks").as_mut() {
         held.remove(pid);
@@ -285,6 +312,15 @@ impl<W, S> HostWindows<W, S> {
         }
         // A later successful bind serves all windows still open.
         self.shells.push(window);
+    }
+
+    /// Its windows open with no listener (another process has its place, or it couldn't be made): one tried for again.
+    /// False: there's nothing more to try for.
+    pub fn retry(&mut self, serve: impl FnOnce() -> Option<S>) -> bool {
+        if self.service.is_none() && !self.shells.is_empty() {
+            self.service = serve();
+        }
+        self.service.is_none() && !self.shells.is_empty()
     }
 
     /// True when the native views must be released, including on a handoff.
@@ -436,6 +472,75 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
         assert!(hosts.close(|_| true));
         assert!(!path.exists());
+    }
+
+    /// Run again as a second process by the test below: it takes the home socket if it can, says whether it has, and
+    /// has it till its input ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_process_at_home() {
+        let Some(at) = std::env::var_os("BAUDE_TEST_HOME") else { return };
+        let path = std::path::PathBuf::from(at).join("home");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let served = Home::take(&path).map(|home| (crate::lines::Server::listen(path.clone(), "home", tx).unwrap(), home));
+        println!("\nhas it: {}", served.is_some());
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_processs_home_socket_isnt_taken_and_is_once_its_gone() {
+        use std::{io::{BufRead, BufReader}, process::{Child, Command, Stdio}};
+        let temp = tempfile::tempdir().unwrap();
+        let start = || -> (Child, bool) {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["a_second_process_at_home", "--nocapture"])
+                .env("BAUDE_TEST_HOME", temp.path()).env("XDG_DATA_HOME", temp.path()).env("HOME", temp.path())
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let said = BufReader::new(child.stdout.as_mut().unwrap()).lines().map_while(Result::ok).find_map(|l| l.strip_prefix("has it: ").map(|l| l == "true"));
+            (child, said.unwrap())
+        };
+        let end = |mut child: Child| {
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        };
+        let reached = || std::os::unix::net::UnixStream::connect(temp.path().join("home")).is_ok();
+        let (first, has) = start();
+        assert!(has && reached());
+        let (second, has) = start();
+        assert!(!has, "the first's alive");
+        end(second);
+        assert!(reached(), "the first is still where it's looked for");
+        let (mut third, _) = start();
+        // (killed, not closed: its socket file stays, its place doesn't)
+        let mut first = first;
+        first.kill().unwrap();
+        first.wait().unwrap();
+        assert!(!reached());
+        let (fourth, has) = start();
+        assert!(has && reached());
+        third.kill().unwrap();
+        third.wait().unwrap();
+        end(fourth);
+        // (one from before the place was held: its socket is all that says it's there)
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let older = crate::lines::Server::listen(temp.path().join("home"), "home", tx).unwrap();
+        let (second, has) = start();
+        assert!(!has && reached());
+        end(second);
+        drop(older);
+    }
+
+    #[test]
+    fn a_window_without_the_home_socket_tries_for_it_until_it_has_it() {
+        let mut hosts = HostWindows::new();
+        assert!(!hosts.retry(|| Some(())), "no window, nothing to try for");
+        hosts.register(1, || None);
+        assert!(hosts.retry(|| None));
+        assert!(hosts.eligible(|_| true).is_none());
+        assert!(!hosts.retry(|| Some(())));
+        assert_eq!(hosts.eligible(|_| true), Some(&1));
+        assert!(!hosts.retry(|| unreachable!()), "it has it");
     }
 
     #[test]

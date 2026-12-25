@@ -106,6 +106,40 @@ class BigFilesTest {
         assertTrue(host.dropped && !host.whole)
     }
 
+    @Test fun oneAskedForTwiceAtOnceGoesOnce() {
+        val data = bytes(5_000_000)
+        val f = pick("room.mp4", data).first!!
+        val host = Host()
+        val said = java.util.Collections.synchronizedList(ArrayList<String?>())
+        val both = List(2) { kotlin.concurrent.thread { said.add(BigFiles.give(host, "h1", "s", f.name, f.big!!)?.toString()) } }
+        both.forEach { it.join() }
+        assertEquals(listOf(null, null), said.toList())
+        assertEquals("h1/s" to "/there/room.mp4", f.big!!.there)
+        assertArrayEquals(data, host.got.toByteArray())
+        assertEquals(data.size, host.carried)
+    }
+
+    @Test fun whatsWrittenAsFilesGoWaitsBehindThemAndIsKept() {
+        val f = pick("room.mp4", bytes(1_000_000)).first!!
+        val next = pick("plan.zip", bytes(1_000)).first!!
+        val chat = Chat("h1", "s")
+        chat.sent.add(Outgoing("u1", emptyList(), "What's in this room?", listOf(f), kept = true))
+        assertTrue(chat.filing)
+        Queue.submit(chat, working = false, "And this?", listOf(next))
+        assertEquals(listOf("And this?" to 0), chat.queued.map { it.text to it.hosted })
+        // (the app ended meanwhile: both are there as it starts, each with its file)
+        Queue.loadDrafts(app.filesDir)
+        Queue.save(chat)
+        val deadline = System.currentTimeMillis() + 10_000
+        while (File(app.filesDir, "drafts").listFiles().orEmpty().none { it.name.endsWith(".json") } && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        Mesh.drafts.clear()
+        Queue.loadDrafts(app.filesDir)
+        assertEquals(listOf("What's in this room?" to f.big!!.id, "And this?" to next.big!!.id),
+            Mesh.drafts["h1/s"]!!.queue.map { it.text to it.files.single().big!!.id })
+        f.big!!.there = "h1/s" to "/there/room.mp4"
+        assertTrue(!chat.filing)
+    }
+
     @Test fun oneIsKeptWithItsDraftAndSweptOnceNothingHasIt() {
         val f = pick("room.mp4", bytes(100_000)).first!!
         val back = BigFiles.read(JSONObject(BigFiles.json(f.big!!).toString()))!!

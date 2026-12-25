@@ -124,7 +124,7 @@ object BigFiles {
      * waits for the same transfer. */
     private val flying = java.util.concurrent.ConcurrentHashMap<String, CompletableFuture<JSONObject?>>()
 
-    private fun give(c: Connection, host: String, sid: String, name: String, b: BigFile): JSONObject? {
+    internal fun give(c: Connection, host: String, sid: String, name: String, b: BigFile): JSONObject? {
         val mine = CompletableFuture<JSONObject?>()
         flying.putIfAbsent("$host/$sid/${b.id}", mine)?.let { return it.get() }
         var why: JSONObject? = Msg.Error(error = Connection.WENT).json()

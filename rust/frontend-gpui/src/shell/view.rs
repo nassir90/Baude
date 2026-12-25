@@ -1355,9 +1355,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         };
         // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
-        // (the health light 12 from the sidebar's button (BaudeInternal#561))
+        // (the health light close to the sidebar's button: P951)
         let left = row()
-            .gap(px(12.))
+            .gap(px(2.))
             .pl(px(frontend_gpui::header::start_inset(fullscreen)))
             .child(wear(
                 "sidebar-toggle",
@@ -1402,30 +1402,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                el.child(wear(
-                    "fast",
-                    &fast_look,
-                    false,
-                    icon_button("fast-button")
-                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
-                            "chat_header.codex_fast_tip"
-                        } else {
-                            "chat_header.fast_tip"
-                        }, &[]))
-                        .child(tinted(
-                            "baude/baude-fast-symbolic.svg",
-                            if fast {
-                                theme.warning
-                            } else {
-                                ink_of(&fast_look)
-                            },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.setting(ChatSetting::Fast(!fast), cx)
-                        })),
-                ))
-            })
             .when_some(provider, |el, picker| {
                 let enabled = picker.choices.len() > 1;
                 let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
@@ -1453,6 +1429,31 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     ),
                     menu_for(Menu::Account),
                 ))
+            })
+            // (close to the model it's for, after where that runs: P951)
+            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
+                el.child(div().mr(px(-2.)).child(wear(
+                    "fast",
+                    &fast_look,
+                    false,
+                    icon_button("fast-button")
+                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
+                            "chat_header.codex_fast_tip"
+                        } else {
+                            "chat_header.fast_tip"
+                        }, &[]))
+                        .child(tinted(
+                            "baude/baude-fast-symbolic.svg",
+                            if fast {
+                                theme.warning
+                            } else {
+                                ink_of(&fast_look)
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.setting(ChatSetting::Fast(!fast), cx)
+                        })),
+                )))
             })
             .child(hang(
                 wear(

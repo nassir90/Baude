@@ -138,17 +138,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::of(cx);
-        let tabs = self.page_tabs(look, cx);
         let close =
             kit::round_button("settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
                 this.area.overlays.clear();
                 cx.notify();
             }));
-        let header = kit::header(
-            vec![],
-            tabs,
-            vec![close.into_any_element()],
-        );
         let body = match self.page_body(look, window, cx) {
             Some(body) => body,
             None => self.general_page(look, window, cx),
@@ -184,27 +178,8 @@ impl Shell {
         if let Some(at) = self.area.pages.voice_at.take() {
             self.area.settings_scroll.scroll_to_top_of_item(at);
         }
-        let page = kit::column()
-            .id("settings-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.area.settings_scroll)
-            .px(px(32.))
-            .py(px(24.))
-            .gap(px(24.))
-            .children(body);
-        // (as tall as the window lets it, as libadwaita's dialog is over a window this size)
-        let height = f32::from(window.viewport_size().height) - 48.;
-        kit::dialog(
-            "settings",
-            820.,
-            Some(height.max(300.)),
-            header,
-            page.into_any_element(),
-            look,
-        )
-        .into_any_element()
+        let page = kit::column().id("settings-page").track_scroll(&self.area.settings_scroll).children(body);
+        self.settings_frame("settings", close, page, look, window, cx)
     }
 
     /// A switch row for a settings.json flag.

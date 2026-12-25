@@ -7,7 +7,7 @@
 use gpui::{
     AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
-    svg,
+    svg, Window,
 };
 use gpui_kit::press::PicksOnRelease as _;
 use gpui_kit::{
@@ -18,6 +18,8 @@ use gpui_kit::{
 use crate::words::words;
 
 pub const DIALOG_RADIUS: f32 = 14.;
+/// The window left seen round a dialog.
+const DIALOG_ROUND: f32 = 24.;
 pub const CARD_RADIUS: f32 = 12.;
 pub const ROW_MIN_H: f32 = 50.;
 
@@ -355,6 +357,35 @@ pub fn switcher_button(
         .child(div().font_weight(FontWeight::BOLD).child(label.into()))
 }
 
+/// The same switcher along a narrow dialog's foot (Adw.ViewSwitcherBar): each page its icon over its name.
+pub fn foot_switcher_button(
+    id: impl Into<ElementId>,
+    icon_path: SharedString,
+    label: impl Into<SharedString>,
+    on: bool,
+    look: Look,
+) -> Stateful<Div> {
+    column()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(3.))
+        .px(px(2.))
+        .py(px(5.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(look.fg.opacity(0.1)))
+        .hover(|s| s.bg(look.fg.opacity(0.07)))
+        .child(icon(icon_path, 16.).text_color(look.fg))
+        .child(div().max_w_full().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.into()))
+}
+
+/// How wide a dialog that's wide at most is in this window.
+pub fn dialog_width(wide: f32, window: &Window) -> f32 {
+    (f32::from(window.viewport_size().width) - 2. * DIALOG_ROUND).min(wide)
+}
+
 /// A dialog over the window: the window shaded under it, the dialog centred, rounded, its header then its body.
 pub fn dialog(
     id: impl Into<ElementId>,
@@ -387,7 +418,7 @@ pub fn dialog(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(24.))
+        .p(px(DIALOG_ROUND))
         .child(card)
 }
 
@@ -477,7 +508,7 @@ pub fn alert(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(24.))
+        .p(px(DIALOG_ROUND))
         .child(card)
 }
 

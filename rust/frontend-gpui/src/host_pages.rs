@@ -20,17 +20,21 @@ use client_core::{
     },
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 use gpui_kit::press::OpensOnPress as _;
-use gpui_kit::{Disableable, input::{Input, InputState}};
+use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
 
 use crate::{
     prefs_kit::{self as kit, Look, Response},
     resources::{ResCore, ResourcesHost},
     settings_ui::SettingsHost,
 };
+
+/// Settings' dialog's width where the window has it, and its pages' sides.
+const SETTINGS_W: f32 = 820.;
+const PAGE_SIDE: f32 = 32.;
 
 /// Settings' pages, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,35 +365,61 @@ pub trait HostPagesOps: HostPagesHost {
         }
     }
 
-    /// Settings' page switcher: the pages it offers, the one shown lit.
-    fn page_tabs(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let mut tabs = kit::row().gap(px(2.));
-        for &page in self.hp_offered() {
-            tabs = tabs.child(
-                kit::switcher_button(
-                    SharedString::from(format!("page-{page:?}")),
-                    kit::icon_path(page.icon()),
-                    page.title(),
-                    page == self.hp().page,
-                    look,
-                )
-                .cursor_pointer()
+    /// Settings' dialog round a page: its pages switched across its header, or, where the window's too narrow for them,
+    /// along its foot.
+    fn settings_frame(
+        &mut self,
+        id: &'static str,
+        close: Button,
+        page: Stateful<Div>,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let offered = self.hp_offered();
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let mut run = style.to_run(0);
+        run.font.weight = gpui::FontWeight::BOLD;
+        let tabs: f32 = offered
+            .iter()
+            .map(|page| {
+                let title = page.title();
+                run.len = title.len();
+                // (its icon, the gap after it and its sides: switcher_button)
+                f32::from(window.text_system().layout_line(&title, size, std::slice::from_ref(&run), None).width) + 48.
+            })
+            .sum();
+        // (centred, so as much room at its start as its close takes at its end)
+        let across = tabs + 2. * 44. <= kit::dialog_width(SETTINGS_W, window);
+        let button = if across { kit::switcher_button } else { kit::foot_switcher_button };
+        let switcher = kit::row().gap(px(2.)).children(offered.iter().map(|&page| {
+            button(format!("page-{page:?}").into(), kit::icon_path(page.icon()), page.title().into(), page == self.hp().page, look)
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                     this.hp_mut().page = page;
                     *this.settings_drop() = None;
                     this.page_shown(window, cx);
                     cx.notify();
-                })),
-            );
-        }
-        tabs.into_any_element()
+                }))
+        }));
+        let page = page.flex_1().min_h_0().overflow_y_scroll().px(px(PAGE_SIDE)).py(px(24.)).gap(px(24.));
+        let (title, body) = if across {
+            (switcher.into_any_element(), page.into_any_element())
+        } else {
+            let foot = switcher.w_full().flex_shrink_0().p(px(6.)).border_t_1().border_color(look.border);
+            (kit::window_title(say("window.settings_title", &[]), None, look).into_any_element(), kit::column().size_full().child(page).child(foot).into_any_element())
+        };
+        // (as tall as the window lets it, as libadwaita's dialog is over a window this size)
+        let height = f32::from(window.viewport_size().height) - 48.;
+        kit::dialog(id, SETTINGS_W, Some(height.max(300.)), kit::header(vec![], title, vec![close.into_any_element()]), body, look)
+            .into_any_element()
     }
 
     /// The page shown's body, a host page's (None: General, the window's own).
     fn page_body(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         Some(match self.hp().page {
             Page::General => return None,
-            Page::Subscriptions => self.subs_page(look, cx),
+            Page::Subscriptions => self.subs_page(look, window, cx),
             Page::Dependencies => self.deps_page(look, window, cx),
             Page::Telemetry => self.telemetry_page(look, cx),
             Page::Access => self.access_page(look, window, cx),
@@ -1615,6 +1645,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn subs_page(
         &mut self,
         look: Look,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = self.settings_now();
@@ -1702,6 +1733,8 @@ pub trait HostPagesOps: HostPagesHost {
         let mut out = vec![bar.into_any_element()];
         let groups = subs::arrange(&self.hp_mut().subs, view, subs::sort(&settings));
         let shown = self.hp_mut().subs.len();
+        // (its limits under its name where there's no room for both beside each other)
+        let narrow = kit::dialog_width(SETTINGS_W, window) - 2. * PAGE_SIDE < subs::LEDGER_W as f32 + 230.;
         let mut body = kit::column().gap(px(24.));
         for group in groups {
             let mut col = kit::column().gap(px(8.));
@@ -1737,7 +1770,7 @@ pub trait HostPagesOps: HostPagesHost {
                 );
             }
             for (card, tag) in &group.cards {
-                rows.push(self.card_row(card, *tag, look, cx));
+                rows.push(self.card_row(card, *tag, narrow, look, cx));
             }
             col = col.child(kit::boxed(rows, look));
             body = body.child(col);
@@ -1761,6 +1794,7 @@ pub trait HostPagesOps: HostPagesHost {
         &mut self,
         card: &Card,
         tag: bool,
+        narrow: bool,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1783,8 +1817,7 @@ pub trait HostPagesOps: HostPagesHost {
         }
         let bars = card.lines.as_ref().map(|lines| {
             div()
-                .w(px(subs::LEDGER_W as f32))
-                .flex_shrink(1.)
+                .map(|d| if narrow { d.w_full() } else { d.w(px(subs::LEDGER_W as f32)).flex_shrink(1.) })
                 .when(card.stale, |d| d.opacity(subs::stale_opacity() as f32))
                 .child(limit_grid(lines, false, look))
         });
@@ -1849,16 +1882,9 @@ pub trait HostPagesOps: HostPagesHost {
             )
         });
         let more = div().relative().child(more).children(menu);
-        kit::row()
-            .w_full()
-            .items_start()
-            .px(px(12.))
-            .py(px(10.))
-            .gap(px(12.))
-            .child(who.flex_1().min_w_0())
-            .children(bars)
-            .child(more)
-            .into_any_element()
+        let line = kit::row().w_full().items_start().gap(px(12.)).child(who.flex_1().min_w_0());
+        let card = kit::column().w_full().px(px(12.)).py(px(10.)).gap(px(8.));
+        if narrow { card.child(line.child(more)).children(bars) } else { card.child(line.children(bars).child(more)) }.into_any_element()
     }
 
     fn card_action(

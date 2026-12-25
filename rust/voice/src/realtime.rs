@@ -46,18 +46,25 @@ impl Connection {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Microphone => "Opening microphone…",
-            Self::SigningIn => "Checking Codex auth…",
-            Self::Starting => "Starting WebRTC…",
-            Self::Connecting => "Connecting audio…",
-            Self::Connected => "WebRTC connected",
-            Self::Reconnecting => "Reconnecting WebRTC…",
-            Self::WaitingForAudio => "Waiting for reply audio…",
-            Self::RetryingAudio => "Retrying reply audio…",
-            Self::NoAudio => "No reply audio",
-        }
+    /// What it's called on screen. The daemon, which only passes a call on, says its code (it carries no copy).
+    #[cfg(feature = "desktop")]
+    pub fn label(self) -> String {
+        let key = match self {
+            Self::Microphone => "speech.line_microphone",
+            Self::SigningIn => "speech.line_signing_in",
+            Self::Starting => "speech.line_starting",
+            Self::Connecting => "speech.line_connecting",
+            Self::Connected => "speech.line_connected",
+            Self::Reconnecting => "speech.line_reconnecting",
+            Self::WaitingForAudio => "speech.line_waiting",
+            Self::RetryingAudio => "speech.line_retrying",
+            Self::NoAudio => "speech.line_no_audio",
+        };
+        client_core::copy::say(key, &[])
+    }
+    #[cfg(not(feature = "desktop"))]
+    pub fn label(self) -> String {
+        self.code().to_owned()
     }
 
     /// Forward stable identifiers. The receiving desktop owns user-visible copy.
@@ -76,7 +83,7 @@ impl Connection {
     }
 
     fn status(self, relay: bool) -> Event {
-        Event::Status(if relay { self.code() } else { self.label() }.into())
+        Event::Status(if relay { self.code().to_owned() } else { self.label() })
     }
 
     pub fn online(self) -> bool {
@@ -437,7 +444,7 @@ async fn attempt(
         let mut current = connection.lock().unwrap();
         if *current != next {
             *current = next;
-            trace(next.label());
+            trace(next.code());
             let _ = events.send(next.status(relay));
         }
     };

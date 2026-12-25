@@ -375,4 +375,60 @@ mod tests {
         assert_eq!(number(12345.0), "12,345");
         assert_eq!(number(0.5), "0.5");
     }
+
+    /// Words typed straight into a part a person reads: in Rust `.label("Words")` and the like, in Kotlin
+    /// `Text("Words")`. A name (Baude, Codex) is the same everywhere and stays typed.
+    #[test]
+    fn no_words_are_typed_into_what_is_drawn() {
+        const NAMES: [&str; 16] = [
+            "API Error", "Baude", "Chrome", "Codex", "Claude", "Docker", "Emission", "GitHub", "Kubernetes", "LSP", "Meta", "Multiplex", "Record",
+            "Sonnet", "baude", "tmux",
+        ];
+        let rust = r#"(?:\.(?:label|tooltip|placeholder|aria_label|title|child|ok_text|cancel_text)|PopupMenuItem::new|Tooltip::new|toast)\((?:format!\()?\s*"((?:[^"\\]|\\.)*)""#;
+        let kotlin = r#"\b(?:Text|Button|toast|GreyBanner|IconButton|FormRow|SearchField|AskBox)\((?:[\w.]+, )?"((?:[^"\\]|\\.)*)""#;
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let places = [
+            ("rust/frontend-gpui/src", rust),
+            ("rust/record/src", rust),
+            ("rust/emission/src", rust),
+            ("rust/multiplex/src", rust),
+            ("rust/web/src", rust),
+            ("android/app/src/main/java", kotlin),
+        ];
+        let word = regex::Regex::new(r"\p{Alphabetic}{2,}").unwrap();
+        // (what's put in a text, not typed in it: {name}, ${name}, $name, escapes, and a shortcut's keys)
+        let put = regex::Regex::new(r"\$?\{[^}]*(?:\}|$)|\$\w+|\\u\{\w+\}|\\.|(?:Ctrl|Alt|Shift)\+[\w+]+").unwrap();
+        let test_modules = regex::Regex::new(r"(?ms)^#\[cfg\(test\)\]\nmod \w+ \{\n.*?^\}\n").unwrap();
+        let mut typed = vec![];
+        for (folder, pattern) in places {
+            let pattern = regex::Regex::new(pattern).unwrap();
+            // (a checkout without one of them, as a sparse one is, has nothing there to look at)
+            let mut folders: Vec<_> = Some(repo.join(folder)).filter(|f| f.is_dir()).into_iter().collect();
+            while let Some(at) = folders.pop() {
+                for entry in std::fs::read_dir(&at).unwrap() {
+                    let path = entry.unwrap().path();
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    if path.is_dir() {
+                        folders.push(path);
+                        continue;
+                    }
+                    if !(name.ends_with(".rs") || name.ends_with(".kt")) || ["scene", "Scene", "test", "sample"].iter().any(|s| name.contains(s)) {
+                        continue;
+                    }
+                    // (each test module blanked, its lines kept so that a place is still named by its line)
+                    let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+                    let text = test_modules.replace_all(&text, |m: &regex::Captures| "\n".repeat(m[0].matches('\n').count()));
+                    for found in pattern.captures_iter(&text) {
+                        let said = &found[1];
+                        if word.is_match(&put.replace_all(said, " ")) && !NAMES.contains(&said) {
+                            let line = text[..found.get(0).unwrap().start()].matches('\n').count() + 1;
+                            typed.push(format!("{}:{line}: {said}", path.strip_prefix(&repo).unwrap().display()));
+                        }
+                    }
+                }
+            }
+        }
+        typed.sort();
+        assert!(typed.is_empty(), "these words belong in schema/copy:\n{}", typed.join("\n"));
+    }
 }

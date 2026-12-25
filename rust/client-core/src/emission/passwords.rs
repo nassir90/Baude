@@ -1,5 +1,6 @@
 //! Imports user-selected password CSV files into the profile's encrypted vault.
 //! The native UI handles filling. Host, page IPC and bot APIs do not expose the vault.
+use crate::copy::say;
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, OsRng, rand_core::RngCore},
@@ -11,13 +12,13 @@ use std::{
     path::{Path, PathBuf},
 };
 pub(crate) type Vault = BTreeMap<String, BTreeMap<String, String>>;
-const FORMAT: &str = "Choose a Chrome or Firefox CSV with url, username and password columns";
-const LOCKED: &str = "Could not unlock this profile’s password vault";
+fn bad_format() -> String {
+    say("emission.csv_format", &[])
+}
+fn locked() -> String {
+    say("emission.vault_locked", &[])
+}
 const LIMIT: u64 = 16 * 1024 * 1024;
-pub const IMPORT: &str = "Import Chrome or Firefox passwords…";
-pub const FILL: &str = "Fill saved password…";
-pub const WARNING: &str =
-    "The page and any bot controlling it can read filled passwords. Only fill on a site you trust.";
 
 pub fn origin(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
@@ -29,18 +30,18 @@ pub fn origin(url: &str) -> Option<String> {
 }
 fn parse(bytes: &[u8]) -> Result<(Vault, usize), String> {
     let mut csv = csv::Reader::from_reader(bytes);
-    let headers = csv.headers().map_err(|_| FORMAT)?;
+    let headers = csv.headers().map_err(|_| bad_format())?;
     let index = |key: &str| {
         headers
             .iter()
             .position(|v| v.trim().eq_ignore_ascii_case(key))
-            .ok_or(FORMAT)
+            .ok_or_else(bad_format)
     };
     let (url, user, pass) = (index("url")?, index("username")?, index("password")?);
     let mut out = Vault::new();
     let mut skipped = 0;
     for row in csv.records() {
-        let row = row.map_err(|_| FORMAT)?;
+        let row = row.map_err(|_| bad_format())?;
         if let Some(site) = origin(&row[url])
             && !row[pass].is_empty()
         {
@@ -77,27 +78,27 @@ fn key(pid: &str, create: bool) -> Result<Vec<u8>, String> {
         Err(e) if create && e.code() == -25300 => {
             let mut k = vec![0; 32];
             OsRng.fill_bytes(&mut k);
-            set_generic_password(service, pid, &k).map_err(|_| LOCKED)?;
+            set_generic_password(service, pid, &k).map_err(|_| locked())?;
             Ok(k)
         }
-        _ => Err(LOCKED.into()),
+        _ => Err(locked()),
     }
 }
 #[cfg(target_os = "linux")]
 fn key(pid: &str, create: bool) -> Result<Vec<u8>, String> {
     use std::process::{Command, Stdio};
     let attrs = ["application", "dev.baude.Emission", "profile", pid];
-    let tool = "Install secret-tool and unlock your desktop keyring to use passwords";
+    let tool = || say("emission.vault_no_keyring", &[]);
     let out = Command::new("secret-tool")
         .arg("lookup")
         .args(attrs)
         .output()
-        .map_err(|_| tool)?;
+        .map_err(|_| tool())?;
     if out.status.success() {
         return Ok(out.stdout.into_iter().take_while(|b| *b != b'\n').collect());
     }
     if !create || !out.stderr.is_empty() {
-        return Err(LOCKED.into());
+        return Err(locked());
     }
     let k = uuid::Uuid::new_v4().simple().to_string().into_bytes();
     let mut child = Command::new("secret-tool")
@@ -105,53 +106,53 @@ fn key(pid: &str, create: bool) -> Result<Vec<u8>, String> {
         .args(attrs)
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|_| tool)?;
+        .map_err(|_| tool())?;
     child
         .stdin
         .take()
         .unwrap()
         .write_all(&k)
-        .map_err(|_| LOCKED)?;
-    if !child.wait().map_err(|_| LOCKED)?.success() {
-        return Err(LOCKED.into());
+        .map_err(|_| locked())?;
+    if !child.wait().map_err(|_| locked())?.success() {
+        return Err(locked());
     }
     Ok(k)
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn key(_: &str, _: bool) -> Result<Vec<u8>, String> {
-    Err(LOCKED.into())
+    Err(locked())
 }
 
 fn load(pid: &str, create: bool) -> Result<(Vault, Aes256Gcm), String> {
     let path = path(pid);
-    let exists = path.try_exists().map_err(|_| LOCKED)?;
+    let exists = path.try_exists().map_err(|_| locked())?;
     if !exists && !create {
-        return Err("No imported passwords in this profile".into());
+        return Err(say("emission.no_imported", &[]));
     }
-    let cipher = Aes256Gcm::new_from_slice(&key(pid, !exists)?).map_err(|_| LOCKED)?;
+    let cipher = Aes256Gcm::new_from_slice(&key(pid, !exists)?).map_err(|_| locked())?;
     if !exists {
         return Ok((Vault::new(), cipher));
     }
-    let bytes = fs::read(path).map_err(|_| LOCKED)?;
-    let (nonce, data) = bytes.split_at_checked(12).ok_or(LOCKED)?;
+    let bytes = fs::read(path).map_err(|_| locked())?;
+    let (nonce, data) = bytes.split_at_checked(12).ok_or_else(locked)?;
     let plain = cipher
         .decrypt(Nonce::from_slice(nonce), data)
-        .map_err(|_| LOCKED)?;
-    Ok((serde_json::from_slice(&plain).map_err(|_| LOCKED)?, cipher))
+        .map_err(|_| locked())?;
+    Ok((serde_json::from_slice(&plain).map_err(|_| locked())?, cipher))
 }
 
 pub fn import(pid: &str, file: &Path) -> Result<String, String> {
     let mut bytes = Vec::new();
     fs::File::open(file)
         .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|_| "Cannot read the selected file")?;
+        .map_err(|_| say("emission.file_unread", &[]))?;
     if bytes.len() as u64 > LIMIT {
-        return Err("Choose an export smaller than 16 MiB".into());
+        return Err(say("emission.file_too_big", &[]));
     }
     let (add, skipped) = parse(&bytes)?;
-    if add.is_empty() { return Err("No HTTPS passwords found in this export".into()); }
+    if add.is_empty() { return Err(say("emission.file_no_passwords", &[])); }
     let count = merge(pid, add)?;
-    Ok(format!("Imported {count} passwords · {skipped} skipped. Delete the plaintext CSV when done."))
+    Ok(say("emission.csv_imported", &[("count", count.to_string().into()), ("skipped", skipped.to_string().into())]))
 }
 
 /// Save explicitly opted-in credentials to this profile's encrypted vault.
@@ -161,7 +162,7 @@ pub(crate) fn merge(pid: &str, add: Vault) -> Result<usize, String> {
         return Ok(0);
     }
     static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITER.lock().map_err(|_| LOCKED)?;
+    let _guard = WRITER.lock().map_err(|_| locked())?;
     let (mut vault, cipher) = load(pid, true)?;
     for (site, accounts) in add {
         vault.entry(site).or_default().extend(accounts)
@@ -171,18 +172,18 @@ pub(crate) fn merge(pid: &str, add: Vault) -> Result<usize, String> {
     let encrypted = cipher
         .encrypt(
             Nonce::from_slice(&nonce),
-            serde_json::to_vec(&vault).map_err(|_| LOCKED)?.as_slice(),
+            serde_json::to_vec(&vault).map_err(|_| locked())?.as_slice(),
         )
-        .map_err(|_| LOCKED)?;
+        .map_err(|_| locked())?;
     let path = path(pid);
     let dir = path.parent().unwrap();
-    let save = "Cannot save passwords";
-    fs::create_dir_all(dir).map_err(|_| save)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| save)?;
+    let save = || say("emission.vault_unsaved", &[]);
+    fs::create_dir_all(dir).map_err(|_| save())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| save())?;
     tmp.write_all(&nonce)
         .and_then(|_| tmp.write_all(&encrypted))
-        .map_err(|_| save)?;
-    tmp.persist(path).map_err(|_| save)?;
+        .map_err(|_| save())?;
+    tmp.persist(path).map_err(|_| save())?;
     Ok(count)
 }
 
@@ -196,9 +197,9 @@ impl Choices {
             .iter()
             .map(|(u, _)| {
                 if u.is_empty() {
-                    "Password only".into()
+                    say("emission.password_only", &[])
                 } else {
-                    format!("Fill {u}")
+                    say("emission.fill", &[("u", u.to_string().into())])
                 }
             })
             .collect()
@@ -213,11 +214,11 @@ impl Choices {
     }
 }
 pub fn choices(pid: &str, url: &str) -> Result<Choices, String> {
-    let site = origin(url).ok_or("Open an HTTPS login page first")?;
+    let site = origin(url).ok_or_else(|| say("emission.fill_https_first", &[]))?;
     let accounts = load(pid, false)?
         .0
         .remove(&site)
-        .ok_or("No password saved for this site")?
+        .ok_or_else(|| say("emission.fill_none", &[]))?
         .into_iter()
         .collect();
     Ok(Choices { site, accounts })

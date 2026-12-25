@@ -66,6 +66,8 @@
     "no_groups": "No groups",
     "search_groups": "Search groups",
     "finished": "Finished — waiting for input",
-    "sessions": "Sessions"
+    "sessions": "Sessions",
+    "add_a_host": "Add a host to see its sessions.",
+    "bot_gone": "This Bot isn't there any more"
   }
 }

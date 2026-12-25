@@ -1,5 +1,6 @@
 //! MLX Audio is an optional inference runtime on the same Mac. Own its
 //! lifetime, do not forward via proxies, and never follow a redirect with audio.
+use client_core::copy::say;
 use super::*;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -69,7 +70,7 @@ impl Service {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("Could not start MLX Audio ({})", python.display()))?;
+            .with_context(|| say("speech.mlx_not_run", &[("program", python.display().to_string().into())]))?;
         let mut service = Self {
             child,
             said: Default::default(),
@@ -90,17 +91,17 @@ impl Service {
         })?;
         for _ in 0..600 {
             if events.is_closed() {
-                bail!("Call ended")
+                bail!(say("speech.mlx_ended", &[]))
             }
             if let Some(why) = service.stopped() {
-                bail!("MLX Audio could not start: {why}")
+                bail!(say("speech.mlx_not_started", &[("why", why.to_string().into())]))
             }
             if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
                 return Ok(service);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        bail!("Timed out starting MLX Audio")
+        bail!(say("speech.mlx_timed_out", &[]))
     }
     /// Why it's not running any more, if it isn't: its last words, else how it ended.
     fn stopped(&mut self) -> Option<String> {
@@ -119,8 +120,8 @@ impl Service {
     }
     pub fn transcribe(&mut self, input: picker::Input, samples: &[f32]) -> Result<String> {
         self.endpoint.transcribe(input, samples).map_err(|e| match self.stopped() {
-            Some(why) => anyhow::anyhow!("MLX Audio stopped: {why}"),
-            None => e.context("MLX Audio could not write this phrase"),
+            Some(why) => anyhow::anyhow!(say("speech.mlx_stopped", &[("why", why.to_string().into())])),
+            None => e.context(say("speech.mlx_phrase", &[])),
         })
     }
 }

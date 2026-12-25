@@ -1,3 +1,4 @@
+use client_core::copy::say;
 use super::*;
 use client_core::emission::credentials::{self, Profile};
 use gpui_kit::{WindowExt, switch::Switch};
@@ -33,7 +34,7 @@ pub(super) fn open(model: Rc<Model>, window: &mut Window, cx: &mut App) {
         let restore = restore.clone();
         let cancel_view = view.clone();
         dialog
-            .title("Import Credentials")
+            .title(say("emission.import_title", &[]))
             .width(px(430.))
             .close_button(false)
             .overlay_closable(false)
@@ -83,8 +84,11 @@ impl ImportView {
                         Ok(count)=>{
                             let saved=cx.background_spawn(async move {prepared.save_passwords(&pid)}).await;
                             match saved {
-                                Ok(saved)=>(format!("Imported {count} sign-in cookies. {}{skipped} partitioned or container cookies skipped.",saved.map(|n|format!("Imported {n} passwords. ")).unwrap_or_else(||"Passwords were not imported. ".into())),true),
-                                Err(error)=>(format!("Imported {count} sign-in cookies. Passwords could not be saved: {error}"),false),
+                                Ok(saved)=>(match saved {
+                                    Some(n)=>say("emission.imported_both",&[("cookies",count.to_string().into()),("passwords",n.to_string().into()),("skipped",skipped.to_string().into())]),
+                                    None=>say("emission.imported_cookies",&[("cookies",count.to_string().into()),("skipped",skipped.to_string().into())]),
+                                },true),
+                                Err(error)=>(say("emission.imported_not_passwords", &[("count", count.to_string().into()), ("why", error.to_string().into())]),false),
                             }
                         }
                     }
@@ -101,13 +105,13 @@ impl Render for ImportView {
         if let Some((message, success)) = &self.result {
             content = content
                 .child(div().text_size(px(14.)).child(if *success {
-                    "Import complete"
+                    say("emission.import_done", &[])
                 } else {
-                    "Import needs attention"
+                    say("emission.import_attention", &[])
                 }))
                 .child(div().child(message.clone()));
             if !success {
-                content = content.child(Button::new("import-retry").label("Try again").on_click(
+                content = content.child(Button::new("import-retry").label(say("emission.try_again", &[])).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.result = None;
                         cx.notify();
@@ -116,20 +120,20 @@ impl Render for ImportView {
             }
         } else if let Some(index) = self.selected {
             let profile = &self.profiles[index];
-            content=content.child(div().text_color(theme.muted_foreground).child(format!("From {} \"{}\" into \"{}\"",profile.browser,profile.name,self.model.profile.borrow())))
+            content=content.child(div().text_color(theme.muted_foreground).child(say("emission.import_from", &[("browser", profile.browser.to_string().into()), ("profile", profile.name.to_string().into()), ("into", self.model.profile.borrow().to_string().into())])))
                 .child(div().flex().items_center().justify_between().p(px(12.)).rounded(px(8.)).bg(theme.list)
-                    .child("Include passwords")
+                    .child(say("emission.include_passwords", &[]))
                     .child(Switch::new("include-passwords").checked(self.include_passwords).disabled(self.busy)
                         .on_click(cx.listener(|this,on:&bool,_,cx|{this.include_passwords=*on;cx.notify();}))))
-                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(if self.include_passwords {"Your system may ask to unlock saved passwords. Only HTTPS passwords are imported."}else{"Saved passwords stay in your browser."}))
-                .child(Button::new("import-start").primary().label(if self.busy{"Importing…"}else{"Import"}).disabled(self.busy)
+                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(if self.include_passwords {say("emission.include_on", &[])}else{say("emission.include_off", &[])}))
+                .child(Button::new("import-start").primary().label(if self.busy{say("emission.importing", &[])}else{say("emission.import", &[])}).disabled(self.busy)
                     .on_click(cx.listener(|this,_,_,cx|this.start(cx))))
-                .child(Button::new("import-back").label("Back").disabled(self.busy).on_click(cx.listener(|this,_,_,cx|{this.selected=None;this.include_passwords=false;cx.notify();})));
+                .child(Button::new("import-back").label(say("browser.back", &[])).disabled(self.busy).on_click(cx.listener(|this,_,_,cx|{this.selected=None;this.include_passwords=false;cx.notify();})));
         } else {
             content = content.child(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child("Choose a browser profile on this device."),
+                    .child(say("emission.choose_profile", &[])),
             );
             let mut rows = div()
                 .id("import-profiles")
@@ -139,9 +143,9 @@ impl Render for ImportView {
                 .border_1()
                 .border_color(theme.border);
             if self.scanning {
-                rows = rows.child(div().p(px(12.)).child("Finding profiles…"));
+                rows = rows.child(div().p(px(12.)).child(say("emission.finding_profiles", &[])));
             } else if self.profiles.is_empty() {
-                rows=rows.child(div().p(px(12.)).child("No supported profiles found. Open Chrome, Chromium, Brave, Edge or Firefox on this device first."));
+                rows=rows.child(div().p(px(12.)).child(say("emission.no_profiles", &[])));
             }
             for (i, profile) in self.profiles.iter().enumerate() {
                 rows = rows.child(
@@ -183,9 +187,9 @@ impl Render for ImportView {
         content.child(
             Button::new("import-cancel")
                 .label(if self.result.is_some() {
-                    "Done"
+                    say("common.done", &[])
                 } else {
-                    "Cancel"
+                    say("common.cancel", &[])
                 })
                 .disabled(self.busy)
                 .on_click(cx.listener(|this, _, window, cx| {

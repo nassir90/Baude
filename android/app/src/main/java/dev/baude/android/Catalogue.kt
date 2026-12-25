@@ -9,7 +9,7 @@ import org.json.JSONObject
 object Catalogue {
     private const val TTL_MS = 120_000L
     private const val GONE_RETRY_MS = 5_000L
-    private val GONE = setOf("the server isn't there", "the server's gone", "the server didn't answer")
+    private val GONE = setOf(Wording.Hosts.notThere, Wording.Hosts.gone, Wording.Hosts.noAnswer)
 
     private class Held(var items: List<Ref> = emptyList(), var at: Long = 0, var busy: Boolean = false)
 

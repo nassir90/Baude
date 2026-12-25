@@ -1092,11 +1092,11 @@ impl Shell {
                 let client = network.client(&host);
                 let task = runtime.spawn(async move {
                     let Some(client) = client else {
-                        return client_core::side_panel::git::GitReply::Error("the server isn't there".into());
+                        return client_core::side_panel::git::GitReply::Error(say("hosts.not_there", &[]));
                     };
                     tokio::time::timeout(Duration::from_secs(60), request.send(&client))
                         .await
-                        .unwrap_or_else(|_| client_core::side_panel::git::GitReply::Error("the server didn't answer".into()))
+                        .unwrap_or_else(|_| client_core::side_panel::git::GitReply::Error(say("hosts.no_answer", &[])))
                 });
                 Box::pin(async move {
                     task.await
@@ -3558,7 +3558,7 @@ impl Shell {
             })
         });
         let Some(item) = item else {
-            self.failure = Some(format!("@{session}: not found"));
+            self.failure = Some(say("window.not_found", &[("name", session.to_string().into())]));
             cx.notify();
             return;
         };

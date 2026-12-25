@@ -251,14 +251,9 @@ async fn run<T: Clone + Send + Sync>(
 
 /// The errors a request gives when its host wasn't reached, or went before it answered.
 pub fn unreached(why: &str) -> bool {
-    matches!(
-        why,
-        "the server isn't there"
-            | "the server didn't answer"
-            | "the server's gone"
-            | "the host did not answer in time"
-            | "the host connection closed"
-    ) || why.starts_with("can't reach")
+    ["hosts.not_there", "hosts.no_answer", "hosts.gone"].iter().any(|key| say(key, &[]) == why)
+        || matches!(why, "the host did not answer in time" | "the host connection closed")
+        || why.starts_with("can't reach")
 }
 
 /// Typed fields the Browser pane reads from an `EmissionReply.result`.
@@ -350,7 +345,7 @@ pub async fn call_emission(
         client.call_or_error::<Emission, EmissionReply>(&msg),
     )
     .await
-    .map_err(|_| "the server didn't answer".to_owned())?
+    .map_err(|_| say("hosts.no_answer", &[]))?
     .map_err(|e| e.to_string())?;
     match got {
         Ok(reply) => {

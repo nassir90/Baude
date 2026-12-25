@@ -593,7 +593,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         BoxButton(if (stopping) Adwaita.MediaPlaybackStop else Adwaita.Return,
                             if (stopping) Wording.Composer.stop else Wording.Common.send, sendInk, sendFill,
                             enabled = stopping || (sendable && !empty),
-                            hold = if (stopping) null else "Send now" to { voice.submit(true) }) {
+                            hold = if (stopping) null else Wording.HeldSend.sendNow to { voice.submit(true) }) {
                             if (stopping) stop() else voice.submit()
                         }
                     else if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
@@ -786,7 +786,7 @@ fun take(ctx: Context, uris: List<Uri>, put: (Picked?) -> Unit) {
             val (picked, why) = try {
                 read(ctx, uri)
             } catch (e: Throwable) { // (too big to hold, say: said, not a crash)
-                null to "That file couldn't be read"
+                null to Wording.Attachments.fileUnread
             }
             main.post {
                 put(picked)
@@ -1262,7 +1262,7 @@ private fun atMost(input: java.io.InputStream, most: Int): ByteArray? {
 }
 
 /** Why a file isn't attached: it's gone, or not as it was. */
-internal fun unreadable(name: String) = "$name couldn't be read"
+internal fun unreadable(name: String) = Wording.Attachments.unreadNamed(name = name)
 
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
  * (5 MB once base64'd), made smaller where it isn't. One that was a PNG (a screenshot, its text sharp) or has

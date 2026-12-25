@@ -436,7 +436,7 @@ fun ArtifactsPage(chat: Chat) {
     fun open(url: String) = try {
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Exception) {
-        toast("No browser to open it in", ctx = ctx)
+        toast(Wording.Artifacts.noBrowser, ctx = ctx)
     }
     Scrolled {
         BoxedList(chat.artifacts.toList(), Wording.SidePanel.noArtifacts) { a ->

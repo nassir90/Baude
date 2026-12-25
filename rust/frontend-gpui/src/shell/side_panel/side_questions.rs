@@ -779,9 +779,9 @@ pub fn render(
                             "adwaita/pan-down-symbolic.svg"
                         },
                         (if q.expanded {
-                            "Hide this side question"
+                            say("side_questions.hide", &[])
                         } else {
-                            "Show this side question"
+                            say("side_questions.show", &[])
                         })
                         .into(),
                         &theme,
@@ -799,7 +799,7 @@ pub fn render(
                     lists::icon_button(
                         SharedString::from(format!("sq-full:{key}")),
                         "adwaita/window-maximize-symbolic.svg",
-                        "Open this side question in the whole panel".into(),
+                        say("side_questions.open_whole", &[]),
                         &theme,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {

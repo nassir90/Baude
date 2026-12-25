@@ -1,6 +1,7 @@
 //! A notebook's pages: their names (a sub-page is its parent's name, a colon, and its own), the
 //! [[links]] between them, their headings (Org mode's moves), and where each one's file goes.
 
+use crate::copy::say;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::LazyLock,
@@ -358,7 +359,7 @@ fn issue_lead(line: &str) -> usize {
 pub struct PageItem {
     pub name: String,
     pub link: String,
-    pub what: &'static str,
+    pub what: String,
     pub summary: String,
 }
 
@@ -381,14 +382,14 @@ pub fn link_items(pages: &BTreeMap<String, String>, page: &str, query: &str) -> 
                     .find(|l| !l.is_empty())
                     .map(|l| l.chars().take(60).collect())
             })
-            .unwrap_or_else(|| "nothing in it yet".to_owned())
+            .unwrap_or_else(|| say("record.page_empty", &[]))
     };
     let mut items: Vec<PageItem> = found
         .iter()
         .map(|n| PageItem {
             name: n.to_string(),
             link: page_link(page, n),
-            what: if n.starts_with(&mine) { "Sub-page" } else { "Page" },
+            what: if n.starts_with(&mine) { say("record.sub_page", &[]) } else { say("record.page", &[]) },
             summary: summary(n),
         })
         .collect();
@@ -403,8 +404,8 @@ pub fn link_items(pages: &BTreeMap<String, String>, page: &str, query: &str) -> 
             items.push(PageItem {
                 name: new,
                 link: format!("+{query}"),
-                what: "New sub-page",
-                summary: format!("of {}", short_page(page)),
+                what: say("record.new_sub_page", &[]),
+                summary: say("record.sub_page_of", &[("page", short_page(page).to_string().into())]),
             });
         }
     }
@@ -519,7 +520,7 @@ pub fn file_part(name: &str) -> String {
         out.push(c);
     }
     if out.is_empty() {
-        "Untitled".into()
+        say("record.untitled", &[])
     } else {
         out
     }
@@ -686,10 +687,10 @@ pub fn notes_items(books: &[&super::store::Notebook], current: Option<&str>) -> 
         pages.sort_by_key(|p| (p.as_str() != HOME, p.to_lowercase()));
         for page in &pages {
             let surface = if own { (*page).clone() } else { format!("{name}/{page}") };
-            out.push(item(surface, "page", "Page", name.clone(), name.clone()));
+            out.push(item(surface, "page", &say("record.page", &[]), name.clone(), name.clone()));
         }
         let n = pages.len();
-        out.push(item(name.clone(), "notebook", "Notebook", format!("{n} page{}", if n == 1 { "" } else { "s" }), String::new()));
+        out.push(item(name.clone(), "notebook", &say("record.book", &[]), say("record.page_count", &[("n", n.into())]), String::new()));
     }
     out
 }
@@ -778,7 +779,7 @@ mod tests {
         assert_eq!(items[0].link, "+Interference");
         assert_eq!(items[2].summary, "Photons");
         let new = link_items(&pages, "Waves", "Beats");
-        assert_eq!(new.last().map(|i| (i.name.as_str(), i.what)), Some(("Waves:Beats", "New sub-page")));
+        assert_eq!(new.last().map(|i| (i.name.as_str(), i.what.as_str())), Some(("Waves:Beats", "New sub-page")));
     }
 
     #[test]

@@ -1526,6 +1526,8 @@ impl Shell {
             // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given;
             // codex-elsewhere: Codex's, its sign-in going on on another machine, at its page)
             "add-account" => {
+                // (over Settings, as it's opened: an answer once Settings is closed is dropped)
+                self.open_settings(Some("subscriptions"), window, cx);
                 let picked = self.picked_host();
                 let provider = arg.unwrap_or_else(|| "claude".into());
                 let elsewhere = provider.strip_suffix("-elsewhere").map(str::to_owned);

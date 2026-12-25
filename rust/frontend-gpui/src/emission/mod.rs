@@ -64,6 +64,8 @@ pub struct Launch {
     pub url: Option<String>,
     pub size: Option<(i32, i32)>,
     pub theme: Option<PathBuf>,
+    /// The theme's Settings': another picked there while it's open is taken at once. (Not one it was started with.)
+    pub settings_theme: bool,
     pub dark: bool,
     pub agent: bool,
     pub snapshot: Option<PathBuf>,
@@ -273,7 +275,13 @@ pub fn run(launch: Launch) -> ExitCode {
                     if !launch.dark {
                         gpui_theme::follow_appearance(window);
                     }
-                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
+                    let view = cx.new(|cx| {
+                        let mut view = EmissionView::new(m, c, dress, window, cx);
+                        if launch.settings_theme {
+                            view.follow_theme(launch.theme.clone(), window, cx);
+                        }
+                        view
+                    });
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
@@ -1305,6 +1313,8 @@ pub struct EmissionView {
     dress: crate::scene::Dress,
     backdrop: Option<crate::scene::Backdrop>,
     frame: Option<Arc<gpui::RenderImage>>,
+    /// The theme's scene's frames taken as they come: dropped with it, so none of one theme's is shown in another.
+    frames: Option<gpui::Task<()>>,
     typing: bool,
     told: Option<(String, Option<PathBuf>)>,
     /// Which time the banner was told, so an older one's timer doesn't take a newer one away.
@@ -1380,32 +1390,74 @@ impl EmissionView {
             dress,
             backdrop: None,
             frame: None,
+            frames: None,
             typing: false,
             told: None,
             told_at: 0,
             told_seen: None,
             offer_pick: None,
         };
-        if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = crate::scene::start(path);
-            me.backdrop = Some(backdrop);
-            cx.spawn(async move |this, cx| {
-                use futures::StreamExt;
-                while let Some(frame) = frames.next().await {
-                    if this
-                        .update(cx, |this, cx| {
-                            this.frame = Some(frame);
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
+        me.start_scene(cx);
         me
+    }
+
+    /// The theme's scene behind the window, its frames shown as they come (none: the plain background).
+    fn start_scene(&mut self, cx: &mut Context<Self>) {
+        (self.backdrop, self.frame, self.frames) = (None, None, None);
+        let Some(path) = self.dress.scene.clone() else { return };
+        let (backdrop, mut frames) = crate::scene::start(path);
+        self.backdrop = Some(backdrop);
+        self.frames = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(frame) = frames.next().await {
+                let shown = this.update(cx, |this, cx| {
+                    this.frame = Some(frame);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Settings' theme followed: another picked (in Baude, or any app) while this window's open is taken at once.
+    /// on: the one it's in now.
+    fn follow_theme(&mut self, mut on: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(file) = client_core::state::SettingsFile::open_default() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let mut changes = file.subscribe();
+            // (one picked as it was starting, too)
+            changes.mark_changed();
+            while changes.changed().await.is_ok() {
+                let picked = client_core::themes::picked_in(&changes.borrow_and_update());
+                if picked == on {
+                    continue;
+                }
+                if this.update_in(cx, |this, window, cx| this.take_theme(picked.as_deref(), window, cx)).is_err() {
+                    return;
+                }
+                on = picked;
+            }
+        })
+        .detach();
+    }
+
+    fn take_theme(&mut self, path: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = gpui_theme::asked_mode(cx);
+        let taken = gpui_theme::load(path).map_err(|e| e.to_string()).and_then(|package| {
+            gpui_theme::apply(&package, mode, Some(window), cx).map_err(|e| e.to_string())?;
+            Ok(package)
+        });
+        match taken {
+            Ok(package) => {
+                self.dress = crate::scene::dress(&package, path, cx);
+                self.start_scene(cx);
+                window.refresh();
+            }
+            // (one that can't be read: the window stays as it is)
+            Err(error) => eprintln!("emission: the theme: {error}"),
+        }
     }
 
     fn change_route(&mut self, name: String, cx: &mut Context<Self>) {

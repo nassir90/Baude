@@ -19,11 +19,21 @@ async fn drawn(cx: &mut AsyncWindowContext, ms: u64) {
     }
 }
 
-async fn press(cx: &mut AsyncWindowContext, name: &str) {
+async fn press(owner: &gpui::WeakEntity<Shell>, cx: &mut AsyncWindowContext, name: &str) {
     for _ in 0..200 {
         gpui_kit::scene::forget_places();
         drawn(cx, 100).await;
         let Some(at) = cx.update(|window, _| gpui_kit::scene::place(name, window)).ok().flatten() else { continue };
+        // (below what of Settings shows: scrolled to, as by a person)
+        let height = cx.update(|window, _| window.viewport_size().height).unwrap();
+        if name.starts_with("drop-") && at.bottom() > height - gpui::px(120.) {
+            let _ = owner.update(cx, |s, _| {
+                let scroll = &s.area.settings_scroll;
+                let now = scroll.offset();
+                scroll.set_offset(gpui::point(now.x, now.y - gpui::px(120.)));
+            });
+            continue;
+        }
         let (position, modifiers) = (at.center(), Modifiers::default());
         for event in [
             PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }),
@@ -61,8 +71,8 @@ impl Shell {
             }
             for (n, theme) in themes.split(',').enumerate() {
                 let _ = owner.update_in(cx, |s, window, cx| s.open_settings(None, window, cx));
-                press(cx, "drop-theme").await;
-                press(cx, &format!("opt-theme-{theme}")).await;
+                press(&owner, cx, "drop-theme").await;
+                press(&owner, cx, &format!("opt-theme-{theme}")).await;
                 drawn(cx, 3000).await;
                 shot(format!("{to}-{n}-{theme}-settings.png"), cx);
                 let _ = owner.update(cx, |s, cx| {

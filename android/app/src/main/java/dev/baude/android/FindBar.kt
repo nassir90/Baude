@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -133,8 +134,9 @@ class FindSpots {
     suspend fun mark(nth: Int, rtl: Boolean): Boolean {
         repeat(FRAMES) {
             withFrameNanos { }
-            val drawn = spots.filter { it.layout != null && it.at?.isAttached == true }.sortedWith(compareBy(
-                { it.at!!.positionInRoot().y }, { s -> s.at!!.positionInRoot().x.let { if (rtl) -it else it } }))
+            val drawn = spots.filter { it.layout != null && it.at?.isAttached == true }
+                .map { it to generateSequence(it.at) { at -> at.parentCoordinates }.toList().asReversed() }
+                .sortedWith { a, b -> asRead(a.second, b.second, rtl) }.map { it.first }
             if (drawn.isEmpty()) return@repeat
             // (a tool's input is searched as it's sent, and drawn in its own way: the last there is, if fewer are)
             current = drawn.flatMap { s -> s.starts.indices.map { s to it } }.let { it[nth.coerceAtMost(it.size - 1)] }
@@ -164,6 +166,16 @@ class FindSpots {
     }
 
     private companion object {
+        /** Which of two texts is read first, each by all it's drawn in, outermost first: by where the two parts of the
+         * message they're in stand. (Not by where the texts are: a code block scrolled inside itself has its text far
+         * above what's before it.) */
+        fun asRead(a: List<LayoutCoordinates>, b: List<LayoutCoordinates>, rtl: Boolean): Int {
+            val apart = a.zip(b).indexOfFirst { (x, y) -> x != y }
+            if (apart < 1) return 0
+            val (p, q) = listOf(a, b).map { a[apart - 1].localPositionOf(it[apart], Offset.Zero) }
+            return if (p.y != q.y) p.y.compareTo(q.y) else if (rtl) q.x.compareTo(p.x) else p.x.compareTo(q.x)
+        }
+
         const val FRAMES = 5
     }
 }

@@ -1180,7 +1180,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let edit = call(
         "scene-edit",
         "Edit",
-        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"}),
+        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\n/// Three, whose line is longer than the card is wide: it wraps there or scrolls sideways, as Wrap long lines says, its colour under all of it.\nfn three() {}"}),
         Some("The file /tmp/x.rs has been updated successfully."),
     );
     let todo = call(
@@ -1221,7 +1221,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let shell_mcp = call(
         "scene-shell-mcp",
         "Bash",
-        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
+        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1 | jq -r '.messages[-1].text' | tr '\\n' ' ' | sed 's/  */ /g' | cut -c1-200 >> /tmp/last-messages.txt\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
         Some("asked"),
     );
     let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));

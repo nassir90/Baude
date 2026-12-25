@@ -46,7 +46,7 @@ async fn serve(socket: UnixStream, host: Arc<Mutex<Host>>) {
             Some("subscribe") => json!({"op": "sessions", "req": req, "sessions": []}),
             Some("restart_status") => {
                 let pending = host.lock().unwrap().pending;
-                json!({"op": "restart_status", "req": req, "pending": pending, "paused": held, "may_restart": true, "blockers": []})
+                json!({"op": "restart_status", "req": req, "commit": null, "to": null, "pending": pending, "paused": held, "may_restart": true, "blockers": [], "left": [], "cuts": 0})
             }
             Some("restart") => {
                 let to = asked["do"].as_str().unwrap().to_owned();

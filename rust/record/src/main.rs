@@ -34,6 +34,11 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// A scene's or a picture's run: nothing of it is told to the desktop.
+    pub(crate) fn still(&self) -> bool {
+        self.snapshot.is_some() || !self.scene.is_empty()
+    }
+
     fn parse() -> Result<Self, String> {
         let mut launch = Self::default();
         let mut no_theme = false;

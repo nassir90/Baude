@@ -962,6 +962,10 @@ pub struct ChatHistory {
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
+    /// A message was said here before the pages that may have its transcript's copy came: what they bring goes before it,
+    /// so the chat's read again from the start as they do (needs_rebuild). Kept apart from `said`, which a turn's end
+    /// empties whether or not its page has come.
+    early: bool,
     /// Where each message said (`_said`) put its User block, by uuid: its transcript's copy, left out, gives that block
     /// its record's uuid (user_marks), so it can be reverted as one taken in from the transcript can (BaudeInternal#698:
     /// a message sent in this window had no ⟳ till the chat was read again).
@@ -1082,10 +1086,12 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        // (what was said here before the first of its pages came, as the app starts on a message to send again: they're
-        // before it)
-        let before = self.pages.is_empty() && self.live > 0 && !transcript.chunks.is_empty()
-            && transcript.live.iter().take(self.live).all(|f| f.kind == crate::state::LiveKind::Said);
+        // (a page come after what was said here was drawn, its own copy maybe in it: that was drawn too early, before
+        // what came between: a chat left and opened again, grown meanwhile, BaudeInternal#797. Not for one with a revert
+        // in it: what it cuts from the chat as drawn would come back, taken in again after it)
+        let mut new = transcript.chunks.iter().filter(|(offset, _)| !self.pages.contains_key(offset)).map(|(_, page)| page).peekable();
+        let before = self.early && new.peek().is_some()
+            && !new.any(|page| String::from_utf8_lossy(&page.bytes).contains("\"rewound\":true"));
         replaced || earlier || before
     }
 
@@ -1121,6 +1127,7 @@ impl ChatHistory {
             live: self.live,
             pages: self.pages.clone(),
             seen: self.seen.clone(),
+            early: self.early,
             rebuilds: self.rebuilds,
             ..Self::default()
         })
@@ -1632,6 +1639,7 @@ impl ChatHistory {
             if text.trim().is_empty() && pictures.is_empty() || !self.seen.insert(uuid.clone()) {
                 return;
             }
+            self.early = true;
             // (a Send now's run of several, said here: left out if its host's word of it came first; its copies known
             // by text from now on. Its host's word of one said here that way: left out)
             if row.local == Some(true) {
@@ -3261,6 +3269,75 @@ mod turn_tests {
         // (scrolled up: each where it was sent, and the one not taken in yet still at the end)
         unread.seed_bytes(0, file.len() as u64, file[..from].as_bytes().to_vec());
         assert_eq!(said(&ChatHistory::read(&unread)), ["question 1", "question 2", "question 3", "question 4", "one more"]);
+    }
+
+    /// A chat left with messages sent in it and opened again, grown meanwhile: its pages come after what was said here
+    /// is drawn, some of them without any of it.
+    #[test]
+    fn messages_said_here_are_where_they_were_sent_as_a_chats_newer_pages_come() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let turn = |n: usize| row("user", &format!("u{n}"), &format!("question {n}")) + &row("assistant", &format!("a{n}"), &format!("answer {n}"));
+        let words = |h: &ChatHistory| h.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.to_string()), _ => None }).collect::<Vec<_>>();
+        // (as the app does: a page read by a reader of its own)
+        let update = |history: &mut ChatHistory, transcript: &Transcript| {
+            let snapshot = history.snapshot(transcript);
+            if let Some(mut reader) = history.page_reader(&snapshot) {
+                reader.apply_snapshot(snapshot);
+                *history = reader;
+            } else {
+                history.apply_snapshot(snapshot);
+            }
+        };
+        let pages = [turn(0), turn(1) + &turn(2), row("assistant", "a3", "meanwhile"), turn(4)];
+        let size: usize = pages.iter().map(String::len).sum();
+        let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
+        transcript.seed_bytes(0, pages[0].len() as u64, pages[0].clone().into_bytes());
+        update(&mut history, &transcript);
+        for n in [1, 2, 4, 5] {
+            transcript.push_live(crate::network::said_frame(&format!("u{n}"), &format!("question {n}"), &[]));
+            update(&mut history, &transcript);
+        }
+        // (left, and opened again; the turn going on ending before the pages come, or not)
+        let whole = ["question 0", "answer 0", "question 1", "answer 1", "question 2", "answer 2", "meanwhile", "question 4", "answer 4", "question 5"];
+        for ended in [false, true] {
+            let (mut transcript, mut history) = (transcript.clone(), history.clone());
+            transcript.clear_live();
+            update(&mut history, &transcript);
+            if ended {
+                transcript.push_live(serde_json::json!({"type": "result", "subtype": "success", "is_error": false}));
+                update(&mut history, &transcript);
+            }
+            let mut from = pages[0].len();
+            // (after each: what's been read, then what's said and not read yet)
+            for (page, read) in pages[1..].iter().zip([6, 7, 9]) {
+                transcript.seed_bytes(from as u64, size as u64, page.clone().into_bytes());
+                from += page.len();
+                update(&mut history, &transcript);
+                let mut now = whole[..read].to_vec();
+                now.extend(whole[read..].iter().filter(|w| w.starts_with("question")));
+                assert_eq!(words(&history), now, "ended: {ended}");
+            }
+            assert_eq!(words(&ChatHistory::read(&transcript)), whole);
+        }
+    }
+
+    /// A revert read after a message said here and a note told only live: what it cuts stays gone.
+    #[test]
+    fn a_revert_read_after_a_message_said_here_keeps_its_note_gone() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let first = row("user", "u0", "first") + &row("assistant", "a0", "one");
+        let then = row("user", "u1", "second") + &row("assistant", "a1", "two") + "{\"type\":\"last-prompt\",\"rewound\":true,\"leafUuid\":\"a0\"}\n";
+        let (from, size) = (first.len() as u64, (first.len() + then.len()) as u64);
+        let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
+        transcript.seed_bytes(0, from, first.into_bytes());
+        history.update(&transcript);
+        transcript.push_live(crate::network::said_frame("u1", "second", &[]));
+        transcript.push_live(serde_json::json!({"type": "_note", "text": "told live"}));
+        history.update(&transcript);
+        assert_eq!(history.blocks.len(), 4);
+        transcript.seed_bytes(from, size, then.into_bytes());
+        history.update(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(u), ChatBlock::Reply(r)] if u == "first" && &**r == "one"), "{:?}", history.blocks);
     }
 
     #[test]

@@ -1220,9 +1220,9 @@ fn session_request(
         // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
         Request::Transcript(asked) => {
             let finder = session.transcript_finder(&server.dir);
-            let (offset, limit) = (int(&asked.offset), int(&asked.limit));
+            let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
             return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(finder.find().as_deref(), offset, limit);
+                let mut out = read_lines(finder.find().as_deref(), offset, limit, exact);
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
@@ -2072,9 +2072,7 @@ fn input(
                 &json!({"type":role,"uuid":uuid,"message":message})), true, None);
             session.process.as_ref().unwrap().send(value.clone());
             if role == "user" {
-                if std::mem::take(&mut session.meta.draft) && session.meta.prompt.as_deref().is_none_or(str::is_empty) {
-                    session.meta.prompt = Some(text.into());
-                }
+                written_in(&mut session.meta, || text.into());
                 reuse(session);
                 session.meta.said = Some(now());
                 session.save(&server.dir)?;
@@ -2110,24 +2108,8 @@ fn input(
             meta.cut = None;
             meta.resume_at = None;
             // A start's own prompt leaves its draft mark as it is; written in, it's a chat.
-            if !start
-                && std::mem::take(&mut meta.draft)
-                && meta.prompt.as_deref().is_none_or(str::is_empty)
-            {
-                // (Claude Code's content, read where it lies: not copied)
-                let content = &value["message"]["content"];
-                let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
-                    content
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|b| b["type"] == "text")
-                        .filter_map(|b| b["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                session.meta.prompt = Some(prompt);
-                session.meta.bot_child_reused = true;
+            if !start {
+                written_in(meta, || said_text(&value["message"]["content"], "\n"));
             }
             let sender = msg
                 .get("_sender")
@@ -3093,22 +3075,37 @@ fn said_by(sender: &Value, content: &Value) -> Value {
     json!(blocks)
 }
 
-/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
-/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
-// value is the user message in the agent's own stream protocol, including any attachment blocks.
-fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
-    let said = crate::agentmsg::HeadSaid::of(value);
-    let content = value["message"]["content"].clone();
-    let text = match &content {
+/// A message's words: its text, or its text blocks' with `between` them.
+// (content: Claude Code's message content as a head sent it, any JSON)
+fn said_text(content: &Value, between: &str) -> String {
+    match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
             .filter_map(|b| b["text"].as_str())
             .collect::<Vec<_>>()
-            .join("\n\n"),
+            .join(between),
         _ => String::new(),
-    };
+    }
+}
+
+/// A new chat written in for the first time, its message sent or waiting in its queue: a chat of its own from now on,
+/// listed and kept, titled by what was said. Nothing for one that's been written in.
+fn written_in(meta: &mut crate::meta::SessionMeta, said: impl FnOnce() -> String) {
+    if std::mem::take(&mut meta.draft) && meta.prompt.as_deref().is_none_or(str::is_empty) {
+        meta.prompt = Some(said());
+        meta.bot_child_reused = true;
+    }
+}
+
+/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled or used up), the queue
+/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
+// value is the user message in the agent's own stream protocol, including any attachment blocks.
+fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
+    let said = crate::agentmsg::HeadSaid::of(value);
+    let content = value["message"]["content"].clone();
+    let text = said_text(&content, "\n\n");
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
     let ChatQueue { mut turns, upto, .. } = queue(session);
     let id = given.map_or_else(new_id, str::to_owned);
@@ -3120,9 +3117,10 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
         at: Some(Some(crate::state::number(now()))),
         sender: sender.map(Some),
     });
-    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))?;
-    session.meta.queue_paused = true;
-    session.save(&server.dir)?;
+    // (saved with the queue, in one: a message refused is never one kept as well)
+    let was = std::mem::replace(&mut session.meta.queue_paused, true);
+    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))
+        .inspect_err(|_| session.meta.queue_paused = was)?;
     server.dirty = true;
     Ok(())
 }
@@ -3207,16 +3205,16 @@ fn queue_change(
     }
     let was_upto = was.upto.clone().flatten();
     let upto = send_now.as_deref().or(was_upto.as_deref());
+    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
+    if paused {
+        // (what's queued waits for the subscription: send_ready, as it's back)
+        session.meta.queue_paused = true;
+    }
     if was.turns != turns || was_upto.as_deref() != upto {
         write_queue(server, session, &turns, upto, None, Writer::from_connection(server, conn))?;
         server.dirty = true;
     } else if noted {
         session.save(&server.dir)?;
-    }
-    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
-    if paused {
-        // (what's queued waits for the subscription: send_ready, as it's back)
-        session.meta.queue_paused = true;
     }
     // (a send-now while a turn's going, to a program that takes a message mid-turn: given to the turn now, not
     // waiting for it to end; never an interrupt, which stops the tool call the agent's in and tells it to wait)
@@ -3275,7 +3273,17 @@ fn write_queue(
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
     let parsed = ChatQueue { turns: turns.to_vec(), upto: Some(upto.map(str::to_owned)), rev: rev.into() };
     session.meta.queue = Some(parsed.clone());
+    // (a new chat's first message: written in, whether it waits here or goes at once, BaudeInternal#787)
+    let new = session.meta.draft.then(|| (session.meta.prompt.clone(), session.meta.bot_child_reused));
+    if let Some(first) = turns.first() {
+        written_in(&mut session.meta, || first.text.clone());
+    }
     if let Err(issue) = session.save(&server.dir) {
+        if let Some((prompt, reused)) = new {
+            session.meta.draft = true;
+            session.meta.prompt = prompt;
+            session.meta.bot_child_reused = reused;
+        }
         session.meta.queue = before;
         session.meta.queue_writers = previous;
         return Err(issue);

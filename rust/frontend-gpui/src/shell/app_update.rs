@@ -28,8 +28,9 @@ thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     /// When someone last used a Baude window (a key, a click, the pointer).
     static USED: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// The version an automatic restart last went for: not gone for again by itself if that didn't take (Update can).
-    static TRIED: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The version an automatic restart last went for, or its person restarted without: not gone for by itself, by the
+    /// next process either (RestartState::held_update), but Update can.
+    static HELD: Cell<Option<u64>> = const { Cell::new(None) };
     /// A look asked for (Check for Updates, Retry) going on now.
     static CHECKING: Cell<bool> = const { Cell::new(false) };
 }
@@ -41,9 +42,30 @@ pub(super) fn running_build() -> &'static app_update::BuildInfo {
     BUILD.get_or_init(|| app_update::build_info(App::Gpui))
 }
 
-fn look() -> Found {
+fn look(asked: bool) -> Found {
     running_build();
-    app_update::look(App::Gpui)
+    app_update::look(App::Gpui, asked)
+}
+
+/// This version kept if its person quits it, before its window's open too.
+pub(super) fn keep_at_quit(cx: &mut gpui::App) {
+    cx.on_app_quit(|_| {
+        client_core::app_start::confirm(App::Gpui);
+        async {}
+    })
+    .detach();
+}
+
+/// This start told to app_start.rs, its window open: up in a moment, then kept once it's stayed so.
+pub(super) fn watch_start(cx: &mut gpui::App) {
+    cx.spawn(async |cx| {
+        let timer = |d| cx.background_executor().timer(d);
+        timer(Duration::from_millis(client_core::app_start::UP_MS)).await;
+        client_core::app_start::up(App::Gpui);
+        timer(Duration::from_secs(client_core::app_start::CONFIRM_S)).await;
+        cx.background_executor().spawn(async { client_core::app_start::confirm(App::Gpui) }).await;
+    })
+    .detach();
 }
 
 /// What the last look found.
@@ -85,6 +107,15 @@ fn ready_code() -> Option<u64> {
     FOUND.with_borrow(|f| f.ready().map(|r| r.code))
 }
 
+/// The version not restarted onto by itself, if any.
+pub(super) fn held() -> Option<u64> {
+    HELD.get()
+}
+
+pub(super) fn hold(code: Option<u64>) {
+    HELD.set(code);
+}
+
 /// Nobody's used a window for IDLE_S.
 fn quiet() -> bool {
     USED.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(app_update::IDLE_S))
@@ -124,7 +155,7 @@ impl Shell {
         let app: &mut gpui::App = cx;
         app.spawn(async move |cx| {
             loop {
-                let found = cx.background_executor().spawn(async { look() }).await;
+                let found = cx.background_executor().spawn(async { look(false) }).await;
                 FOUND.set(found);
                 let _ = cx.update(|cx| cx.refresh_windows());
                 for n in 0.. {
@@ -132,8 +163,8 @@ impl Shell {
                         break;
                     }
                     cx.background_executor().timer(Duration::from_secs(10)).await;
-                    // (one an automatic restart's gone for already and that didn't take: left to Update)
-                    let Some(code) = ready_code().filter(|c| TRIED.get() != Some(*c)) else { continue };
+                    // (one held, or that didn't come up here: left to Update)
+                    let Some(code) = ready_code().filter(|c| held() != Some(*c) && !client_core::app_start::failed(App::Gpui, *c)) else { continue };
                     // (Settings → Auto update on, and nothing in its way: the first window restarts onto it)
                     // (a restart that goes doesn't come back here; one that didn't take left this loop looking on)
                     cx.update(|cx| {
@@ -147,7 +178,7 @@ impl Shell {
                         if !may_restart(cx) {
                             return;
                         }
-                        TRIED.set(Some(code));
+                        hold(Some(code));
                         let handle = shell.read(cx).window;
                         let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| if let Some(program) = ready_program() { s.restart_onto(Some(program), window, cx); }));
                         // (back here: the restart didn't go)
@@ -167,7 +198,10 @@ impl Shell {
         }
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let found = cx.background_executor().spawn(async { look() }).await;
+            let found = cx
+                .background_executor()
+                .spawn(async { look(true) })
+                .await;
             FOUND.set(found.clone());
             CHECKING.set(false);
             let _ = weak.update(cx, |this, cx| {
@@ -192,9 +226,12 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn decline_update(&mut self, manual: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    /// Later; or, for a restart asked for (manual), the same version started again, and the one offered not gone for by
+    /// itself after that, till its person restarts onto it or a newer one comes.
+    pub(super) fn decline_update(&mut self, code: u64, manual: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
         if manual {
+            hold(Some(code));
             self.restart_onto(None, window, cx);
         }
         cx.notify();
@@ -331,12 +368,12 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let go = ready.clone();
+        let (go, code) = (ready.clone(), ready.code);
         let responses = vec![
             kit::response("update-later", say(if manual { "update_bar.restart_current" } else { "update_bar.later" }, &[]), Response::Plain)
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.decline_update(manual, window, cx);
+                    this.decline_update(code, manual, window, cx);
                 }))
                 .into_any_element(),
             kit::response("update-go", say("update_bar.restart_update", &[]), Response::Suggested)
@@ -358,7 +395,7 @@ impl Shell {
 
     /// Something open or half done in this window that a restart would take from under you: a dialog of any kind, a
     /// menu, a picture opened large, a capture, a question of Meta's, a sign-in, a side question typed or being answered,
-    /// a call or dictation.
+    /// a call, words being dictated.
     fn holds_restart(&self, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         !self.area.overlays.is_empty()
             || self.dialog_up(window, cx)
@@ -368,7 +405,7 @@ impl Shell {
             || self.lightbox.is_some()
             || self.area.feedback.capturing
             || self.voice.call.is_some()
-            || self.voice.dictation.is_some()
+            || self.dictation_holds()
             || self.side.tasks.dialog_open()
             || self.meta_asking()
             || self.signing_in()

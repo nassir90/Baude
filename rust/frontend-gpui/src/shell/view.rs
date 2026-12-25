@@ -86,8 +86,11 @@ impl Shell {
         }
         let from = self.sidebar_drawn();
         self.sidebar = show;
+        if show {
+            self.sidebar_width = self.sidebar_after.take().unwrap_or(self.sidebar_width);
+        }
         let to = if show { self.sidebar_width } else { 0. };
-        self.sidebar_slide = Some(client_core::side_panel::slide::Slide::new(from.into(), to.into()));
+        self.sidebar_slide = client_core::side_panel::slide::Slide::if_moving(from.into(), to.into(), cx.reduce_motion());
         cx.notify();
     }
 
@@ -98,6 +101,8 @@ impl Shell {
         }
         if self.sidebar_slide.is_some() {
             window.request_animation_frame();
+        } else if let Some(width) = self.sidebar_after.take() {
+            self.sidebar_width = width;
         }
         self.sidebar_shown()
     }
@@ -117,12 +122,14 @@ impl Shell {
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
                 self.set_sidebar(false, cx);
-                self.sidebar_width = from;
+                // (once it's out of sight: its rows would move as it goes)
+                self.sidebar_after = Some(from);
             }
             return;
         }
         let to = want.clamp(SIDEBAR_LEAST, most);
         if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
+            self.sidebar_after = None;
             self.sidebar_width = to;
             self.set_sidebar(true, cx);
             // (still sliding open: to where the pointer has it now)
@@ -270,6 +277,10 @@ impl Render for Shell {
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        // (under a dialog it would take the keyboard from it: once that's closed)
+        if self.area.overlays.is_empty() {
+            super::side_panel::signal::show_view(self, window, cx);
+        }
         // (a Bot's browser hosted here: out of sight unless the Browser page draws it this frame)
         #[cfg(target_os = "macos")]
         frontend_gpui::emission::host::hide_in(window.window_handle().window_id(), cx);
@@ -573,7 +584,7 @@ impl Render for Shell {
                     .into_any_element(),
             }
         });
-        self.show_scene(metrics, top_gap, window);
+        self.show_scene(metrics, top_gap, window, cx);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
         // (a file asked to be shown as code (a link, the Files page, Signal): its tab, whatever's in front now)
@@ -839,7 +850,7 @@ impl Render for Shell {
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
                 {
-                    this.press_main(cx);
+                    this.press_main(window, cx);
                 } else if ev.keystroke.key == "enter" && !ev.is_held && !ev.keystroke.modifiers.modified() {
                     this.press_default(window, cx);
                 }
@@ -967,9 +978,10 @@ impl Shell {
     /// scene: the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
-    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
+    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window, cx: &gpui::App) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
+        let still = cx.reduce_motion();
         let sidebar_w = self.sidebar_shown().then(|| self.sidebar_drawn());
 let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let Some(backdrop) = self.backdrop.as_mut() else {
@@ -1056,6 +1068,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .collect();
         backdrop.show(super::scene::View {
+            still,
             size: (w.round() as u32, h.round() as u32),
             shot,
             stage: Some(stage),
@@ -1235,11 +1248,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .unwrap_or(self.draft_options.fast);
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let local_items = self.frame.local_health.as_ref().map_or(0, |(_, h)| h.items.len());
-        let unhealthy = !self.frame.problems.is_empty() || local_items > 0;
+        // (a daemon's restart kept paused after See Thread too: said in its list, never over the window)
+        let wrong = self.frame.problems.len() + local_items + self.area.paused.len();
+        let unhealthy = wrong > 0;
         let health_tip = if unhealthy {
             say(
                 "health.tip_items",
-                &[("n", (self.frame.problems.len() + local_items).into())],
+                &[("n", wrong.into())],
             )
         } else {
             say("health.tip", &[])
@@ -1394,7 +1409,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 _ => (title_left, title_right),
             };
-            let there = (l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5;
+            let there = cx.reduce_motion() || ((l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5);
             let (l, r) = if there { (title_left, title_right) } else { (l, r) };
             self.title_glide.set(Some((l, r, width, now)));
             if !there && !self.title_gliding.replace(true) {
@@ -2539,6 +2554,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .into_any_element()
                 };
                 let mut body = column().gap(px(8.)).p(px(10.));
+                if !self.area.paused.is_empty() {
+                    let rows = self.area.paused.iter().map(|paused| {
+                        let key = paused.key().to_owned();
+                        let said = frontend_gpui::app_dialogs_ui::on_host(self, &key, client_core::restart_status::waits(true, 0));
+                        let details = super::prefs_kit::text_button(SharedString::from(format!("paused-{key}")), say("hosts.restart_details", &[]))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.menu = None;
+                                this.toast_action(super::area::ToastAction::WaitingFor(key.clone()), window, cx)
+                            }));
+                        let icon = super::prefs_kit::icon(super::prefs_kit::icon_path("media-playback-pause-symbolic"), 16.).text_color(look.fg);
+                        super::prefs_kit::action_row(said, None, vec![icon.into_any_element()], vec![details.into_any_element()], look).into_any_element()
+                    });
+                    body = body.child(super::prefs_kit::boxed(rows.collect(), look));
+                }
                 if let Some((name, health)) = self.opened_health.as_ref().or(self.frame.local_health.as_ref()).filter(|(_, h)| !h.items.is_empty()) {
                     let rows = desktop::health_rows(health).into_iter().map(|r| row_of(r.icon, r.title, r.sub)).collect();
                     body = body
@@ -3244,7 +3273,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 } else if voice {
                     let active = self.voice_here() || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible()));
                     let color = if self.receiving(false) { theme.primary } else { theme.muted_foreground };
-                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse() } else { 1. };
+                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse(cx.reduce_motion()) } else { 1. };
                     el.bg(color.opacity(0.14 * strength))
                         .hover(move |s| s.bg(color.opacity(0.22)))
                         .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color.opacity(strength)))
@@ -3351,7 +3380,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
             .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
-        let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
+        let at_list = self.at_list_view(window, cx).or_else(|| self.slash_list_view(window, cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
         let host = self
             .view
@@ -3464,7 +3493,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .child(div().flex_shrink_0().child(client_core::chat::cost_text(cost, model.as_deref())))
             .child(meter);
-        let empty = self.history.blocks.is_empty() && !saying;
+        // (a new chat's first message waiting in its queue is something in it: shown, not the greeting, BaudeInternal#787)
+        let empty = self.history.blocks.is_empty() && !saying && queued_alone.is_none();
         let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
@@ -3697,8 +3727,10 @@ impl Shell {
     pub(super) fn tick_dots(&self, shown: client_core::dots::Dots, cx: &mut Context<Self>) {
         if shown.moving() && !self.dots_ticking.get() {
             self.dots_ticking.set(true);
+            // (kept still, they're only looked at again for a turn gone quiet)
+            let step = client_core::dots::STEP * if cx.reduce_motion() { 6 } else { 1 };
             cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(client_core::dots::STEP).await;
+                cx.background_executor().timer(step).await;
                 let _ = weak.update(cx, |this, cx| {
                     this.dots_ticking.set(false);
                     cx.notify();

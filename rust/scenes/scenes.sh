@@ -25,7 +25,13 @@ sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
 pids=()
 cleanup() {
     for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
-    sleep 1
+    # (a host stops its agents as it goes: given up to 15 s on a busy computer, as killed first it'd leave them running)
+    for _ in $(seq 75); do
+        local left=
+        for pid in ${pids[@]+"${pids[@]}"}; do kill -0 "$pid" 2>/dev/null && left=1; done
+        [ -z "$left" ] && break
+        sleep 0.2
+    done
     for pid in ${pids[@]+"${pids[@]}"}; do kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
     rm -rf "$sandbox"
 }
@@ -186,6 +192,16 @@ if [ "${SCENES:-}" = missing ]; then
         done
         wait "${drawing[@]}"
         drawing=()
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = restart-paused ]; then
+    # (a restart held by a chat at work (SENDNOW=1), its dialog open and See Thread pressed: the chat, its restart still
+    # paused; POINTER_BAUDE: what's pressed after, as the health light, beside the sidebar button)
+    size=1250x760
+    for mode in ${MODES:-light dark}; do
+        BAUDE_POINTER="left@${SEE:?SENDNOW=1 SEE=X:Y, where See Thread is} up wait=1500 ${POINTER_BAUDE:-}" shot restart-paused default "$mode" \
+            --session "$(id login)" --open waiting-for:restart --scene wait:6000
     done
     exit 0
 fi

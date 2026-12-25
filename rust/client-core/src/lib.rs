@@ -13,6 +13,8 @@ pub mod encoded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod app_start;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod app_update;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod chat_login;
@@ -58,6 +60,8 @@ pub mod mac_input;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
 pub mod dots;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod opening;
 pub mod follow;
 pub mod keys;
 pub mod kube_contexts;

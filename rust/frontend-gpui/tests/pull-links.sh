@@ -11,11 +11,13 @@ if test -z "${PULLS_CASE:-}"; then
     exit
 fi
 case=$PULLS_CASE
-sandbox=$(mktemp -d /tmp/pulls.XXXXXX)
+sandbox=$(cd "$(mktemp -d /tmp/pulls.XXXXXX)" && pwd -P)
 host=
 trap 'test -z "$host" || kill "$host" 2>/dev/null; wait 2>/dev/null; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
+# (on Linux: on the display it's given, not a Wayland session's, and GTK's file service not mounted in the sandbox)
 unset WAYLAND_DISPLAY
+export GVFS_DISABLE_FUSE=1
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin

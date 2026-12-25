@@ -661,7 +661,7 @@ impl Element for Scrollbar {
                                     })
                                     .detach();
                             }
-                        } else if elapsed < FADE_OUT_DURATION {
+                        } else if elapsed < FADE_OUT_DURATION && !cx.reduce_motion() {
                             let opacity = 1.0 - (elapsed - FADE_OUT_DELAY).powi(10);
                             idle_state.0 = cx.theme().scrollbar_thumb.opacity(opacity);
 

@@ -1,5 +1,5 @@
 //! What the first chat shown needs once in this process, made ready on a thread of its own as the window starts: the
-//! patterns that find names, links and pull requests in a reply, and those that colour code. Each is compiled the
+//! patterns that find names, links and pull requests in a reply, and those that colour a command. Each is compiled the
 //! first time it's used, which was the window's thread in the middle of a long chat's first frame (BaudeInternal#582).
 
 use std::collections::BTreeMap;
@@ -16,14 +16,9 @@ https://github.com/some/thing/pull/12, some/thing#12, PR #12, issue #12 or src/a
 > 1. quoted **text**, UPPER_CASE, call() and /tmp/a.png\n\n\
 ```bash\nGET /v1/a\n```\n";
 
-/// The languages most code in a chat is in, a little of each.
-const CODE: [(&str, &str); 5] = [
-    ("bash", "# a\nfor f in *.rs; do grep -n \"a $f\" 'b' | head -5 && echo \"$(ls)\" > /dev/null; done\nif [ -f a ]; then exit 1; fi\n"),
-    ("json", "{\"a\": [1, true, null, \"b\\n\"]}\n"),
-    ("py", "# a\nimport os\n\n@a\ndef f(x: int = 1) -> str:\n    \"\"\"b\"\"\"\n    return f\"{x}\" if x else [y for y in 'c']\n\nclass A(B):\n    pass\n"),
-    ("rs", "// a\nuse a::b;\n\n#[derive(Debug)]\npub struct A<'a> { b: &'a str }\n\nimpl A<'_> {\n    fn f(&self) -> Option<u32> { let x = vec![1, 2]; format!(\"{x:?}\\n\"); Some(1) }\n}\n"),
-    ("js", "// a\nimport a from 'b';\nconst f = async (x) => { await a(`b ${x}`); return { c: [1, /d/g] }; };\nclass A extends B { m() { if (this.x) {} } }\n"),
-];
+/// Shell, as a chat's commands are: the one language nearly every chat has. (Each other's made ready the first time it's
+/// shown: together they'd hold some 3 MB more, for chats that may never show them.)
+const SHELL: &str = "# a\nfor f in *.rs; do grep -n \"a $f\" 'b' | head -5 && echo \"$(ls)\" > /dev/null; done\nif [ -f a ]; then exit 1; fi\n";
 
 /// All of it, on the thread that asks.
 fn ready() {
@@ -32,7 +27,7 @@ fn ready() {
     let scan = signal::links::scan(REPLY);
     let links = crate::links::candidates_on(REPLY, None, None);
     let pulls = (crate::pull_links::bare(REPLY, "some/thing"), crate::pull_links::pill("https://github.com/some/thing/pull/12", "PR #12", false));
-    let coloured = CODE.map(|(lang, text)| code::spans(text, lang, false).len());
+    let coloured = code::spans(SHELL, "bash", false);
     std::hint::black_box((names, media, hits, scan, links, pulls, coloured));
 }
 

@@ -276,6 +276,8 @@ pub struct PopupMenu {
     pub(crate) menu_items: Vec<PopupMenuItem>,
     /// The focus handle of Entity to handle actions.
     pub(crate) action_context: Option<FocusHandle>,
+    /// What had the focus as it opened, given it back as it closes (unless action_context is).
+    pub(crate) came_from: Option<FocusHandle>,
     selected_index: Option<usize>,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
@@ -300,6 +302,7 @@ impl PopupMenu {
         Self {
             focus_handle: cx.focus_handle(),
             action_context: None,
+            came_from: None,
             parent_menu: None,
             menu_items: Vec::new(),
             selected_index: None,
@@ -322,7 +325,8 @@ impl PopupMenu {
         cx: &mut App,
         f: impl FnOnce(Self, &mut Window, &mut Context<PopupMenu>) -> Self,
     ) -> Entity<Self> {
-        cx.new(|cx| f(Self::new(cx), window, cx))
+        let came_from = window.focused(cx);
+        cx.new(|cx| f(Self { came_from, ..Self::new(cx) }, window, cx))
     }
 
     /// Set the focus handle of Entity to handle actions.
@@ -738,6 +742,8 @@ impl PopupMenu {
                         handler, action, ..
                     }) => {
                         if let Some(handler) = handler {
+                            // (before it: a dialog it opens gives the focus back to what has it now)
+                            self.give_back(window, cx);
                             handler(&ClickEvent::default(), window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
@@ -749,6 +755,8 @@ impl PopupMenu {
                         handler, action, ..
                     }) => {
                         if let Some(handler) = handler {
+                            // (before it: a dialog it opens gives the focus back to what has it now)
+                            self.give_back(window, cx);
                             handler(&ClickEvent::default(), window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
@@ -808,14 +816,29 @@ impl PopupMenu {
         }
     }
 
+    /// What the focus goes back to: a submenu's is the menu's it's in.
+    fn goes_back_to(&self, cx: &App) -> Option<FocusHandle> {
+        let parent = self.parent_menu.as_ref().and_then(WeakEntity::upgrade);
+        self.action_context.clone().or_else(|| parent.map_or_else(|| self.came_from.clone(), |menu| menu.read(cx).goes_back_to(cx)))
+    }
+
+    /// The focus given back, while it's still the menu's (what was picked may have taken it: a dialog's box).
+    fn give_back(&self, window: &mut Window, cx: &mut App) {
+        if (window.focused(cx).is_none() || self.focus_handle.contains_focused(window, cx))
+            && let Some(to) = self.goes_back_to(cx)
+        {
+            window.focus(&to, cx);
+        }
+    }
+
     fn dispatch_confirm_action(
         &self,
         action: &Box<dyn Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(context) = self.action_context.as_ref() {
-            context.focus(window, cx);
+        if let Some(to) = self.goes_back_to(cx) {
+            to.focus(window, cx);
         }
 
         window.dispatch_action(action.boxed_clone(), cx);
@@ -974,12 +997,7 @@ impl PopupMenu {
 
         cx.emit(DismissEvent);
 
-        // Focus back to the previous focused handle (unless what was picked has taken it: a dialog's box).
-        if let Some(action_context) = self.action_context.as_ref()
-            && (window.focused(cx).is_none() || self.focus_handle.contains_focused(window, cx))
-        {
-            window.focus(action_context, cx);
-        }
+        self.give_back(window, cx);
 
         let Some(parent_menu) = self.parent_menu.clone() else {
             return;

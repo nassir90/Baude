@@ -1,9 +1,10 @@
 use gpui::{
     AnyElement, App, Bounds, Context, Anchor, DismissEvent, ElementId, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement,
-    Pixels, Point, Render, RenderOnce, StyleRefinement, Styled, Subscription, Window, anchored,
+    Pixels, Point, Render, RenderOnce, StyleRefinement, Styled, Subscription, Window, 
     canvas, deferred, div, prelude::FluentBuilder as _, px,
 };
+use crate::anchored;
 use std::rc::Rc;
 
 use crate::{Selectable, StyledExt as _, actions::Cancel, press::{self, PicksOnRelease as _}, v_flex};

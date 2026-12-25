@@ -138,6 +138,8 @@ class Chat(hostId: String, sid: String) {
     var queueUpto: Queued? = null             // (↑ on a queued message: the queue is sent up to it at the turn's end)
     var queueRev = -1L                        // (its host's queue: the last revision it's said, Mesh.queueIn)
     var stopAsked = false                     // (the turn was stopped: its queue stays)
+    val dropping = HashSet<String>()          // (queued messages dropped here, till its host's answered: what it said
+                                              // of its queue before that still has them, Mesh.queueIn)
     val edit = mutableStateOf<String?>(null)  // (a queued message's revert: text for the box, before what's written)
     var typed = ""                            // (what's in the box, kept as it's written)
     val boxText = mutableStateOf<String?>(null) // (text for the box in place of what's there: its host's draft)
@@ -557,6 +559,7 @@ object Mesh {
             PhoneLink.look()
         }
         if (c.place !is Place.Phone) PhoneHost.changed() // (the models the mesh serves the phone's agents: heads told)
+        if (c.state == "up") DocsState.connected(c.id)
         if (c.state == "up") for (l in listeners.toList()) l(c.id, JSONObject().put("op", "connected")) // (its pages:
     }                                                                                                    // attached again)
 
@@ -1197,6 +1200,15 @@ object Mesh {
                     main.post {
                         if (r.optString("op") != Op.QUEUE) { // (not taken: this phone's to send, as its turn ends)
                             if (q.hosted == 1) q.hosted = 0
+                            val at = chat.queued.indexOf(q)
+                            if (at >= 0 && q.hosted == 0 && Msg.Error.from(r).error == Connection.WENT) { // (its host may
+                                // have it: by its own uuid from here, never joined with others, so it's taken once)
+                                val again = Queued(q.text, q.files, id, tried = true)
+                                chat.queued[at] = again
+                                if (chat.queueUpto === q) chat.queueUpto = again
+                            }
+                            // (its turn over meanwhile: nothing else would send it)
+                            if (at >= 0 && isOpen(chat) && !isWorking(chat) && !chat.stopAsked) Queue.flush(chat)
                         } else {
                             val has = r.optJSONObject("queue")?.optJSONArray("turns").list().any { it.optString("id") == id }
                             if (isOpen(chat)) queueIn(chat, r.optJSONObject("queue"))
@@ -1214,8 +1226,19 @@ object Mesh {
     /** Queued messages sent, edited or deleted here: dropped from its host's queue. */
     fun queueDrop(chat: Chat, qs: List<Queued>) {
         val ids = qs.filter { it.hosted != 0 && it in chat.queued }.mapNotNull { it.uuid }
-        if (ids.isNotEmpty()) queueOp(chat, JSONObject().put("drop", JSONArray(ids)))
+        val c = conns[chat.hostId]
+        if (ids.isEmpty() || c == null) return
+        chat.dropping.addAll(ids)
+        c.request(JSONObject().put("op", Op.QUEUE).put("session", chat.sid).put("drop", JSONArray(ids))) { r ->
+            main.post {
+                chat.dropping.removeAll(ids.toSet())
+                if (isOpen(chat) && r.optString("op") == Op.QUEUE) queueIn(chat, r.optJSONObject("queue"))
+            }
+        }
     }
+
+    /** ↑ on a message its host has waiting, no turn going: sent by its host, with those before it. */
+    fun queueSendNow(chat: Chat, q: Queued) = queueOp(chat, JSONObject().put("upto", q.uuid))
 
     /** (an interrupt about to be sent) The queued message ↑ was pressed on, its host's: named to its host, which sends it
      * and those before it as the turn ends, not this phone. */
@@ -1227,22 +1250,32 @@ object Mesh {
     }
 
     /** The open chat's queue as its host has it, under the conversation: what's gone from it gone here, what's new in
-     * it put in its place, what's being added (and what its host won't take) left as it is. */
+     * it put in its place, what's being added (and what its host won't take) left as it is. One sent from here that its
+     * host queued (its subscription disabled or used up) is a queued one from then on, not a sent one too. */
     fun queueIn(chat: Chat, q: JSONObject?) {
         if (q == null || chat.sender != null) return
         val rev = q.optLong("rev")
         if (rev < chat.queueRev) return
         chat.queueRev = rev
-        val turns = q.optJSONArray("turns").list()
+        val turns = q.optJSONArray("turns").list().filter { it.optString("id") !in chat.dropping }
         val ids = turns.map { it.optString("id") }.toSet()
         chat.queued.removeAll { it.hosted == 2 && it.uuid !in ids }
+        val sent = chat.sent.filter { it.id in ids }.associateBy { it.id }
+        chat.sent.removeAll { it.id in ids }
         var at = 0
         for (t in turns) {
             val id = t.optString("id")
             val here = chat.queued.indexOfFirst { it.uuid == id }
             if (here >= 0) {
-                chat.queued[here].hosted = 2
+                val q = chat.queued[here] // (kept to go again once its host's back, and its host has it: not sent again)
+                if (q.offline) chat.queued[here] = Queued(q.text, q.files, id).also { it.hosted = 2 } else q.hosted = 2
                 at = here + 1
+                continue
+            }
+            val mine = sent[id]
+            if (mine != null) {
+                chat.queued.add(at.coerceAtMost(chat.queued.size), Queued(mine.text, mine.files, id).also { it.hosted = 2 })
+                at++
                 continue
             }
             val files = (t.opt("content") as? JSONArray).list().mapNotNull { b ->
@@ -1693,6 +1726,10 @@ object Mesh {
                 msg.getJSONObject("message")), "user", id, it, sidechain = false) }.filter { it.kind == "you" }
             for (l in lines) for (f in l.files) f.picture?.key // (made of all its base64: here, not as it's first drawn)
             main.post {
+                if (chat.queued.any { it.uuid == id && it.hosted == 2 }) { // (its host has it waiting, as it said while
+                    chat.busy.value = false                                // this was made: sent by it)
+                    return@post
+                }
                 val kept = keep && isOpen(chat)
                 val sent = Outgoing(id, lines, text, files, kept)
                 chat.sent.add(sent)
@@ -1710,9 +1747,9 @@ object Mesh {
                             taken?.invoke()
                             // (those written as its files went wait in the queue: the turn it began ends with them)
                         } else if (went && kept) { // (its link went before its host answered: it may have been taken,
-                            chat.sent.remove(sent) // so it goes again by its uuid, taken once)
-                            chat.unacked.remove(id)
-                            if (isOpen(chat)) Queue.putBackTried(chat, Queued(text, files, id))
+                            val here = chat.sent.remove(sent) // so it goes again by its uuid, taken once; not one that's
+                            chat.unacked.remove(id)           // in its queue since, or was, and was deleted)
+                            if (isOpen(chat) && here) Queue.putBackTried(chat, Queued(text, files, id))
                         } else if (r.optString("op") == Op.ERROR) {
                             val e = Msg.Error.from(r)
                             chat.sent.remove(sent)

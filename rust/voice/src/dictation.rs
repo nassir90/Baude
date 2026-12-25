@@ -200,6 +200,8 @@ pub struct Dictation {
     /// Text typed after a stopped recognizer's partial stays after its eventual final.
     trailing: String,
     received: Arc<std::sync::atomic::AtomicBool>,
+    /// Its recogniser's model is still being loaded: captioned already, and no phrase can be written yet.
+    loading: Arc<std::sync::atomic::AtomicBool>,
     /// Nothing more's said for it (Event::Cut): only the phrases already begun are still to come.
     cut: bool,
     release: Option<channel::Sender<Capture>>,
@@ -236,6 +238,7 @@ impl Dictation {
             edited_chars: 0,
             trailing: String::new(),
             received: Default::default(),
+            loading: Default::default(),
             cut: false,
             release: None,
             errors: None,
@@ -426,7 +429,7 @@ impl Dictation {
         let (tx, events) = mpsc::unbounded_channel();
         let input = self.input;
         let (errors, failures) = mpsc::unbounded_channel();
-        let (received, muted) = (self.received.clone(), self.muted.clone());
+        let (received, muted, loading) = (self.received.clone(), self.muted.clone(), self.loading.clone());
         std::thread::Builder::new()
             .name("baude-dictation".into())
             .spawn(move || {
@@ -440,7 +443,7 @@ impl Dictation {
                         }
                         None => Some(microphone(mic, errors.clone(), received, muted, Default::default())?),
                     };
-                    transcribe(input, end, tx, &errors, frames)
+                    transcribe(input, end, tx, &errors, loading, frames)
                 };
                 if let Err(e) = record() {
                     let _ = errors.send(Event::Failed(format!("{e:#}")));
@@ -495,6 +498,7 @@ impl Dictation {
         next.errors = self.errors.take();
         next.events = Some(events);
         next.received = self.received.clone();
+        next.loading = self.loading.clone();
         next.muted = self.muted.clone();
         self.asked = false;
         self.drain_started = Some(Instant::now());
@@ -862,7 +866,7 @@ impl Dictation {
 }
 
 /// How long a message waits for a recogniser that's captioned its last words and then gone quiet: they're sent as
-/// captioned. One that's given nothing for them has as long as any dictation's last words (Dictation::poll).
+/// captioned. Counted from when its model's loaded. One that's given nothing for them has as long as any dictation's last words (Dictation::poll).
 const CAPTIONED: Duration = Duration::from_secs(10);
 
 /// A dictated message on its way out of its box: its words so far, the recogniser's last still to come. They go in
@@ -889,6 +893,9 @@ impl Leaving {
         // (every phrase begun before it was sent is in: the recogniser needn't be done, or even loaded, to know it)
         if self.words.cut && self.words.pending_phrases == 0 && self.words.preview.unsent().is_none() {
             return Some((self.heard(), None));
+        }
+        if self.words.loading.load(Ordering::Relaxed) {
+            self.since = Instant::now();
         }
         let captioned = self.words.pending_phrases <= 1 && self.words.preview.unsent().is_some();
         (captioned && self.since.elapsed() >= CAPTIONED)
@@ -968,6 +975,7 @@ fn decode(
     mut frames: UnboundedReceiver<Decode>,
     mut tx: Events,
     errors: &Events,
+    being_loaded: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<()> {
     use streaming::Input;
     let mut captions = if streaming::installed() {
@@ -980,18 +988,35 @@ fn decode(
         None
     };
     let stream = input == picker::Input::Streaming && captions.is_some();
-    // Warm the selected offline model on this decoder thread while the mic
-    // and VAD continue. No dependency on Whisper for Parakeet captions.
-    let mut model = input.transducer().map(|_| local::asr(input)).transpose()?;
+    // The offline model loaded as dictation is, beside the captions: Parakeet takes a second or more, many on a busy
+    // computer, and its captions are NeMo's meanwhile. A failure is told at once, not as the first phrase ends.
+    being_loaded.store(!stream, Ordering::Relaxed);
+    let mut loading = if stream || input.mlx() {
+        None
+    } else {
+        let (errors, being_loaded) = (errors.clone(), being_loaded.clone());
+        Some(std::thread::Builder::new().name("dictation-model".into()).spawn(move || {
+            let model = local::asr(input)
+                .map_err(|e| {
+                    let _ = errors.send(Event::Failed(format!("{e:#}")));
+                })
+                .ok();
+            being_loaded.store(false, Ordering::Relaxed);
+            model
+        })?)
+    };
+    let mut model = None;
     // Started as dictation is, beside the captions: a failure is told at once, not as the first phrase ends.
     let mut starting = if input.mlx() {
         let errors = errors.clone();
         Some(std::thread::Builder::new().name("dictation-mlx".into()).spawn(move || {
-            mlx::Service::start(&errors)
+            let service = mlx::Service::start(&errors)
                 .map_err(|e| {
                     let _ = errors.send(Event::Failed(format!("{e:#}")));
                 })
-                .ok()
+                .ok();
+            being_loaded.store(false, Ordering::Relaxed);
+            service
         })?)
     } else {
         None
@@ -1040,7 +1065,7 @@ fn decode(
             }
             continue;
         }
-        // (None: its MLX model isn't there, and it said why as it failed)
+        // (None: its model isn't there, and it said why as it failed)
         let mut recognise = |audio: &[f32]| -> Result<Option<String>> {
             if audio.is_empty() {
                 return Ok(Some(String::new()));
@@ -1060,10 +1085,10 @@ fn decode(
                     }
                 }
             } else {
-                if model.is_none() {
-                    model = Some(local::asr(input)?);
+                if let Some(loading) = loading.take() {
+                    model = loading.join().ok().flatten();
                 }
-                let model = model.as_ref().unwrap();
+                let Some(model) = &model else { return Ok(None) };
                 audio.chunks(16000 * 28).map(|s| local::recognize(model, s)).collect::<Vec<_>>().join(" ")
             };
             Ok(Some(if text.starts_with('[') { String::new() } else { text }))
@@ -1148,6 +1173,7 @@ fn transcribe(
     end: channel::Receiver<Capture>,
     mut tx: Events,
     errors: &Events,
+    being_loaded: Arc<std::sync::atomic::AtomicBool>,
     mut frames: mpsc::Receiver<Vec<f32>>,
 ) -> Result<()> {
     let (live, rx) = mpsc::unbounded_channel();
@@ -1156,7 +1182,7 @@ fn transcribe(
     std::thread::Builder::new()
         .name("dictation-decode".into())
         .spawn(move || {
-            if let Err(e) = decode(input, rx, first, &sink) {
+            if let Err(e) = decode(input, rx, first, &sink, being_loaded) {
                 let _ = sink.send(Event::Failed(format!("{e:#}")));
             }
         })?;
@@ -1596,8 +1622,15 @@ fn a_message_whose_last_words_never_come_goes_with_what_was_heard() {
         if state == "failed" {
             drop(tx);
         } else {
-            // (still to come, till it's been too long)
+            // (still to come, till it's been too long: not counted while its model's still loading)
             assert_eq!(leaving.poll(), None, "{state}");
+            if state == "captioned" {
+                leaving.words.loading.store(true, Ordering::Relaxed);
+                leaving.since = Instant::now() - waited;
+                assert_eq!(leaving.poll(), None);
+                leaving.words.loading.store(false, Ordering::Relaxed);
+                assert_eq!(leaving.poll(), None);
+            }
             leaving.since = Instant::now() - waited;
             leaving.words.drain_started = Some(leaving.since);
         }
@@ -1902,7 +1935,7 @@ fn recorded_speech_sends_or_stays_editable() {
             drop(mic);
             let text = if manual {
                 d.release();
-                transcribe(input, end, tx.clone(), &tx, frames).unwrap();
+                transcribe(input, end, tx.clone(), &tx, Default::default(), frames).unwrap();
                 drop(tx);
                 loop {
                     match d.poll() {
@@ -1915,7 +1948,7 @@ fn recorded_speech_sends_or_stays_editable() {
                 d.send();
                 assert_eq!(d.poll(), SENT);
                 let leaving = Dictation::leave(&mut Some(d), "", true).unwrap();
-                transcribe(input, end, tx.clone(), &tx, frames).unwrap();
+                transcribe(input, end, tx.clone(), &tx, Default::default(), frames).unwrap();
                 drop(tx);
                 let start = Instant::now();
                 let mut leaving = leaving;
@@ -2121,7 +2154,7 @@ fn parakeet_dictation_flushes_one_phrase() {
     let (stop, end) = channel::channel();
     stop.send(Capture::Stop).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    transcribe(picker::Input::ParakeetV3, end, tx.clone(), &tx, frames).unwrap();
+    transcribe(picker::Input::ParakeetV3, end, tx.clone(), &tx, Default::default(), frames).unwrap();
     drop(tx);
     let mut finals = Vec::new();
     while let Some(event) = rx.blocking_recv() {
@@ -2201,7 +2234,7 @@ fn recorded_speech_routes_through_one_decoder() {
     let (tx, mut first) = mpsc::unbounded_channel();
     let (errors, mut failures) = mpsc::unbounded_channel();
     let worker = std::thread::spawn(move || {
-        transcribe(picker::Input::Streaming, commands, tx, &errors, frames).unwrap();
+        transcribe(picker::Input::Streaming, commands, tx, &errors, Default::default(), frames).unwrap();
     });
     let speak = || {
         for chunk in wave.samples().chunks(320) {
@@ -2270,7 +2303,7 @@ fn let_go_of_right_after_a_send_the_message_has_its_words() {
         let (control, commands) = channel::channel();
         let (tx, mut events) = mpsc::unbounded_channel();
         let (errors, failures) = mpsc::unbounded_channel();
-        let worker = std::thread::spawn(move || transcribe(picker::Input::Streaming, commands, tx, &errors, frames).unwrap());
+        let worker = std::thread::spawn(move || transcribe(picker::Input::Streaming, commands, tx, &errors, Default::default(), frames).unwrap());
         for chunk in wave.samples()[..end].chunks(320) {
             mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
         }
@@ -2304,6 +2337,9 @@ fn a_press_anywhere_in_speech_loses_and_doubles_no_word() {
     let input = match std::env::var("BAUDE_TEST_INPUT").as_deref() {
         Ok("whisper") => picker::Input::Whisper,
         Ok("whisper-mlx") => picker::Input::WhisperMlx,
+        Ok("parakeet-v3") => picker::Input::ParakeetV3,
+        Ok("parakeet-v2") => picker::Input::ParakeetV2,
+        Ok("parakeet-mlx") => picker::Input::ParakeetMlx,
         _ => picker::Input::Streaming,
     };
     let wave = sherpa_onnx::Wave::read(&std::env::var("BAUDE_TEST_SPEECH").unwrap()).unwrap();
@@ -2319,7 +2355,7 @@ fn a_press_anywhere_in_speech_loses_and_doubles_no_word() {
         let (control, commands) = channel::channel();
         let (tx, first) = mpsc::unbounded_channel();
         let (errors, _failures) = mpsc::unbounded_channel();
-        let worker = std::thread::spawn(move || transcribe(input, commands, tx, &errors, frames).unwrap());
+        let worker = std::thread::spawn(move || transcribe(input, commands, tx, &errors, Default::default(), frames).unwrap());
         // (as a microphone goes on: a frame at a time)
         let speak = |samples: &[f32]| {
             for chunk in samples.chunks(320) {
@@ -2407,6 +2443,8 @@ fn a_press_anywhere_in_speech_loses_and_doubles_no_word() {
 #[ignore = "uses the local speech models and a recording"]
 fn dictates_a_recording() {
     let input = match std::env::var("BAUDE_VOICE_TEST_INPUT").as_deref() {
+        Ok("parakeet-v3") => picker::Input::ParakeetV3,
+        Ok("parakeet-v2") => picker::Input::ParakeetV2,
         Ok("parakeet-mlx") => picker::Input::ParakeetMlx,
         Ok("whisper") => picker::Input::Whisper,
         Ok("streaming") => picker::Input::Streaming,

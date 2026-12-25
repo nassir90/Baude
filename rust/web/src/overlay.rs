@@ -634,7 +634,8 @@ pub fn Popover(
     let outside = window_event_listener(leptos::ev::pointerdown, move |e| {
         let own = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
         if open.try_get_untracked() == Some(true)
-            && within(e.target(), ".menu-panel, dialog").is_none()
+            // (one in a menu or dialog opened over it isn't outside it; one elsewhere in the dialog it's in is)
+            && within(e.target(), ".menu-panel, dialog").is_none_or(|over| anchor().is_some_and(|a| over.contains(Some(&a))))
             && !anchor().is_some_and(|a| a.contains(own.as_ref()))
         {
             open.set(false);
@@ -655,11 +656,20 @@ pub fn Popover(
     }
 }
 
+/// A dialog's heading's id, no two alike.
+fn next_dialog() -> String {
+    thread_local!(static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    MADE.set(MADE.get() + 1);
+    format!("dialog-heading-{}", MADE.get())
+}
+
 /// A dialog over the page, its heading first; closed by Escape or a press outside it (on_close: take it away).
 #[component]
 pub fn Dialog(heading: String, on_close: impl Fn() + Clone + 'static, #[prop(optional, into)] class: String, children: Children) -> impl IntoView {
     let el = NodeRef::<html::Dialog>::new();
     let back = focused();
+    // (its own: one may open over another)
+    let id = next_dialog();
     Effect::new(move |_| {
         if let Some(el) = el.get()
             && !el.open()
@@ -682,11 +692,11 @@ pub fn Dialog(heading: String, on_close: impl Fn() + Clone + 'static, #[prop(opt
         })
     };
     view! {
-        <dialog class=format!("dialog {class}") aria-labelledby="dialog-heading" node_ref=el
+        <dialog class=format!("dialog {class}") aria-labelledby=id.clone() node_ref=el
             on:cancel=move |e: web_sys::Event| { e.prevent_default(); cancelled() }
             on:mousedown=move |e: MouseEvent| off.set_value(outside(&e))
             on:click=move |e: MouseEvent| if off.get_value() && outside(&e) { on_close() }>
-            <h2 id="dialog-heading">{heading}</h2>
+            <h2 id=id>{heading}</h2>
             {children()}
         </dialog>
     }

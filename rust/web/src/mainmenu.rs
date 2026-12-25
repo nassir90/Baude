@@ -1,4 +1,4 @@
-//! The window's ☰ menu: on the web, adding a host to the server this page came
+//! The window's ☰ menu: Settings, and, on the web, adding a host to the server this page came
 //! from, and signing out of it.
 
 use client_core::copy::say;
@@ -7,6 +7,7 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     overlay::{Dialog, Item, MenuButton, Section},
     server,
+    settings_pages::{Page, settings_pages},
     widgets::Icon,
 };
 
@@ -29,6 +30,7 @@ impl AddHost {
 #[component]
 pub fn MainMenu(on_signed_out: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
     let hosts = expect_context::<AddHost>();
+    let settings = settings_pages();
     let sign_out = move || {
         let on_signed_out = on_signed_out.clone();
         spawn_local(async move {
@@ -40,6 +42,7 @@ pub fn MainMenu(on_signed_out: impl Fn() + Clone + Send + Sync + 'static) -> imp
     let sections = move || {
         let sign_out = sign_out.clone();
         vec![Section::of([
+            Item::new(format!("{}…", say("window.settings_title", &[])), move || settings.open(Page::General)),
             Item::new(say("server.add_host", &[]), move || hosts.ask()),
             Item::new(say("server.sign_out", &[]), sign_out),
         ])]

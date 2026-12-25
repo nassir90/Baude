@@ -33,6 +33,12 @@ pub fn HostFilter(
     picked: Signal<BTreeSet<String>>,
     on_pick: impl Fn(BTreeSet<String>) + Clone + Send + Sync + 'static,
     words: Words,
+    /// A click on an item (its key, whether it adds) in on_pick's place: the list closes on one that picks it alone.
+    #[prop(optional)]
+    click: Option<Callback<(String, bool)>>,
+    /// Its list opens from the button's end, for one at the right.
+    #[prop(optional)]
+    end: bool,
     /// An item's right-click (or a finger held on it): its menu.
     #[prop(optional)]
     menu: Option<Callback<String, Vec<Section>>>,
@@ -104,7 +110,7 @@ pub fn HostFilter(
                 <span class="filter-label">{label}</span>
                 <Icon name="pan-down-symbolic"/>
             </button>
-            <Popover open=open class="filter-menu">
+            <Popover open=open class="filter-menu" end=end>
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
                     <input
@@ -129,8 +135,13 @@ pub fn HostFilter(
                                 let hold = Hold::new(move |x, y| if let Some(menu) = menu { over.menu_held(x, y, called.clone(), menu.run(held.clone())) });
                                 let lit = Signal::derive(move || picked.with(|p| p.contains(&k)));
                                 let pick = move |e: MouseEvent| {
+                                    let adds = e.shift_key() || e.ctrl_key() || e.meta_key();
+                                    if let Some(click) = click {
+                                        if !adds { open.set(false) }
+                                        return click.run((key.clone(), adds));
+                                    }
                                     let mut picks = picked.get_untracked();
-                                    pick_filter(&mut picks, &key, e.shift_key() || e.ctrl_key() || e.meta_key());
+                                    pick_filter(&mut picks, &key, adds);
                                     on_pick(picks);
                                 };
                                 let face = match face {

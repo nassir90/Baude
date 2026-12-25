@@ -1,0 +1,17 @@
+/* Settings → Code Font's fonts (fonts/, under the SIL Open Font License), each fetched when code is first drawn in it. */
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono.ttf"); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Italic.ttf"); font-style: italic; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Regular.ttf"); font-style: normal; font-weight: 400; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Italic.ttf"); font-style: italic; font-weight: 400; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Bold.ttf"); font-style: normal; font-weight: 700; font-display: swap; }
+@font-face { font-family: "Fira Code"; src: url("fonts/FiraCode.ttf"); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Source Code Pro"; src: url("fonts/SourceCodePro.ttf"); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Source Code Pro"; src: url("fonts/SourceCodePro-Italic.ttf"); font-style: italic; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono.ttf"); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono-Italic.ttf"); font-style: italic; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Cascadia Code"; src: url("fonts/CascadiaCode.ttf"); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Cascadia Code"; src: url("fonts/CascadiaCode-Italic.ttf"); font-style: italic; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Inconsolata"; src: url("fonts/Inconsolata.ttf"); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "CommitMono"; src: url("fonts/CommitMono-400-Regular.otf"); font-style: normal; font-weight: 400; font-display: swap; }
+@font-face { font-family: "CommitMono"; src: url("fonts/CommitMono-400-Italic.otf"); font-style: italic; font-weight: 400; font-display: swap; }
+@font-face { font-family: "CommitMono"; src: url("fonts/CommitMono-700-Regular.otf"); font-style: normal; font-weight: 700; font-display: swap; }

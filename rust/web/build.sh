@@ -22,6 +22,13 @@ cp "$here/index.html" "$out/"
 for set in adwaita baude; do
     cp "$here/../../schema/icons/$set/"*.svg "$out/icons/"
 done
+# (Settings → Code Font's: the browser fetches one when code is drawn in it)
+mkdir -p "$out/fonts"
+for font in JetBrainsMono IBMPlexMono FiraCode SourceCodePro GeistMono CascadiaCode Inconsolata CommitMono; do
+    for file in "$here/../../fonts/$font/"*.ttf "$here/../../fonts/$font/"*.otf; do
+        [ -f "$file" ] && cp "$file" "$out/fonts/$(basename "$file" | sed 's/\[.*\]//')"
+    done
+done
 for file in "$out/baude_bg.wasm" "$out/baude.js"; do
     raw=$(wc -c < "$file")
     gz=$(gzip -9 -c "$file" | wc -c)

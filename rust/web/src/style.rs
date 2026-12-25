@@ -5,7 +5,7 @@
 use baude_theme::{Mode, Theme};
 use serde_json::Value;
 
-const STYLESHEET: &str = include_str!("../style/baude.css");
+const STYLESHEET: &str = concat!(include_str!("../style/fonts.css"), include_str!("../style/baude.css"), include_str!("../style/settings.css"));
 
 /// The tokens' properties for one mode: every colour, then every dimension, number and font weight.
 fn properties(theme: &Theme, mode: Mode) -> String {

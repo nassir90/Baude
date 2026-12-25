@@ -11,7 +11,7 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
-code, pre, .code-block { font-family: "Adwaita Mono", "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+code, pre, .code-block { font-family: var(--code-font, "JetBrains Mono"), "Adwaita Mono", "SF Mono", Menlo, Consolas, monospace;
     font-size: calc(var(--font-mono-scale) * 1em); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 [hidden] { display: none !important; }
@@ -25,7 +25,7 @@ code, pre, .code-block { font-family: "Adwaita Mono", "JetBrains Mono", "SF Mono
 
 /* icons: schema/icons' symbolic SVGs as masks, in the text's colour */
 .icon {
-    display: inline-block; flex: none; width: 16px; height: 16px; background: currentColor;
+    display: inline-block; flex: none; width: calc(16px * var(--icon-scale, 1)); height: calc(16px * var(--icon-scale, 1)); background: currentColor;
     -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
 }
 
@@ -153,7 +153,7 @@ button.circular { border-radius: 9999px; }
 .chat-row.pending .row-button { cursor: default; opacity: 0.55; background: none; }
 .drop-here { box-shadow: inset 0 0 0 2px var(--libadwaita-accent_color); }
 .row-mark { display: inline-flex; flex: none; }
-.row-mark .icon { width: 14px; height: 14px; }
+.row-mark .icon { width: calc(14px * var(--icon-scale, 1)); height: calc(14px * var(--icon-scale, 1)); }
 .held-tag { flex: none; font-size: 0.75em; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 12%, transparent); }
 .group-drops { list-style: none; margin: 0; padding: 6px var(--rows-margin); max-height: 40%; overflow: auto; border-top: 1px solid var(--baude-rule); }
 .group-drop { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 6px; }

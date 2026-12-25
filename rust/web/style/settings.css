@@ -1,0 +1,76 @@
+
+/* what Settings → General changes of the look (look.rs) */
+@property --libadwaita-accent_bg_color { syntax: "<color>"; inherits: true; initial-value: #3584e4; }
+@property --libadwaita-accent_color { syntax: "<color>"; inherits: true; initial-value: #0461be; }
+:root.fades { transition: --libadwaita-accent_bg_color 200ms, --libadwaita-accent_color 200ms; }
+@media (prefers-reduced-motion: reduce) { :root.fades { transition: none; } }
+:root.full-width .chat-column, :root.full-width .unplaced-ask { max-width: none; }
+/* (long lines scroll under their own corner, clear of Copy) */
+:root.long-lines .code-wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; overflow-x: hidden; }
+:root.long-lines .code-wrap .code-block { grid-row: 1; grid-column: 1; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+:root.long-lines .code-wrap .code-block code { display: block; width: max-content; min-width: 100%; }
+:root.long-lines .code-tools { grid-row: 1; grid-column: 2; float: none; }
+
+/* Settings (settings_pages/): the pages' names across the top, each page boxed groups of rows */
+.dialog.settings { width: min(820px, calc(100vw - 32px)); height: calc(100dvh - 48px); padding: 0; overflow: hidden; }
+.dialog.settings[open] { display: flex; flex-direction: column; }
+.settings > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.settings-close { position: absolute; top: 8px; right: 8px; }
+.settings-tabs { flex: none; display: flex; justify-content: center; gap: 2px; padding: 8px 44px; }
+.settings-tab { display: flex; align-items: center; gap: 8px; padding: 5px 12px; white-space: nowrap; }
+.settings-tab[aria-selected=true] { background: color-mix(in srgb, currentColor 12%, transparent); }
+.settings-page { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 16px 24px 24px; }
+.settings-page > * { flex: none; }
+.setting-group h4 { margin: 0 0 8px; font-size: 1em; font-weight: 700; }
+.host-heading { margin: 0 0 -8px; font-size: 1.15em; }
+.settings-filter { display: flex; justify-content: flex-end; }
+.settings-filter .filter-button { display: flex; align-items: center; gap: 6px; max-width: 280px; background: color-mix(in srgb, currentColor 8%, transparent); }
+.settings-filter .filter-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setting-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 50px; padding: 6px 12px; text-align: left; border-radius: 0; font-weight: normal; }
+.setting-row.pressed { cursor: pointer; }
+.setting-row.pressed:hover { background: color-mix(in srgb, currentColor 4%, transparent); }
+.setting-group .boxed-list > * + *, .setting-group form > * + * { border-top: 1px solid var(--baude-rule); }
+.setting-group .boxed-list :focus-visible { outline-offset: -2px; }
+.setting-title { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.setting-under { font-size: var(--font-caption); opacity: 0.7; user-select: text; -webkit-user-select: text; }
+.setting-said { text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.setting-fix { min-width: 0; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setting-link { color: var(--libadwaita-accent_color); }
+.add-row { justify-content: center; }
+.switch { appearance: none; flex: none; position: relative; width: 42px; height: 24px; margin: 0; border-radius: 999px; cursor: pointer;
+    background: color-mix(in srgb, currentColor 40%, transparent); transition: background 120ms; }
+.switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: white; transition: left 120ms; }
+.switch:checked { background: var(--libadwaita-accent_bg_color); }
+.switch:checked::before { left: 20px; }
+.switch:focus-visible { border-radius: 999px; }
+.pick-button { display: flex; align-items: center; gap: 8px; max-width: 260px; font-weight: normal; }
+.colour-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; }
+.pick-list ul { list-style: none; margin: 0; padding: 0; }
+.pick-list li { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
+.pick-list li:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.pick-list li.picked { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 22%, transparent); }
+.size-value { font-variant-numeric: tabular-nums; }
+.access-row { align-items: flex-start; }
+.access-name { flex: none; width: 150px; padding-top: 10px; }
+.access-rules { flex: 1; min-width: 0; }
+/* (a field's line: what's past "<n> more" not drawn, its box a sliver the keys still find) */
+.access-field.folding .access-pill.folded { display: none; }
+.access-field.folding:has(.access-more) input { flex: 0 0 1px; min-width: 1px; width: 1px; padding: 0; }
+.access-more { padding: 1px 8px; }
+.group-hosts { margin-top: 10px; max-height: 40dvh; overflow: auto; }
+@media (max-width: 700px) {
+    .dialog.settings { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border-radius: 0; }
+    .settings > h2 { position: static; width: auto; height: auto; clip: auto; margin: 0; padding: 14px 48px; }
+    .settings-page { padding: 8px 12px 16px; }
+    .settings-tabs { order: 1; justify-content: safe center; overflow-x: auto; padding: 6px; border-top: 1px solid var(--baude-rule); }
+    .settings-tab { flex: 1 0 auto; flex-direction: column; gap: 2px; font-size: var(--font-caption); min-height: 48px; }
+    .settings .status-line { order: 0; }
+    .settings .image-button, .settings-filter .filter-button, .pick-button, .pick-list li, .settings-filter li button { min-height: 44px; }
+    .settings .image-button { min-width: 44px; }
+    .settings .access-pill .image-button { min-width: 28px; min-height: 28px; }
+    .access-row { flex-direction: column; }
+    .access-name { width: auto; padding-top: 4px; }
+    .access-rules { width: 100%; }
+    .setting-row:has(.setting-fix) { flex-wrap: wrap; }
+    .settings .entry-row input { font-size: 16px; }
+}

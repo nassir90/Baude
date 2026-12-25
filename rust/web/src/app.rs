@@ -133,6 +133,8 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
     crate::sidebar::attach_open(&shell);
     provide_context(over);
     provide_context(saved);
+    crate::look::follow(saved);
+    provide_context(crate::settings_pages::SettingsPages::new());
     provide_context(crate::bar::Bar::new(&shell, over, saved));
     provide_context(shell);
     provide_context(crate::mainmenu::AddHost::new());
@@ -172,6 +174,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
                 </div>
             </main>
             <crate::bardialogs::BarDialogs/>
+            <crate::settings_pages::SettingsDialog/>
             <crate::overlay::Overlays/>
         </div>
     }

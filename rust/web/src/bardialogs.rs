@@ -334,7 +334,11 @@ fn ChatAccess(item: HostItem, title: String) -> impl IntoView {
         <Dialog heading=say("access.chat_access", &[]) on_close=close class="chat-access">
             <p>{title}</p>
             <h3>{ar::named("manage")}</h3>
-            {ar::rules_of("manage").into_iter().map(|rule| view! { <AccessField rule=rule state=state change=change/> }).collect_view()}
+            {ar::rules_of("manage").into_iter().map(|rule| {
+                let (of, called) = (rule.clone(), ar::side(&rule));
+                let keys = Signal::derive(move || state.with(|s| s.as_ref().map(|s| s.keys(&of, true)).unwrap_or_default()));
+                view! { <AccessField rule=rule called=called place=String::from("chat") keys=keys chat=true state=state change=change/> }
+            }).collect_view()}
             <div class="dialog-actions">
                 <button type="button" class="pill" on:click=move |_| close()>{say("common.close", &[])}</button>
             </div>
@@ -352,21 +356,34 @@ fn who_icon(key: &str) -> Option<&'static str> {
 
 /// A rule's field, as an email's To: who's let in as pills, each with its ×, and typing lists who may be added (↑ ↓
 /// through them, Return or Tab adds the one lit, Escape closes the list, Backspace in an empty box takes the last pill
-/// off).
+/// off). Not typed in, it's one line: the pills that fit, then "<n> more".
 #[component]
-fn AccessField(rule: String, state: RwSignal<Option<ar::State>>, change: Callback<(String, Vec<String>)>) -> impl IntoView {
-    let label = ar::side(&rule);
-    let list_id = format!("offered-{rule}");
+pub(crate) fn AccessField(
+    rule: String,
+    /// What the field is, for a screen reader.
+    called: String,
+    /// Which of several places with this rule it's in (a host's key).
+    place: String,
+    /// Its pills now.
+    #[prop(into)]
+    keys: Signal<Vec<String>>,
+    /// A chat's own rule: Same as Host is offered.
+    chat: bool,
+    state: RwSignal<Option<ar::State>>,
+    change: Callback<(String, Vec<String>)>,
+) -> impl IntoView {
+    let side = ar::side(&rule);
+    let list_id = format!("offered-{place}-{rule}").replace(char::is_whitespace, "-");
     let typed = RwSignal::new(String::new());
     let (open, moved) = (RwSignal::new(false), RwSignal::new(None::<usize>));
     let input = NodeRef::<html::Input>::new();
-    let keys = {
-        let rule = rule.clone();
-        Memo::new(move |_| state.with(|s| s.as_ref().map(|s| s.keys(&rule, true)).unwrap_or_default()))
-    };
+    let keys = Memo::new(move |_| keys.get());
+    let field = NodeRef::<html::Div>::new();
+    let (typing, fits) = (RwSignal::new(false), folding(field, keys));
+    let hidden = move || if typing.get() { 0 } else { fits.get().map_or(0, |n| keys.with(Vec::len).saturating_sub(n)) };
     let editable = move || state.with(|s| s.as_ref().is_some_and(|s| s.editable));
     let members = move || state.with(|s| s.as_ref().map(|s| s.members.clone()).unwrap_or_default());
-    let offered = Memo::new(move |_| keys.with(|k| ar::offered(k, &members(), true, &typed.get())));
+    let offered = Memo::new(move |_| keys.with(|k| ar::offered(k, &members(), chat, &typed.get())));
     // (the first lit once something's typed, none before)
     let lit = Memo::new(move |_| moved.get().filter(|i| *i < offered.with(Vec::len)).or((!typed.with(String::is_empty)).then_some(0)));
     let set = StoredValue::new(move |keys: Vec<String>| change.run((rule.clone(), keys)));
@@ -413,7 +430,8 @@ fn AccessField(rule: String, state: RwSignal<Option<ar::State>>, change: Callbac
     };
     let pills = move || {
         let members = members();
-        keys.get().into_iter().map(|key| {
+        let shown = keys.with(Vec::len) - hidden();
+        keys.get().into_iter().enumerate().map(|(n, key)| {
             let name = ar::pill_name(&key, &members);
             let icon = who_icon(&key);
             let remove = {
@@ -421,7 +439,7 @@ fn AccessField(rule: String, state: RwSignal<Option<ar::State>>, change: Callbac
                 move || send(keys.with_untracked(|k| ar::remove(k, &key)))
             };
             view! {
-                <span class="access-pill" class:access-all=icon.is_some()>
+                <span class="access-pill" class:access-all=icon.is_some() class:folded=n >= shown>
                     {match icon {
                         Some(icon) => view! { <Icon name=icon/> }.into_any(),
                         None => view! { <Avatar name=name.clone() size=18/> }.into_any(),
@@ -435,21 +453,23 @@ fn AccessField(rule: String, state: RwSignal<Option<ar::State>>, change: Callbac
     let controls = list_id.clone();
     view! {
         <div class="access-line">
-            <span class="dim-label access-side">{label.clone()}</span>
-            <div class="access-field" class:locked=move || state.with(Option::is_some) && !editable()
+            {(!side.is_empty()).then(|| view! { <span class="dim-label access-side">{side}</span> })}
+            <div class="access-field" node_ref=field class:folding=move || !typing.get() class:locked=move || state.with(Option::is_some) && !editable()
                 on:click=move |_| if let Some(i) = input.get_untracked() { let _ = i.focus(); open.set(true) }>
                 {pills}
-                <input type="text" role="combobox" autocomplete="off" aria-label=label node_ref=input aria-controls=controls
+                {move || Some(hidden()).filter(|n| *n > 0).map(|n| view! { <span class="access-pill access-more">{ar::n_more(n)}</span> })}
+                <input type="text" role="combobox" autocomplete="off" aria-label=called.clone() node_ref=input aria-controls=controls
                     aria-expanded=move || open.get().to_string() disabled=move || !editable()
                     placeholder=move || (state.with(Option::is_some) && keys.with(Vec::is_empty)).then(|| say("access.nobody", &[])).unwrap_or_default()
                     prop:value=typed
                     on:input=move |e| { typed.set(event_target_value(&e)); moved.set(None); open.set(true) }
-                    on:blur=move |_| shut()
+                    on:focus=move |_| typing.set(true)
+                    on:blur=move |_| { shut(); typing.set(false) }
                     on:keydown=on_key/>
             </div>
         </div>
         // (pressed without the field losing the keys)
-        <ul class="access-offers" id=list_id role="listbox" aria-label=say("access.chat_access", &[]) hidden=move || !open.get() on:mousedown=|e| e.prevent_default()>
+        <ul class="access-offers" id=list_id role="listbox" aria-label=called hidden=move || !open.get() on:mousedown=|e| e.prevent_default()>
             {move || offered.get().into_iter().enumerate().map(|(n, (key, name))| {
                 let icon = who_icon(&key);
                 view! {
@@ -463,6 +483,40 @@ fn AccessField(rule: String, state: RwSignal<Option<ar::State>>, change: Callbac
                     </li>
                 }
             }).collect_view()}
+            {move || (offered.with(Vec::is_empty) && members().is_empty()).then(|| view! { <li class="dim-label" role="presentation">{say("access.no_members", &[])}</li> })}
         </ul>
     }
+}
+
+/// How many of an Access field's pills fit its line with "<n> more" after them, None all: measured with all of them
+/// drawn, before the page is next painted, as they change and as the window's width does.
+fn folding(field: NodeRef<html::Div>, keys: Memo<Vec<String>>) -> RwSignal<Option<usize>> {
+    /// The room "<n> more" and the gaps round it take.
+    const MORE: f64 = 84.0;
+    let fits = RwSignal::new(None);
+    let measure = move || {
+        if fits.try_set(None).is_some() {
+            return;
+        }
+        request_animation_frame(move || {
+            let Some(field) = field.try_get_untracked().flatten() else { return };
+            let Ok(found) = field.query_selector_all(".access-pill:not(.access-more)") else { return };
+            let pills: Vec<web_sys::DomRect> =
+                (0..found.length()).filter_map(|i| Some(found.item(i)?.dyn_into::<web_sys::Element>().ok()?.get_bounding_client_rect())).collect();
+            let Some(first) = pills.first() else { return };
+            let line: Vec<_> = pills.iter().take_while(|p| (p.top() - first.top()).abs() < 2.0).collect();
+            if line.len() < pills.len() {
+                let end = field.get_bounding_client_rect().right() - MORE;
+                fits.try_set(Some(line.iter().take_while(|p| p.right() <= end).count().max(1)));
+            }
+        });
+    };
+    Effect::new(move |_| {
+        keys.track();
+        field.track();
+        measure();
+    });
+    let resized = window_event_listener(leptos::ev::resize, move |_| measure());
+    on_cleanup(move || resized.remove());
+    fits
 }

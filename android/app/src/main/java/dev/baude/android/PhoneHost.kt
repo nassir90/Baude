@@ -1478,15 +1478,14 @@ object PhoneHost {
     }
 
     /** wire.said_by: a message's content as from sender, for its agent: a tag at its head says so. (Heads draw who
-     * it's from from the store, never from this.) Another operator's, in s, says what they are here, and whose it is. */
+     * it's from from the store, never from this.) Another operator's, in s, says whose chat it is. */
     private fun saidBy(s: PhoneSession, sender: JSONObject, content: Any?): Any {
         fun esc(v: String, quote: Boolean) = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .let { if (quote) it.replace("\"", "&quot;").replace("'", "&#x27;") else it }
         val attrs = sender.keys().asSequence().joinToString("") { k -> " $k=\"${esc(sender.optString(k), true)}\"" }
         val op = sender.str("operator")?.takeIf { sender.optString("kind") == "operator" }
         val says = if (op == null) "A message from ${senderName(sender)}, not from your user"
-            else Wording.Operators.speaks(name = sender.optString("name"), level = PhoneAccess.levelOf(op).said,
-                owner = nameOf(s.meta.str("operator") ?: Operators.id) ?: name)
+            else Wording.Operators.speaks(name = sender.optString("name"), owner = nameOf(s.meta.str("operator") ?: Operators.id) ?: name)
         val head = "<baude-sender$attrs>${esc(says, false)}</baude-sender>\n\n"
         if (content is String) return head + content
         val blocks = (content as? JSONArray)?.let { JSONArray(it.toString()) } ?: JSONArray()

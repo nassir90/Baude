@@ -102,7 +102,7 @@ fun OperatorPage() {
         if (others.isNotEmpty()) {
             Heading(Wording.Operators.others)
             BoxedList(others, "") { o -> People.of(o.id.orEmpty()).let { p ->
-                ActionRow(p.name, o.machines.orEmpty().joinToString(", ") { People.machine(it) }, prefix = { Face(p, 32.dp) }) } }
+                ActionRow(p.name, o.machines.orEmpty().mapNotNull { People.machineNamed(it) }.joinToString(", "), prefix = { Face(p, 32.dp) }) } }
         }
         val inviters = inviters()
         val doing = listOfNotNull<Pair<String, () -> Unit>>(

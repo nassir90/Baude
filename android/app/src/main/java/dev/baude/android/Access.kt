@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** A host's access as a page shows it (and a chat's, sid): its rules, its changes, and the change being tried, with
@@ -125,9 +126,9 @@ class AccessModel(val conn: String, val sid: String? = null) {
     /** A change as its row says it, and whether it can be undone: not one that undid another, or has been. */
     fun changeSaid(x: Msg.AccessChange): String {
         val by = x.by?.let { person(it).name } ?: Wording.Operators.noOperator
-        val who = if (x.only == true) Wording.Access.onlyShared else nameOf(x.who.orEmpty())
-        fun level(l: String?) = if (x.only == true) (if (l != null) Wording.Common.yes else Wording.Common.no)
-            else if (l == null) Wording.Access.levelNone else Level.of(l)?.said ?: ShareLevel.of(l)?.said ?: l
+        if (x.only == true) return if (x.now != null) Wording.Access.changedOnly(by = by) else Wording.Access.changedOpen(by = by)
+        val who = nameOf(x.who.orEmpty())
+        fun level(l: String?) = if (l == null) Wording.Access.levelNone else Level.of(l)?.said ?: ShareLevel.of(l)?.said ?: l
         return if (x.was == null) Wording.Access.changed(by = by, who = who, level = level(x.now))
             else Wording.Access.changedFrom(by = by, who = who, was = level(x.was), level = level(x.now))
     }
@@ -150,7 +151,7 @@ private fun LevelRow(m: AccessModel, e: AccessModel.Entry, rungs: List<Rung>, ow
     val rung = rungs.firstOrNull { it.wire == now } ?: rungs.first()
     var open by remember(e.who) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        ActionRow(e.name, null, onClick = if (owner || !m.editable) null else ({ open = true }), prefix = { Mark(e) }, suffix = {
+        ActionRow(e.name, null, titleLines = 2, onClick = if (owner || !m.editable) null else ({ open = true }), prefix = { Mark(e) }, suffix = {
             if (owner) Text(Wording.Access.owner, style = Type.body, color = c.dim, maxLines = 1)
             else Box {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -187,7 +188,7 @@ private fun Mark(e: AccessModel.Entry) {
 private fun Tried(m: AccessModel, t: AccessModel.Trying) {
     val c = LocalBaude.current
     Column(Modifier.fillMaxWidth().padding(start = 52.dp, end = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (t.said == null) Spinner() else for (line in t.said) Text(line, style = Type.caption, color = c.dim)
+        if (t.said == null) Text(Wording.Access.asking(host = Mesh.label(m.conn)), style = Type.caption, color = c.dim) else for (line in t.said) Text(line, style = Type.caption, color = c.dim)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             Button(Wording.Common.cancel) { m.trying = null }
             Button(Wording.Access.apply, suggested = true, enabled = t.said != null) { m.apply() }
@@ -260,12 +261,12 @@ private fun AddRow(m: AccessModel) {
 
 /** Every change made, the latest first, each with Undo. */
 @Composable
-private fun Changes(m: AccessModel) {
+private fun Changes(m: AccessModel, inset: Dp = 10.dp) {
     if (m.log.isEmpty()) return
     val c = LocalBaude.current
     var all by remember { mutableStateOf(false) }
     Heading(Wording.Meta.toolChanges)
-    BoxedList(if (all) m.log else m.log.take(CHANGES), "") { x ->
+    BoxedList(if (all) m.log else m.log.take(CHANGES), "", inset = inset) { x ->
         ActionRow(m.changeSaid(x), listOfNotNull(x.title?.ifBlank { null }?.takeIf { m.sid == null }, x.at?.let { ago(it.toLong()) }).joinToString(" · "),
             titleLines = 2, suffix = {
                 if (m.undone(x)) Text(Wording.Access.undone, style = Type.caption, color = c.dim)
@@ -292,8 +293,9 @@ fun ChatAccess(item: Item, done: () -> Unit) {
         title = { Text(Wording.FileView.share) },
         text = {
             Column(Modifier.widthIn(min = 280.dp).verticalScroll(rememberScrollState())) {
-                Text(item.s.bot?.name ?: chatName(item.s) ?: Wording.Common.untitled, style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                m.why?.let { Text(it, style = Type.body, color = c.fg, modifier = Modifier.padding(top = 8.dp)) }
+                Text(item.s.bot?.name ?: chatName(item.s) ?: Wording.Common.untitled, style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 10.dp))
+                m.why?.let { Text(it, style = Type.body, color = c.fg) }
                 if (m.why == null && m.state != null) {
                     BoxedList(m.sharers, Wording.Access.notShared, inset = 0.dp) { e ->
                         LevelRow(m, e, SHARES) { r ->
@@ -311,7 +313,7 @@ fun ChatAccess(item: Item, done: () -> Unit) {
                             m.trying?.takeIf { it.set.only != null }?.let { Tried(m, it) }
                         }
                     } }
-                    Changes(m)
+                    Changes(m, inset = 0.dp)
                 }
             }
         },

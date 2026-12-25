@@ -96,7 +96,6 @@ private const val USAGE_AGAIN_MS = 30_000L
 
 /** Settings → Usage: tokens a minute over the last hour, by operator; this week, month and year; and who spent what of
  * the one picked. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UsagePage() {
     val c = LocalBaude.current
@@ -118,13 +117,21 @@ fun UsagePage() {
         }
     }
     var period by remember { mutableStateOf(Usage.Period.WEEK) }
-    val usage = Usage(said.toMap())
+    Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!answered && from.isNotEmpty()) Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Spinner() }
+        else Figures(Usage(said.toMap()), now, period) { period = it }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Figures(usage: Usage, now: Long, period: Usage.Period, pick: (Usage.Period) -> Unit) {
+    val c = LocalBaude.current
     val today = LocalDate.now()
     @Composable fun of(whose: String?) = whose?.let { People.of(it) }
     @Composable fun color(whose: String?) = of(whose)?.color ?: c.dim
-    Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!answered && from.isNotEmpty()) { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Spinner() }; return@Column }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val minutes = usage.minutes(now)
         var held by remember { mutableStateOf<Int?>(null) } // (the minute under your finger)
         Panel {
@@ -148,7 +155,7 @@ fun UsagePage() {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (p in Usage.Period.entries) Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(c.inside)
                 .then(if (p == period) Modifier.border(1.5.dp, c.accent, RoundedCornerShape(12.dp)) else Modifier)
-                .clickable { period = p }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                .clickable { pick(p) }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(p.said, style = Type.caption, color = c.dim, maxLines = 1)
                 Text(fmtTokens(usage.total(p, today)), style = Type.title, color = c.fg, maxLines = 1)
             }

@@ -426,6 +426,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (chat.sender == null) TypingLine(chat)
         if (can == ShareLevel.READ) Text(Wording.Operators.readOnly, style = Type.caption, color = c.dim, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 10.dp))
+        if (asks && !readOnly) Text(Wording.Operators.askInstead, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
         // (the box's focus as the hold began: the keyboard given back after it if it was up, though the microphone's
         // prompt or the system took it meanwhile; never brought up if it wasn't)

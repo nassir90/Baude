@@ -48,9 +48,12 @@ object People {
         return Person(id, o?.name?.ifBlank { null } ?: said?.ifBlank { null } ?: id.take(8), colorOf(id, o?.color), o, Operators.isMe(id))
     }
 
-    /** A machine's name by its member id. */
-    fun machine(member: String): String = Mesh.members[member]?.first?.name?.ifBlank { null }
-        ?: Mesh.connOfHost(member)?.takeIf { it in Mesh.states }?.let { Mesh.label(it) } ?: PhoneLink.nameOf(member)
+    /** A machine's name by its member id; null: not one this phone knows. */
+    fun machineNamed(member: String): String? = Mesh.members[member]?.first?.name?.ifBlank { null }
+        ?: Mesh.connOfHost(member)?.takeIf { it in Mesh.states }?.let { Mesh.label(it) }
+        ?: PhoneLink.nameOf(member).takeIf { it != member.take(8) }
+
+    fun machine(member: String): String = machineNamed(member) ?: PhoneLink.nameOf(member)
 }
 
 /** An operator's face: their picture, else their initials on their colour. */

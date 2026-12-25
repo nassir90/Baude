@@ -29,7 +29,7 @@ use crate::Launch;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
-    let package = match gpui_theme::load(launch.theme.as_deref()) {
+    let package = match gpui_theme::load_at_start(launch.theme.as_deref(), "multiplex") {
         Ok(package) => package,
         Err(error) => {
             eprintln!("multiplex: the theme: {error}");

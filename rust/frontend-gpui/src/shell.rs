@@ -1013,7 +1013,7 @@ struct Shell {
     ready_file: Option<PathBuf>,
     /// Settings, ☰ and the app's dialogs (area.rs).
     area: area::Area,
-    applied_theme: Option<String>,
+    applied_theme: frontend_gpui::theme::Drawn,
     pending_theme: Option<Theme>,
     /// The scene of a theme Settings picked, started once the window's at hand (None inside: none drawn).
     pending_scene: Option<Option<PathBuf>>,
@@ -1556,7 +1556,7 @@ impl Shell {
                 .map(PathBuf::from)
                 .or_else(|| launch.snapshot.as_ref().map(|p| p.with_extension("ready"))),
             area: area::Area::default(),
-            applied_theme: None,
+            applied_theme: Default::default(),
             pending_theme: None,
             pending_scene: None,
             main_entries: Default::default(),
@@ -1838,7 +1838,7 @@ impl Shell {
         // (a theme given at launch stays till another's picked in Settings: the one settings.json says now taken as
         // applied, so settings_changed doesn't put it over the launch's)
         if launch.theme.is_some() {
-            shell.applied_theme = shell.area.settings.theme.clone();
+            shell.applied_theme.name = shell.area.settings.theme.clone();
         }
         shell.restored_drafts(launch.new_session.clone(), window, cx);
         shell.put_unfinished(std::mem::take(&mut launch.unfinished), window, cx);
@@ -1985,6 +1985,7 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.meta_connect(cx);
+        frontend_gpui::theme::follow_shown(cx, |this, cx| this.settings_changed(cx));
         shell.show_picked_chats(cx);
         shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {

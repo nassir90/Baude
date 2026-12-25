@@ -111,11 +111,16 @@ impl Shell {
             self.skin = std::rc::Rc::new(frontend_gpui::skin::Skin::new_picked(&self.package, &super::side_panel::icons(&self.skin_pages), picked));
             cx.notify();
         }
-        let theme = self.area.settings.theme().map(str::to_owned);
+        let picked = self.area.settings.theme();
+        frontend_gpui::theme::preview_over(picked, cx);
+        let theme = frontend_gpui::theme::drawn(picked, cx);
         if theme != self.applied_theme {
-            self.applied_theme = theme;
             // (an installed theme is a folder holding its package, or the folder unpacked: BaudeInternal#1043)
-            let path = client_core::themes::picked_in(&self.area.settings);
+            let path = match frontend_gpui::theme::previewed(picked, cx) {
+                Some(name) => client_core::themes::kept(&name),
+                None => client_core::themes::picked_in(&self.area.settings),
+            };
+            self.applied_theme = theme;
             match frontend_gpui::theme::load(path.as_deref()) {
                 Ok(package) => {
                     self.pending_theme = Some(package);

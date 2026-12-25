@@ -270,7 +270,7 @@ pub fn run(launch: Launch) -> ExitCode {
         libc::sigemptyset(&mut none);
         libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
     }
-    let package = match gpui_theme::load(launch.theme.as_deref()) {
+    let package = match gpui_theme::load_at_start(launch.theme.as_deref(), "emission") {
         Ok(package) => package,
         Err(error) => {
             eprintln!("emission: the theme: {error}");

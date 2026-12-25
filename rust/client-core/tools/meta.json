@@ -587,5 +587,56 @@
    "type": "object",
    "properties": {}
   }
+ },
+ {
+  "name": "create_theme",
+  "description": "Make a theme, or replace one's files (undone as your other actions are). tokens: its colours, for every app, the phone's too: a resolver document setting tokens of the libadwaita and baude groups only, e.g. {\"modifiers\": {\"theme\": {\"contexts\": {\"light\": [{\"libadwaita\": {\"window_bg_color\": {\"$value\": {\"hex\": \"#fdf6e3\"}}, \"window_fg_color\": {\"$value\": {\"hex\": \"#3b3225\"}}}}], \"dark\": [...]}}}}. libadwaita: window_bg_color, window_fg_color, view_bg_color, view_fg_color, card_bg_color, dialog_bg_color, accent_bg_color, accent_fg_color, accent_color, borders; baude: frame (the bars and side lists), inside (where chats and pages are read), rule (edges), raised (code blocks). css: for the desktop's shapes: rules on .baude-frame, .baude-sidebar, .baude-inside, headerbar, .chat-row, .sidebar-folder, .user-bubble, .tool-card, .composer-box and .boxed-list (background, color, border, border-radius, box-shadow). Tokens alone keep the CSS it has; CSS alone drops its tokens. preview_theme shows it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "tokens": {
+     "type": "object"
+    },
+    "css": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "install_theme",
+  "description": "Install a theme from a folder on this machine (its theme.css, its tokens.json or both) or a .css file. name: as it's listed (the folder's or file's, if not given). Undone as your other actions are.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "path"
+   ],
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "preview_theme",
+  "description": "Show an installed theme in this app's windows for the user to look at, Settings left as it is (no name: Settings' theme again). The Theme row shows under your reply for them to keep it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    }
+   }
+  }
  }
 ]

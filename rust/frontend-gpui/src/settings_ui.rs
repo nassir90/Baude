@@ -151,7 +151,7 @@ pub fn drop_row_by<H: SettingsHost>(
             .into_iter()
             .enumerate()
             .map(|(i, (label, prefix, on, value))| {
-                let save = save.clone();
+                let (save, themes) = (save.clone(), id == "theme");
                 let name = format!("opt-{id}-{label}");
                 kit::option_row(
                     SharedString::from(format!("opt-{id}-{i}")),
@@ -167,6 +167,10 @@ pub fn drop_row_by<H: SettingsHost>(
                     let value = value.clone();
                     let save = save.clone();
                     this.save_settings(move |s| save(s, value));
+                    if themes {
+                        // (one Meta shows for a look gone, the same one as before picked too)
+                        crate::theme::preview(None, None, cx);
+                    }
                     cx.notify();
                 }))
                 .into_any_element()

@@ -129,6 +129,16 @@ pub trait Env {
     fn stopped(&self) -> bool {
         false
     }
+    /// The theme shown for a look in place of Settings' (preview_theme); None: Settings' is.
+    fn previewed(&self) -> Option<String> {
+        None
+    }
+    /// An installed theme drawn in this app's windows, Settings left as it is (None: Settings' again), or why it can't be.
+    fn preview_theme(&self, _name: Option<&str>) -> Result<(), String> {
+        Err("This frontend can't show a theme".into())
+    }
+    /// A theme's files written, or taken away: drawn again where it's the one shown.
+    fn theme_written(&self, _name: &str) {}
     /// Something going on in the background: Meta's told how it went (meta_models::over) with a later message.
     fn watch(&self, _job: crate::meta_models::Job) {}
 }
@@ -663,12 +673,16 @@ enum Change {
     Layout { before: LayoutSpec, after: LayoutSpec },
     /// A model named among MLX's, or a model server added.
     Model(crate::meta_models::Added),
+    /// A theme made, or its files replaced.
+    Theme(crate::meta_themes::Saved),
+    /// The theme shown for a look (None: Settings').
+    Preview { before: Option<String>, after: Option<String> },
 }
 
 impl Change {
     /// Kept and undone on its call's own card; the rest are the changes bar's.
     fn on_card(&self) -> bool {
-        matches!(self, Change::Setting { .. } | Change::Model(_))
+        matches!(self, Change::Setting { .. } | Change::Model(_) | Change::Theme(_) | Change::Preview { .. })
     }
 }
 
@@ -821,6 +835,16 @@ impl Journal {
         self.record(call, label, Change::Model(added))
     }
 
+    /// A theme Meta saved: its action's id.
+    pub(crate) fn saved_theme(&self, call: Option<String>, label: String, saved: crate::meta_themes::Saved) -> String {
+        self.record(call, label, Change::Theme(saved))
+    }
+
+    /// A theme Meta showed: its action's id.
+    pub(crate) fn showed_theme(&self, call: Option<String>, label: String, before: Option<String>, after: Option<String>) -> String {
+        self.record(call, label, Change::Preview { before, after })
+    }
+
     fn record(&self, call: Option<String>, label: String, change: Change) -> String {
         let mut actions = self.actions.borrow_mut();
         let id = format!("a{}", actions.len() + 1);
@@ -948,6 +972,12 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             Err(e) => error(e.to_string()),
         };
     }
+    if crate::meta_themes::TOOLS.contains(&tool) {
+        return match serde_json::from_value(args) {
+            Ok(a) => crate::meta_themes::call(journal, env, network, settings, key, tool, a).await,
+            Err(e) => error(e.to_string()),
+        };
+    }
     let a: Args = serde_json::from_value(args).unwrap_or_default();
     let chats_of = |names: &[String]| -> Result<Vec<HostItem>, String> {
         network.read(|app| names.iter().map(|n| find_chat(app, n)).collect())
@@ -1032,6 +1062,10 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let before = (def.get)(settings);
             if let Err(e) = env.update_settings(&mut |s| (def.set)(s, &value)) {
                 return error(e);
+            }
+            // (a theme picked: no longer another shown for a look)
+            if def.name == "theme" && env.previewed().is_some() {
+                let _ = env.preview_theme(None);
             }
             let label = say(
                 "meta_actions.setting_changed",
@@ -1355,6 +1389,8 @@ async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) ->
         Change::Rename { chat, before, after } => rename(network, chat, if undo { before } else { after }).await,
         Change::Archive { chats, archived } => archive(network, chats, if undo { !archived } else { *archived }).await,
         Change::Model(added) => crate::meta_models::put_back(network, added, undo).await,
+        Change::Theme(saved) => crate::meta_themes::put_back(env, network, saved, undo).await,
+        Change::Preview { before, after } => env.preview_theme(if undo { before } else { after }.as_deref()),
         Change::Layout { before, after } => env.set_layout(if undo { before } else { after }).map(|_| ()),
     }
 }

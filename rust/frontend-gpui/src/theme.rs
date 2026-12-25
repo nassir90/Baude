@@ -15,6 +15,75 @@ pub fn load(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, baude_
     }
 }
 
+/// The theme an app starts in: the one at path; where that's Settings' and it can't be read, Default, and why said on
+/// stderr (a theme gone bad never keeps an app from starting).
+pub fn load_at_start(path: Option<&std::path::Path>, app: &str) -> Result<baude_theme::Theme, baude_theme::Error> {
+    or_default(path, client_core::themes::picked().as_deref(), app)
+}
+
+fn or_default(path: Option<&std::path::Path>, picked: Option<&std::path::Path>, app: &str) -> Result<baude_theme::Theme, baude_theme::Error> {
+    load(path).or_else(|error| {
+        if path != picked {
+            return Err(error);
+        }
+        eprintln!("{app}: the theme {}: {error}. Showing Default.", path.unwrap_or(std::path::Path::new("")).display());
+        load(None)
+    })
+}
+
+/// What Meta does to the theme this app's windows draw: another shown for a look, its files written.
+#[derive(Clone, Default)]
+struct Shown {
+    /// The theme shown, and Settings' as it was put up: another picked since takes its place.
+    preview: Option<(String, Option<String>)>,
+    /// How often the files of the theme drawn have been written: drawn again each time.
+    written: u64,
+}
+
+impl Global for Shown {}
+
+/// The theme an app's windows draw, and how often its files have been written since it started.
+#[derive(Clone, Default, PartialEq)]
+pub struct Drawn {
+    pub name: Option<String>,
+    pub written: u64,
+}
+
+/// What's drawn now under Settings' theme `picked`: it, unless another's shown for a look.
+pub fn drawn(picked: Option<&str>, cx: &App) -> Drawn {
+    let shown = cx.try_global::<Shown>().cloned().unwrap_or_default();
+    let name = shown.preview.filter(|(_, over)| over.as_deref() == picked).map(|(name, _)| name);
+    Drawn { name: name.or_else(|| picked.map(str::to_owned)), written: shown.written }
+}
+
+/// The theme shown for a look in place of Settings'.
+pub fn previewed(picked: Option<&str>, cx: &App) -> Option<String> {
+    cx.try_global::<Shown>()?.preview.clone().filter(|(_, over)| over.as_deref() == picked).map(|(name, _)| name)
+}
+
+/// The theme of that name shown in every window in place of Settings' (picked); None: Settings' again.
+pub fn preview(name: Option<&str>, picked: Option<&str>, cx: &mut App) {
+    let shown = cx.default_global::<Shown>();
+    shown.preview = name.map(|name| (name.to_owned(), picked.map(str::to_owned)));
+}
+
+/// One shown for a look let go of once another theme's been picked in Settings since.
+pub fn preview_over(picked: Option<&str>, cx: &mut App) {
+    if cx.try_global::<Shown>().is_some_and(|s| s.preview.as_ref().is_some_and(|(_, over)| over.as_deref() != picked)) {
+        preview(None, None, cx);
+    }
+}
+
+/// The files of the theme drawn were written: every window draws it again.
+pub fn written(cx: &mut App) {
+    cx.default_global::<Shown>().written += 1;
+}
+
+/// Told as either changes.
+pub fn follow_shown<T: 'static>(cx: &mut gpui::Context<T>, mut changed: impl FnMut(&mut T, &mut gpui::Context<T>) + 'static) {
+    cx.observe_global::<Shown>(move |this, cx| changed(this, cx)).detach();
+}
+
 /// A length the tokens give in px (gap.inside), whatever the theme's; 0 if it's none.
 pub fn px(path: &str) -> f32 {
     let css = baude_theme::css_template(&format!("{{{path}}}")).ok();
@@ -451,6 +520,33 @@ mod tests {
             assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
             assert_eq!(Theme::global(cx).background, dark);
         }).unwrap();
+    }
+
+    #[test]
+    fn a_theme_picked_that_cant_be_read_is_default_at_the_start() {
+        let root = tempfile::tempdir().unwrap();
+        let bad = root.path().join("bad.baudetheme");
+        std::fs::write(&bad, "not a package").unwrap();
+        assert_eq!(super::or_default(Some(&bad), Some(&bad), "test").unwrap().name, "Default");
+        // (one asked for on the command line isn't passed over)
+        assert!(super::or_default(Some(&bad), None, "test").is_err());
+    }
+
+    #[gpui::test]
+    fn a_theme_shown_for_a_look_goes_as_another_is_picked(cx: &mut gpui::TestAppContext) {
+        use super::{drawn, preview, previewed, written};
+        cx.update(|cx| {
+            assert_eq!(drawn(Some("XP"), cx).name.as_deref(), Some("XP"));
+            preview(Some("Sepia"), Some("XP"), cx);
+            assert_eq!(previewed(Some("XP"), cx).as_deref(), Some("Sepia"));
+            let before = drawn(Some("XP"), cx);
+            written(cx);
+            assert!(before.name.as_deref() == Some("Sepia") && drawn(Some("XP"), cx) != before);
+            assert_eq!((drawn(None, cx).name, previewed(None, cx)), (None, None));
+            // (another picked in Settings: the look's over, and doesn't come back with the first)
+            super::preview_over(None, cx);
+            assert_eq!(drawn(Some("XP"), cx).name.as_deref(), Some("XP"));
+        });
     }
 
     #[test]

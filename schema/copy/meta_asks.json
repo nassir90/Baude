@@ -12,7 +12,7 @@
     "glob": "Meta would like to look for files in {$path}",
     "other": "Meta would like to {$tool} {$path}",
     "each_asked": "{$note}, so each command is asked. {$question}",
-    "remove_models": ".input {$n :number} .match $n one {{Meta would like to remove {$n} model from Ollama: {$models}. They'd have to be downloaded again.}} * {{Meta would like to remove {$n} models from Ollama: {$models}. They'd have to be downloaded again.}}",
+    "remove_models": ".input {$n :number} .match $n one {{Meta would like to remove {$n} model from Ollama: {$models}. It'd have to be downloaded again.}} * {{Meta would like to remove {$n} models from Ollama: {$models}. They'd have to be downloaded again.}}",
     "add_server": "Meta would like to add {$name} at {$where} as a model server.",
     "add_server_key": "Meta would like to add {$name} at {$where} as a model server, sending it the key in ${$variable}.",
     "copy_ollama": "Meta would like to copy {$model} ({$size} GB) from {$host} into this machine's Ollama, over the mesh.",

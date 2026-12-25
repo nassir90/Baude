@@ -11,7 +11,6 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Subscription, Window,
 };
-use smol::Timer;
 
 use crate::{
     animation::cubic_bezier,
@@ -251,7 +250,7 @@ impl Notification {
 
         // Dismiss the notification after 0.15s to show the animation.
         cx.spawn(async move |view, cx| {
-            Timer::after(Duration::from_secs_f32(0.15)).await;
+            cx.background_executor().timer(Duration::from_secs_f32(0.15)).await;
             cx.update(|cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |view, cx| {
@@ -420,7 +419,7 @@ impl NotificationList {
         if autohide {
             // (hidden once it's been shown for its time: shown_for, 5 s unless set)
             cx.spawn_in(window, async move |_, cx| {
-                Timer::after(shown_for).await;
+                cx.background_executor().timer(shown_for).await;
 
                 if let Err(err) =
                     notification.update_in(cx, |note, window, cx| note.dismiss(window, cx))

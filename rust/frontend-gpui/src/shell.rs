@@ -1504,6 +1504,8 @@ impl Shell {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
+            } else if let Some(path) = scene.strip_prefix("voice:recording:") {
+                shell.scene_recording(path, window, cx);
             } else if scene == "voice:click-media" {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
@@ -1594,6 +1596,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();
+        }
+        #[cfg(feature = "snapshot")]
+        {
+            shell.meta.scene_yes = launch.scene.iter().any(|s| s == "meta-yes");
         }
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
@@ -1705,7 +1711,7 @@ impl Shell {
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
-        // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (the site looked at for a newer Baude, every 5 minutes; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
         // (inbox-search:WORDS: the Inbox searched for them, as if typed in its search)

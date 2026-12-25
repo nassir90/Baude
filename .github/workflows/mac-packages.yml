@@ -1,0 +1,84 @@
+# The Mac packages a release lacks, built after it and added to it: the Intel ones always (the slowest: the next release
+# would wait for them), and any no runner took (GitHub often has no Mac free, and cancels a build that's waited 15
+# minutes). After each release run, and hourly for one a runner failed. The site takes each platform's package from the
+# newest release that has it.
+name: Mac packages
+
+on:
+  workflow_run:
+    workflows: [Rust suite]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  missing:
+    # (a cancelled run was replaced before it built anything)
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+      packages: ${{ steps.find.outputs.packages }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: find
+        name: The Mac packages the release lacks
+        env:
+          BUILT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # (the release of the run that's just ended. Hourly, or by hand: the newest one 45 minutes to 6 hours old: a
+          # newer one's may still be building, an older one's failed for a reason of its own)
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '
+            [.[] | select(.tag_name | test("^rust-v0\\.1\\.[0-9]+$")) | . + {age: (now - (.published_at | fromdateiso8601))}
+             | select(if env.BUILT != "" then .target_commitish == env.BUILT else .age > 2700 and .age < 21600 end)]
+            | max_by(.tag_name | split(".")[2] | tonumber) // empty | {tag: .tag_name, has: [.assets[].name]}')
+          [ -n "$release" ] || { echo "No such release"; echo "packages=[]" >> "$GITHUB_OUTPUT"; exit 0; }
+          tag=$(jq -r .tag <<< "$release")
+          packages=$(jq -c --arg v "${tag#rust-v}" '. as $r
+            | [ {app: "daemon", target: "aarch64-apple-darwin", os: "macos-15", ext: "tar.gz"},
+                {app: "gpui", target: "aarch64-apple-darwin", os: "macos-15", ext: "zip"},
+                {app: "daemon", target: "x86_64-apple-darwin", os: "macos-15-intel", ext: "tar.gz"},
+                {app: "gpui", target: "x86_64-apple-darwin", os: "macos-15-intel", ext: "zip"} ]
+            | map(.file = "baude-\(.app)-\($v)-\(.target).\(.ext)")
+            | map(select(.file as $f | $r.has | index($f) and index($f + ".sha256") | not))' <<< "$release")
+          # (hourly: not one a run of this is building, or waits to, for whichever release: it would take the place of
+          # the one that waits)
+          if [ -z "$BUILT" ]; then
+            going=$(for status in in_progress queued pending waiting; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac-packages.yml/runs?status=$status&per_page=20" --jq '.workflow_runs[].id'
+            done | sort -u | while read -r run; do
+              [ "$run" = "$GITHUB_RUN_ID" ] || gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=50" --jq '.jobs[] | select(.status != "completed") | .name'
+            done | jq -Rsc 'split("\n") | map(select(. != ""))')
+            packages=$(jq -c --argjson going "$going" 'map(select("\(.app) · \(.target)" as $n | $going | any(startswith($n)) | not))' <<< "$packages")
+          fi
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          { echo "version=${tag#rust-v}"; echo "commit=$commit"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+          echo "To build for $tag: $(jq -r 'map(.file) | join(", ") | if . == "" then "nothing" else . end' <<< "$packages")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  package:
+    needs: missing
+    if: needs.missing.outputs.packages != '[]'
+    name: ${{ matrix.app }} · ${{ matrix.target }}
+    permissions:
+      contents: write # (for the job that adds it to the release; the one that builds it can only read)
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.missing.outputs.packages) }}
+    uses: ./.github/workflows/rust-one-package.yml
+    with:
+      app: ${{ matrix.app }}
+      target: ${{ matrix.target }}
+      os: ${{ matrix.os }}
+      commit: ${{ needs.missing.outputs.commit }}
+      version: ${{ needs.missing.outputs.version }}
+      publish: true
+      late: true

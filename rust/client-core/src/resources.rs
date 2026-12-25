@@ -7,13 +7,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use serde_json::Value;
-
 use crate::{
     copy::say,
     wire::types::{
         Docker, DockerColumn, DockerFollow, DockerFollowOp, DockerFollowWhat, DockerFormat, DockerOp, DockerRow,
-        DockerWhat,
+        DockerRowKeysItem, DockerWhat,
     },
 };
 
@@ -27,14 +25,11 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    /// From a row's keys as the host sends them (schema: a number or text; Kubernetes' a list of numbers too).
-    pub fn of(value: &Value) -> Self {
-        match value {
-            Value::Number(n) => n.as_f64().map_or(Self::Nothing, Self::Number),
-            Value::Bool(b) => Self::Number(f64::from(u8::from(*b))),
-            Value::String(s) => Self::text(s),
-            Value::Array(a) => Self::Numbers(a.iter().filter_map(Value::as_f64).collect()),
-            _ => Self::Nothing,
+    fn docker(key: &Option<DockerRowKeysItem>) -> Self {
+        match key {
+            Some(DockerRowKeysItem::Number(n)) => n.as_f64().map_or(Self::Nothing, Self::Number),
+            Some(DockerRowKeysItem::String(s)) => Self::text(s),
+            None => Self::Nothing,
         }
     }
 
@@ -142,7 +137,7 @@ impl Row {
             id: row.id.clone(),
             name: row.name.clone(),
             cells: row.cells.clone().unwrap_or_default(),
-            keys: row.keys.iter().flatten().map(SortKey::of).collect(),
+            keys: row.keys.iter().flatten().map(SortKey::docker).collect(),
             tones: row.tones.clone().unwrap_or_default(),
             tips: row.tips.clone().unwrap_or_default(),
             filters: row.filters.clone().unwrap_or_default(),
@@ -464,7 +459,13 @@ mod tests {
         let mut keys = vec![SortKey::Nothing, SortKey::Text("b".into()), SortKey::Number(3.), SortKey::Number(1.)];
         keys.sort_by(order);
         assert_eq!(keys, [SortKey::Number(1.), SortKey::Number(3.), SortKey::Text("b".into()), SortKey::Nothing]);
-        assert_eq!(SortKey::of(&serde_json::json!([1, 2])), SortKey::Numbers(vec![1., 2.]));
+    }
+
+    #[test]
+    fn a_docker_rows_keys_are_read_as_its_host_sends_them() {
+        let row: DockerRow = serde_json::from_str(r#"{"id": "i", "name": "n", "keys": ["web", 1.5, null, "", 7]}"#).unwrap();
+        let keys = Row::docker(&row, 0.).keys;
+        assert_eq!(keys, [SortKey::Text("web".into()), SortKey::Number(1.5), SortKey::Nothing, SortKey::Nothing, SortKey::Number(7.)]);
     }
 
     #[test]

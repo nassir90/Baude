@@ -88,6 +88,26 @@ jobs:
           mkdir unpacked bare && cd unpacked && 7z x -bd ../rust/dist/*.zip >/dev/null && find . -type f -exec ls -l {} +
           cp -r . ../bare/ && cd ../bare && find . -name '*.pdb' -exec rm {} + && 7z a -tzip -bd ../bare.zip . >/dev/null && ls -l ../bare.zip
           rm -rf ../rust/target
+      - name: Names that share an address
+        run: |
+          pip install -q rust-demangler || true
+          tool=$(find "/c/Program Files/LLVM/bin" "$(rustc --print sysroot)" -name 'llvm-pdbutil*' 2>/dev/null | head -1); echo "tool: $tool"
+          pdb=$(find unpacked -name '*.pdb')
+          "$tool" dump --publics "$pdb" > publics.txt; wc -l publics.txt; head -20 publics.txt
+          python - <<'P'
+          import re, collections
+          at = collections.defaultdict(set); name = None
+          for l in open('publics.txt', errors='replace'):
+              m = re.search(r'S_PUB32 .*`(.*)`', l)
+              if m: name = m.group(1); continue
+              m = re.search(r'flags = (.*), addr = (\S+)', l)
+              if m and name and 'function' in m.group(1): at[m.group(2)].add(name)
+          ours = lambda n: 'daemon_core' in n or 'baude_' in n
+          shared = [v for v in at.values() if len(v) > 1 and any(map(ours, v))]
+          print('SHARED addresses', len(at), 'names', sum(map(len, at.values())), 'shared with ours', len(shared), 'names there', sum(map(len, shared)))
+          for v in at.values():
+              if any('5agent6claude' in n or '10warm_flags' in n for n in v): print('SHARED', [n[:160] for n in v][:12])
+          P
       - name: Its profile of itself
         shell: python -I {0}
         run: |

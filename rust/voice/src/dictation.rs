@@ -828,6 +828,8 @@ impl Leaving {
 enum Capture {
     Stop,
     Route(Events),
+    /// Words said to a scripted recogniser (Dictation::scripted), in their place among its sends.
+    Said(String),
 }
 
 enum Decode {
@@ -1008,11 +1010,11 @@ fn transcribe(
 /// A recogniser with no microphone, for tests and scenes: it hears what it's told, and closes, decodes and routes
 /// phrases on `transcribe`'s own terms (a phrase ends after the detector's pause, or at once at a route or a stop,
 /// and its final words come `decode` later). Its captions run a word behind, as a streaming recogniser's do.
-pub struct Speaker(channel::Sender<String>, Arc<std::sync::atomic::AtomicBool>);
+pub struct Speaker(channel::Sender<Capture>, Arc<std::sync::atomic::AtomicBool>);
 
 impl Speaker {
     pub fn say(&self, words: &str) {
-        let _ = self.0.send(words.to_owned());
+        let _ = self.0.send(Capture::Said(words.to_owned()));
     }
 
     /// The recogniser fails from here on: a phrase it's hearing is never given.
@@ -1024,8 +1026,8 @@ impl Speaker {
 impl Dictation {
     pub fn scripted(draft: &str, decode: Duration) -> (Self, Speaker) {
         let mut gesture = Self::gesture(draft);
-        let (words, heard) = channel::channel::<String>();
         let (release, control) = channel::channel();
+        let words = release.clone();
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let losing = lost.clone();
         let (mut tx, events) = mpsc::unbounded_channel();
@@ -1036,7 +1038,14 @@ impl Dictation {
         std::thread::spawn(move || {
             let mut speaking: Option<(String, Instant)> = None;
             loop {
-                if let Ok(mut words) = heard.try_recv() {
+                let command = match control.recv_timeout(Duration::from_millis(5)) {
+                    Ok(command) => Some(command),
+                    // (let go of unstopped)
+                    Err(channel::RecvTimeoutError::Timeout) if tx.is_closed() => return,
+                    Err(channel::RecvTimeoutError::Timeout) => None,
+                    Err(_) => return,
+                };
+                if let Some(Capture::Said(mut words)) = command {
                     // (speaking again before the detector's pause is up: the same phrase, longer)
                     if let Some((said, _)) = &speaking {
                         words = format!("{said} {words}");
@@ -1048,12 +1057,8 @@ impl Dictation {
                         let _ = tx.send(Event::Partial(caption.to_owned()));
                     }
                     speaking = Some((words, Instant::now()));
+                    continue;
                 }
-                let command = match control.recv_timeout(Duration::from_millis(5)) {
-                    Ok(command) => Some(command),
-                    Err(channel::RecvTimeoutError::Timeout) => None,
-                    Err(_) => return,
-                };
                 if command.is_some() {
                     let _ = tx.send(Event::Cut);
                 }
@@ -1067,7 +1072,7 @@ impl Dictation {
                 match command {
                     Some(Capture::Route(next)) => tx = next,
                     Some(Capture::Stop) => return,
-                    None => {}
+                    Some(Capture::Said(_)) | None => {}
                 }
             }
         });
@@ -1275,6 +1280,22 @@ fn speaking_again_after_a_send_is_another_message() {
     look(&mut slot, &mut text, 1200);
     assert_eq!(text, "four five");
     assert_eq!(settled(leaving), ("Typed one two three".into(), None));
+}
+
+#[test]
+fn each_message_has_what_was_said_before_it() {
+    // (said and sent with no time between, however busy the recogniser is)
+    let (d, speaker) = Dictation::scripted("", Duration::from_millis(20));
+    let mut slot = Some(d);
+    let sent: Vec<_> = (0..8)
+        .map(|n| {
+            speaker.say(&format!("message {n}"));
+            Dictation::leave(&mut slot, "", false).unwrap()
+        })
+        .collect();
+    for (n, leaving) in sent.into_iter().enumerate() {
+        assert_eq!(settled(leaving), (format!("message {n}"), None));
+    }
 }
 
 #[test]

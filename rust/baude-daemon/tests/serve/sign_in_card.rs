@@ -33,6 +33,18 @@ fn asks(login: &Value) {
     assert_eq!((&login["state"], &login["expired"], &login["reason"]), (&json!("needed"), &json!(true), &json!(SAID)), "{login}");
 }
 
+/// The line the agent wrote as it was told words: whether it's an account's, its process, what it was told.
+pub(super) fn ran(lab: &Lab, words: &str) -> String {
+    for _ in 0..200 {
+        let ran = std::fs::read_to_string(lab.home.join("ran-on")).unwrap_or_default();
+        if let Some(line) = ran.lines().find(|l| l.contains(words)) {
+            return line.to_owned();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the agent never heard {words}");
+}
+
 #[test]
 fn it_goes_as_the_chats_moved_to_another_subscription_and_is_back_on_the_first() {
     let lab = Lab::new();
@@ -120,6 +132,25 @@ fn it_goes_in_every_chat_on_a_subscription_thats_signed_in_to() {
     let done = lab.head().ask(json!({"op":"accounts","what":"token","id":work,"token":"sk-ant-oat01-another"}));
     assert!(done["error"].is_null(), "{done}");
     assert_eq!(told(&mut open), Value::Null);
+    let agent = |words: &str| ran(&lab, words).split(' ').nth(1).unwrap().to_owned();
+    let was = agent("signed out");
+    lab.head().ask(message(&sid, "aaaaaaaa-0000-4000-8000-000000000009", "and now"));
+    assert_ne!(agent("and now"), was, "its agent started again, on the new token");
+}
+
+#[test]
+fn an_account_signed_in_to_from_a_chats_card_is_said_so_in_it() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let mut open = lab.head();
+    let sid = open.start();
+    put_on(&lab, &sid, &work);
+    lab.head().ask(message(&sid, FIRST, "signed out"));
+    asks(&told(&mut open));
+    let token = json!({"op":"accounts","what":"token","id":work,"session":sid,"token":"sk-ant-oat01-another"});
+    let done = open.ask(token);
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(opened(&lab, &sid), Value::Null);
 }
 
 #[test]

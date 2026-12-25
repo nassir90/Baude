@@ -101,6 +101,13 @@ pub enum FormKind {
     SignInAgain,
 }
 
+impl FormKind {
+    /// An account signed in to again: by a new token for one with a token, else by its provider's sign-in.
+    fn again(account: &Account) -> Self {
+        if account.kind == AccountKind::Token { Self::Token } else { Self::SignInAgain }
+    }
+}
+
 /// One host's access rows (Settings → Access).
 pub struct AccessHost {
     pub host: HostChoice,
@@ -204,6 +211,8 @@ pub struct AccountForm {
     pub code: Entity<InputState>,
     pub _code_typed: gpui::Subscription,
     pub account: Option<Account>,
+    /// The chat it was opened for, from its sign-in card: told once it's signed in to.
+    pub chat: Option<String>,
 }
 
 impl AccountForm {
@@ -938,13 +947,37 @@ pub trait HostPagesOps: HostPagesHost {
         }
     }
 
-    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    /// A chat's account signed in to again, from the chat (chat, on the host at remote): its Sign In Again or Replace
+    /// Token form, over the chat.
+    fn chat_account_form(&mut self, remote: &str, chat: &str, account: Account, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.hosts_here().into_iter().find(|h| h.remote == remote) else { return };
+        // (its own opening: nothing a dialog before it asked for is taken as its answer)
+        self.hp_mut().visit = Default::default();
+        let kind = FormKind::again(&account);
+        self.account_form_for(&host, kind, "claude", Some(account), Some(chat.to_owned()), window, cx);
+    }
+
     fn account_form(
         &mut self,
         host: &HostChoice,
         kind: FormKind,
         provider: &str,
+        account: Option<Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.account_form_for(host, kind, provider, account, None, window, cx);
+    }
+
+    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    #[allow(clippy::too_many_arguments)]
+    fn account_form_for(
+        &mut self,
+        host: &HostChoice,
+        kind: FormKind,
+        provider: &str,
         account: Option<client_core::wire::types::Account>,
+        chat: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1013,6 +1046,7 @@ pub trait HostPagesOps: HostPagesHost {
             code,
             _code_typed: code_typed,
             account: account.clone(),
+            chat,
         }), cx);
         if kind == FormKind::SignInAgain
             && let Some(account) = account
@@ -1313,6 +1347,7 @@ pub trait HostPagesOps: HostPagesHost {
             form.account.clone(),
             form.host.clone(),
         );
+        let chat = form.chat.clone();
         let id = account
             .as_ref()
             .map(|a| a.id.clone())
@@ -1327,7 +1362,7 @@ pub trait HostPagesOps: HostPagesHost {
             FormKind::Add => subs::add_msg(&provider, source, &name, &text),
             FormKind::Rename if name.is_empty() => return,
             FormKind::Rename => subs::rename_msg(&id, &name),
-            FormKind::Token => subs::token_msg(&id, &text),
+            FormKind::Token => client_core::wire::types::Accounts { session: chat, ..subs::token_msg(&id, &text) },
             FormKind::SignInAgain => {
                 if let Some(a) = account {
                     self.start_sign_in(subs::sign_in_again_msg(&a), window, cx);
@@ -1367,7 +1402,7 @@ pub trait HostPagesOps: HostPagesHost {
     }
 
     /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
-    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_sign_in(&mut self, mut msg: client_core::wire::types::Accounts, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SubDialog::Account(form)) = self.hp_mut().sub_dialog.as_mut() else {
             return;
         };
@@ -1389,6 +1424,7 @@ pub trait HostPagesOps: HostPagesHost {
         } else {
             SignInCard::code(signing)
         };
+        msg.session = form.chat.clone();
         let attempt = card.attempt();
         form.card = Some(card);
         form.sign_in = None;
@@ -1975,15 +2011,7 @@ pub trait HostPagesOps: HostPagesHost {
                 cx,
             ),
             CardAction::SignInAgain => {
-                let kind = if card
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.kind == AccountKind::Token)
-                {
-                    FormKind::Token
-                } else {
-                    FormKind::SignInAgain
-                };
+                let kind = card.account.as_ref().map_or(FormKind::SignInAgain, FormKind::again);
                 self.account_form(
                     &host,
                     kind,

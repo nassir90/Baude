@@ -2,22 +2,15 @@
 //! limits is the old one's (BaudeInternal#822).
 use super::lost_answer::{FIRST, Lab, message, queued};
 use super::permission_mode::Head;
-use super::sign_in_card::{another, put_on};
+use super::sign_in_card::{another, put_on, ran};
 use serde_json::{Value, json};
-use std::{fs, time::Duration};
+use std::fs;
 
 const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
-/// Whether the agent told words ran on the account (else the CLI's own sign-in), once it's been told them.
+/// Whether the agent told words ran on the account (else the CLI's own sign-in).
 fn on_account(lab: &Lab, words: &str) -> bool {
-    for _ in 0..200 {
-        let ran = fs::read_to_string(lab.home.join("ran-on")).unwrap_or_default();
-        if let Some(line) = ran.lines().find(|l| l.contains(words)) {
-            return line.starts_with("account ");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the agent never heard {words}");
+    ran(lab, words).starts_with("account ")
 }
 
 /// A chat in a turn that goes on till `go` is there.

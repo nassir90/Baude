@@ -232,6 +232,9 @@ fn signed_in_to(server: &mut Server, on: &str) {
         }
     }
     for sid in asked {
+        if let Some(s) = server.sessions.get_mut(&sid) {
+            s.tools_changed = true; // (as for the chat it was signed in from: ended)
+        }
         tell_login(server, &sid);
     }
 }
@@ -271,6 +274,10 @@ fn ended(
     }
     c.signing.remove(&key);
     if signed_in {
+        if let Some(s) = server.sessions.get_mut(sid) {
+            // (its agent has the sign-in it was started with: another started on this one, with its next message)
+            s.tools_changed = true;
+        }
         c.before = Some(wire::ChatLogin { state: LoginState::SignedIn, who: Some(who), ..unsaid() });
         c.login = c.before.clone();
         return tell_login(server, sid);

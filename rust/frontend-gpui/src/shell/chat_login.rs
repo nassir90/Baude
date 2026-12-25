@@ -5,7 +5,7 @@
 //! chat_login.rs).
 
 #[allow(unused_imports)]
-use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
+use frontend_gpui::{host_pages::HostPagesOps as _, resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _}};
 use std::sync::Arc;
 
 use client_core::{chat_login, copy::say, history::ChatBlock, state::HostItem, subscriptions::SignInCard};
@@ -45,6 +45,8 @@ pub(super) struct Login {
     code: Option<Entity<InputState>>,
     /// A sign-in begun since the code's box was last emptied: emptied as the window's next drawn.
     clear_code: bool,
+    /// Sign in asked for, for a chat on an account of its own: that account's dialog opened as the window's next drawn.
+    account: bool,
     pub scene: Option<String>,
 }
 
@@ -71,11 +73,16 @@ impl Shell {
         self.login.running.as_ref().filter(|r| &r.item == open && !self.moved_off(r))
     }
 
-    /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it.
+    /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it; for a chat
+    /// on an account of its own, that account's sign-in, or a new token for it, as Subscriptions asks for them.
     pub(super) fn login_start(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {
             return self.toast(say("chat_notes.login_needs_chat", &[]), cx);
         };
+        if self.network.read(|app| chat_login::account_of(app, &item)).is_some() {
+            self.login.account = true;
+            return cx.notify();
+        }
         let Some(address) = self.network.read(|app| app.hosts.remotes.get(&item.host).map(|r| r.way())) else { return };
         let retry = self
             .network
@@ -229,6 +236,12 @@ impl Shell {
         if self.login.running.as_ref().is_some_and(|r| self.moved_off(r) || (r.card.done || r.card.again) && Some(&r.item) != open) {
             self.login.running = None;
         }
+        if std::mem::take(&mut self.login.account)
+            && let Some(item) = self.view.selected_chat.clone()
+            && let Some(account) = self.network.read(|app| chat_login::account_of(app, &item))
+        {
+            self.chat_account_form(&item.host, &item.id, account, window, cx);
+        }
         let wants_code = self.login.scene.as_deref() == Some("page") || self.login.running.as_ref().is_some_and(|r| r.card.code_box);
         if wants_code && self.login.code.is_none() {
             self.login.code = Some(cx.new(|cx| InputState::new(window, cx).placeholder(say("sign_in.code_hint", &[]))));
@@ -257,7 +270,8 @@ impl Shell {
             let item = item?;
             let login = self.network.read(|app| chat_login::login_of(app, &item))?;
             let host = (self.frame.local.as_deref() != Some(item.host.as_str())).then(|| self.res_host_name(&item.host));
-            let card = chat_login::card_of(&login, host.as_deref());
+            let account = self.network.read(|app| chat_login::account_of(app, &item));
+            let card = chat_login::card_of(&login, host.as_deref(), account.as_ref());
             let done = card.done;
             (card, false, done)
         };
@@ -384,6 +398,7 @@ fn scene_card(which: &str) -> SignInCard {
                 turn: None,
             },
             Some("another machine"),
+            None,
         ),
     }
 }

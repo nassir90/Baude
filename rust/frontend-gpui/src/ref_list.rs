@@ -11,9 +11,10 @@ use client_core::{
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    UniformListScrollHandle, Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px, svg,
+    UniformListScrollHandle, Window, deferred, div, img, point, prelude::FluentBuilder, px, svg,
     uniform_list,
 };
+use gpui_kit::anchored;
 use gpui_kit::{
     ActiveTheme,
     input::{Enter, Escape, IndentInline, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},

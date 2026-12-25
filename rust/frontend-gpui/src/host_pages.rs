@@ -22,8 +22,9 @@ use client_core::{
 };
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::anchored;
 use crate::link_menu::LinkMenu as _;
 use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
@@ -678,7 +679,7 @@ pub trait HostPagesOps: HostPagesHost {
                     .into_any_element()
                 })
                 .collect();
-            gpui::deferred(gpui::anchored().child(kit::drop_list("list-add-host", rows, look, 220.)))
+            gpui::deferred(gpui_kit::anchored().child(kit::drop_list("list-add-host", rows, look, 220.)))
                 .with_priority(3)
         });
         let mut rows = vec![

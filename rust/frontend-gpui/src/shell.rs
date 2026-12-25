@@ -110,6 +110,7 @@ mod cycle_probe;
 mod bar_probe;
 mod switch_probe;
 mod freeze_scene;
+mod meta_long_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
@@ -304,7 +305,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
                 || cycle_probe::rest(&launch.scene).is_some()
                 || bar_probe::step(&launch.scene).is_some()
-                || switch_probe::rounds(&launch.scene).is_some();
+                || switch_probe::rounds(&launch.scene).is_some()
+                || meta_long_probe::turns(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
@@ -1857,6 +1859,10 @@ impl Shell {
         if let Some(rounds) = switch_probe::rounds(&launch.scene) {
             Self::switch_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
+        #[cfg(feature = "snapshot")]
+        if let Some(turns) = meta_long_probe::turns(&launch.scene) {
+            Self::meta_long(turns, window.window_handle(), cx);
+        }
         if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
@@ -2889,16 +2895,16 @@ impl Shell {
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
-    /// The history read again from its start (an older page come): each block that's as it was kept as the same block
-    /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
-    fn reshape_rebuilt(&mut self) {
-        use client_core::history;
-        use std::sync::Arc;
-        self.arcs = history::kept_blocks(&self.history.blocks, &self.arcs, true);
+    /// The blocks held as they're drawn, the list told only what changed (anew: all of it).
+    fn show_arcs(&mut self, anew: bool) {
         let old = Rc::clone(&self.shown);
-        let new = history::grouped(&self.arcs, &old);
+        let new = client_core::history::grouped(&self.arcs, &old);
         self.open_picture_runs(&new);
-        wells::reshape_rows(&self.list, &old, &new);
+        if anew {
+            self.list.reset(new.len());
+        } else {
+            wells::reshape_rows(&self.list, &old, &new);
+        }
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
             self.list.reset(blocks.len());
@@ -2908,40 +2914,21 @@ impl Shell {
         self.read_mesh_lines();
     }
 
+    /// The history read again from its start (an older page come): each block that's as it was kept as the same block
+    /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
+    fn reshape_rebuilt(&mut self) {
+        client_core::history::share(&mut self.arcs, &self.history, None, |_| None);
+        self.show_arcs(false);
+    }
+
     /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
     /// it unchanged but for those the update touched; None, all of them anew (the list reset).
     fn reshape(&mut self, keep: Option<usize>) {
         if keep.is_none() {
             self.collapse_room = None;
         }
-        use client_core::history::{self, ChatBlock};
-        use std::sync::Arc;
-        let blocks = &self.history.blocks;
-        let anew = keep.is_none();
-        let keep = keep.unwrap_or(0).min(blocks.len()).min(self.arcs.len());
-        self.arcs.truncate(keep);
-        for &i in &self.history.touched {
-            if i < keep {
-                self.arcs[i] = Arc::new(blocks[i].clone());
-            }
-        }
-        self.arcs.extend(blocks[keep..].iter().cloned().map(Arc::new));
-        let old = Rc::clone(&self.shown);
-        let new = history::grouped(&self.arcs, &old);
-        self.open_picture_runs(&new);
-        if anew {
-            self.list.reset(new.len());
-        } else {
-            let same = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-            wells::splice_rows(&self.list, old.len(), new.len(), same, 0);
-        }
-        self.shown = Rc::new(new);
-        if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
-            self.list.reset(blocks.len());
-            self.shown = blocks;
-        }
-        self.rekey();
-        self.read_mesh_lines();
+        client_core::history::share(&mut self.arcs, &self.history, Some(keep.unwrap_or(0)), |_| None);
+        self.show_arcs(keep.is_none());
     }
 
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't

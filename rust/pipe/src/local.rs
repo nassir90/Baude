@@ -151,7 +151,11 @@ impl PipeListener {
     /// The next client. Dropped before it's done, no client's lost; an error (no more instances to be had, say) is to
     /// be tried again in a moment.
     pub async fn accept(&mut self) -> io::Result<ServerStream> {
-        self.next.connect().await?;
+        if let Err(e) = self.next.connect().await {
+            // (this instance can't be: the next try is on another)
+            self.next = instance(&self.pipe, &self.only_me, false)?;
+            return Err(e);
+        }
         // (the next instance made before this one's handed on, or the pipe's gone in between)
         let next = instance(&self.pipe, &self.only_me, false)?;
         Ok(std::mem::replace(&mut self.next, next))

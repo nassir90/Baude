@@ -38,18 +38,9 @@ impl MenuAt {
         closed: impl Fn(&mut T) + 'static,
     ) -> Self {
         crate::press::begin(at, on, window);
-        let before = window.focused(cx);
         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
             // (as wide as GTK's popover menu at its narrowest)
-            let menu = menu.min_w(px(160.));
-            fill(
-                match before {
-                    Some(before) => menu.action_context(before),
-                    None => menu,
-                },
-                window,
-                cx,
-            )
+            fill(menu.min_w(px(160.)), window, cx)
         });
         menu.focus_handle(cx).focus(window, cx);
         let _closed = cx.subscribe(&menu, move |this, _, _: &DismissEvent, cx| {

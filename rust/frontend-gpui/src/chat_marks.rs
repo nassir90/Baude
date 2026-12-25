@@ -1,0 +1,195 @@
+//! What a chat's marked by, drawn alike in Baude's chats, Meta's and Record's: the prompt it was started with from
+//! outside, at its top (schema/ui/StartPrompt.element.json), and where it was compacted, with the summary that stands
+//! in for what came before (CompactMark.element.json), its heading kept at the top of the chat while it's read.
+
+use std::{cell::RefCell, rc::Rc};
+
+use client_core::copy::say;
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder, px, size,
+};
+use gpui_kit::ActiveTheme as _;
+
+use crate::ui::{column, icon, row};
+
+/// Past this, the prompt a chat was started with scrolls in its own box.
+const PROMPT_TALLEST: f32 = 260.;
+/// Small text (a heading's, a mark's) against the chat's.
+pub const SMALL: f32 = 0.85;
+
+/// The prompt a chat was started with from outside: a dim heading, the prompt (said: drawn as Markdown by the caller) in
+/// a box that scrolls once it's long, a rule under it. body: the chat's text size.
+pub fn start_prompt(id: impl Into<ElementId>, said: AnyElement, body: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    let rule = div().h(px(1.)).my(px(6.)).bg(cx.theme().border);
+    column()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div().opacity(0.6).text_size(px(body * SMALL)).font_weight(FontWeight::BOLD).child(say("chat_turns.started_with_prompt", &[])),
+        )
+        .child(gpui_kit::inner_scroll::inner_scroll(id, px(PROMPT_TALLEST), said, window, cx))
+        .child(rule)
+        .into_any_element()
+}
+
+/// Where a chat was compacted: a quiet line between two rules. failed: in the theme's red; running: a spinner after it.
+pub fn compact_line(line: String, failed: bool, running: bool, body: f32, cx: &App) -> gpui::Div {
+    use gpui_kit::Sizable as _;
+    let theme = cx.theme();
+    let rule = || div().flex_1().h(px(1.)).bg(theme.border);
+    row()
+        .gap(px(10.))
+        .w_full()
+        .child(rule())
+        .child(
+            row()
+                .gap(px(4.))
+                .flex_shrink(1.)
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_center()
+                        .text_size(px(body * SMALL))
+                        .text_color(if failed { theme.danger } else { theme.foreground })
+                        .opacity(if failed { 1. } else { 0.6 })
+                        .child(line),
+                )
+                .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))),
+        )
+        .child(rule())
+}
+
+/// The header of anything folded in a chat: its arrow (› closed, ⌄ open), then its words; its click is the caller's.
+pub fn disclosure(id: impl Into<ElementId>, open: bool, arrow: gpui::Hsla, words: gpui::Div) -> gpui::Stateful<gpui::Div> {
+    row()
+        .id(id)
+        .gap(px(6.))
+        .cursor_pointer()
+        .child(icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).text_color(arrow))
+        .child(words)
+}
+
+/// A summary's heading, folded or open. tools: the tools the conversation had used, said as it's pointed at.
+pub fn summary_heading(id: impl Into<ElementId>, open: bool, tools: String, body: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
+    disclosure(id, open, cx.theme().foreground, div().opacity(0.6).child(say("compaction.summary", &[])))
+        .text_size(px(body * SMALL))
+        .when(!tools.is_empty(), |el| {
+            el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tools.clone()).build(window, cx))
+        })
+}
+
+/// An open summary as it's laid out this frame, its heading at its top.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    /// What it's kept open by, and its block's place in the chat.
+    pub key: String,
+    pub index: usize,
+    pub tools: String,
+    bounds: Bounds<Pixels>,
+}
+
+thread_local! {
+    /// The open summaries of the chat being laid out, in order (pinned's begin to its end).
+    static OPEN: RefCell<Option<Vec<Open>>> = const { RefCell::new(None) };
+}
+
+/// In an open summary's box (its heading and its text): where that is, for its heading to be pinned.
+pub fn note_open(key: String, index: usize, tools: String) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            OPEN.with_borrow_mut(|open| {
+                if let Some(open) = open {
+                    open.push(Open { key, index, tools, bounds });
+                }
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+/// The one whose heading is above the view's top with the rest of it still in view, tall (the pinned heading) clear of
+/// its end.
+fn above(open: &[Open], view: Bounds<Pixels>, tall: Pixels) -> Option<&Open> {
+    open.iter().find(|o| o.bounds.top() < view.top() && o.bounds.bottom() > view.top() + tall)
+}
+
+/// A chat (what scrolls, filling its box) with an open summary's heading pinned over its top while that's scrolled above
+/// it and the summary's still in view. Folded: told which summary, by the heading pinned being clicked: the caller folds
+/// it and scrolls back to its mark. Nothing's drawn, or looked for, while none is open.
+pub fn pinned(chat: AnyElement, ground: gpui::Hsla, body: f32, fold: impl Fn(&Open, &mut Window, &mut App) + 'static) -> gpui::Div {
+    let fold = Rc::new(fold);
+    let begin = canvas(|_, _, _| OPEN.with_borrow_mut(|open| *open = Some(Vec::new())), |_, _, _, _| {});
+    let pin = canvas(
+        move |view, window, cx| {
+            let open = OPEN.with_borrow_mut(Option::take).filter(|open| !open.is_empty())?;
+            let mut made = None;
+            // (as tall as it's drawn: told from the first, they're all alike)
+            let mut tall = px(0.);
+            for _ in 0..2 {
+                let Some(found) = above(&open, view, tall).cloned() else { return None };
+                let (told, fold) = (found.clone(), Rc::clone(&fold));
+                let mut head = div()
+                    .w(found.bounds.size.width)
+                    .py(px(4.))
+                    .bg(ground)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .occlude()
+                    .child(
+                        summary_heading(SharedString::from(format!("pinned:{}", found.key)), true, found.tools.clone(), body, cx)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                fold(&told, window, cx);
+                            }),
+                    )
+                    .into_any_element();
+                tall = head.layout_as_root(size(AvailableSpace::Definite(found.bounds.size.width), AvailableSpace::MinContent), window, cx).height;
+                made = Some((head, found.bounds.left()));
+            }
+            let (mut head, left) = made?;
+            head.prepaint_at(point(left, view.top()), window, cx);
+            Some(head)
+        },
+        |_, head, window, cx| {
+            if let Some(mut head) = head {
+                head.paint(window, cx);
+            }
+        },
+    );
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(begin.absolute().size(px(0.)))
+        .child(chat)
+        .child(pin.absolute().inset_0().size_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_only_while_its_read_with_its_heading_gone() {
+        let at = |top: f32, tall: f32| Open {
+            key: String::new(), index: 0, tools: String::new(),
+            bounds: Bounds { origin: point(px(20.), px(top)), size: size(px(400.), px(tall)) },
+        };
+        let view = Bounds { origin: point(px(0.), px(100.)), size: size(px(600.), px(500.)) };
+        let pin = |open: &[Open]| above(open, view, px(24.)).map(|o| f32::from(o.bounds.top()));
+        // (its heading in view, at the very top too)
+        assert_eq!(pin(&[at(140., 2000.)]), None);
+        assert_eq!(pin(&[at(100., 2000.)]), None);
+        assert_eq!(pin(&[at(99., 2000.)]), Some(99.));
+        // (its end about to pass under the pinned heading, then gone)
+        assert_eq!(pin(&[at(-900., 1025.)]), Some(-900.));
+        assert_eq!(pin(&[at(-900., 1024.)]), None);
+        // (two open: the one being read)
+        assert_eq!(pin(&[at(-900., 600.), at(-280., 700.)]), Some(-280.));
+    }
+}

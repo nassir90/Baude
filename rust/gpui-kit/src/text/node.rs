@@ -430,19 +430,13 @@ impl CodeBlock {
         });
         // (a wheel over a block that can scroll that way scrolls the block alone, not the page under it too: the
         // content decides before the block scrolls, the wrapper stops the event after)
-        let taken = std::rc::Rc::new(std::cell::Cell::new(false));
-        let (decide, stop) = (taken.clone(), taken);
-        let peek = handle.clone();
+        let (inside, round) = crate::inner_scroll::wheel(&handle);
         div()
             .when(!options.is_last, |this| this.pb(style.paragraph_gap))
             .child(
                 div()
                     .relative()
-                    .on_scroll_wheel(move |_, _, cx| {
-                        if stop.replace(false) {
-                            cx.stop_propagation();
-                        }
-                    })
+                    .on_scroll(round)
                     .child(
                         div()
                             .id(("codeblock", key))
@@ -459,14 +453,7 @@ impl CodeBlock {
                             .track_scroll(&handle)
                             .child(
                                 div()
-                                    .on_scroll_wheel(move |ev, window, _| {
-                                        let dy = ev.delta.pixel_delta(window.line_height()).y;
-                                        let (at, most) = (peek.offset().y, peek.max_offset().y);
-                                        decide.set(
-                                            most > px(0.)
-                                                && ((dy > px(0.) && at < px(0.)) || (dy < px(0.) && -at < most)),
-                                        );
-                                    })
+                                    .on_scroll(inside)
                                     .child(Inline::new(
                                         "code",
                                         self.state.clone(),

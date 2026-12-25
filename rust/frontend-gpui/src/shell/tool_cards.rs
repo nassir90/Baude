@@ -264,18 +264,13 @@ pub(super) fn disclosure_head(
     index: usize,
 ) -> gpui::Stateful<gpui::Div> {
     let (shell, toggle_key) = (shell.clone(), (key.to_owned(), false));
-    let head = row();
+    let head = frontend_gpui::chat_marks::disclosure(SharedString::from(id), open, arrow, words);
     #[cfg(any(test, feature = "snapshot"))]
     let head = {
         let key = key.to_owned();
         head.on_children_prepainted(move |parts, _, _| super::disclosure_probe::laid_out(&key, parts))
     };
-    head.id(SharedString::from(id))
-        .gap(px(6.))
-        .cursor_pointer()
-        .child(icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).text_color(arrow))
-        .child(words)
-        .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
+    head.on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
 }
 
 /// A run of calls folded into one line: "› 5 tool calls, 1 failed", a spinner after it while one

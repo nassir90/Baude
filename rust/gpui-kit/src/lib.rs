@@ -27,6 +27,7 @@ pub mod dialog;
 pub mod divider;
 pub mod highlighter;
 pub mod history;
+pub mod inner_scroll;
 pub mod input;
 pub mod kbd;
 pub mod label;

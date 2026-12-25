@@ -3896,13 +3896,10 @@ pub(super) fn transcript_item_beside(
             ))
         }
         // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours)
-        ChatBlock::StartPrompt(text) => div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_turns.started_with_prompt", &[])))
-            .child(markdown("start-prompt", text, window, cx))
-            .child(div().h(px(1.)).my(px(6.)).bg(theme.border)),
+        ChatBlock::StartPrompt(text) => {
+            let said = markdown("start-prompt", text, window, cx).into_any_element();
+            column().child(frontend_gpui::chat_marks::start_prompt(("start-prompt-box", key), said, metrics.body, window, cx))
+        }
         ChatBlock::User(text) => row().justify_end().items_end().gap(px(6.)).children(beside.take()).child(
             skin.dress(
                 div()
@@ -3958,30 +3955,9 @@ pub(super) fn transcript_item_beside(
         ChatBlock::Compaction(compaction) => {
             use client_core::history::CompactState;
             let failed = matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished);
-            let rule = || div().flex_1().h(px(1.)).bg(theme.border);
-            let line = row()
-                .gap(px(10.))
-                .w_full()
-                .child(rule())
-                .child(
-                    row()
-                        .gap(px(4.))
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_center()
-                                .text_size(px(metrics.body * 0.85))
-                                .text_color(if failed { theme.danger } else { theme.foreground })
-                                .opacity(if failed { 1. } else { 0.6 })
-                                .child(compaction.line()),
-                        )
-                        .when(matches!(compaction.state, CompactState::Running(_)), |el| {
-                            el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
-                        }),
-                )
-                .child(rule());
+            let line = frontend_gpui::chat_marks::compact_line(
+                compaction.line(), failed, matches!(compaction.state, CompactState::Running(_)), metrics.body, cx,
+            );
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
             let key = format!("compaction:{:x}", frontend_gpui::ui::hash(summary.as_deref().unwrap_or("")));
             column().child(column()

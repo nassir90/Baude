@@ -2131,6 +2131,17 @@ pub(crate) enum ChildStopped {
     Disabled,
 }
 
+/// at as an agent's told it: its time here, with its date unless that's today.
+pub(crate) fn local_time(at: f64) -> String {
+    let z = crate::platform::local_zoned(at as i64);
+    let time = format!("{:02}:{:02}", z.hour(), z.minute());
+    if crate::platform::local_zoned(crate::state::now() as i64).date() == z.date() {
+        time
+    } else {
+        format!("{} {time}", z.date())
+    }
+}
+
 /// A chat another started (spawned_by, on this host) stopped as its subscription can't carry it on: the chat that
 /// started it told, as a message from it between its turns, which chat and why (BaudeInternal#658). One kept at a
 /// time per chat.
@@ -2142,14 +2153,7 @@ pub(crate) fn tell_parent(server: &mut Server, sid: &str, title: Option<String>,
     let chat = || ("chat", title.as_str().into());
     let text = match why {
         ChildStopped::Limit(Some(at)) => {
-            let z = crate::platform::local_zoned(at as i64);
-            let today = crate::platform::local_zoned(crate::state::now() as i64).date() == z.date();
-            let time = if today {
-                format!("{:02}:{:02}", z.hour(), z.minute())
-            } else {
-                format!("{} {:02}:{:02}", z.date(), z.hour(), z.minute())
-            };
-            wording::say("child_stopped.limit_until", &[chat(), ("time", time.into())])
+            wording::say("child_stopped.limit_until", &[chat(), ("time", local_time(at).into())])
         }
         ChildStopped::Limit(None) => wording::say("child_stopped.limit", &[chat()]),
         ChildStopped::Disabled => wording::say("child_stopped.disabled", &[chat()]),

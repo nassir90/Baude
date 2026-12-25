@@ -1,0 +1,7 @@
+{
+ "id": "759-scene-pointer",
+ "rows": [],
+ "feature": "A scripted run's clicks and pointer are its own",
+ "check": "Given an app run off the screen for a picture or a check (--snapshot), when the machine's own pointer is anywhere, moves, or is read in after every step of the script, then nothing in the run is hovered, scrolled, let go of or closed by it: the pointer is where the script last put it, with the button the script holds, and before the script moves it, over nothing. A button or menu item the script presses is found by its name where it's drawn then, so one put in beside it changes nothing. A run of minutes goes on at its pace on a Mac, though its window is never shown.",
+ "gpui": "BAUDE_SCENE_JOLT=1 with SHOT=chat SIZE=1250x1500 SCENE_SETUP=rust/scenes/media.sh EXTRA=\"--scene select-edge --scene wait:45000\" rust/scenes/scenes.sh OUT, and the same with --scene voice:viewer-mic:PICTURE, or --scene linked-web --scene voice:frame-links; ASKCHAT=1 SHOT=inbox-ask SCENE_SETUP=rust/scenes/lossy.sh EXTRA=\"--scene voice:lost-answer:ask --scene wait:20000\" is done in under 90 s; cargo test -p gpui-kit scene"
+}

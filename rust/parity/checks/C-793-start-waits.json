@@ -1,0 +1,7 @@
+{
+  "id": "C-793-start-waits",
+  "rows": [],
+  "feature": "A chat started with its first message while its subscription is disabled or used up",
+  "check": "Given a subscription that's disabled in Settings, when a chat's agent starts another on it with start_session, then the new chat is in the left bar with its message shown as queued, no turn begins in it, and the agent that started it is told at once that it waits, and why. The line of that call in the first chat says it's waiting for its subscription. Enable the subscription: the message is sent once, and the answer comes to the first chat as a message from the new one. The same with a subscription that's used up until its limit resets. A chat that messages one whose subscription is out is told the same. What the host itself has for such a chat (a task's question to its Bot, the answer to an Inbox ask, what Auto-fix found, another chat's answer) waits too, and reaches it once the subscription is back.",
+  "gpui": "--open chat of a chat started with a message on a host whose subscription is disabled"
+}

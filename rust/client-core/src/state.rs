@@ -837,6 +837,39 @@ mod settle_tests {
         assert_eq!(left(&transcript), ["c"]);
     }
 
+    /// BaudeInternal#803: what's held starts part way through a long line (a big file an agent read), and its host's
+    /// answer to the page before goes on past that line's end, as it sends whole lines, 512 KB at a time.
+    #[test]
+    fn earlier_pages_come_on_through_a_line_longer_than_a_page() {
+        use crate::chat::{Newest, TRANSCRIPT_PAGE};
+        let row = |id: &str, long: usize| format!("{}\n", serde_json::json!({"type": "user", "uuid": id, "message": {"content": "r".repeat(long)}}));
+        let file = row("first", 10) + &row("long", 1_620_000) + &row("last", 60);
+        let (file, size) = (file.as_bytes(), file.len() as u64);
+        // (daemon-core state.rs read_lines: read a page at a time till there's a line's end, then sent up to the last)
+        let read = |t: &mut Transcript, from: u64, limit: u64| {
+            let mut to = from;
+            while to < size && !file[from as usize..to as usize].contains(&b'\n') {
+                to = (to + limit).min(size);
+            }
+            let to = from as usize + file[from as usize..to as usize].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+            t.seed_bytes(from, size, file[from as usize..to].to_vec());
+        };
+        let mut t = Transcript { at_newest: Some(0), ..Default::default() };
+        let Newest { from, rest } = Newest::of(size);
+        read(&mut t, from, size - from);
+        let first = t.held().unwrap().0;
+        read(&mut t, rest, first - rest);
+        assert_eq!(t.held(), Some((rest, size)));
+        for _ in 0..4 {
+            let (first, _) = t.held().unwrap();
+            let from = first.saturating_sub(TRANSCRIPT_PAGE);
+            read(&mut t, from, first - from);
+            assert!(t.held().unwrap().0 < first, "nothing earlier than {first} came");
+        }
+        assert_eq!(t.held(), Some((0, size)));
+        assert_eq!(t.chunks.values().flat_map(|c| c.bytes.iter().copied()).collect::<Vec<_>>(), file);
+    }
+
     #[test]
     fn a_message_said_in_a_chat_not_read_is_placed_by_how_long_its_host_said_it_was() {
         let mut transcript = Transcript::default();
@@ -1153,6 +1186,9 @@ impl Transcript {
             && !self.chunks.values().any(|old| old.next == chunk.offset)
             // (the newline ending the page doesn't count: a page before what's held ends where a line starts)
             && let Some(at) = chunk.bytes[..chunk.bytes.len().saturating_sub(1)].iter().position(|b| *b == b'\n')
+            // (nor a line what's held starts part way through, or right after: the page brings more of it, and goes on
+            // past its end, as its host sends whole lines. Dropped, nothing earlier ever came)
+            && self.chunks.range(chunk.offset + 1..=chunk.offset + at as u64 + 1).next().is_none()
         {
             chunk.offset += at as u64 + 1;
             chunk.bytes = Arc::from(&chunk.bytes[at + 1..]);

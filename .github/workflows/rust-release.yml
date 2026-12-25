@@ -74,79 +74,16 @@ jobs:
       # A row's known gap: its build is tried, and a failure is reported in the release notes without failing the run.
       GAP: ${{ matrix.gap }}
     steps:
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
-          case "${{ matrix.app }}" in
-            gpui) extra="clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev
-                         libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev
-                         libgtk-3-dev libwebkit2gtk-4.1-dev" ;;
-            *) extra= ;;
-          esac
-          $sudo apt-get update -q
-          DEBIAN_FRONTEND=noninteractive $sudo apt-get install -yq --no-install-recommends \
-            build-essential pkg-config curl ca-certificates git python3 xz-utils zstd $extra
-
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          key: ${{ matrix.app }}-${{ matrix.target }}
-          save-if: ${{ github.event_name == 'push' }}
-
-      - name: macOS Metal shader compiler
-        if: runner.os == 'macOS' && matrix.app == 'gpui'
-        run: |
-          if xcrun metal --version >/dev/null 2>&1 \
-             || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version >/dev/null 2>&1; }; then
-            echo "FEATURES=gpui" >> "$GITHUB_ENV"
-          else
-            echo "::warning title=GPUI shaders::No Metal compiler on this runner: shaders compile when the app starts"
-            echo "FEATURES=runtime-shaders" >> "$GITHUB_ENV"
-          fi
-
-      - name: Version
-        working-directory: rust
-        run: |
-          sed -i.bak -E '/^\[workspace.package\]/,/^\[/ s/^version = ".*"/version = "'"$VERSION"'"/' Cargo.toml
-          rm Cargo.toml.bak
-          grep -m1 '^version' Cargo.toml
-
-      - id: build
-        name: Build
-        continue-on-error: ${{ matrix.gap != '' }}
-        working-directory: rust
-        run: |
-          # (sherpa-onnx-sys fetches its static library in its build script, unpacked under target/sherpa-onnx-prebuilt
-          # and reused whenever its lib folder is there: the build cache gives that folder back without the library,
-          # so every GPUI build failed with "could not find native static library sherpa-onnx-c-api".
-          # The unpacked copy is dropped and the build script run again, so it fetches the library afresh)
-          rm -rf target/sherpa-onnx-prebuilt
-          cargo clean --release -p sherpa-onnx-sys || true
-          case "${{ matrix.app }}" in
-            daemon) cargo build --release -p baude-daemon --features integrations ;;
-            gpui) cargo build --release -p frontend-gpui --features "${FEATURES:-gpui}" ;;
-          esac
-          # (the companion apps beside the desktop, drawn by GPUI too: Emission, Multiplex and Record on Linux and macOS)
-          case "${{ matrix.app }}-${{ runner.os }}" in
-            gpui-Linux|gpui-macOS) cargo build --release -p emission -p multiplex -p record --features "emission/${FEATURES:-gpui},multiplex/${FEATURES:-gpui},record/${FEATURES:-gpui}" ;;
-          esac
-
-      - name: cargo-packager
-        if: steps.build.outcome == 'success' && runner.os == 'macOS' && matrix.app != 'daemon'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-packager
-
+      # (every step from the toolchain to rust/dist/: shared with mac-packages.yml, which builds what no runner took)
       - id: package
-        name: Package
-        if: steps.build.outcome == 'success'
+        name: Build and package
         continue-on-error: ${{ matrix.gap != '' }}
-        run: rust/packaging/package.sh "${{ matrix.app }}" "${{ matrix.target }}" "$VERSION"
+        uses: ./.github/actions/rust-package
+        with:
+          app: ${{ matrix.app }}
+          target: ${{ matrix.target }}
 
       - name: Upload package
         if: steps.package.outcome == 'success'

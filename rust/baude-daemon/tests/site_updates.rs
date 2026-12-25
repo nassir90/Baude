@@ -315,3 +315,27 @@ fn an_update_restarted_by_hand_at_once_is_kept_and_one_that_dies_is_put_back() {
     assert_eq!(crashed, json!([10, null, 11]));
     assert_eq!(host.landed(), [10]);
 }
+
+/// Restarted in place (the same process, so its children too) with a link's ssh and terminals up, over and over: what
+/// the one before had started is collected as it ends (BaudeInternal#774).
+#[test]
+fn a_host_restarted_in_place_leaves_no_ended_programs_uncollected() {
+    let host = Host::start(&[("BAUDE_SSH", "/bin/cat")]);
+    let ended = || {
+        let out = Command::new("ps").args(["-axo", "ppid=,stat="]).output().unwrap();
+        let me = host.child.id().to_string();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|f| f[0] == me && f[1].starts_with('Z')).count()
+    };
+    host.ask(&json!({"op": "link", "where": {"via": "ssh", "dest": "far"}, "req": 1}));
+    let mut left = vec![];
+    for _ in 0..3 {
+        let _busy = [host.busy(), host.busy()];
+        std::thread::sleep(Duration::from_millis(500));
+        host.force_restart();
+        until(5, || ended() == 0);
+        left.push(ended());
+    }
+    println!("ended and uncollected after each restart: {left:?}");
+    assert_eq!(left, [0, 0, 0]);
+}

@@ -31,11 +31,11 @@ use gpui_kit::{
 
 use client_core::wire::types::SessionState;
 use frontend_gpui::chat_find::Scroller;
+use frontend_gpui::{composer_corner::{self, Corner}, message_box};
 use frontend_gpui::meta_forms::MetaFormsOps as _;
 
 use super::{
     Shell,
-    composer_corner::{self, Corner},
     view::{Metrics, column, row},
 };
 
@@ -137,20 +137,18 @@ const KEYS: usize = 1 << 48;
 impl MetaPage {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let input = cx.new(|cx| {
-            // (several lines, as GTK's message box: Enter sends, Shift+Enter a new line (meta_composer's keys))
-            // (Markdown as it's typed, as every message box)
-            frontend_gpui::page_looks::message(InputState::new(window, cx).auto_grow(1, 8))
+            message_box::dress(InputState::new(window, cx), 8)
                 // (its first line: the rest is the tooltip's, and a box's placeholder is one line)
                 .placeholder(
-                    say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
+                    say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", message_box::send_key().into())])
                         .lines()
                         .next()
                         .unwrap_or_default()
                         .to_owned(),
                 )
         });
+        message_box::follow_bullets(&input, window, cx);
         cx.subscribe_in(&input, window, |_: &mut Shell, _, event, _, cx| {
-            // (Enter's sending is the box's keys' (meta_composer): a multi-line box's own Enter makes a new line)
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
@@ -525,7 +523,7 @@ impl Shell {
         let text = text.clone();
         self.meta.input.update(cx, |input, cx| {
             revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
-            input.set_value(text, window, cx);
+            message_box::put_back(input, &text, window, cx);
             input.focus(window, cx);
         });
         self.meta.list.remeasure();
@@ -624,7 +622,7 @@ impl Shell {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| input.update(cx, |i, cx| {
                 let now = super::outgoing::after(&i.value(), &text);
-                i.set_value(now, window, cx);
+                message_box::put_back(i, &now, window, cx);
             }));
         });
     }
@@ -1284,7 +1282,7 @@ impl Shell{
         if prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
             let hint = if prompt.is_empty() {
-                say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
+                say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", message_box::send_key().into())])
                     .lines().next().unwrap_or_default().to_owned()
             } else { String::new() };
             self.meta.input.update(cx, |input,cx| {
@@ -1417,11 +1415,7 @@ impl Shell{
                 cx.spawn_in(window,async move |weak,cx|{
                     if let Ok(Ok(Some(paths)))=paths.await {
                         let _=weak.update_in(cx,|this,window,cx|{
-                            this.meta.input.update(cx,|input,cx|{
-                                let mut text=input.value().to_string();
-                                for path in paths {text.push_str(&format!(" {path:?} "));}
-                                input.set_value(text,window,cx);
-                            });
+                            this.meta.input.update(cx, |input, cx| message_box::name_files(input, &paths, window, cx));
                         });
                     }
                 }).detach();
@@ -1458,22 +1452,19 @@ impl Shell{
                 }))
         });
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
-        let corner = Corner::default().button(Some(plus)).chip(hold).button(submit).button(talk).button(cancel);
+        let corner = Corner::default().line(window.rem_size() * 1.25).button(Some(plus)).chip(hold).button(submit).button(talk).button(cancel);
         row().relative().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
             .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
-            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
-            // line via gpui_kit::input::ShiftEnter, as GTK's Meta box)
-            // (the box's Enter action caught before its own, which makes a new line: bindings run before key listeners)
-            // (⌘↵ sends too, as the chat's box: it did nothing here)
-            .child(div().flex_1().min_w_0().capture_action(cx.listener(|this, _: &gpui_kit::input::Enter, window, cx| {
-                // (an input method composing: its Enter commits the text; nothing sent, no new line)
-                if !this.meta.input.read(cx).is_composing() {
-                    this.meta_send(window, cx);
+            // (dictated into: Enter sends what's in it, as in the chat's box)
+            .child(message_box::keys(div().flex_1().min_w_0().capture_action(cx.listener(|this, enter: &gpui_kit::input::Enter, window, cx| {
+                let again = this.enter_again();
+                // (an input method's Enter commits its text: the box's own keys see to it)
+                if !enter.secondary && !this.meta.input.read(cx).is_composing() && this.enter_sends_dictated(again, window, cx) {
+                    cx.stop_propagation();
                 }
-                cx.stop_propagation();
-            })).child(
+            })), &self.meta.input, |this: &mut Self, window, cx| this.meta_send(window, cx), cx).child(
                 self.voice_field(true, &corner, window, cx)))
             .child(corner.over(cx))
             .into_any_element()

@@ -7,26 +7,6 @@
 
 
 use client_core::markdown_box as md;
-use gpui::{Context, Entity, Window};
-use gpui_kit::input::InputState;
-use super::Shell;
-
-pub(super) fn indent_message(input: &Entity<InputState>, step: i32, window: &mut Window, cx: &mut Context<Shell>) {
-    let editor = input.read(cx);
-    if editor.is_composing() {
-        return;
-    }
-    let text = editor.value().to_string();
-    let selection = editor.selection_range();
-    let reversed = !selection.is_empty() && editor.cursor() == selection.start;
-    if let Some((next, kept)) = client_core::composer::indent_selection(&text, selection, step) {
-        input.update(cx, |editor, cx| {
-            editor.replace_range(0..text.len(), next, window, cx);
-            editor.restore_selection(kept, reversed, cx);
-        });
-        cx.stop_propagation();
-    }
-}
 
 impl super::Shell {
     /// "- " made a real bullet in the chat's box as it's written (markdown_box::bullets_to_make, as GTK's box): a

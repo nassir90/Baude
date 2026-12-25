@@ -2,6 +2,7 @@
 //! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
+use frontend_gpui::composer_corner::{self, Corner, HOLD_WORDS};
 #[allow(unused_imports)]
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{collections::BTreeSet, rc::Rc};
@@ -30,7 +31,6 @@ use gpui_kit::{
 };
 
 use super::{
-    composer_corner::{self, Corner, HOLD_WORDS},
     Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
 };
@@ -3197,7 +3197,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx)))
         });
-        let corner = Corner::default().button(Some(attach)).chip(hold).button(work_mic)
+        let corner = Corner::default().line(window.rem_size() * 1.25).button(Some(attach)).chip(hold).button(work_mic)
             .button((!holding || working || voice).then_some(send));
         // (over the buttons, on no one of them: whichever is there while it's open)
         let picker = (self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive).then(|| {

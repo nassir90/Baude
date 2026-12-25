@@ -277,8 +277,7 @@ impl Shell {
     /// The message box a well writes in: Enter a new line, ⌘↵ sends, typing kept by the chat's host (only the active
     /// well's box acts: another's is the active one's once it's clicked).
     pub(super) fn make_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let composer = cx.new(|cx| frontend_gpui::page_looks::message(InputState::new(window, cx).auto_grow(1, 10))
-            .format_paste(client_core::markdown_box::pasted_list));
+        let composer = cx.new(|cx| frontend_gpui::message_box::dress(InputState::new(window, cx), 10));
         Self::watch_composer(&composer, window, cx);
         composer
     }

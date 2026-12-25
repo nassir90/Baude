@@ -165,6 +165,7 @@ fn stepped<'a>(rows: &[(&'a str, bool)], at: Option<&str>, by: isize) -> Option<
 impl RenderOnce for PickList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { id, search, searched, rows, ink, max, none, click_lights, on_pick, on_close, foot } = self;
+        let ticks = rows.iter().any(|r| r.ticked);
         let typed = if searched { words(&search.read(cx).value()) } else { Vec::new() };
         let shown: Vec<PickRow> = rows
             .into_iter()
@@ -239,7 +240,7 @@ impl RenderOnce for PickList {
                 div().flex().items_center().gap(px(8.))
                     .child(div().flex_1().min_w_0().truncate().child(r.label))
                     .children(r.tail.map(|t| div().flex_none().text_size(px(12.)).text_color(ink.dim).child(t))),
-                r.ticked,
+                ticks.then_some(r.ticked),
                 ink.fg,
             )
             .flex_none()

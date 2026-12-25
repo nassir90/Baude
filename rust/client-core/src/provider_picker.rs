@@ -142,7 +142,7 @@ pub fn sample(apple: bool) -> Picker {
         provider: p.into(),
         source: v.into(),
         value: v.into(),
-        label: "Sample".into(),
+        label: if apple { "Apple Foundation Model" } else { "Sample" }.into(),
     });
     Picker {
         choices: choices.into(),

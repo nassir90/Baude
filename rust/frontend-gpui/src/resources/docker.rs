@@ -5,7 +5,7 @@
 //! is asked of the host picked in the window's host dropdown (this machine's too), through the docker and
 //! docker_follow ops; a shell is a terminal run there, its command the host's.
 
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use client_core::{
     copy::say,
@@ -19,7 +19,7 @@ use super::{
     Details, Frame, RowAct, RowParts, Side, Which,
     dock::{Kind, Logs, Tab},
 };
-use super::{Item, OnPick, ResAsk, ResourcesHost};
+use super::{ResAsk, ResourcesHost};
 use super::ResCore;
 
 /// A scene's asks once the view's read (`--open docker:<page>[,select|logs|logs:<name>|remove|filter:<n>]`).

@@ -115,12 +115,13 @@ pub fn search_list(
 }
 
 pub fn model_row(id:SharedString,mark:AnyElement,label:&str,on:bool,fg:Hsla)->gpui::Stateful<gpui::Div>{
-    palette_row(id, Some(mark), meta_settings::ellipsize(label, LONG), on, fg)
+    palette_row(id, Some(mark), meta_settings::ellipsize(label, LONG), Some(on), fg)
 }
 
-/// The label can carry search highlighting while keeping the palette's tick and spacing.
+/// The label can carry search highlighting while keeping the palette's tick and spacing. on: whether it's ticked; None:
+/// no room kept for a tick.
 pub fn palette_row(
-    id: SharedString, mark: Option<AnyElement>, label: impl IntoElement, on: bool, fg: Hsla,
+    id: SharedString, mark: Option<AnyElement>, label: impl IntoElement, on: Option<bool>, fg: Hsla,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -133,7 +134,7 @@ pub fn palette_row(
         .text_color(fg)
         .children(mark)
         .child(div().flex_1().overflow_hidden().child(label))
-        .child(kit::icon("adwaita/object-select-symbolic.svg", 16.)
+        .children(on.map(|on| kit::icon("adwaita/object-select-symbolic.svg", 16.)
             .text_color(fg)
-            .when(!on, |i| i.opacity(0.)))
+            .when(!on, |i| i.opacity(0.))))
 }

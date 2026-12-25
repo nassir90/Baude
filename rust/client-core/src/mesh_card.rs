@@ -90,6 +90,8 @@ pub enum Mark {
     Done,
     Error,
     Interrupted,
+    /// Its subscription's out: nothing's begun (a zzz, as its row in the sidebar has).
+    Asleep,
 }
 
 /// What a head draws of it.
@@ -179,6 +181,8 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         })
         .flatten()
         .map(|why| why.split_whitespace().collect::<Vec<_>>().join(" "));
+    // (sent since, its subscription back: nothing to say)
+    let asleep = reply.waiting.is_some() && listed.as_ref().is_none_or(|(_, _, c)| crate::chat::subscription_out(c).is_some());
     let mark = if call.failed || failure.is_some() || lost_answer {
         Mark::Error
     } else if call.interrupted && call.output.is_none() {
@@ -187,6 +191,8 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         Mark::Running
     } else if failed {
         Mark::Error
+    } else if asleep {
+        Mark::Asleep
     } else {
         Mark::Done
     };
@@ -232,11 +238,8 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         bits.push(say("mesh_card.lost", &[]));
     } else if chat_state == Some(SessionState::Waiting) {
         bits.push(say("mesh_card.waiting", &[]));
-    } else if reply.waiting.is_some() {
-        // (sent since, its subscription back: nothing to say)
-        if listed.as_ref().is_none_or(|(_, _, c)| crate::chat::subscription_out(c).is_some()) {
-            bits.push(say("mesh_card.subscription", &[]));
-        }
+    } else if asleep {
+        bits.push(say("mesh_card.subscription", &[]));
     } else if reply.still_working == Some(true) {
         bits.push(say(if chat_state == Some(SessionState::Working) { "mesh_card.still_working" } else { "mesh_card.stopped_waiting" }, &[]));
     } else if reply.sent == Some(true) {
@@ -317,6 +320,28 @@ mod tests {
         assert_eq!(l.title, "Look at this");
         assert_eq!(l.sub, "lost the connection to its host before it answered");
         assert_eq!(l.answer, Some(("half".into(), false)));
+    }
+
+    #[test]
+    fn a_start_whose_subscription_is_out_says_it_waits_until_its_back() {
+        let mut app = AppState::default();
+        let c = call(
+            "mcp__mesh__start_session",
+            serde_json::json!({"title": "Count the jars", "prompt": "Count them"}),
+            Some(r#"{"session":"s","host_name":"studio","waiting":"It hasn't been sent yet","notify":true}"#),
+        );
+        let l = line(&c, None, &app).unwrap();
+        assert_eq!((l.mark, l.sub.as_str(), l.answer), (Mark::Asleep, "studio · waiting for its subscription", None));
+        let mut host = crate::hosts::Remote::new(0, "test".into(), Default::default(), crate::hosts::FoundBy::Local);
+        let mut listed = |chat: &str| {
+            host.chats = serde_json::from_str(chat).unwrap();
+            app.hosts.remotes.insert("test".into(), host.clone());
+            line(&c, None, &app).unwrap()
+        };
+        assert_eq!(listed(r#"[{"id":"s","state":"idle","account_disabled":true}]"#).mark, Mark::Asleep);
+        assert_eq!(listed(r#"[{"id":"s","state":"working"}]"#).mark, Mark::Running);
+        let sent = listed(r#"[{"id":"s","state":"idle"}]"#);
+        assert_eq!((sent.mark, sent.sub.as_str()), (Mark::Done, "studio"));
     }
 
     #[test]

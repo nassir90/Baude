@@ -4414,14 +4414,20 @@ fn queued_turns(
                 )
             })
             .child(
-                div()
+                column()
                     .max_w(relative(0.86))
+                    .gap(px(4.))
                     .text_size(px(m.body))
                     .rounded(px(bubble))
                     .bg(theme.foreground.opacity(0.07))
                     .text_color(theme.foreground.opacity(0.55))
                     .px(px(12.))
                     .py(px(pad))
+                    // (another chat's, or a task's: who it's from, as it'll say once it's sent)
+                    .when_some(turn.sender.as_ref().and_then(Option::as_ref), |el, from| {
+                        let from = client_core::held::sender_of(from).from_line().join(" · ");
+                        el.child(div().text_size(px(m.caption)).text_color(theme.muted_foreground).text_right().child(from))
+                    })
                     .child(words),
             );
         // (each in the chat's column, as far from the one above as two sent messages are: C-20)

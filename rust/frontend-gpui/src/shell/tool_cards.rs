@@ -1509,6 +1509,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         Mark::Interrupted => icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
         Mark::Error => icon("adwaita/window-close-symbolic.svg").text_color(theme.danger).into_any_element(),
         Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),
+        Mark::Asleep => icon("baude/baude-sleeping-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
     };
     let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
     let unread = mesh_unread(tool);

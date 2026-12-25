@@ -811,3 +811,104 @@ fn mlx_put(hub: &Path, found: &MlxWhere, from: From, progress: &dyn Fn(u64)) -> 
     Ok(snap)
 }
 
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    const TINY: &[u8] = b"weights, all of them";
+
+    fn tiny(files: &[(&str, u64)]) -> MlxWhere {
+        MlxWhere {
+            repo: "org/Tiny".into(),
+            dir: "/elsewhere".into(),
+            revision: "abc123".into(),
+            files: files.iter().map(|(n, size)| MlxFile { name: (*n).into(), size: *size }).collect(),
+            size: files.iter().map(|(_, s)| s).sum(),
+        }
+    }
+
+    /// A host that sends its files, whole or from where it's asked, cut at most bytes.
+    fn host(asked: &RefCell<Vec<(String, u64)>>, ranges: bool, most: usize) -> impl Fn(&str, u64) -> Result<(bool, Box<dyn Read>), String> {
+        move |name, start| {
+            asked.borrow_mut().push((name.to_owned(), start));
+            let from = if ranges { start as usize } else { 0 };
+            let bytes = TINY[from..].iter().copied().take(most).collect::<Vec<_>>();
+            Ok((!ranges || start == 0, Box::new(io::Cursor::new(bytes)) as Box<dyn Read>))
+        }
+    }
+
+    #[test]
+    fn a_copy_cut_short_goes_on_from_where_it_stopped() {
+        let hub = tempfile::tempdir().unwrap();
+        let all = TINY.len() as u64;
+        let model = tiny(&[("config.json", all), ("part/model.safetensors", all)]);
+        let (asked, at) = (RefCell::new(vec![]), Cell::new(0));
+        let progress = |n: u64| at.set(n);
+        let short = mlx_put(hub.path(), &model, &host(&asked, true, 5), &progress).unwrap_err();
+        assert!(short.contains("came short (5 of 20 bytes)"), "{short}");
+        let root = hub.path().join("models--org--Tiny");
+        assert!(!root.join("refs/main").exists() && hub_snapshot(&root).is_none_or(|s| !s.join("config.json").exists()));
+        let folder = mlx_put(hub.path(), &model, &host(&asked, true, 99), &progress).unwrap();
+        assert_eq!(asked.borrow()[1..], [("config.json".to_owned(), 5), ("part/model.safetensors".to_owned(), 0)]);
+        assert_eq!((fs::read(folder.join("config.json")).unwrap(), at.get()), (TINY.to_vec(), all * 2));
+        assert_eq!(fs::read(folder.join("part/model.safetensors")).unwrap(), TINY);
+        assert_eq!(hub_snapshot(&root).unwrap(), folder);
+        // (all there: nothing asked for again)
+        asked.borrow_mut().clear();
+        mlx_put(hub.path(), &model, &host(&asked, true, 99), &progress).unwrap();
+        assert!(asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_host_that_sends_the_whole_file_again_is_written_from_the_start() {
+        let hub = tempfile::tempdir().unwrap();
+        let model = tiny(&[("config.json", TINY.len() as u64)]);
+        let asked = RefCell::new(vec![]);
+        mlx_put(hub.path(), &model, &host(&asked, false, 7), &|_| ()).unwrap_err();
+        let folder = mlx_put(hub.path(), &model, &host(&asked, false, 99), &|_| ()).unwrap();
+        assert_eq!(fs::read(folder.join("config.json")).unwrap(), TINY);
+    }
+
+    #[test]
+    fn nothing_is_written_outside_the_models_folder() {
+        let hub = tempfile::tempdir().unwrap();
+        let asked = RefCell::new(vec![]);
+        for name in ["../escape", "a/../../escape", "/etc/escape"] {
+            assert!(mlx_put(hub.path(), &tiny(&[(name, 1)]), &host(&asked, true, 99), &|_| ()).is_err(), "{name}");
+        }
+        for (repo, revision) in [("org/../x", "abc"), ("org/Tiny", "../../x"), ("org/Tiny", "..")] {
+            let model = MlxWhere { repo: repo.into(), revision: revision.into(), ..tiny(&[("config.json", 1)]) };
+            assert!(mlx_put(hub.path(), &model, &host(&asked, true, 99), &|_| ()).is_err(), "{repo} {revision}");
+        }
+        assert!(asked.borrow().is_empty() && fs::read_dir(hub.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_pull_is_followed_to_its_end() {
+        let said = RefCell::new(vec![]);
+        let follow = |lines: &str| follow_pull(lines.as_bytes(), &|n| said.borrow_mut().push(n));
+        let pull = [
+            r#"{"status":"pulling manifest"}"#,
+            r#"{"status":"pulling a","digest":"sha256:a","total":100,"completed":40}"#,
+            r#"{"status":"pulling b","digest":"sha256:b","total":10}"#,
+            r#"{"status":"pulling b","digest":"sha256:b","total":10,"completed":10}"#,
+        ]
+        .join("\n");
+        assert_eq!(follow(&format!("{pull}\n{}", r#"{"status":"success"}"#)), Ok(()));
+        assert_eq!(*said.borrow(), [40, 100, 110]);
+        assert!(follow(&pull).unwrap_err().contains("ended at"));
+        assert_eq!(follow(r#"{"error":"no space left"}"#), Err("Ollama: no space left".into()));
+    }
+
+    #[test]
+    fn a_host_is_named_as_its_said() {
+        let member = |id: &str, name: &str| Member { id: id.into(), name: name.into() };
+        let all = || vec![member("m1", "Desk"), member("m2", "Loft"), member("m3", "loft")];
+        assert_eq!(pick(all(), "desk"), Ok(member("m1", "Desk")));
+        assert_eq!(pick(all(), "m3"), Ok(member("m3", "loft")));
+        assert!(pick(all(), "Loft").unwrap_err().contains("m2 or m3"));
+        assert!(pick(all(), "Attic").unwrap_err().contains("Desk, Loft"));
+        assert!(pick(vec![], "Desk").unwrap_err().contains("none is linked"));
+    }
+}

@@ -370,7 +370,7 @@ impl Shell {
     fn meta_working(&self) -> bool {
         let Some(chat) = self.meta.chat() else { return true };
         self.network.read(|app| {
-            app.session(&chat).is_some_and(|s| matches!(s.state, Some(SessionState::Working | SessionState::Waiting)))
+            app.session(&chat).is_some_and(|s| matches!(s.state, Some(client_core::wire::types::SessionState::Working | client_core::wire::types::SessionState::Waiting)))
         })
     }
 
@@ -610,6 +610,10 @@ impl Shell {
 
     fn refresh_meta_history(&mut self, cx: &mut Context<Self>) {
         self.meta_resume(cx);
+        // (stopped with a question up: it goes, a no)
+        if matches!(self.meta.shown, Shown::Ask { .. }) && !self.meta_working() {
+            self.meta.shown = Shown::None;
+        }
         // (the scene's: once the launch's own new chat's started (it'd take the page away) and there's a host)
         if self.meta.scene_ask.is_some()
             && !self.start_draft

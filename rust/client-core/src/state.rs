@@ -310,18 +310,21 @@ impl HostState {
         true
     }
 
-    /// What the chat says as a message starts its agent again (it's stopped, or went and has been started since):
-    /// nothing where it's running, or nothing's been said in it.
+    /// What the chat says as a message starts its stopped agent again, and why it had stopped: nothing where it's
+    /// running, or nothing's been said in it.
     pub fn resumes(&self, session: &str) -> Option<String> {
         use crate::copy::say;
         let chat = self.chats.iter().find(|c| c.id == session)?;
         if chat.draft == Some(true) || self.transcripts.get(session).is_some_and(Transcript::unsaid) {
             return None;
         }
+        if chat.state != Some(SessionState::Stopped) {
+            return None;
+        }
         let reason = match self.gone.get(session) {
             Some(Gone::Exited) => "chat_notes.exited",
             Some(Gone::Lost) => "chat_notes.lost",
-            None => return (chat.state == Some(SessionState::Stopped)).then(|| say("chat_notes.resumed", &[])),
+            None => return Some(say("chat_notes.resumed", &[])),
         };
         Some(say("chat_notes.resumed_from", &[("reason", say(reason, &[]).into())]))
     }
@@ -375,6 +378,7 @@ impl HostState {
                             }
                             self.turn_ended.remove(&chat.id);
                             self.attached.remove(&chat.id);
+                            self.gone.remove(&chat.id);
                         }
                     }
                     for id in std::mem::take(&mut self.running_as_lost) {
@@ -382,7 +386,10 @@ impl HostState {
                             self.gone.entry(id).or_insert(Gone::Lost);
                         }
                     }
-                    self.gone.retain(|id, _| chats.iter().any(|c| &c.id == id));
+                    // (started again since, by this window or another: why it had stopped is over)
+                    let stopped = |c: &Session| c.state == Some(SessionState::Stopped);
+                    let was_stopped: BTreeSet<_> = self.chats.iter().filter(|c| stopped(c)).map(|c| c.id.clone()).collect();
+                    self.gone.retain(|id, _| chats.iter().any(|c| &c.id == id && (stopped(c) || !was_stopped.contains(id))));
                     self.chats = chats;
                     self.chats_listed = true;
                 }
@@ -400,7 +407,9 @@ impl HostState {
             }
             DesktopUpdate::Exited(frame) => {
                 let clean = frame.code.flatten().and_then(|c| c.as_i64()) == Some(0);
-                if frame.stopped != Some(true) && !clean {
+                if frame.stopped == Some(true) || clean {
+                    self.gone.remove(&frame.session);
+                } else {
                     self.gone.insert(frame.session, Gone::Exited);
                 }
             }
@@ -672,6 +681,16 @@ mod settle_tests {
         assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "told to stop, or done");
         host.apply(exited(1, false), true).unwrap();
         assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
+        host.apply(chat("idle"), true).unwrap();
+        assert_eq!(host.resumes("c1"), None, "started again by another window");
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "why it had stopped before is over");
+        // (its end told before the listing that says it's stopped)
+        host.apply(chat("idle"), true).unwrap();
+        host.apply(exited(1, false), true).unwrap();
+        host.apply(chat("idle"), true).unwrap();
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
 
         host.gone.clear();
         host.apply(chat("working"), true).unwrap();
@@ -789,9 +808,13 @@ impl Transcript {
         self.size == 0 && !self.live.iter().any(|m| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Other))
     }
 
-    /// Only the note its conversation was started with kept, the rest another conversation's: whether there's one.
+    /// Only the note its conversation was started with kept, the rest another conversation's: whether there's one
+    /// (the last of what's here: one with something said after it started the conversation that's over).
     fn keep_new(&mut self) -> bool {
-        let live: Vec<_> = std::mem::take(&mut self.live).into_iter().filter(LiveMessage::starts_new).collect();
+        let said = |m: &LiveMessage| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Spent | LiveKind::Other);
+        let live = std::mem::take(&mut self.live);
+        let since = live.iter().rposition(said).map_or(0, |at| at + 1);
+        let live: Vec<_> = live.into_iter().skip(since).filter(LiveMessage::starts_new).last().into_iter().collect();
         *self = Self { live, ..Self::default() };
         !self.live.is_empty()
     }

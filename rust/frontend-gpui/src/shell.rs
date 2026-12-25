@@ -2989,10 +2989,15 @@ impl Shell {
     /// again since).
     fn cut_tasks(&self) -> BTreeSet<String> {
         use client_core::history::ChatBlock;
-        let Some(chat) = self.current().filter(|c| !matches!(c.state, Some(SessionState::Working | SessionState::Waiting))) else {
-            return BTreeSet::new();
+        let Some(chat) = self.current() else { return BTreeSet::new() };
+        // (at a turn, one that turn started may not be listed yet: only those before it)
+        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
+        let before = if turn {
+            self.history.blocks.iter().rposition(|b| matches!(&**b, ChatBlock::User(_))).unwrap_or(0)
+        } else {
+            self.history.blocks.len()
         };
-        self.history.blocks.iter().filter_map(|block| {
+        self.history.blocks.iter().take(before).filter_map(|block| {
             let ChatBlock::Tool(tool) = block else { return None };
             let task = tool.background.as_ref().filter(|b| !b.over)?;
             (!client_core::side_panel::work::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
@@ -3010,6 +3015,7 @@ impl Shell {
             (self.disclosed.contains(&(tool.id.clone(), true)) && !self.task_outputs.contains_key(&key)).then_some((key, path))
         }).collect();
         for (key, path) in wanted {
+            let chat = chat.clone();
             // (asked once: its summary's shown till it's here, and if there's nothing left of it)
             Rc::make_mut(&mut self.task_outputs).insert(key.clone(), String::new());
             let (client, session) = (self.network.client(&chat.host), chat.id.clone());
@@ -3020,7 +3026,7 @@ impl Shell {
                 let Ok(text) = task.await else { return };
                 let _ = weak.update(cx, |this, cx| {
                     Rc::make_mut(&mut this.task_outputs).insert(key, text);
-                    this.list.remeasure();
+                    this.with_chat_well(&chat, |this| this.list.remeasure());
                     cx.notify();
                 });
             })
@@ -4312,14 +4318,14 @@ impl Shell {
             return;
         };
         let sent = (chat.clone(), setting.clone());
-        let was = self.model_of(&chat);
+        let (was, same) = (self.model_of(&chat), self.already(&chat, &setting));
         let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &setting).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 let error = match result {
                     Ok(Ok(_)) => {
-                        this.note_setting(&sent.0, &sent.1, was.as_deref());
+                        if !same { this.note_setting(&sent.0, &sent.1, was.as_deref()); }
                         this.child_drafts.setting(&sent.0, sent.1);
                         cx.notify();
                         return;
@@ -4332,6 +4338,21 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Whether setting is what chat's on already, as its host lists it.
+    pub(super) fn already(&self, chat: &HostItem, setting: &ChatSetting) -> bool {
+        self.network.read(|app| {
+            let listed = app.hosts.remotes.get(&chat.host)?.chats.iter().find(|c| c.id == chat.id)?;
+            let on = client_core::chat::ChatOptions::default().for_header(Some(listed), self.frame.models.default.as_deref());
+            Some(match setting {
+                ChatSetting::Effort(level) => {
+                    self.frame.models.find(on.model.as_deref())?.shown_effort(on.effort.as_deref()).as_ref() == Some(level)
+                }
+                ChatSetting::Mode(mode) => on.mode_or_default() == *mode,
+                _ => false,
+            })
+        }).unwrap_or(false)
     }
 
     /// chat's model as its host lists it.

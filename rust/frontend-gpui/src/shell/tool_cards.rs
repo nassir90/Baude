@@ -226,6 +226,8 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         }
         if opening {
             this.disclosed.insert(key);
+            // (what couldn't be read before asked for again)
+            Rc::make_mut(&mut this.task_outputs).retain(|_, text| !text.is_empty());
             this.read_task_outputs(cx);
         }
         // (the list it's in: Meta's while its page is shown, else the chat's; a side panel transcript's cards are drawn
@@ -290,7 +292,7 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
     let key = tool_view::run_key(run);
     // (opened by itself when a call in it asks the person, and left open after: Shell::open_asked_runs)
     let open = c.disclosed.contains(&(key.clone(), false));
-    let running = run.calls().any(ToolCall::running);
+    let running = run.calls().any(|call| call.running() && !c.asks.cut.contains(&call.id));
     // (what it read, small at the line's end: opened, its calls' cards show them, the line as tall as with them and its
     // words on one line either way, so the arrow stays under the pointer)
     let thumbs = super::linked_media::run_thumbs(run, &key, &c.shell, cx);

@@ -309,7 +309,7 @@ fn backgrounded() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"Command (?:running in background|was manually backgrounded by user) with ID: (\S+?)\.?\s+Output is being written to: (\S+)",
+            r"^\s*Command (?:running in background|was manually backgrounded by user) with ID: (\S+?)\.?\s+Output is being written to: (\S+)",
         )
         .unwrap()
     })
@@ -321,7 +321,7 @@ pub fn started(result: &str) -> Option<(String, Option<String>)> {
     if let Some(m) = backgrounded().captures(result) {
         return Some((m[1].to_owned(), Some(m[2].trim_end_matches('.').to_owned())));
     }
-    let agent = result.contains("Async agent launched").then(|| agent_id().captures(result)).flatten()?;
+    let agent = result.trim_start().starts_with("Async agent launched").then(|| agent_id().captures(result)).flatten()?;
     Some((agent[1].to_owned(), None))
 }
 

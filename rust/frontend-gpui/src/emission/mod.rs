@@ -12,6 +12,8 @@ pub mod host;
 mod profile_menu;
 mod asks;
 #[cfg(target_os = "macos")]
+mod edit;
+#[cfg(target_os = "macos")]
 mod unseen;
 #[cfg(all(target_os = "macos", feature = "snapshot"))]
 pub use unseen::Awake;
@@ -972,6 +974,7 @@ impl Model {
                 use wry::WebViewExtMacOS;
                 // The native child has just been created on the AppKit thread.
                 let page = v.webview();
+                edit::keys(v);
                 unsafe { page.setAllowsMagnification(true) };
                 debug_assert!(unsafe { page.allowsMagnification() && page.allowsBackForwardNavigationGestures() });
                 if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {

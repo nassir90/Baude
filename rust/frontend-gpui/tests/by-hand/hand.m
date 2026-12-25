@@ -7,7 +7,7 @@
 // files shown in Finder: said, not done).
 //
 //   HAND=SOCKET: a line in, a line of JSON out: key cmd+c | text WORDS | click X Y | clip | clip WORDS | views | sheet |
-//   press BUTTON | shot PATH | opened | windows | js CODE. (X, Y from the front window's top left.)
+//   press BUTTON | under X Y | shot PATH | opened | windows | js CODE. (X, Y from the front window's top left.)
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <dlfcn.h>
@@ -50,15 +50,21 @@ static void put_class(Class of, SEL name, id block) { put(object_getClass(of), n
 
 static BOOL real(NSWindow *w) { return w.canBecomeKeyWindow && !w.sheetParent; }
 
+// w in front, as far as the app knows: said as AppKit says it (a page is told it has the keys by this).
+static void came_front(NSWindow *w) {
+    if (front == w) return;
+    front = w;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:w];
+}
+
 static void stay_away(void) {
     Class window = NSWindow.class, app = NSApplication.class;
     IMP order = class_getMethodImplementation(window, @selector(orderWindow:relativeTo:));
     void (^in)(NSWindow *) = ^(NSWindow *w) {
-        w.ignoresMouseEvents = YES;
         w.level = CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1;
         w.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
         ((void (*)(id, SEL, NSWindowOrderingMode, NSInteger))order)(w, @selector(orderWindow:relativeTo:), NSWindowBelow, 0);
-        if (real(w)) front = w;
+        if (real(w)) came_front(w);
     };
     put(window, @selector(orderWindow:relativeTo:), ^(NSWindow *w, NSWindowOrderingMode how, NSInteger other) {
         if (how == NSWindowOut) ((void (*)(id, SEL, NSWindowOrderingMode, NSInteger))order)(w, @selector(orderWindow:relativeTo:), how, other);
@@ -66,7 +72,7 @@ static void stay_away(void) {
     });
     for (NSString *name in @[@"makeKeyAndOrderFront:", @"orderFront:", @"orderBack:"]) put(window, NSSelectorFromString(name), ^(NSWindow *w, id s) { in(w); });
     put(window, @selector(orderFrontRegardless), ^(NSWindow *w) { in(w); });
-    put(window, @selector(makeKeyWindow), ^(NSWindow *w) { if (real(w)) front = w; });
+    put(window, @selector(makeKeyWindow), ^(NSWindow *w) { if (real(w)) came_front(w); });
     put(window, @selector(isKeyWindow), ^BOOL(NSWindow *w) { return w == front; });
     put(window, @selector(isMainWindow), ^BOOL(NSWindow *w) { return w == front; });
     put(window, @selector(occlusionState), ^NSWindowOcclusionState(NSWindow *w) { return NSWindowOcclusionStateVisible; });
@@ -76,6 +82,9 @@ static void stay_away(void) {
         ticks.selector = selector;
         return ticks;
     });
+    // (a click in a window that isn't in front only brings it there, unless its view takes the first: this one's never truly in front)
+    put(NSView.class, @selector(acceptsFirstMouse:), ^BOOL(NSView *v, NSEvent *e) { return YES; });
+    put(WKWebView.class, @selector(acceptsFirstMouse:), ^BOOL(NSView *v, NSEvent *e) { return YES; });
     put(app, @selector(keyWindow), ^NSWindow *(id a) { return front; });
     put(app, @selector(mainWindow), ^NSWindow *(id a) { return front; });
     put(app, @selector(isActive), ^BOOL(id a) { return YES; });
@@ -109,11 +118,26 @@ static void open_nothing(void) {
     put(space, @selector(selectFile:inFileViewerRootedAtPath:), ^BOOL(id s, NSString *f, NSString *r) { [opened addObject:f ?: r]; return YES; });
 }
 
+// NSApp gives an app that isn't in front no keys (nor back those a page left alone, which WebKit sends it again): what it
+// does with one that is. A shortcut's the window's views' first, then the menu's; what neither takes is typed.
+static void keys_as_in_front(void) {
+    IMP was = class_getMethodImplementation(NSApplication.class, @selector(sendEvent:));
+    put(NSApplication.class, @selector(sendEvent:), ^(NSApplication *a, NSEvent *e) {
+        if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp) return ((void (*)(id, SEL, id))was)(a, @selector(sendEvent:), e);
+        NSWindow *w = front.attachedSheet ?: front;
+        BOOL shortcut = e.type == NSEventTypeKeyDown && e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl);
+        if (shortcut && ([w performKeyEquivalent:e] || [a.mainMenu performKeyEquivalent:e])) return;
+        [w sendEvent:e];
+    });
+}
+
 static void key(NSString *chars, NSString *plain, unsigned short code, NSEventModifierFlags flags) {
     NSWindow *w = front.attachedSheet ?: front;
-    for (NSNumber *kind in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)])
-        [NSApp sendEvent:[NSEvent keyEventWithType:kind.integerValue location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
-            windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:plain isARepeat:NO keyCode:code]];
+    for (NSNumber *kind in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
+        NSEvent *event = [NSEvent keyEventWithType:kind.integerValue location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:plain isARepeat:NO keyCode:code];
+        [NSApp sendEvent:event];
+    }
 }
 
 static unsigned short code_of(unichar c) {
@@ -138,6 +162,9 @@ static void typed(NSString *said) {
 
 static void click(double x, double y) {
     NSWindow *w = front;
+    // (a view with a say of its own on that first click: taken all the same)
+    NSView *under = [w.contentView.superview hitTest:NSMakePoint(x, w.contentView.frame.size.height - y)];
+    if (under) put(under.class, @selector(acceptsFirstMouse:), ^BOOL(NSView *v, NSEvent *e) { return YES; });
     NSPoint at = NSMakePoint(x, w.contentView.frame.size.height - y);
     static NSInteger n = 0;
     n++;
@@ -201,6 +228,12 @@ static id done(NSString *line) {
             [pages addObject:@{@"url": ((WKWebView *)v).URL.absoluteString ?: @"", @"hidden": @(v.hiddenOrHasHiddenAncestor), @"at": @[@(r.origin.x), @(high - r.origin.y - r.size.height), @(r.size.width), @(r.size.height)]}];
         });
         return @{@"pages": pages, @"keys": NSStringFromClass(front.firstResponder.class), @"menu": @(NSApp.mainMenu.numberOfItems)};
+    } else if ([op isEqual:@"under"]) {
+        NSArray<NSString *> *at = [rest componentsSeparatedByString:@" "];
+        NSPoint in = NSMakePoint(at[0].doubleValue, front.contentView.frame.size.height - at[1].doubleValue);
+        NSMutableArray *chain = [NSMutableArray new];
+        for (NSView *v = [front.contentView.superview hitTest:in]; v; v = v.superview) [chain addObject:NSStringFromClass(v.class)];
+        return chain;
     } else if ([op isEqual:@"sheet"] || [op isEqual:@"press"]) {
         NSWindow *sheet = front.attachedSheet ?: NSApp.modalWindow;
         if (!sheet) return NSNull.null;
@@ -266,6 +299,7 @@ __attribute__((constructor)) static void begin(void) {
     unsetenv("HAND");
     @autoreleasepool {
         stay_away();
+        keys_as_in_front();
         own_clipboard();
         open_nothing();
         serve(path);

@@ -2,6 +2,6 @@
   "id": "618-answers-without-the-lock",
   "rows": [],
   "feature": "An answer that takes the host a while to make goes to the app that asked, and holds up no other",
-  "check": "Given an app that searches a host's chats, asks a decider or watches a Bot's browser, when the host has the answer, then that app gets it, once. And given the app closed before the answer's made, then its connection ends at once and nothing else on the host changes.",
+  "check": "Given an app that searches a host's chats, asks a decider or watches a Bot's browser, when the host is still making the answer, then other apps' requests are answered as usual; and when it's made, that app gets it, once. And given the app is closed before then, the host goes on as before and no other app is sent the answer.",
   "gpui": ""
 }

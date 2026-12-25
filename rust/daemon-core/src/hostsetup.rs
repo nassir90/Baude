@@ -108,7 +108,8 @@ pub(crate) fn handle(
         Request::Login(asked) => crate::accounts::login(host, server, conn, asked),
         Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
         Request::Themes(_) | Request::ThemeFile(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) => {
-            Some(crate::themes::handle(request))
+            crate::themes::answer(tx, request.clone());
+            None
         }
         Request::Catalogue(asked) => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)

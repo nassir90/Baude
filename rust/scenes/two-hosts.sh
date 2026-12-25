@@ -57,7 +57,7 @@ drive() {
     (cd "$box" && as studio BAUDE_SSH=false "$app" "$@") >"$box/app.log" 2>&1 </dev/null & ui=$!; pids+=("$ui")
     for _ in $(seq 240); do
         if [ -n "${away:-}" ] && [ -n "$desk" ] && grep -qx "$away" "$box/app.log"; then
-            kill -9 "$desk"; rm -f "$box/desk/run/host.sock"; desk=
+            { kill -9 "$desk"; wait "$desk"; } 2>/dev/null; rm -f "$box/desk/run/host.sock"; desk=
         fi
         [ -z "${OUT:-}" ] && grep -qE "$scene done|never came|panicked" "$box/app.log" && break
         kill -0 "$ui" 2>/dev/null || break

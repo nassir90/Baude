@@ -1,11 +1,12 @@
 {
  "id": "825-a-typed-new-chat-is-listed",
  "rows": [
-  "P825-2"
+  "B-136",
+  "P320-1"
  ],
  "feature": "A new chat you've typed in is listed in the left bar as you type",
  "check": "Given New session open with nothing typed, when words are typed in its message box and nothing else happens, then within a second or two the left bar lists a grey \"New session\" first in its folder.",
  "gtk": "",
  "gpui": "rust/scenes/list-follows.sh typed",
- "tests": "what_the_lists_are_made_of_counts_its_changes"
+ "tests": "the_left_bars_lists_are_made_of_the_same_while_only_whats_in_a_chat_changes"
 }

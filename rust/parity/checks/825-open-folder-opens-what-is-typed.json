@@ -1,7 +1,7 @@
 {
  "id": "825-open-folder-opens-what-is-typed",
  "rows": [
-  "P825-3"
+  "P530-1"
  ],
  "feature": "Return in Open folder opens the path typed, not a row picked before it",
  "check": "Given Open folder on a host whose home holds \"alpha\" and \"beta\", when Down picks \"alpha\", \"beta\" is then typed after the path and Return is pressed at once, before the host has answered, then a new chat starts in \"beta\".",

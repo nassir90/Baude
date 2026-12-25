@@ -1134,6 +1134,12 @@ impl ChatHistory {
         replaced || earlier || before
     }
 
+    /// Whether the transcript has a page not read yet, though what was said live has been: read now, the page's would go
+    /// after what came later (a new conversation's first message, which its host says only there, under its answer).
+    pub fn page_after_live(&self, transcript: &Transcript) -> bool {
+        self.live > 0 && transcript.chunks.keys().any(|offset| !self.pages.contains_key(offset))
+    }
+
     /// Take under the network lock, then apply to this same history after releasing it.
     /// No JSON or images are decoded while taking the snapshot.
     pub fn snapshot(&self, transcript: &Transcript) -> HistoryUpdate {

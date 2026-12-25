@@ -4,10 +4,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    history::{self, ChatBlock, ChatHistory},
+    history::{self, ChatBlock, ChatHistory, HistoryUpdate},
     network::Network,
     revert::Gone,
-    state::HostItem,
+    state::{HostItem, Transcript},
 };
 
 /// What's been read of the chat Meta's in.
@@ -16,6 +16,12 @@ pub struct Conversation {
     chat: Option<HostItem>,
     history: ChatHistory,
     blocks: Vec<Arc<ChatBlock>>,
+}
+
+/// What came of it. whole: read from its start again.
+struct Update {
+    whole: bool,
+    update: HistoryUpdate,
 }
 
 /// What the page shows of it: its blocks, and your messages among them that can be reverted (the block, its uuid).
@@ -31,14 +37,24 @@ impl Conversation {
         if self.chat.as_ref() != Some(chat) {
             *self = Self { chat: Some(chat.clone()), ..Self::default() };
         }
-        let update = network.read(|app| Some(self.history.snapshot(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)));
+        let update = network.read(|app| Some(self.update(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)));
         update.map(|update| self.take(update, said_of)).is_some()
     }
 
-    fn take(&mut self, update: history::HistoryUpdate, said_of: impl Fn(&str) -> String) {
+    /// What's new of the transcript; all of it, in its order, when a page of it has come after what was said live.
+    fn update(&self, transcript: &Transcript) -> Update {
+        let whole = self.history.page_after_live(transcript);
+        let update = if whole { ChatHistory::default().snapshot(transcript) } else { self.history.snapshot(transcript) };
+        Update { whole, update }
+    }
+
+    fn take(&mut self, Update { whole, update }: Update, said_of: impl Fn(&str) -> String) {
+        if whole {
+            self.history = ChatHistory::default();
+        }
         let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
         if self.history.apply_snapshot(update) {
-            let keep = (self.history.rebuilds == rebuilds).then_some(settled);
+            let keep = (!whole && self.history.rebuilds == rebuilds).then_some(settled);
             history::share(&mut self.blocks, &self.history, keep, |block| match block {
                 ChatBlock::User(text) => Some(said_of(text)).filter(|said| said != text).map(ChatBlock::User),
                 _ => None,
@@ -77,7 +93,7 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{network::said_frame, state::Transcript};
+    use crate::network::said_frame;
     use serde_json::json;
 
     fn turn(transcript: &mut Transcript, n: usize) {
@@ -98,7 +114,7 @@ mod tests {
     }
 
     fn read(talk: &mut Conversation, transcript: &Transcript) {
-        let update = talk.history.snapshot(transcript);
+        let update = talk.update(transcript);
         talk.take(update, said_of);
     }
 
@@ -137,17 +153,67 @@ mod tests {
         assert!(before.iter().zip(&now).all(|(a, b)| Arc::ptr_eq(a, b)));
     }
 
+    /// A turn as its host's transcript has it, one record a line.
+    fn page(records: &[serde_json::Value]) -> Vec<u8> {
+        records.iter().flat_map(|r| format!("{r}\n").into_bytes()).collect()
+    }
+
+    fn asked(id: &str, text: &str) -> serde_json::Value {
+        json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}})
+    }
+
+    fn answered(id: &str, text: &str) -> serde_json::Value {
+        json!({"type": "assistant", "uuid": id, "message": {"id": id, "role": "assistant", "content": [{"type": "text", "text": text}]}})
+    }
+
+    fn words(blocks: &[Arc<ChatBlock>]) -> Vec<String> {
+        blocks.iter().map(|b| match b.as_ref() {
+            ChatBlock::User(t) | ChatBlock::Reply(t) => t.clone(),
+            other => format!("{other:?}"),
+        }).collect()
+    }
+
     #[test]
-    fn a_start_is_shown_as_said_till_the_transcript_has_it() {
+    fn a_start_is_over_its_answer_once_its_transcript_comes() {
+        // (a start's message is told to no window: its host's transcript, read once it's answered, has it first)
         let (mut talk, mut transcript) = (Conversation::default(), Transcript::default());
-        let mut first = Some("question 0".to_owned());
-        let shown = talk.shown(&mut first, &mut None, &[], true);
-        assert_eq!(shown.blocks.len(), 1);
-        assert!(first.is_some() && shown.own.is_empty());
-        turn(&mut transcript, 0);
+        let mut first = Some("question".to_owned());
+        transcript.push_live(answered("a1", "answer"));
+        transcript.push_live(json!({"type": "result", "subtype": "success", "uuid": "e1", "is_error": false}));
         read(&mut talk, &transcript);
-        let shown = talk.shown(&mut first, &mut None, &shown.blocks, true);
-        assert!(first.is_none());
-        assert_eq!(shown.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::User(_))).count(), 1);
+        let before = talk.shown(&mut first, &mut None, &[], true);
+        assert_eq!(words(&before.blocks), ["question", "answer"]);
+        assert!(first.is_some() && before.own.is_empty());
+        let bytes = page(&[asked("u1", "told: question"), answered("a1", "answer")]);
+        transcript.seed_bytes(0, bytes.len() as u64, bytes);
+        read(&mut talk, &transcript);
+        let now = talk.shown(&mut first, &mut None, &before.blocks, true);
+        assert_eq!(words(&now.blocks), ["question", "answer"]);
+        assert!(first.is_none() && Arc::ptr_eq(&before.blocks[1], &now.blocks[1]));
+        assert_eq!(now.own.get(&0).map(String::as_str), Some("u1"));
+        // (and what's said after is after it)
+        turn(&mut transcript, 7);
+        read(&mut talk, &transcript);
+        assert_eq!(words(&talk.shown(&mut first, &mut None, &now.blocks, true).blocks)[..3], ["question", "answer", "question 7"]);
+    }
+
+    #[test]
+    fn what_a_reply_and_a_late_result_change_is_as_reading_it_all_again() {
+        let (mut talk, mut transcript) = (Conversation::default(), Transcript::default());
+        let mut whole = Transcript::default();
+        (0..3).for_each(|n| turn(&mut whole, n));
+        let mut before = Vec::new();
+        // (read after every message, not only after whole turns)
+        for frame in whole.live {
+            transcript.live.push(frame);
+            read(&mut talk, &transcript);
+            let mut again = Conversation::default();
+            read(&mut again, &transcript);
+            for folded in [true, false] {
+                let (now, all) = (talk.shown(&mut None, &mut None, &before, folded), again.shown(&mut None, &mut None, &[], folded));
+                assert_eq!((&now.blocks, &now.own), (&all.blocks, &all.own));
+            }
+            before = talk.shown(&mut None, &mut None, &before, true).blocks;
+        }
     }
 }

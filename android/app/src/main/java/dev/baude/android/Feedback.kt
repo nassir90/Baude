@@ -239,7 +239,7 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
                     if (d != null) DictatingMic(d)
                     else HoldSend(voice, voice.active == null, c.dim, c.dim.copy(alpha = 0.14f),
                         label = "Dictate feedback", icon = Adwaita.AudioInputMicrophone) { if (!Dictating.justOver()) voice.request(Hold.Dictate) }
-                    IconButton(Adwaita.ListAdd, Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {
+                    IconButton(Adwaita.ListAdd, Wording.Feedback.addCapture, side = Gap.composerButton, enabled = FeedbackDraft.captures.size < 4) {
                         FeedbackDraft.text = text
                         capture()
                     }

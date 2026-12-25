@@ -118,7 +118,7 @@ fun PhoneScreen(back: () -> Unit, open: (String) -> Unit) {
     }
     if (renaming) RenamePhone { renaming = false }
     deleting?.let { s ->
-        val name = s.bot?.name?.ifBlank { null } ?: Wording.Trash.thisSession
+        val name = chatName(s) ?: Wording.Trash.thisSession
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text(Wording.Trash.heading(title = name)) },
             text = { Text(Wording.ThisPhone.trashBody) },
             confirmButton = {

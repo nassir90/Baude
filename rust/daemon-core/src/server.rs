@@ -1382,15 +1382,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             return Dispatch::Stop;
         }
         Request::Link(_) | Request::Unlink(_) | Request::Activate(_) | Request::Deactivate(_) => {
+            let answerer = server.connections[&conn].tx.answerer();
             drop(server);
-            return {
-                let result = Mesh::change(host, &request);
-                host.lock().unwrap().send(conn, result);
-                Dispatch::Continue
-            };
+            let _ = answerer.send(Mesh::change(host, &request));
+            return Dispatch::Continue;
         }
         Request::UsageAlertDismiss(d) => Some(Outgoing::from(crate::usagealerts::dismiss(&mut server, d, req.clone()))),
-        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
+        Request::SearchChats(asked) => crate::search::op(&server, conn, asked),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
             let cap = if autofix.on.is_none() {
@@ -1405,20 +1403,20 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
         }
         Request::Deciders(asked) => {
-            crate::deciders::op(host, &server, conn, asked);
+            crate::deciders::op(host, server.connections[&conn].tx.answerer(), asked);
             None
         }
         Request::Decide(asked) => {
-            crate::deciders::decide(host, conn, asked);
+            crate::deciders::decide(host, server.connections[&conn].tx.answerer(), asked);
             None
         }
         Request::Fixes(f) => {
-            crate::fixes::fixes(host, conn, f, &server.checkout);
+            crate::fixes::fixes(server.connections[&conn].tx.answerer(), f, &server.checkout);
             None
         }
         Request::Feedback(f) => {
             let name = server.name().to_owned();
-            crate::fixes::feedback(host, conn, f, &server.checkout, &server.dir, &name);
+            crate::fixes::feedback(server.connections[&conn].tx.answerer(), f, &server.checkout, &server.dir, &name);
             None
         }
         _ if crate::notes::takes(&request) => {
@@ -1473,7 +1471,7 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
     let (Some(bot), Some(call)) = (asked.bot.clone().filter(|b| !b.id.is_empty()), asked.call.clone()) else {
         return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
-    let host = crate::tasks::host_of(server)?;
+    let answerer = server.connections.get(&conn)?.tx.answerer();
     let checkout = server.checkout.clone();
     tokio::spawn(async move {
         let got =
@@ -1484,7 +1482,7 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
             Ok(result) => wire::MultiplexReply { req, result: Some(result), ..Default::default() }.into(),
             Err(e) => failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        let _ = answerer.send(answer);
     });
     None
 }
@@ -1603,6 +1601,7 @@ where
 {
     let mut input = LineReader::new(BufReader::new(input));
     let (tx, mut outgoing) = crate::outbox::channel();
+    let answerer = tx.answerer();
     let conn = {
         let mut server = host.lock().unwrap();
         let id = server.token();
@@ -1664,12 +1663,15 @@ where
                 }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
                 let mut next = dispatch(&host, conn, message);
-                let done = {
-                    let mut server = host.lock().unwrap();
-                    server.prefetched = None;
-                    server.copied.remove(&conn)
-                };
-                drop(done); // (its files removed off the lock)
+                // (what was fetched or copied for it above let go of: only these requests have any)
+                if matches!(op.as_str(), "start" | "inbox_raise" | "inbox_revise" | "task_report") {
+                    let done = {
+                        let mut server = host.lock().unwrap();
+                        server.prefetched = None;
+                        server.copied.remove(&conn)
+                    };
+                    drop(done); // (its files removed off the lock)
+                }
                 while let Dispatch::Restore(msg, Restoring { sid, cwd, transcript }) = next {
                     // (this connection waits; the others and the lock don't)
                     let at = cwd.clone();
@@ -1684,9 +1686,9 @@ where
                 }
                 if let Dispatch::Attach(piece, req) = next {
                     let asks = piece.asks();
-                    let (to, answered) = (host.clone(), tokio::task::spawn_blocking(move || piece.answer(req)));
+                    let (answerer, answered) = (answerer.clone(), tokio::task::spawn_blocking(move || piece.answer(req)));
                     let answered = async move {
-                        if let Ok(answer) = answered.await { to.lock().unwrap().send(conn, answer); }
+                        if let Ok(answer) = answered.await { let _ = answerer.send(answer); }
                     };
                     if asks { tokio::spawn(answered); } else { answered.await; }
                     next = Dispatch::Continue;

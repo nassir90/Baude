@@ -381,7 +381,21 @@ pub(crate) fn op(name: &str, seconds: f64) {
 /// The server's state behind its lock, timed: how long each place that takes it waits and holds it.
 /// It's held with the host's runtime entered: what's done to the server starts agents and tasks, which need one, and
 /// threads of no runtime's take it too (a wait's: waits.rs, a sign-in's: accounts.rs).
-pub(crate) struct ServerLock(Mutex<Server>, Option<Handle>);
+pub(crate) struct ServerLock {
+    server: Mutex<Server>,
+    runtime: Option<Handle>,
+    /// What never changes while the host runs: read without the lock.
+    pub fixed: Fixed,
+}
+
+/// What's settled as the host starts and never written after: the Server's own fields of the same names, for what
+/// needs only these.
+pub(crate) struct Fixed {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub deciders: Arc<crate::deciders::Deciders>,
+}
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).
 fn entered(runtime: Option<&Handle>) -> Option<EnterGuard<'_>> {
@@ -428,7 +442,13 @@ pub(crate) fn take_lock_times() -> Vec<(wire::TelemetryCountKind, String, (i64, 
 impl ServerLock {
     /// Made on the host's runtime, the one entered as it's held.
     pub(crate) fn new(server: Server) -> Self {
-        Self(Mutex::new(server), Handle::try_current().ok())
+        let fixed = Fixed {
+            id: server.id().to_owned(),
+            name: server.name().to_owned(),
+            dir: server.dir.clone(),
+            deciders: server.deciders.clone(),
+        };
+        Self { server: Mutex::new(server), runtime: Handle::try_current().ok(), fixed }
     }
 
     /// The server, as Mutex::lock; its wait and hold kept once it's let go of.
@@ -436,14 +456,14 @@ impl ServerLock {
     pub(crate) fn lock(&self) -> LockResult<Held<'_>> {
         let at = Location::caller();
         let began = Instant::now();
-        let got = self.0.lock();
+        let got = self.server.lock();
         let now = Instant::now();
         let held = |guard| Held {
             guard: ManuallyDrop::new(guard),
             at,
             waited: now - began,
             since: now,
-            _runtime: entered(self.1.as_ref()),
+            _runtime: entered(self.runtime.as_ref()),
         };
         match got {
             Ok(g) => Ok(held(g)),

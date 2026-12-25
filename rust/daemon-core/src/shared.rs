@@ -369,10 +369,7 @@ pub(crate) fn notebook_read(dir: &Path) -> baude_wire::types::Notebook {
 
 /// (the host that keeps it, whether that's sure).
 async fn find(host: &Host) -> (Option<String>, bool) {
-    let (dir, me) = {
-        let server = host.lock().unwrap();
-        (server.dir.clone(), server.id().to_owned())
-    };
+    let (dir, me) = (host.fixed.dir.clone(), host.fixed.id.clone());
     // (this host's own pages looked at off the host's lock)
     if tokio::task::spawn_blocking(move || {
         has_pages(&local_list(&dir), &local_read(&dir, "Home.md"))
@@ -420,10 +417,7 @@ async fn find(host: &Host) -> (Option<String>, bool) {
 
 /// The pages listed on the host that keeps it: their paths, or None if it couldn't be asked.
 async fn listed(host: &Host, at: &str) -> Option<Vec<String>> {
-    let here = {
-        let server = host.lock().unwrap();
-        (server.id() == at).then(|| server.dir.clone())
-    };
+    let here = (host.fixed.id == at).then(|| host.fixed.dir.clone());
     if let Some(dir) = here {
         // (its pages listed off the host's lock)
         return tokio::task::spawn_blocking(move || local_list(&dir))
@@ -511,7 +505,7 @@ async fn refresh(host: &Host) -> Option<Duration> {
     };
     let read: Vec<(String, Result<String, String>)> = if at == me {
         // (its own pages read off the host's lock)
-        let docs = folder(&host.lock().unwrap().dir);
+        let docs = folder(&host.fixed.dir);
         let asked = paths.clone();
         tokio::task::spawn_blocking(move || {
             asked

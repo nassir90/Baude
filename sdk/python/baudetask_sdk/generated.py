@@ -501,7 +501,8 @@ class DockerRow(Obj):
             project's name.
         name (string): Its name.
         cells (array of string): Each column's text.
-        keys (array of any): Each column's sort key: a number or text.
+        keys (array of number, string or None): Each column's sort key: a number, text, or null for nothing
+            (last).
         tones (array of string): Each column's tone (ok, warn, bad), or empty.
         tips (array of string): Each column's tooltip, or empty (an age's: its time in full).
         filters (array of string): What each column's filter goes by, where it isn't the column's text, else

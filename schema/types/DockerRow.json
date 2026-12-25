@@ -20,8 +20,20 @@
     },
     "keys": {
       "type": "array",
-      "items": {},
-      "description": "Each column's sort key: a number or text."
+      "items": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Each column's sort key: a number, text, or null for nothing (last)."
     },
     "tones": {
       "type": "array",

@@ -11,21 +11,21 @@ use gpui::{
 };
 use gpui_kit::{ActiveTheme as _, menu::PopupMenuItem};
 
-/// A path longer than this is cut in its middle: its start and its name are what tell it.
-const LETTERS: usize = 96;
-
-/// text (a picture's path or address) as the link over it; its click is the caller's. tip: what a click does.
+/// text (a picture's path or address) as the link over it, cut in its middle where it doesn't fit (its start and its name
+/// are what tell it); its click is the caller's. tip: what a click does.
 pub fn line(id: impl Into<ElementId>, text: &str, tip: String, cx: &App) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .max_w_full()
         .min_w_0()
-        .truncate()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
         .text_color(cx.theme().link)
         .underline()
         .cursor_pointer()
         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .child(client_core::side_panel::git::text::middle_cut(text, LETTERS))
+        .child(text.to_owned())
 }
 
 /// A Markdown picture's source: on the web, or a file here.

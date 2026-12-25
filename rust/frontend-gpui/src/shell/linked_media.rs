@@ -46,7 +46,7 @@ pub struct File {
     /// Which writing of it this is: one written again is read again.
     pub stamp: String,
     /// The source a reply embeds it by (![alt](src)): drawn where it's written, larger, under that.
-    pub embedded: Option<String>,
+    pub embedded: Option<core::Embed>,
     /// An embedded picture's own size, if it's known before it's read.
     pub natural: Option<(u32, u32)>,
 }
@@ -234,8 +234,8 @@ fn plan(text: &str, shell: &WeakEntity<Shell>, cx: &mut App) -> Option<Blocks> {
 }
 
 /// The files a reply already drawn shows, in order (the large view steps through them).
-pub(super) fn of_reply(text: &str) -> Vec<File> {
-    let Some(base) = md_links::base() else { return Vec::new() };
+pub(super) fn of_reply(text: &str, base: Option<&Base>) -> Vec<File> {
+    let Some(base) = base.cloned() else { return Vec::new() };
     HELD.with_borrow(|h| {
         let blocks = h.plans.get(&(base, frontend_gpui::ui::hash(text))).map(|p| Rc::clone(&p.files)).unwrap_or_default();
         blocks.iter().flat_map(|(_, files)| files.iter().cloned()).collect()
@@ -460,15 +460,22 @@ impl Shell {
         })
     }
 
-    /// A path on a host (its chat) brought here and opened in the app the system opens it with, whatever it is.
-    pub(super) fn open_path_outside(&mut self, from: (String, String), path: PathBuf, cx: &mut Context<Self>) {
+    /// A tool's picture (held: the chat's copy) opened in the app the system opens it with: the file it was read from, on
+    /// a host (its chat), brought here if it's a picture or a PDF; what's held if it's anything else, or can't be had.
+    pub(super) fn open_picture_outside(&mut self, from: (String, String), path: PathBuf, held: Arc<[u8]>, cx: &mut Context<Self>) {
+        if !matches!(Kind::of(&path), Some(Kind::Image | Kind::Pdf)) {
+            if let Some(kept) = frontend_gpui::picture::kept(&held) {
+                cx.open_with_system(&kept);
+            }
+            return;
+        }
         let listed = self.item_there(&from.0, &path, cx);
         cx.spawn(async move |weak, cx| {
             // (not listed there: fetched all the same, for its host to say why not)
             let stamp = listed.await.map(|i| i.stamp).unwrap_or_default();
             let Ok(brought) = weak.update(cx, |this, cx| this.bring_from(&from, &path, &stamp, Arc::default(), cx)) else { return };
             let brought = brought.await;
-            let _ = weak.update(cx, |this, cx| match brought {
+            let _ = weak.update(cx, |this, cx| match brought.or_else(|why| frontend_gpui::picture::kept(&held).ok_or(why)) {
                 Ok(here) => cx.open_with_system(&here),
                 Err(why) => {
                     this.failure = Some(not_fetched(&path.file_name().unwrap_or_default().to_string_lossy(), &why));
@@ -538,8 +545,9 @@ impl Shell {
                     .into_iter()
                     .filter_map(|p| {
                         // (one drawn in the reply has its place there at once)
+                        let file = File::here(&p)?;
                         let natural = embedded.contains(&p).then(|| client_core::pictures::size_of(&p)).flatten();
-                        Some((p.clone(), File { natural, ..File::here(&p)? }))
+                        Some((p, File { natural, ..file }))
                     })
                     .collect()
             }),
@@ -705,7 +713,7 @@ pub(super) fn reply(
             n += 1;
         }
         // (a line that's only pictures drawn here isn't said as well)
-        let block = core::without_embeds(&text[range.clone()], |src| files.iter().any(|f| f.embedded.as_deref() == Some(src)));
+        let block = core::without_embeds(&text[range.clone()], |src| files.iter().any(|f| f.embedded.as_ref().is_some_and(|e| e.src == src)));
         let block = format!("{}{block}", &text[start..range.start]);
         from = range.end;
         if block.trim().is_empty() {
@@ -745,7 +753,7 @@ fn strip(files: &[File], key: &str, shell: &WeakEntity<Shell>, cx: &mut App) -> 
     let embedded: Vec<AnyElement> = files
         .iter()
         .enumerate()
-        .filter_map(|(i, f)| Some(embedded(f, f.embedded.as_deref()?, format!("embedded:{key}:{i}"), shell, cx)))
+        .filter_map(|(i, f)| Some(embedded(f, &f.embedded.as_ref()?.src, format!("embedded:{key}:{i}"), shell, cx)))
         .collect();
     let seen: Vec<&File> = files.iter().filter(|f| f.kind != Kind::Audio && f.embedded.is_none()).collect();
     let tall = token(if seen.len() == 1 { "one" } else { "many" });
@@ -847,7 +855,11 @@ fn slot(file: &File, made: Option<&Preview>, tall: gpui::Pixels, window: &mut gp
             Some(data) => gpui_kit::thumbnail::image(frontend_gpui::picture::source_in(data, tall), &file.name(), gpui::ObjectFit::Cover, px(token("radius")), window, cx),
             None if file.kind != Kind::Image => div().size_full().flex().items_center().justify_center()
                 .child(icon(media::icon(file.kind)).size(px(32.)).text_color(cx.theme().muted_foreground)).into_any_element(),
-            None => gpui_kit::thumbnail::unavailable(&file.name(), cx),
+            // (one a reply embeds: its alt text, as Markdown says one it can't draw)
+            None => match file.embedded.as_ref().map(|e| e.alt.trim()).filter(|alt| !alt.is_empty()) {
+                Some(alt) => div().italic().child(alt.to_owned()).into_any_element(),
+                None => gpui_kit::thumbnail::unavailable(&file.name(), cx),
+            },
         },
         None => frontend_gpui::picture::loading(cx)(),
     }

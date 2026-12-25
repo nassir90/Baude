@@ -420,10 +420,9 @@ pub fn size(data: &Arc<[u8]>) -> Option<(u32, u32)> {
     SIZES.with_borrow_mut(|sizes| {
         let key = data.as_ptr() as usize;
         if let Some((_, size)) = sizes.get(&key) { return *size; }
-        if sizes.len() >= 64 && sizes.len() % 32 == 0 {
-            sizes.retain(|_,(d,_)| d.strong_count() > 0);
-        }
-        let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+        // (a Weak keeps its bytes' room: let go of as soon as one's not in use)
+        sizes.retain(|_,(d,_)| d.strong_count() > 0);
+        let size = client_core::pictures::size(data);
         sizes.insert(key, (Arc::downgrade(data), size));
         size
     })

@@ -92,7 +92,6 @@ pub fn blocks(text: &str) -> Vec<(Range<usize>, bool)> {
         Text,
         List,
     }
-    static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])\s").unwrap());
     // (each block's bytes, and whether it's a code block)
     let mut out: Vec<(Range<usize>, bool)> = Vec::new();
     let mut now = In::Nothing;
@@ -152,28 +151,71 @@ pub fn blocks(text: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
+/// A list item's mark.
+static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])\s").unwrap());
+
 /// A file a reply links or shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub path: PathBuf,
-    /// What the reply wrote as its source, if it's a picture shown where it's written (![alt](src)) and not only linked.
-    pub embedded: Option<String>,
+    /// How it was written, if it's a picture shown where it's written (![alt](src)) and not only linked.
+    pub embedded: Option<Embed>,
 }
 
-/// A Markdown link, or a picture (its !): what it goes to in one of the last two.
-static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(!?)\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)").unwrap());
+/// A picture as a reply embeds it: ![alt](src).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Embed {
+    pub alt: String,
+    /// As it was written, but for its percent signs.
+    pub src: String,
+}
+
+/// A Markdown link, or a picture (its !): its words, and what it goes to in one of the last two.
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)").unwrap());
 static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]+)`").unwrap());
 
-/// A block's embedded pictures (not one written in a code span): where each is written, and its source, as it was
-/// written but for its percent signs.
-fn embeds(block: &str) -> Vec<(Range<usize>, String)> {
-    let code: Vec<Range<usize>> = CODE.find_iter(block).map(|m| m.range()).collect();
+/// The code blocks inside a block (a list's, a quote's), their fences' lines with them.
+fn fenced(block: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut at = 0;
+    for line in block.split_inclusive('\n') {
+        let (from, to) = (at, at + line.len());
+        at = to;
+        // (after a quote's >, and an item's mark on its first line)
+        let bare = line.trim_start_matches([' ', '\t', '>']);
+        let bare = if fence.is_none() { ITEM.find(bare).map_or(bare, |m| &bare[m.end()..]) } else { bare }.trim();
+        let mark = bare.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |m| bare.chars().take_while(|c| *c == m).count());
+        match fence {
+            Some((m, n)) => {
+                if let Some(last) = out.last_mut() {
+                    last.end = to;
+                }
+                if mark == Some(m) && run >= n && bare.chars().all(|c| c == m) {
+                    fence = None;
+                }
+            }
+            // (```x``` in a line is a code span)
+            None if run >= 3 && !(mark == Some('`') && bare[run..].contains('`')) => {
+                fence = mark.map(|m| (m, run));
+                out.push(from..to);
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// A block's embedded pictures (not one written as code): where each is written, and how.
+fn embeds(block: &str) -> Vec<(Range<usize>, Embed)> {
+    let code: Vec<Range<usize>> = CODE.find_iter(block).map(|m| m.range()).chain(fenced(block)).collect();
     LINK.captures_iter(block)
         .filter(|c| &c[1] == "!")
         .filter_map(|c| {
-            let (whole, src) = (c.get(0)?.range(), c.get(2).or(c.get(3))?.as_str());
+            let (whole, src) = (c.get(0)?.range(), c.get(3).or(c.get(4))?.as_str());
             let in_code = code.iter().any(|s| s.start < whole.end && whole.start < s.end);
-            (!in_code).then(|| (whole, percent_encoding::percent_decode_str(src).decode_utf8_lossy().into_owned()))
+            (!in_code).then(|| (whole, Embed { alt: c[2].to_owned(), src: percent_encoding::percent_decode_str(src).decode_utf8_lossy().into_owned() }))
         })
         .collect()
 }
@@ -188,7 +230,7 @@ pub fn whole_path(src: &str) -> Option<PathBuf> {
 /// block without its lines that are nothing but pictures shown says are drawn (embeds' sources): what's left to draw as
 /// text. One in a line of words stays, its alt text among them.
 pub fn without_embeds(block: &str, shown: impl Fn(&str) -> bool) -> String {
-    let drawn: Vec<Range<usize>> = embeds(block).into_iter().filter(|(_, src)| shown(src)).map(|(at, _)| at).collect();
+    let drawn: Vec<Range<usize>> = embeds(block).into_iter().filter(|(_, e)| shown(&e.src)).map(|(at, _)| at).collect();
     let mut at = 0;
     block
         .split_inclusive('\n')
@@ -222,21 +264,21 @@ pub fn linked(text: &str, base: Option<&Path>, home: Option<&Path>) -> Vec<(Rang
     let picture = |raw: &str| at(raw).filter(|p| Kind::of(p) == Some(Kind::Image));
     let blocks: Vec<Range<usize>> = blocks(text).into_iter().filter(|(_, code)| !code).map(|(range, _)| range).collect();
     let mut embedded: HashSet<PathBuf> =
-        blocks.iter().flat_map(|r| embeds(&text[r.clone()])).filter_map(|(_, src)| picture(&src)).collect();
+        blocks.iter().flat_map(|r| embeds(&text[r.clone()])).filter_map(|(_, e)| picture(&e.src)).collect();
     let mut seen = embedded.clone();
     let mut out = Vec::new();
     for range in blocks {
         let block = &text[range.clone()];
         let mut found: Vec<(usize, Link)> = Vec::new();
-        for (at, src) in embeds(block) {
+        for (at, embed) in embeds(block) {
             // (each once: where it's first embedded)
-            if let Some(path) = picture(&src).filter(|p| embedded.remove(p)) {
-                found.push((at.start, Link { path, embedded: Some(src) }));
+            if let Some(path) = picture(&embed.src).filter(|p| embedded.remove(p)) {
+                found.push((at.start, Link { path, embedded: Some(embed) }));
             }
         }
         let mut named: Vec<(usize, PathBuf)> = Vec::new();
         for c in LINK.captures_iter(block).filter(|c| c[1].is_empty()) {
-            let Some(target) = c.get(2).or(c.get(3)) else { continue };
+            let Some(target) = c.get(3).or(c.get(4)) else { continue };
             let written = percent_encoding::percent_decode_str(target.as_str()).decode_utf8_lossy();
             named.extend(at(&written).map(|p| (target.start(), p)));
         }
@@ -311,7 +353,7 @@ mod tests {
             .into_iter()
             .map(|(r, files)| (text[r].trim(), files.iter().map(|l| {
                 let path = l.path.display();
-                l.embedded.as_ref().map_or_else(|| path.to_string(), |src| format!("{src} at {path}"))
+                l.embedded.as_ref().map_or_else(|| path.to_string(), |e| format!("{} at {path}", e.src))
             }).collect()))
             .collect()
     }
@@ -352,6 +394,17 @@ mod tests {
             ["a b.png at /g/a b.png", "/g/c.png", "file:///x/d.png at /x/d.png"]);
         // (only how one's written, a film, the web's: none embedded)
         assert!(plan("Write `![x](x.png)`.\n\n```\n![y](y.png)\n```\n\n![film](f.mp4) ![web](https://example.org/w.png)").is_empty());
+    }
+
+    #[test]
+    fn an_example_in_a_lists_or_a_quotes_code_is_left_alone() {
+        for text in ["- Add this:\n  ```md\n  ![a](s1.png)\n  ```", "> ~~~\n> ![a](s1.png)\n> ~~~", "- ```\n  ![a](s1.png)\n  ```"] {
+            assert!(linked(text, Some(Path::new("/g")), None).iter().all(|(_, l)| l.iter().all(|l| l.embedded.is_none())), "{text}");
+            assert_eq!(without_embeds(text, |_| true), text);
+        }
+        // (after the code, or after ```x``` in a line: a picture again)
+        assert_eq!(without_embeds("- a\n  ```\n  x\n  ```\n  ![a](s1.png)\n", |_| true), "- a\n  ```\n  x\n  ```\n");
+        assert_eq!(without_embeds("```x``` is it\n![a](s1.png)\n", |_| true), "```x``` is it\n");
     }
 
     #[test]

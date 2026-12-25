@@ -2164,6 +2164,18 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     }
 }
 
+/// What a host asked to stop answers, as far as it's read here.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct StopAnswer {
+    #[serde(deserialize_with = "crate::given::string")]
+    op: Option<String>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    req: Option<i64>,
+    #[serde(deserialize_with = "crate::given::string")]
+    error: Option<String>,
+}
+
 /// `quit`: this machine's host process stopped (its sessions kept).
 pub async fn quit_local(socket: &Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -2179,19 +2191,16 @@ pub async fn quit_local(socket: &Path) -> io::Result<()> {
     let mut lines = BufReader::new(reader).lines();
     let answer = timeout(Duration::from_secs(10), async {
         while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            if msg["req"] == 1 {
-                return Some(msg);
+            if let Some(answer) = crate::given::parse::<StopAnswer>(line.as_bytes()).filter(|a| a.req == Some(1)) {
+                return Some(answer);
             }
         }
         None
     })
     .await;
     match answer {
-        Ok(Some(msg)) if msg["op"] == "error" || !msg["error"].is_null() => {
-            let said = msg["error"].as_str().unwrap_or("it refused");
+        Ok(Some(answer)) if answer.op.as_deref() == Some("error") || answer.error.is_some() => {
+            let said = answer.error.as_deref().unwrap_or("it refused");
             eprintln!("the host process here didn't stop: {said}");
             std::process::exit(1);
         }

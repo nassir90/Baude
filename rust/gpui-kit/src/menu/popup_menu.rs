@@ -274,8 +274,10 @@ impl PopupMenuItem {
 pub struct PopupMenu {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) menu_items: Vec<PopupMenuItem>,
-    /// The focus handle of Entity to handle actions.
+    /// What its actions are for, given the focus before one and as it closes (a text field's own menu).
     pub(crate) action_context: Option<FocusHandle>,
+    /// What had the focus as it opened, given it back as it closes (unless action_context is).
+    pub(crate) came_from: Option<FocusHandle>,
     selected_index: Option<usize>,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
@@ -295,11 +297,28 @@ pub struct PopupMenu {
     _subscriptions: Vec<Subscription>,
 }
 
+thread_local! {
+    /// The menu made last.
+    static LAST: std::cell::RefCell<Option<WeakEntity<PopupMenu>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What has the focus, or, where that's a menu still open, what had it before the menu. (Not while a menu's being
+/// updated: it's read.)
+pub(super) fn focus_before(window: &Window, cx: &App) -> Option<FocusHandle> {
+    let focused = window.focused(cx);
+    let menu = LAST.with_borrow(|last| last.as_ref().and_then(WeakEntity::upgrade));
+    match (menu, &focused) {
+        (Some(menu), Some(had)) if menu.read(cx).outermost(cx).contains(had, window) => menu.read(cx).goes_back_to(cx),
+        _ => focused,
+    }
+}
+
 impl PopupMenu {
     pub(crate) fn new(cx: &mut App) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
             action_context: None,
+            came_from: None,
             parent_menu: None,
             menu_items: Vec::new(),
             selected_index: None,
@@ -322,17 +341,10 @@ impl PopupMenu {
         cx: &mut App,
         f: impl FnOnce(Self, &mut Window, &mut Context<PopupMenu>) -> Self,
     ) -> Entity<Self> {
-        cx.new(|cx| f(Self::new(cx), window, cx))
-    }
-
-    /// Set the focus handle of Entity to handle actions.
-    ///
-    /// When the menu is dismissed or before an action is triggered, the focus will be returned to this handle.
-    ///
-    /// Then the action will be dispatched to this handle.
-    pub fn action_context(mut self, handle: FocusHandle) -> Self {
-        self.action_context = Some(handle);
-        self
+        let came_from = window.focused(cx);
+        let menu = cx.new(|cx| f(Self { came_from, ..Self::new(cx) }, window, cx));
+        LAST.set(Some(menu.downgrade()));
+        menu
     }
 
     /// Set min width of the popup menu, default is 120px
@@ -738,6 +750,8 @@ impl PopupMenu {
                         handler, action, ..
                     }) => {
                         if let Some(handler) = handler {
+                            // (before it: a dialog it opens gives the focus back to what has it now)
+                            self.give_back(window, cx);
                             handler(&ClickEvent::default(), window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
@@ -749,6 +763,8 @@ impl PopupMenu {
                         handler, action, ..
                     }) => {
                         if let Some(handler) = handler {
+                            // (before it: a dialog it opens gives the focus back to what has it now)
+                            self.give_back(window, cx);
                             handler(&ClickEvent::default(), window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
@@ -808,14 +824,36 @@ impl PopupMenu {
         }
     }
 
+    /// What the focus goes back to: a submenu's is the menu's it's in.
+    fn goes_back_to(&self, cx: &App) -> Option<FocusHandle> {
+        let parent = self.parent_menu.as_ref().and_then(WeakEntity::upgrade);
+        self.action_context.clone().or_else(|| parent.map_or_else(|| self.came_from.clone(), |menu| menu.read(cx).goes_back_to(cx)))
+    }
+
+    /// The first menu's focus, round every submenu's.
+    fn outermost(&self, cx: &App) -> FocusHandle {
+        let parent = self.parent_menu.as_ref().and_then(WeakEntity::upgrade);
+        parent.map_or_else(|| self.focus_handle.clone(), |menu| menu.read(cx).outermost(cx))
+    }
+
+    /// The focus given back, while it's still the menu's (what was picked may have taken it: a dialog's box).
+    fn give_back(&self, window: &mut Window, cx: &mut App) {
+        let menu = self.outermost(cx);
+        if (window.focused(cx).is_none() || menu.contains_focused(window, cx))
+            && let Some(to) = self.goes_back_to(cx)
+        {
+            window.focus(&to, cx);
+        }
+    }
+
     fn dispatch_confirm_action(
         &self,
         action: &Box<dyn Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(context) = self.action_context.as_ref() {
-            context.focus(window, cx);
+        if let Some(to) = self.goes_back_to(cx) {
+            to.focus(window, cx);
         }
 
         window.dispatch_action(action.boxed_clone(), cx);
@@ -974,12 +1012,7 @@ impl PopupMenu {
 
         cx.emit(DismissEvent);
 
-        // Focus back to the previous focused handle (unless what was picked has taken it: a dialog's box).
-        if let Some(action_context) = self.action_context.as_ref()
-            && (window.focused(cx).is_none() || self.focus_handle.contains_focused(window, cx))
-        {
-            window.focus(action_context, cx);
-        }
+        self.give_back(window, cx);
 
         let Some(parent_menu) = self.parent_menu.clone() else {
             return;
@@ -996,14 +1029,13 @@ impl PopupMenu {
         &self,
         action: Option<Box<dyn Action>>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Kbd> {
         let action = action?;
 
         match self
-            .action_context
-            .as_ref()
-            .and_then(|handle| Kbd::binding_for_action_in(action.as_ref(), handle, window))
+            .goes_back_to(cx)
+            .and_then(|handle| Kbd::binding_for_action_in(action.as_ref(), &handle, window))
         {
             Some(kbd) => Some(kbd),
             // Fallback to App level key binding

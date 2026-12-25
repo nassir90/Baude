@@ -4,11 +4,12 @@
 //! (a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
 use baude_wire::types as wire;
+use serde::Deserialize;
 use serde_json::Value;
 
 use baude_wire::{Outgoing, Request};
 
-use crate::server::{Host, Req, Sender, Server, denied, failed};
+use crate::{given, server::{Host, Req, Sender, Server, denied, failed}, transcriptline::Line};
 
 /// The access rule a request's checked for.
 fn rule(request: &Request) -> Option<&'static str> {
@@ -472,38 +473,55 @@ pub(crate) struct Asked {
 }
 
 /// A request as Asked keeps it: its number, its op, and its trace if it sent one.
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct AskedReq {
+    #[serde(deserialize_with = "given::whole")]
     req: Option<i64>,
+    #[serde(deserialize_with = "given::string")]
     op: Option<String>,
+    #[serde(deserialize_with = "given::object")]
     trace: Option<wire::Trace>,
 }
 
 /// What a connection's hello said it is.
-#[derive(Default)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct HelloSaid {
+    #[serde(rename = "client", deserialize_with = "given::string")]
     app: Option<String>,
+    #[serde(deserialize_with = "given::string")]
     commit: Option<String>,
+    #[serde(deserialize_with = "given::only_true")]
     here: bool,
 }
 
-/// A request's number as a line says it (an integer, or none).
-// (a line as the head sent it: any JSON, its req read)
-fn req_number(msg: &Value) -> Option<i64> {
-    msg.get("req").and_then(Value::as_i64)
+/// An error as it's answered, as far as it's noted here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ErrorSaid {
+    #[serde(deserialize_with = "given::string")]
+    op: Option<String>,
+    #[serde(deserialize_with = "given::whole")]
+    req: Option<i64>,
+    #[serde(deserialize_with = "given::text")]
+    error: Option<String>,
+    #[serde(deserialize_with = "given::text")]
+    code: Option<String>,
+    #[serde(deserialize_with = "given::text")]
+    denied: Option<String>,
 }
 
 impl Asked {
     /// A request come: its op and trace kept by its req.
     // (a line as the head sent it, any JSON: read here before it's decoded)
     pub(crate) fn asking(&mut self, msg: &Value) {
-        let text = |k: &str| msg[k].as_str().map(str::to_owned);
-        if msg["op"] == "hello" {
-            self.hello = HelloSaid { app: text("client"), commit: text("commit"), here: msg["here"] == true };
+        let said: AskedReq = given::read_as(msg).unwrap_or_default();
+        if said.op.as_deref() == Some("hello") {
+            self.hello = given::read_as(msg).unwrap_or_default();
         }
-        let trace = msg["trace"].is_object().then(|| serde_json::from_value(msg["trace"].clone()).ok()).flatten();
-        let req = req_number(msg);
-        self.asked.retain(|a| a.req != req);
-        self.asked.push_back(AskedReq { req, op: text("op"), trace });
+        self.asked.retain(|a| a.req != said.req);
+        self.asked.push_back(said);
         if self.asked.len() > 64 {
             self.asked.pop_front();
         }
@@ -514,9 +532,9 @@ impl Asked {
 /// request's trace (who sent it: its trace's from, else the connection's own).
 // (msg: the line as it's written to the head, the wire's: its error's fields read)
 pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
-    if msg["op"] != "error" {
+    let Some(said) = given::read_as::<ErrorSaid>(msg).ok().filter(|m| m.op.as_deref() == Some("error")) else {
         return;
-    }
+    };
     let (telemetry, origin, host_id) = {
         let server = host.lock().unwrap();
         let Some(t) = server.setup.telemetry.clone() else {
@@ -529,30 +547,18 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
             .map(|o| o.member.clone());
         (t, origin, server.id().to_owned())
     };
-    let req = req_number(msg);
     // (the request's trace as it sent it, if it's one)
-    let (op, trace) = match asked.asked.iter().find(|a| a.req == req) {
+    let (op, trace) = match asked.asked.iter().find(|a| a.req == said.req) {
         Some(AskedReq { op, trace: Some(trace), .. }) => (op.clone(), Some(trace.clone())),
         Some(AskedReq { op, .. }) => (op.clone(), Some(untraced(asked, origin, &host_id))),
         None => (None, Some(untraced(asked, origin, &host_id))),
     };
-    let code = [&msg["code"], &msg["denied"]]
-        .into_iter()
-        .find(|c| crate::state::truthy(c))
-        .cloned()
-        .unwrap_or(Value::Null);
+    // (its code, or what it denied)
+    let code = said.code.or(said.denied);
     let type_ = op.clone().filter(|o| !o.is_empty()).unwrap_or_else(|| "?".to_owned());
-    let raw = if crate::state::truthy(&msg["error"]) {
-        crate::text::str_of(&msg["error"])
-    } else {
-        String::new()
-    };
+    let raw = said.error.unwrap_or_default();
     let message = errorbook_plain(&raw);
-    let key = if code.is_null() {
-        errorbook_shape(&raw)
-    } else {
-        crate::text::str_of(&code)
-    };
+    let key = code.clone().unwrap_or_else(|| errorbook_shape(&raw));
     let mut err = crate::telemetry::own_error(
         wire::TelemetryErrorKind::Wire,
         &type_.chars().take(300).collect::<String>(),
@@ -560,8 +566,7 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
         format!("wire:{type_}:{key}"),
     );
     err.wire_op = Some(op);
-    // (an error's code, or what it denied: a string or a number)
-    err.code = Some(serde_json::from_value(code).ok());
+    err.code = Some(code.map(wire::TelemetryErrorCode::String));
     err.trace = Some(trace);
     telemetry.note(err);
 }
@@ -726,7 +731,7 @@ fn no_answer_in(path: &std::path::Path) -> bool {
         if line.trim_ascii().is_empty() {
             continue;
         }
-        if serde_json::from_slice::<Value>(line).map_or(true, |v| v["type"] == "assistant") {
+        if Line::of(line).is_none_or(|l| l.is("assistant")) {
             return false;
         }
     }

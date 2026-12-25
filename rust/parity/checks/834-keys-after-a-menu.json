@@ -1,0 +1,8 @@
+{
+ "id": "834-keys-after-a-menu",
+ "rows": [],
+ "feature": "What had the keys has them again once a menu, a popover or a dialog opened from a menu is closed",
+ "check": "Given a text field of a page in Emission being typed in, when the window's menu or the profile's is opened and closed with Escape, then what's typed next goes in the field, with no click. Given a question or a dialog opened from such a menu (Clear history, New Profile, Remove Profile), when it's cancelled, then the same. Given what's typed in a browser pane of Baude's, when a menu in the bar is opened and closed, then what's typed is the page's, not the message box's. Given an item that opens a box to type in (New Profile), when it's picked, then the box has the keys.",
+ "gpui": "emission-gpui; frontend-gpui with a browser pane",
+ "tests": "gpui_kit::menu::press_tests"
+}

@@ -112,6 +112,7 @@ mod themes;
 mod toolnames;
 pub mod tools;
 mod track;
+mod transcriptline;
 mod uiindex;
 mod usagealerts;
 mod wording;

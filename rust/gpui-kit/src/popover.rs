@@ -191,6 +191,8 @@ impl Styled for Popover {
 pub struct PopoverState {
     focus_handle: FocusHandle,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
+    /// What had the focus as it opened, given it back as it closes.
+    pub(crate) came_from: Option<FocusHandle>,
     trigger_bounds: Option<Bounds<Pixels>>,
     open: bool,
     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
@@ -203,6 +205,7 @@ impl PopoverState {
         Self {
             focus_handle: cx.focus_handle(),
             tracked_focus_handle: None,
+            came_from: None,
             trigger_bounds: None,
             open: default_open,
             on_open_change: None,
@@ -233,6 +236,7 @@ impl PopoverState {
         self.open = !self.open;
         if self.open {
             let state = cx.entity();
+            self.came_from = window.focused(cx);
             let focus_handle = if let Some(tracked_focus_handle) = self.tracked_focus_handle.clone()
             {
                 tracked_focus_handle
@@ -252,6 +256,11 @@ impl PopoverState {
                 );
         } else {
             self._dismiss_subscription = None;
+            // (unless what was clicked or picked has it)
+            let mine = [Some(&self.focus_handle), self.tracked_focus_handle.as_ref()].into_iter().flatten().any(|f| f.contains_focused(window, cx));
+            if let Some(to) = self.came_from.take().filter(|_| mine) {
+                window.focus(&to, cx);
+            }
         }
 
         if let Some(callback) = self.on_open_change.as_ref() {

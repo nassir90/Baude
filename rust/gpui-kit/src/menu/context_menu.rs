@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, Anchor, DismissEvent, Element, ElementId, Entity, Focusable,
+    AnyElement, App, Context, Anchor, DismissEvent, Element, ElementId, Entity, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, StyleRefinement, Styled, Subscription, Window,
     deferred, div, prelude::FluentBuilder, px,
@@ -251,6 +251,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                     // (a new click: none's claimed it yet)
                     if phase.capture() {
                         CLAIMED.set(false);
+                        BEFORE.set(super::popup_menu::focus_before(window, cx));
                         return;
                     }
                     // (the innermost one's: a menu inside another's (a picture's in a transcript's) claims the click,
@@ -271,6 +272,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                         }
 
                         // Use defer to build the menu in the next frame, avoiding race conditions
+                        let came_from = BEFORE.take();
                         window.defer(cx, {
                             let shared_state = shared_state.clone();
                             let builder = builder.clone();
@@ -281,6 +283,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                                     };
                                     build(menu, window, cx)
                                 });
+                                menu.update(cx, |menu, _| menu.came_from = came_from);
 
                                 // Set up the subscription for dismiss handling
                                 let _subscription = window.subscribe(&menu, cx, {
@@ -316,6 +319,8 @@ thread_local! {
     /// A right-click taken by a menu already (the innermost one under it): those around it let it be. Let go of as each
     /// mouse-down begins (its capture phase).
     static CLAIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What had the focus as a mouse-down began, before what's pressed (a transcript) took it.
+    static BEFORE: std::cell::Cell<Option<FocusHandle>> = const { std::cell::Cell::new(None) };
 }
 
 /// A right-click's menu: true for the first to ask (the innermost, its listener the first to run), false for any

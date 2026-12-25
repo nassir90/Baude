@@ -3,13 +3,13 @@
 # (scenes.sh's sandbox), one thing open or half done in it, its program file replaced by a script that only says it
 # ran. Says, for each, whether the app restarted onto it. Nothing's drawn on the screen; only its own processes stop.
 #
-#   rust/scenes/restart-waits.sh [CASE ...]     idle typed asking menu settings waiting-for; BAUDE_GPUI_BIN: another app
+#   rust/scenes/restart-waits.sh [CASE ...]     idle typed asking answered menu settings waiting-for; BAUDE_GPUI_BIN: another app
 #
 # Fails if any does what it shouldn't. Needs what scenes.sh needs.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 app=${BAUDE_GPUI_BIN:-${CARGO_TARGET_DIR:-$here/../target}/debug/frontend-gpui}
-cases=("$@"); [ $# = 0 ] && cases=(idle typed asking menu settings waiting-for)
+cases=("$@"); [ $# = 0 ] && cases=(idle typed asking answered menu settings waiting-for)
 box=$(mktemp -d /tmp/baude-restart.XXXXXX)
 trap 'rm -rf "$box"' EXIT
 
@@ -20,7 +20,8 @@ one() (
     case $1 in
         idle) want=restarted; more= ;;
         typed) more="--scene 'type:Why is it slow?' --page btw" ;;
-        asking) more="--scene 'ask:Why is it slow?' --page btw" ;;
+        answered) want=restarted; more="--scene 'ask:Why is it slow?' --page btw" ;;
+        asking) more="--scene 'ask:Why is it slow?' --page btw"; export FAKE_SIDE_S=60 ;;
         *) more="--open $1" ;;
     esac
     # (on in a throwaway home's settings; the new program a rename into place, as a build's)
@@ -30,7 +31,7 @@ printf '{"restart_on_rebuild": true}' >"\$XDG_CONFIG_HOME/baude/settings.json"
 printf '#!/bin/sh\necho restarted >"$dir/said"\n' >"$dir/new"; chmod 755 "$dir/new"
 ( sleep 14; mv "$dir/new" "$dir/app" ) & pids+=(\$!)
 S
-    SCENE_SETUP=$dir/setup.sh BAUDE_GPUI_BIN=$dir/app FAKE_STEP_S=60 SHOT=chat \
+    SCENE_SETUP=$dir/setup.sh BAUDE_GPUI_BIN=$dir/app SHOT=chat \
         EXTRA="--scene restart-watch --scene wait:32000 $more" bash "$here/scenes.sh" "$dir/out" >"$dir/log" 2>&1
     if [ -f "$dir/said" ]; then got=restarted
     elif ls "$dir"/out/*.png >/dev/null 2>&1; then got=waited

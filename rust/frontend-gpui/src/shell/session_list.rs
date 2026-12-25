@@ -771,7 +771,7 @@ impl Shell {
                     .opacity(0.75)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                    .child(tinted("adwaita/list-add-symbolic.svg", folder_ink.unwrap_or(theme.foreground)))
+                    .child(frontend_gpui::scene::shadowed_icon("adwaita/list-add-symbolic.svg", folder_ink.unwrap_or(theme.foreground), skin.header_shadow().filter(|_| dressed)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_host = Some(host.clone());

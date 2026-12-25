@@ -147,6 +147,7 @@ pub mod ui;
 #[cfg(feature = "gpui")]
 pub mod art;
 pub mod skin;
+pub mod working;
 pub mod worn;
 #[cfg(feature = "gpui")]
 pub mod side_pages;

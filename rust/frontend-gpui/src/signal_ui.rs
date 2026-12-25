@@ -496,8 +496,8 @@ fn watch<H: SignalHost>(signal: &Arc<Signal>, cx: &mut Context<H>) {
 // ---------------------------------------------------------------------------------------------- the header --
 
 /// The header's Signal button: lit while Signal runs for the chat, its tooltip what it's doing, a click its popover
-/// of this chat's two switches (signal_menu). size: the header's buttons'.
-pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, size: f32, cx: &mut Context<H>) -> AnyElement {
+/// of this chat's two switches (signal_menu). shadow: under its icon, over a scene; size: the header's buttons'.
+pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, shadow: Option<gpui::Hsla>, size: f32, cx: &mut Context<H>) -> AnyElement {
     let theme = cx.theme().clone();
     let (on, links, signal, open) = with(|w| (w.on, w.links, w.signal.clone(), w.menu));
     let (tip, css) = core::button_state(signal.as_deref(), on, links);
@@ -515,7 +515,7 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, size: f32, c
         .size(px(size))
         .px_0()
         .tooltip(tip)
-        .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
+        .child(crate::scene::shadowed_icon("adwaita/insert-link-symbolic.svg", ink, shadow))
         .opens_on_press(open, cx.listener(|_, _, _, cx| {
             with(|w| {
                 let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));

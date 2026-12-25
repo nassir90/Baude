@@ -1634,7 +1634,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(header_ink, size, cx))
+            .child(super::side_panel::signal::header_button(header_ink, skin.header_shadow(), size, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,

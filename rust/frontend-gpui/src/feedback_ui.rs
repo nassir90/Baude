@@ -287,7 +287,11 @@ pub fn save<H: FeedbackHost>(this: &mut H, cx: &mut Context<H>) {
     if !draft.can_save() {
         return;
     }
-    let context = this.feedback_context(draft.send_transcript, cx);
+    let mut context = this.feedback_context(draft.send_transcript, cx);
+    // (what's said of how it looks is of the theme it's under)
+    if let Some(theme) = crate::theme::shown_name(cx) {
+        context.insert(0, format!("- theme: {theme}"));
+    }
     let files = feedback::note_files(&draft, &context, accent(Look::of(cx)));
     let task = cx.background_executor().spawn(async move { (feedback::issues_repo(), feedback::save(files)) });
     cx.spawn(async move |weak, cx| {

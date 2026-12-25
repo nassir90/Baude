@@ -165,7 +165,12 @@ impl Skin {
 
     /// Words that stand on the scene itself (the header's, a folder's name), the skin's shadow under them.
     pub fn over_scene(&self, words: gpui::SharedString) -> Div {
-        crate::scene::shadowed(words, self.look.header_shadow.filter(|_| self.scened()).map(hsla))
+        crate::scene::shadowed(words, self.header_shadow())
+    }
+
+    /// What words and icons standing on the scene cast on it.
+    pub fn header_shadow(&self) -> Option<Hsla> {
+        self.look.header_shadow.filter(|_| self.scened()).map(hsla)
     }
 
     pub fn font(&self, role: &str) -> Option<gpui::SharedString> {

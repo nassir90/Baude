@@ -63,12 +63,24 @@ impl Dress {
 /// Words with a shadow under them, so they read on a pale sky (none: as they are). Cut with an … where there's no room.
 pub fn shadowed(words: gpui::SharedString, shadow: Option<gpui::Hsla>) -> gpui::Div {
     use gpui::{ParentElement as _, Styled as _, div, px};
-    // (a blurred shadow isn't drawn of text: a few copies under it, fainter the farther)
-    const COPIES: [(f32, f32, f32); 5] = [(0., 1., 0.6), (-1., 1., 0.3), (1., 1., 0.3), (0., 2., 0.3), (0., 3., 0.15)];
-    let copies = shadow.into_iter().flat_map(|c| COPIES.map(|(x, y, a)| (x, y, c.opacity(a)))).map(|(x, y, c)| {
+    let copies = copies(shadow).map(|(x, y, c)| {
         div().absolute().left(px(x)).top(px(y)).w_full().truncate().text_color(c).child(words.clone())
     });
     div().relative().min_w_0().children(copies).child(div().relative().truncate().child(words.clone()))
+}
+
+/// An icon in this ink with a shadow under it, as shadowed's words have.
+pub fn shadowed_icon(path: &'static str, ink: gpui::Hsla, shadow: Option<gpui::Hsla>) -> gpui::Div {
+    use gpui::{ParentElement as _, Styled as _, div, px};
+    let copies = copies(shadow).map(|(x, y, c)| crate::ui::icon(path).absolute().left(px(x)).top(px(y)).text_color(c));
+    div().relative().flex_shrink_0().children(copies).child(crate::ui::icon(path).relative().text_color(ink))
+}
+
+/// A shadow's copies, each its place and its colour: gpui blurs a box's shadow, not words' or an icon's, so a few
+/// under them, fainter the farther.
+fn copies(shadow: Option<gpui::Hsla>) -> impl Iterator<Item = (f32, f32, gpui::Hsla)> {
+    const COPIES: [(f32, f32, f32); 5] = [(0., 1., 0.6), (-1., 1., 0.3), (1., 1., 0.3), (0., 2., 0.3), (0., 3., 0.15)];
+    shadow.into_iter().flat_map(|c| COPIES.map(|(x, y, a)| (x, y, c.opacity(a))))
 }
 
 pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mut gpui::App) -> Dress {

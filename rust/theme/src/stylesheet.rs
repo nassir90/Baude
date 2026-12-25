@@ -191,6 +191,7 @@ pub struct Shadow {
 #[derive(Clone, Debug, Default)]
 pub struct Stylesheet {
     rules: Vec<Rule>,
+    names: Names,
 }
 
 #[derive(Clone, Debug)]
@@ -251,7 +252,12 @@ impl Stylesheet {
             rules: Vec::new(),
         };
         for _ in StyleSheetParser::new(&mut parser, &mut top) {}
-        Self { rules: top.rules }
+        Self { rules: top.rules, names: top.names }
+    }
+
+    /// A colour by the name its CSS or its palette gives it (`terminal_bg_color`).
+    pub fn color(&self, name: &str) -> Option<Color> {
+        self.names.get(name).copied()
     }
 
     pub fn is_empty(&self) -> bool {

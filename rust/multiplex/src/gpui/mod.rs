@@ -36,7 +36,6 @@ pub fn run(launch: Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    term::set_themed(launch.theme.is_some());
     frontend_gpui::app_window::application().with_assets(Assets).run(move |cx: &mut App| {
         // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
         client_core::app_list::show_logo("multiplex");

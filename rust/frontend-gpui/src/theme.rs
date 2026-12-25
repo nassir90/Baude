@@ -11,9 +11,12 @@ pub fn load(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, baude_
     match path {
         Some(path) if path.is_dir() => baude_theme::Theme::load_directory(path, version),
         Some(path) => baude_theme::Theme::load(path, version),
-        None => baude_theme::Theme::from_files("Default", None, None),
+        None => baude_theme::Theme::from_files(DEFAULT, None, None),
     }
 }
+
+/// The look without a theme's package.
+const DEFAULT: &str = "Default";
 
 /// A length the tokens give in px (gap.inside), whatever the theme's; 0 if it's none.
 pub fn px(path: &str) -> f32 {
@@ -128,6 +131,8 @@ fn apply_inner(
         light: package.palette(baude_theme::Mode::Light).colors.clone(),
         dark: package.palette(baude_theme::Mode::Dark).colors.clone(),
         tree: package.palette(baude_theme::Mode::Light).tokens.clone(),
+        terminal: terminal_colours(package),
+        name: package.name.clone().into(),
         asked: mode,
         shown: [ThemeMode::Light, ThemeMode::Dark].map(|asked| shown_mode(package, asked)),
     });
@@ -155,6 +160,7 @@ fn apply_inner(
         .and_then(|skin| skin.properties.get("scrollbars"))
         .and_then(|value| value.as_str())
         == Some("classic");
+    crate::working::take(package.look().working.clone(), cx);
     Theme::change(shown_mode(package, mode), window, cx);
     crate::accent::theme_loaded(cx);
     Ok(())
@@ -297,12 +303,45 @@ struct Tokens {
     /// The token tree, for the groups that are the same in light and dark (accent.*, git.*, signal.*, color.*: GTK's
     /// CSS names them by their hex), which the resolved colours leave out.
     tree: serde_json::Value,
+    /// A terminal's words and ground, light and dark, under a theme other than Default (terminal).
+    terminal: Option<[Ground; 2]>,
+    name: gpui::SharedString,
     /// The mode asked for, and the one drawn for each (light, dark): the same but for a theme light or dark in both.
     asked: ThemeMode,
     shown: [ThemeMode; 2],
 }
 
 impl Global for Tokens {}
+
+/// A terminal's words and what they're on, where the theme's CSS names either.
+type Ground = [Option<baude_theme::Color>; 2];
+
+/// Its CSS's terminal_fg_color and terminal_bg_color; None: Default, whose terminals have their own.
+fn terminal_colours(package: &baude_theme::Theme) -> Option<[Ground; 2]> {
+    use baude_theme::{Mode, stylesheet::Stylesheet};
+    (package.name != DEFAULT).then(|| {
+        [Mode::Light, Mode::Dark].map(|mode| {
+            // (a long stylesheet isn't read for colours it doesn't name)
+            if !package.gtk_stylesheet(mode).contains("terminal_") {
+                return [None, None];
+            }
+            let css = Stylesheet::of_theme(package, mode);
+            ["terminal_fg_color", "terminal_bg_color"].map(|name| css.color(name))
+        })
+    })
+}
+
+/// A terminal's words and ground under the theme drawn now: those its CSS names, else the window's. None: Default.
+pub fn terminal(cx: &App) -> Option<(Hsla, Hsla)> {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    let [fg, bg] = cx.try_global::<Tokens>()?.terminal?[usize::from(theme.mode.is_dark())];
+    Some((fg.map_or(theme.foreground, crate::skin::hsla), bg.map_or(theme.background, crate::skin::hsla)))
+}
+
+/// The theme drawn now, by its name; None: Default.
+pub fn shown_name(cx: &App) -> Option<gpui::SharedString> {
+    cx.try_global::<Tokens>().map(|t| t.name.clone()).filter(|n| n != DEFAULT)
+}
 
 /// A design token's colour by its path (`accent.blue`, `diff.removed-line`, `found.match`, `libadwaita.error_color`),
 /// for the mode drawn now (its alpha in it): as GTK's CSS has {path}. None: no such colour (or no theme applied yet).

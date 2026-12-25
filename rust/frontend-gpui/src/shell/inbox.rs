@@ -1568,7 +1568,11 @@ impl Shell {
                                 cx.notify();
                             }
                         }))
-                        .child(frontend_gpui::host_list::dropdown("forward", div().text_size(px(13.)).child(list), super::prefs_kit::Look::of(cx), 320.)),
+                        // (drawn after the card it hangs from, which has taken its colours off by then)
+                        .child(worn::worn(
+                            cx.theme().clone(),
+                            frontend_gpui::host_list::dropdown("forward", div().text_size(px(13.)).child(list), super::prefs_kit::Look::of(cx), 320.),
+                        )),
                 ),
             )
             .with_priority(2)

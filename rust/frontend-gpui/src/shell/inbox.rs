@@ -1624,9 +1624,12 @@ impl Shell {
         }
     }
 
-    /// What's written and picked in the asks and not sent, for a restart.
+    /// What's written and picked in the asks and not sent, for a restart; not in those known to be answered or gone.
     pub(super) fn keep_inbox_inputs(&self, kept: &mut Unfinished, cx: &gpui::App) {
         let inputs = &self.inbox_inputs;
+        let waits = |ask: &HostItem| self.network.read(|app| app.hosts.remotes.get(&ask.host).is_none_or(|r| {
+            !r.inbox_listed || r.inbox.iter().any(|a| a.id == ask.id && matches!(a.status, InboxAskStatus::Waiting | InboxAskStatus::Stopped))
+        }));
         let said = |input: &Entity<InputState>| input.read(cx).value().to_string();
         kept.replies.extend(inputs.writes.iter().map(|(ask, input)| (ask.clone(), said(input))).filter(|(_, text)| !text.trim().is_empty()));
         kept.reply_files.extend(self.ask_attachments.iter().flat_map(|(ask, held)| held.iter().map(|h| (ask.clone(), h.attached().into()))));
@@ -1634,12 +1637,20 @@ impl Shell {
             .chain(inputs.picks.iter().map(|(key, value)| (key.clone(), value.clone())))
             .collect();
         kept.filled_from = inputs.filled_from.clone();
+        kept.replies.retain(|(ask, _)| waits(ask));
+        kept.reply_files.retain(|(ask, _)| waits(ask));
+        kept.answers.retain(|(key, _)| waits(key.ask()));
+        kept.filled_from.retain(|id, _| kept.answers.iter().any(|(key, _)| key.ask().id == *id));
     }
 
     /// A restart's put back, before any ask is drawn.
     pub(super) fn put_inbox_inputs(&mut self, kept: &mut Unfinished, window: &mut Window, cx: &mut Context<Self>) {
         for (ask, text) in std::mem::take(&mut kept.replies) {
-            self.ask_box(ask, window, cx).update(cx, |input, cx| input.set_value(text, window, cx));
+            // (one that couldn't be sent, then what was written since)
+            self.ask_box(ask, window, cx).update(cx, |input, cx| {
+                let text = if input.value().is_empty() { text } else { format!("{}\n\n{text}", input.value()) };
+                input.set_value(text, window, cx);
+            });
         }
         for (ask, file) in std::mem::take(&mut kept.reply_files) {
             self.ask_attachments.entry(ask).or_default().extend(file.attached().map(super::attachments::Held::of));

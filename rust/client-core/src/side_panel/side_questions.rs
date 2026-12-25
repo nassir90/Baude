@@ -47,6 +47,8 @@ pub struct SideQuestion {
     pub key: u64,
     /// Its question: its row's title.
     pub question: String,
+    /// Its thread from before the app restarted: the session that said it went then, so what's asked next starts another.
+    pub past: Vec<LiveMessage>,
     /// Its session on the chat's host, once it's started.
     pub session: Option<HostItem>,
     /// What was asked of it (the first is its question, sent after PREFACE; its row's title says it, so its thread
@@ -78,7 +80,8 @@ pub struct Said {
     pub mark: Option<Mark>,
     /// Its thread, for the transcript drawing.
     pub thread: Transcript,
-    /// The follow-ups its thread shows, each its uuid and what it said, in order.
+    /// The follow-ups its thread shows, each its uuid and what it said, in order (no uuid: one that can't be reverted,
+    /// its session gone, or the first of the one after it).
     pub follow_ups: Vec<(String, String)>,
     /// Its meter's count and fill, once its agent's said (get_context_usage).
     pub context: Option<(String, f64)>,
@@ -199,17 +202,19 @@ impl SideQuestion {
             None
         };
         // (the thread: each follow-up as the chat's user turns are, then what came of it; never its echoed messages)
-        let mut thread: Vec<LiveMessage> = Vec::new();
-        let mut follow_ups = Vec::new();
+        let mut thread = self.past.clone();
+        let mut follow_ups: Vec<_> = self.past.iter().filter_map(yours).map(|text| (String::new(), text)).collect();
         for (n, Asked { text, uuid, at, end }) in self.asks.iter().enumerate() {
             if self.reverting.as_ref().is_some_and(|r| r.uuid == *uuid) {
                 break;
             }
             let end = end.unwrap_or_else(|| self.asks.get(n + 1).map_or(live.len(), |next| next.at));
-            if n > 0 {
-                follow_ups.push((uuid.clone(), text.clone()));
+            // (the first is the row's title, but where that's from before a restart)
+            let shown = n > 0 || !self.past.is_empty();
+            if shown {
+                follow_ups.push((if n > 0 { uuid.clone() } else { String::new() }, text.clone()));
             }
-            if n > 0
+            if shown
                 && let Ok(v) = serde_json::to_value(SyntheticUser {
                     kind: "user",
                     message: SyntheticUserMessage {
@@ -284,6 +289,92 @@ impl SideQuestion {
     }
 }
 
+/// What a frame says, if it's something of yours.
+fn yours(frame: &LiveMessage) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Yours {
+        #[serde(rename = "type")]
+        kind: String,
+        message: Content,
+    }
+    #[derive(Deserialize)]
+    struct Content {
+        content: String,
+    }
+    frame.read::<Yours>().filter(|f| f.kind == "user").map(|f| f.message.content)
+}
+
+/// What a frame says, if it's its agent's: the words of a whole message.
+fn theirs(frame: &LiveMessage) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Theirs {
+        #[serde(rename = "type")]
+        kind: String,
+        message: Content,
+    }
+    #[derive(Deserialize)]
+    struct Content {
+        content: Vec<Part>,
+    }
+    #[derive(Deserialize)]
+    struct Part {
+        text: Option<String>,
+    }
+    let said = frame.read::<Theirs>().filter(|f| f.kind == "assistant")?;
+    let words: Vec<String> = said.message.content.into_iter().filter_map(|p| p.text).collect();
+    (!words.is_empty()).then(|| words.join("\n"))
+}
+
+/// A side question as a restart keeps it: its thread's whole messages (their JSON), and what's in its box.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptQuestion {
+    pub question: String,
+    pub past: Vec<String>,
+    pub draft: String,
+    pub expanded: bool,
+}
+
+/// A chat's side questions as a restart keeps them, newest first; shown: the place of the one filling the page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptQuestions {
+    pub list: Vec<KeptQuestion>,
+    pub shown: Option<usize>,
+    pub draft: String,
+}
+
+impl SideQuestion {
+    /// The first thing asked of a session of its, whole: after PREFACE, and after what was said here before a restart,
+    /// which its agent, forked from the chat, hasn't seen.
+    pub fn opening(&self, text: &str) -> String {
+        if self.past.is_empty() {
+            return format!("{PREFACE}{text}");
+        }
+        let mut before = format!("I asked: {}", self.question);
+        for frame in &self.past {
+            if let Some(said) = theirs(frame) {
+                before.push_str(&format!("\n\nYou answered: {said}"));
+            } else if let Some(asked) = yours(frame) {
+                before.push_str(&format!("\n\nI asked: {asked}"));
+            }
+        }
+        format!("{PREFACE}What was said on the side so far:\n\n{before}\n\nNow: {text}")
+    }
+
+    /// As a restart keeps it (live: what its session's said so far). One whose answer hadn't come has what was asked in
+    /// its box, to ask again.
+    fn kept(&self, live: &[LiveMessage]) -> KeptQuestion {
+        let said = self.said(live);
+        let starting = self.session.is_none() && self.past.is_empty() && self.refused.is_none();
+        let unanswered = (said.busy || starting).then(|| self.asks.last().map_or(&self.question, |a| &a.text));
+        let draft = match unanswered {
+            Some(text) if self.draft.trim().is_empty() => crate::markdown_box::with_bullets(text),
+            _ => self.draft.clone(),
+        };
+        let past = said.thread.live.iter().filter(|f| f.kind == LiveKind::Other).map(|f| f.json().to_owned()).collect();
+        KeptQuestion { question: self.question.clone(), past, draft, expanded: self.expanded }
+    }
+}
+
 /// A chat's side questions, newest first, and the one filling the page (if one is).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatQuestions {
@@ -296,8 +387,29 @@ pub struct ChatQuestions {
 }
 
 impl ChatQuestions {
-    /// Whether something here would be lost by the app going: words typed and not asked, or an answer still coming
-    /// (these are kept nowhere else). live: a question's session's messages, none left once its host's connection is
+    /// As a restart keeps them. None: there are none, and nothing's typed.
+    pub fn kept(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> Option<KeptQuestions> {
+        let shown = self.shown.and_then(|key| self.list.iter().position(|q| q.key == key));
+        let kept = KeptQuestions { list: self.list.iter().map(|q| q.kept(&live(q))).collect(), shown, draft: self.draft.clone() };
+        (!kept.list.is_empty() || !kept.draft.trim().is_empty()).then_some(kept)
+    }
+
+    /// Put back after it.
+    pub fn restored(kept: KeptQuestions) -> Self {
+        let next = kept.list.len() as u64;
+        // (newest first: the highest key)
+        let list: Vec<_> = kept.list.into_iter().zip((1..=next).rev()).map(|(q, key)| SideQuestion {
+            key,
+            question: q.question,
+            past: q.past.iter().filter_map(|text| LiveMessage::from_json(text)).collect(),
+            draft: q.draft,
+            expanded: q.expanded,
+            ..SideQuestion::default()
+        }).collect();
+        Self { shown: kept.shown.and_then(|at| list.get(at)).map(|q| q.key), list, draft: kept.draft, next }
+    }
+
+    /// Whether an automatic restart waits for something here: words typed and not asked, or an answer still coming. live: a question's session's messages, none left once its host's connection is
     /// lost: that answer isn't coming any more.
     pub fn unfinished(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> bool {
         let typed = |text: &str| !text.trim().is_empty();
@@ -391,14 +503,9 @@ pub async fn start(
         .ok_or_else(|| Error::Protocol("host started no session".into()))
 }
 
-/// text asked of a side question's session, by uuid (first: its first question, after PREFACE).
-pub async fn ask(client: &Client, session: &str, uuid: &str, text: &str, first: bool) -> Result<(), Error> {
-    let text = if first {
-        format!("{PREFACE}{text}")
-    } else {
-        text.to_owned()
-    };
-    client.send_chat_as(session, uuid, &text, &[]).await
+/// text asked of a side question's session, by uuid (its first: SideQuestion::opening's).
+pub async fn ask(client: &Client, session: &str, uuid: &str, text: &str) -> Result<(), Error> {
+    client.send_chat_as(session, uuid, text, &[]).await
 }
 
 /// Its answer stopped.
@@ -472,6 +579,47 @@ mod tests {
         assert!(!list.unfinished(|_| vec![]), "its host's connection lost");
         list.get(key).unwrap().draft = "and then?".into();
         assert!(list.unfinished(|_| result()));
+    }
+
+    #[test]
+    fn an_answer_that_came_is_there_after_a_restart_and_followed_up_with_it() {
+        let frame = |v: serde_json::Value| LiveMessage::from(&v);
+        let said = |text: &str| frame(serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+        let result = || frame(serde_json::json!({"type": "result", "is_error": false}));
+        let session = |id: &str| Some(HostItem { host: "h".into(), id: id.into() });
+        let mut list = ChatQuestions::default();
+        assert_eq!(list.kept(|_| vec![]), None);
+        let (old, new) = (list.add("why?"), list.add("when?"));
+        list.shown = Some(old);
+        let q = list.get(old).unwrap();
+        q.session = session("s");
+        q.asks = vec![Asked::new("why?".into(), 0), Asked::new("sure?".into(), 3)];
+        let answered = [frame(serde_json::json!({"type": "stream_event"})), said("because"), result(), said("yes"), result()];
+        let q = list.get(new).unwrap();
+        q.session = session("t");
+        q.asks = vec![Asked::new("when?".into(), 0)];
+        let kept = list.kept(|q| if q.key == old { answered.to_vec() } else { vec![] }).unwrap();
+        let kept = serde_json::from_slice(&serde_json::to_vec(&kept).unwrap()).unwrap();
+        let mut back = ChatQuestions::restored(kept);
+        assert_eq!((back.list.len(), back.shown), (2, Some(old)));
+        // (its answer hadn't come: asked again from its box)
+        assert_eq!((back.list[0].question.as_str(), back.list[0].draft.as_str()), ("when?", "when?"));
+        let q = back.get(old).unwrap();
+        let now = q.said(&[]);
+        assert!(!now.busy && now.mark.is_none() && !q.can_revert(false));
+        assert_eq!(now.thread.live.iter().filter_map(theirs).collect::<Vec<_>>(), ["because", "yes"]);
+        assert_eq!(now.follow_ups, [(String::new(), "sure?".to_owned())]);
+        assert!(q.opening("and?").ends_with("I asked: why?\n\nYou answered: because\n\nI asked: sure?\n\nYou answered: yes\n\nNow: and?"));
+        // followed up: another session's, after what's there
+        q.session = session("u");
+        q.asks.push(Asked::new("and?".into(), 0));
+        assert!(q.said(&[]).busy);
+        let now = q.said(&[said("so"), result()]);
+        assert_eq!(now.follow_ups.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["sure?", "and?"]);
+        assert_eq!(now.thread.live.iter().filter_map(theirs).collect::<Vec<_>>(), ["because", "yes", "so"]);
+        // (restarted again: all of it kept)
+        assert_eq!(q.kept(&[said("so"), result()]).past.len(), 7 + 1);
+        assert_eq!(SideQuestion::default().opening("why?"), format!("{PREFACE}why?"));
     }
 
     #[test]

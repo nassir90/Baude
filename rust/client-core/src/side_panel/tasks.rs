@@ -68,6 +68,11 @@ pub struct Field {
 pub struct AnswerKey(crate::state::HostItem, String, String);
 
 impl AnswerKey {
+    /// The ask whose form it's of.
+    pub fn ask(&self) -> &crate::state::HostItem {
+        &self.0
+    }
+
     pub fn new(item: &crate::state::HostItem, field: &Field) -> Self {
         Self(item.clone(), field.name.clone(), field.kind.clone())
     }

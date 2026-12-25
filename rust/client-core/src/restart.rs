@@ -251,6 +251,8 @@ pub struct Unfinished {
     pub filled_from: BTreeMap<String, String>,
     /// The agents' questions being answered in their chats.
     pub questions: Vec<QuestionsKept>,
+    /// The side questions, by chat.
+    pub side_questions: Vec<(HostItem, crate::side_panel::side_questions::KeptQuestions)>,
 }
 
 /// Where Meta was shown: over the window's foot, or on its page.
@@ -822,6 +824,7 @@ fn whats_unfinished_comes_back_with_its_window_and_only_for_the_same_questions()
         answers: vec![(AnswerKey::new(&chat, &field), FormValue::Text("Monday".into()))],
         filled_from: [("ask".to_owned(), "a model".to_owned())].into(),
         questions: vec![questions("r1"), questions("r2")],
+        side_questions: vec![(chat.clone(), crate::side_panel::side_questions::KeptQuestions { draft: "And why".into(), ..Default::default() })],
     };
     let state = RestartState { windows: vec![WindowState::default(), WindowState { unfinished: unfinished.clone(), ..Default::default() }], ..Default::default() };
     let mut back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();

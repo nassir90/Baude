@@ -1,5 +1,5 @@
 //! What a window has written or picked in it and not sent, kept across a restart (BaudeInternal#778): Meta's box and the
-//! forms it brought up, the Inbox's replies and forms, and the agents' questions half answered. The chats' own drafts
+//! forms it brought up, the Inbox's replies and forms, the agents' questions half answered, and the side questions. The chats' own drafts
 //! and files are app_dialogs.rs's restored_drafts.
 
 use client_core::restart::{MetaShown, Unfinished};
@@ -17,8 +17,12 @@ impl Shell {
                 _ => self.voice.drawer.then_some(MetaShown::Drawer),
             },
             meta_forms: self.meta_forms_kept(),
-            // (those of the last restart whose chats haven't been opened since)
-            questions: self.unfinished.questions.clone(),
+            // (those of the last restart whose chats haven't been opened since, but those known not to be asked any more)
+            questions: self.network.read(|app| self.unfinished.questions.iter().filter(|q| {
+                !app.hosts.remotes.get(&q.chat.host).is_some_and(|r| r.chats_listed)
+                    || app.session(&q.chat).and_then(|s| s.asks.as_ref()).is_some_and(|asks| asks.iter().any(|a| a.request_id == q.request))
+            }).cloned().collect()),
+            side_questions: super::side_panel::side_questions::kept(self),
             ..Unfinished::default()
         };
         self.keep_unsent_elsewhere(&mut kept);
@@ -42,6 +46,7 @@ impl Shell {
         }
         self.meta_forms_put(std::mem::take(&mut kept.meta_forms), window, cx);
         self.put_inbox_inputs(&mut kept, window, cx);
+        super::side_panel::side_questions::put_back(self, std::mem::take(&mut kept.side_questions));
         self.unfinished = kept;
     }
 }

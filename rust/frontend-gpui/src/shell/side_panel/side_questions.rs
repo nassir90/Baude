@@ -64,6 +64,18 @@ pub fn unfinished(shell: &Shell) -> bool {
     shell.side.lists.chats.values().any(|chat| chat.questions.unfinished(|q| live_of(shell, q)))
 }
 
+/// Every chat's here, as a restart keeps them.
+pub fn kept(shell: &Shell) -> Vec<(HostItem, core::KeptQuestions)> {
+    shell.side.lists.chats.iter().filter_map(|(item, chat)| Some((item.clone(), chat.questions.kept(|q| live_of(shell, q))?))).collect()
+}
+
+/// Put back after it.
+pub fn put_back(shell: &mut Shell, kept: Vec<(HostItem, core::KeptQuestions)>) {
+    for (item, questions) in kept {
+        shell.side.lists.chats.entry(item).or_default().questions = core::ChatQuestions::restored(questions);
+    }
+}
+
 fn question<'a>(shell: &'a mut Shell, item: &HostItem, key: u64) -> Option<&'a mut SideQuestion> {
     shell.side.lists.chats.get_mut(item)?.questions.get(key)
 }
@@ -240,6 +252,7 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
     let at = live_of(shell, &q).len();
     let asked = core::Asked::new(text.clone(), at);
     let uuid = asked.uuid.clone();
+    let text = if first { q.opening(&text) } else { text };
     if let Some(q) = question(shell, item, key) {
         q.asks.push(asked);
         q.stopped = false;
@@ -249,7 +262,7 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
     };
     shell
         .runtime
-        .spawn(async move { core::ask(&client, &session.id, &uuid, &text, first).await });
+        .spawn(async move { core::ask(&client, &session.id, &uuid, &text).await });
 }
 
 /// What's in its box asked (nothing while it answers, or its box is empty): a follow-up being reverted taken back
@@ -569,7 +582,7 @@ pub fn render(
             let blocks = lists::blocks_of(&said.thread);
             let own = {
                 let yours = blocks.iter().enumerate().filter(|(_, b)| matches!(b.as_ref(), ChatBlock::User(_)));
-                yours.zip(&said.follow_ups).map(|((i, _), (uuid, _))| (i, uuid.clone())).collect()
+                yours.zip(&said.follow_ups).filter(|(_, (uuid, _))| !uuid.is_empty()).map(|((i, _), (uuid, _))| (i, uuid.clone())).collect()
             };
             let revert_in = item.clone();
             let key = q.key;

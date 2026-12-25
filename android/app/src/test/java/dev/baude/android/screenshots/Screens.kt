@@ -2791,8 +2791,13 @@ Which one leads the listing?
             fun finger(action: Int) = activity.window.decorView.dispatchTouchEvent(
                 android.view.MotionEvent.obtain(at, android.os.SystemClock.uptimeMillis(), action, button.x, button.y, 0))
             finger(android.view.MotionEvent.ACTION_DOWN)
-            while (android.os.SystemClock.uptimeMillis() - at < dev.baude.android.Hold.DICTATE + 170)
+            fun held() = android.os.SystemClock.uptimeMillis() - at
+            fun open() = nodes().any { n -> n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == "Dictate" } }
+            while (held() < dev.baude.android.Hold.DICTATE + 250 || (!open() && held() < dev.baude.android.Hold.CALL - 100)) {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            }
+            check(open()) { "${prefix}hold: the chip never opened" }
             state("hold", soon = true)
             // (taken away by the system, not let go: no microphone, and no call)
             finger(android.view.MotionEvent.ACTION_CANCEL)

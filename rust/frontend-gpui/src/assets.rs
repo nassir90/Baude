@@ -47,6 +47,7 @@ mod tests {
             let bytes = Assets.load(&path).unwrap().unwrap();
             assert!(String::from_utf8_lossy(&bytes).contains("<svg"), "{path}");
         }
+        assert!(icon("lucide/arrow-up.svg").is_some());
         assert!(Assets.load("lucide/nothing.svg").is_err());
     }
 }

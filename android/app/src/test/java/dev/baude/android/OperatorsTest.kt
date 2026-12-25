@@ -44,6 +44,9 @@ class OperatorsTest {
     private val laptop = Signer("laptop")
     private val den = Signer("den")
 
+    private val folder = PhoneHost.javaClass.getDeclaredField("root").apply { isAccessible = true }
+    private val was: Any? = folder.get(PhoneHost)
+
     @Before fun up() {
         PhoneHost.id = "phone-member"
         Operators.start(root)
@@ -52,6 +55,7 @@ class OperatorsTest {
 
     @After fun down() {
         PhoneHost.id = ""
+        folder.set(PhoneHost, was) // (a test after this one has no host here, as before it)
         root.deleteRecursively()
     }
 
@@ -184,8 +188,7 @@ class OperatorsTest {
     }
 
     @Test fun givenItsHelloAndRecordWhenToldThenTheySayItGoesByWhoATunnelActsForAndAnothersIsPassedOn() {
-        val at = PhoneHost.javaClass.getDeclaredField("root").apply { isAccessible = true }
-        if (at.get(PhoneHost) == null) at.set(PhoneHost, root)
+        folder.set(PhoneHost, root)
         assertEquals(true, PhoneLink.hello().json().opt("acts"))
         assertEquals(true, PhoneLink.record().json().getJSONObject("info").opt("acts"))
         fun passed(acts: Any?) = PhoneLink.cut(JSONObject().put("id", "m1").put("seq", 1)
@@ -225,9 +228,9 @@ class OperatorsTest {
     @Test fun givenChatsSharedWithAMachineWhenItsRemovedThenItsSharesGoAndOneAShareNamesKeepsItsKey() {
         val (m, other) = "lent-1" to "lent-2"
         assertTrue(PhoneLink.met(m, laptop.key, null) && PhoneLink.met(other, den.key, null))
-        fun field(name: String) = PhoneHost.javaClass.getDeclaredField(name).apply { isAccessible = true }
-        field("root").set(PhoneHost, root)
-        @Suppress("UNCHECKED_CAST") val sessions = field("sessions").get(PhoneHost) as MutableMap<String, PhoneSession>
+        folder.set(PhoneHost, root)
+        @Suppress("UNCHECKED_CAST") val sessions = PhoneHost.javaClass.getDeclaredField("sessions").apply { isAccessible = true }
+            .get(PhoneHost) as MutableMap<String, PhoneSession>
         fun share(meta: JSONObject, who: String) =
             assertNotNull(PhoneAccess.set(From(null), Msg.AccessSet(session = meta.getString("id"), who = PhoneAccess.machine(who), share = "ask"), meta))
         fun chat(id: String) = JSONObject().put("id", id).put("title", id)

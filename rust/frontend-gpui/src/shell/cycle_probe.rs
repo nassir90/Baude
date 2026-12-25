@@ -72,6 +72,7 @@ fn footprint() -> u64 {
 impl Shell {
     pub(super) fn cycle_chats(rounds: usize, scene: &[String], window: AnyWindowHandle, cx: &mut Context<Self>) {
         let (after, windows, watched) = (after(scene), windows(scene), rest(scene));
+        stay_awake();
         cx.spawn(async move |weak, cx| {
             // (the hosts' listings in, the launch's own chat shown)
             cx.background_executor().timer(after).await;
@@ -153,6 +154,16 @@ impl Shell {
 
     fn listed_chats(&self) -> Vec<HostItem> {
         self.frame.groups.iter().flat_map(|g| g.rows.iter()).map(|r| r.item()).collect()
+    }
+}
+
+/// The app kept from being slowed as one nobody's looking at, for as long as it runs: its window's never shown.
+fn stay_awake() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        std::mem::forget(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("Measuring")));
     }
 }
 

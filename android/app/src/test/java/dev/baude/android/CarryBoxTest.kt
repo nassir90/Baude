@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -21,7 +20,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** What's written and attached stays in the box as the chat under it changes: another model, another host
@@ -73,7 +71,7 @@ class CarryBoxTest {
         val old = written()
         Shares.returns = true
         pick("codex/gpt-5.4")
-        shadowOf(Looper.getMainLooper()).idle()
+        settle()
         assertEquals("on codex/gpt-5.4", opened)
         assertEquals("What grows here?" to listOf("garden.png"), boxOf("on codex/gpt-5.4"))
         assertEquals("moved, not copied", "" to 0, old.typed to old.files.size)
@@ -86,7 +84,7 @@ class CarryBoxTest {
         written()
         pick("codex/gpt-5.4")
         pick("codex/gpt-5.4-mini")
-        shadowOf(Looper.getMainLooper()).idle()
+        settle()
         assertEquals("the last picked", "on codex/gpt-5.4-mini", opened)
         assertEquals("What grows here?" to listOf("garden.png"), boxOf("on codex/gpt-5.4-mini"))
     }
@@ -94,7 +92,7 @@ class CarryBoxTest {
     @Test fun itsHostSaysNo() {
         val old = written()
         pick(refused)
-        shadowOf(Looper.getMainLooper()).idle()
+        settle()
         assertTrue("said why: $said", said.single().contains("no such model"))
         assertEquals("What grows here?" to 1, old.typed to old.files.size)
     }
@@ -104,7 +102,7 @@ class CarryBoxTest {
         val old = written()
         val going = Taking(old, 1).also { old.taking.add(it) }
         pick("codex/gpt-5.4")
-        shadowOf(Looper.getMainLooper()).idle()
+        settle()
         val new = Mesh.openChat("h1", "on codex/gpt-5.4", hold = false)
         assertEquals(new, going.chat)
         assertEquals("waited for there, not here", 1 to 0, new.taking.size to old.taking.size)
@@ -115,7 +113,7 @@ class CarryBoxTest {
         val old = written()
         pick("codex/gpt-5.4")
         Mesh.release(old)
-        shadowOf(Looper.getMainLooper()).idle()
+        settle()
         assertEquals("What grows here?" to listOf("garden.png"), boxOf("on codex/gpt-5.4"))
         assertTrue("h1/new" !in Mesh.drafts)
     }

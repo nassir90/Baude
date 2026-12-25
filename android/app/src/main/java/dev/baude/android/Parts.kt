@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextDirection
 import android.text.TextDirectionHeuristics
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -139,6 +140,7 @@ private val CUT_FADE = 28.dp
 @Composable
 internal fun FadedLine(text: AnnotatedString, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
     val rtl = remember(text) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(text, 0, text.length) }
+    val line = remember(text) { AnnotatedString(text.text.replace('\n', ' '), text.spanStyles, text.paragraphStyles) }
     var wide by remember { mutableIntStateOf(0) }
     Box(modifier.clipToBounds()
         .graphicsLayer { if (wide > size.width) compositingStrategy = CompositingStrategy.Offscreen }
@@ -151,7 +153,7 @@ internal fun FadedLine(text: AnnotatedString, style: TextStyle, color: Color, mo
                     topLeft = Offset(minOf(from, to), 0f), size = Size(w, size.height), blendMode = BlendMode.DstIn)
             }
         }) {
-        Text(text, style = style, color = color, maxLines = 1, softWrap = false, onTextLayout = { wide = it.size.width },
+        Text(line, style = style.copy(textDirection = if (rtl) TextDirection.Rtl else TextDirection.Ltr), color = color, maxLines = 1, softWrap = false, onTextLayout = { wide = it.size.width },
             modifier = Modifier.fillMaxWidth()
                 .wrapContentWidth(if (rtl) AbsoluteAlignment.Right else AbsoluteAlignment.Left, unbounded = true))
     }

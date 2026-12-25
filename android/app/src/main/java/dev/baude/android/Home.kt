@@ -215,7 +215,7 @@ fun hostState(id: String?): String? {
     val host = Mesh.label(id)
     if (off(id)) return Wording.Hosts.deactivated(host = host)
     val conn = Mesh.conn(id)
-    if (Mesh.hosts.none { it.id == id } && id !in Mesh.sessions.keys && conn == null)
+    if (id == picked() && Mesh.hosts.none { it.id == id } && id !in Mesh.sessions.keys && conn == null) // (the name's the one picked)
         return Wording.Hosts.looking(host = HomePrefs.hostName.value.ifBlank { id })
     return when (conn?.state) {
         "up" -> null
@@ -867,9 +867,8 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: Strin
             .padding(top = Tokens.Rows.space).heightIn(min = Gap.botRow).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
             .padding(start = BOT_START, end = Tokens.Rows.padH + Tokens.Rows.end, top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
-            verticalAlignment = Alignment.CenterVertically) {
-            Avatar(contact.name, Mesh.pictures[contact.pictureKey])
-            Spacer(Modifier.width(Gap.avatarGap))
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
+            Box(Modifier.padding(end = Gap.avatarGap - Tokens.Rows.gap)) { Avatar(contact.name, Mesh.pictures[contact.pictureKey]) }
             val mark = metaMark(item.hostId, item.id)
             FadedLine(foundIn(markedName(contact.name, mark?.how, mark != null)), Type.bold, if (dim(item)) c.dim else c.fg, Modifier.weight(1f))
             RowEnd(item, tag, model, mark)

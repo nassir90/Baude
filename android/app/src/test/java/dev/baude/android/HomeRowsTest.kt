@@ -5,10 +5,18 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import dev.baude.android.screenshots.FixtureConnection
 import dev.baude.android.screenshots.freshCompose
@@ -49,6 +57,8 @@ class HomeRowsTest {
         activity.finish()
         Mesh.deactivated.clear()
         FixtureConnection.down()
+        HomePrefs.host.value = ""
+        HomePrefs.hostName.value = ""
         HealthNotices.clear()
     }
 
@@ -74,28 +84,28 @@ class HomeRowsTest {
         it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } + it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
     }
 
-    /** Whether each row ends in the yellow dot. */
-    private fun dots(): List<Boolean> {
+    /** The colour in the middle of where each row's dot goes; null: nothing there but the ground. */
+    private fun dots(): List<Int?> {
         val v = activity.window.decorView
         val b = createBitmap(v.width, v.height).also { v.draw(Canvas(it)) }
-        val waiting = (0 until b.height).filter { y -> (b.width * 3 / 4 until b.width).any { x -> b.getPixel(x, y) == WAITING_INK } }
-        return items().map { r -> // (each by where its name is)
-            val at = parts(v).first { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == if (r.bot != null) "Juniper" else "Pond pump" } == true }.boundsInRoot
-            waiting.any { it.toFloat() in at.top..at.bottom }
+        val fromEnd = with(activity.resources.displayMetrics) { (Tokens.Rows.padH + Tokens.Rows.end + Gap.dot / 2).value * density }
+        return listOf("Pond pump", "Juniper").map { name ->
+            val y = parts(v).first { n -> n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == name } == true }.boundsInRoot.center.y.toInt()
+            b.getPixel((b.width - fromEnd).toInt(), y).takeIf { it != b.getPixel(b.width - 1, y) }
         }
     }
 
     @Test fun asLongAsItsHostsThere() {
         draw(items())
         assertEquals(listOf(false, false), items().map(::dim))
-        assertEquals("a Bot cut short waits on you as a chat does", listOf(true, true), dots())
+        assertEquals("a Bot cut short waits on you as a chat does", listOf(WAITING_INK, WAITING_INK), dots())
     }
 
     @Test fun itsHostIsDeactivated() {
         Mesh.deactivated.add("h1")
         draw(items(asleep = true))
         assertEquals(listOf(true, true), items().map(::dim))
-        assertEquals("no dot", listOf(false, false), dots())
+        assertEquals("no dot", listOf(null, null), dots())
         assertEquals("its name and nothing else", listOf("Pond pump", "J", "Juniper"), words())
         assertEquals("studio is deactivated", hostState("h1"))
     }
@@ -104,7 +114,45 @@ class HomeRowsTest {
         draw(items(asleep = true))
         assertEquals(listOf(true, true), items(asleep = true).map(::dim))
         assertEquals(2, words().count { it == Wording.Sidebar.subscriptionDisabled })
-        assertEquals("the dot greyed", listOf(false, false), dots())
+        val (a, b) = dots()
+        assertTrue("a dot, not yellow", a != null && a != WAITING_INK)
+        assertEquals("the Bot's as the chat's", a, b)
+    }
+
+    /** The chat's own strip: what home says of its host; one not known by the name home has picked isn't called by it. */
+    @Test fun aChatOpenThere() {
+        fun strip(at: String): List<String> {
+            activity.setContent { BaudeTheme { ChatBanner(Chat(at, "chat"), { _, _ -> }) } }
+            drawn(activity.window.decorView)
+            return words()
+        }
+        assertEquals(emptyList<String>(), strip("h1"))
+        Mesh.deactivated.add("h1")
+        assertEquals(listOf("studio is deactivated"), strip("h1"))
+        HomePrefs.host.value = "h1"
+        HomePrefs.hostName.value = "studio"
+        assertFalse("studio" in strip("mesh:laptop").single())
+    }
+
+    /** A name too long: cut, its beginning kept, at the right where it starts in a right-to-left script, whatever
+     * comes after; a line's end in it is a space. */
+    @Test fun aNameTooLong() {
+        fun line(name: String): Pair<ResolvedTextDirection, Boolean> { // (its direction, and whether its start's in sight)
+            activity.setContent { BaudeTheme { Box(Modifier.width(120.dp)) { FadedLine(AnnotatedString(name), Type.body, Color.Black) } } }
+            drawn(activity.window.decorView)
+            val n = parts(activity.window.decorView).first { it.config.getOrNull(SemanticsProperties.Text) != null }
+            val out = ArrayList<TextLayoutResult>()
+            n.config[SemanticsActions.GetTextLayoutResult].action!!(out)
+            assertEquals(1, out.single().lineCount)
+            assertEquals("all of it, on one line", name.length, out.single().getLineEnd(0))
+            val x = n.positionInRoot.x + out.single().getHorizontalPosition(0, true)
+            val wide = 120 * activity.resources.displayMetrics.density
+            return out.single().getParagraphDirection(0) to (x in -1f..wide + 1f)
+        }
+        assertEquals(ResolvedTextDirection.Ltr to true, line("How often the compost heap wants turning over the winter"))
+        assertEquals(ResolvedTextDirection.Rtl to true, line("תיקון the login page crashes when the network goes away"))
+        assertEquals(ResolvedTextDirection.Ltr to true, line("Fix תיקון של דף הכניסה כשהרשת נעלמת לגמרי מהמסך"))
+        assertEquals(ResolvedTextDirection.Ltr to true, line("One line\nand another that is far too long for the row it is in"))
     }
 
     /** A host with warnings: the light's a warning sign, saying how many; tapped, each of them, then Recent. */
@@ -127,4 +175,4 @@ class HomeRowsTest {
     }
 }
 
-private val WAITING_INK = 0xFFE5A50A.toInt()
+private const val WAITING_INK = 0xFFE5A50A.toInt()

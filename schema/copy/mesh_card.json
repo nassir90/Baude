@@ -4,6 +4,7 @@
     "chat": "Chat {$id}",
     "expired": "the wait ran out",
     "waiting": "waiting for an answer",
+    "subscription": "waiting for its subscription",
     "stopped_waiting": "stopped waiting for it",
     "still_working": "still working",
     "exited": "its claude exited ({$code})",

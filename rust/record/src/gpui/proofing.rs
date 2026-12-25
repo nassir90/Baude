@@ -486,7 +486,9 @@ impl Record {
                             .fixes[0],
                         "bridge"
                     );
-                    let position = position + gpui::point(px(24.), px(13.));
+                    let position = c
+                        .update(|w, _| gpui_kit::scene::place("menu:bridge", w).expect("the fix in the menu").center())
+                        .unwrap();
                     for event in [
                         PlatformInput::MouseMove(gpui::MouseMoveEvent {
                             position,

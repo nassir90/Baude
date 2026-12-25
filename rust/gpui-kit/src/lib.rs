@@ -39,6 +39,7 @@ pub mod motion;
 pub mod notification;
 pub mod popover;
 pub mod press;
+pub mod scene;
 pub mod scroll;
 pub mod sheet;
 pub mod skeleton;

@@ -672,6 +672,23 @@ pub(crate) fn at_work(server: &Server, session: &Session, depth: usize) -> bool 
         })
 }
 
+/// Has a chat something kept for it till its subscription is back (its queue, another chat's answer, an Inbox ask's,
+/// what Auto-fix found), or has one it started? It isn't finished: archived, it'd never be sent any of it.
+fn waits_on_subscription(server: &Server, session: &Session, depth: usize) -> bool {
+    let m = &session.meta;
+    let kept = m.queue.as_ref().is_some_and(|q| !q.turns.is_empty())
+        || !m.reports.is_empty()
+        || m.autofix.as_ref().is_some_and(|a| a.owes())
+        || server.inbox.owes(session.session_id());
+    kept && crate::sessions::queue_paused(&server.dir, session)
+        || depth < 4
+            && server.sessions.values().any(|c| {
+                c.meta.spawned_by.as_deref() == Some(session.session_id())
+                    && !c.meta.archived
+                    && waits_on_subscription(server, c, depth + 1)
+            })
+}
+
 /// A Bot child's first finished turn starts its archive clock, unless another message follows it (followed); one at
 /// work (at_work) is held off the clock till it isn't (archive_children).
 pub(crate) fn child_finished(server: &mut Server, session: &mut Session, followed: bool) {
@@ -687,14 +704,14 @@ pub(crate) fn child_finished(server: &mut Server, session: &mut Session, followe
         return;
     }
     session.meta.bot_child_done = true;
-    if !at_work(server, session, 0) {
+    if !at_work(server, session, 0) && !waits_on_subscription(server, session, 0) {
         session.meta.bot_child_archive_at = Some(now() + CHILD_ARCHIVE_S);
     }
     let _ = session.save(&server.dir);
     server.dirty = true;
 }
 
-/// Finished Bot children, ten minutes after they were last at work (at_work): their clock is off while they are, so
+/// Finished Bot children, ten minutes after they were last at work (at_work) or waiting for their subscription: their clock is off while they are, so
 /// they aren't shown fading meanwhile. One written in by its user, or spoken to, is
 /// kept.
 pub(crate) fn archive_children(server: &mut Server) {
@@ -709,7 +726,7 @@ pub(crate) fn archive_children(server: &mut Server) {
                 || m.bot.is_some()
                 || m.bot_child_archive_at.is_none() && !m.bot_child_done)
         })
-        .map(|s| (s.session_id().to_owned(), at_work(server, s, 0)))
+        .map(|s| (s.session_id().to_owned(), at_work(server, s, 0) || waits_on_subscription(server, s, 0)))
         .collect();
     for (sid, working) in looked {
         let dir = server.dir.clone();

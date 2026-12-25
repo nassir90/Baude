@@ -903,10 +903,12 @@ An ask the person dismisses without answering: out of the Inbox's top (Dismissed
 
 #### `inbox_picture` (InboxPictureGet)
 
-One of an ask's pictures, its bytes.
+One of an ask's pictures, its bytes: a part of them (offset, limit), or all.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `offset` | integer |  | Where in it to start (0 if none). |
+| `limit` | integer |  | How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes in one answer). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `version` | integer | yes | Its version (1 for the first). |
@@ -2371,7 +2373,8 @@ inbox_picture's answer.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `mime` | string | yes | What it is. |
-| `data` | string | yes | Its bytes, base64. |
+| `size` | integer |  | How many bytes all of it is (none: an older host's, which sends all of it whatever's asked for). |
+| `data` | string | yes | Its bytes, base64: those asked for. |
 
 #### `inbox_raised` (InboxRaised)
 
@@ -3806,13 +3809,14 @@ One of an ask's version's pictures, as it's listed: its bytes are fetched by its
 
 #### InboxPictureData
 
-A picture given with an ask (inbox_raise, inbox_revise): its bytes.
+A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes, or a file on the host itself to copy it from.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | Its name, as the body and buttons use it (letters, digits, . _ -). |
 | `mime` | string/null |  | What it is (found from its bytes, if none). |
-| `data` | string | yes | Its bytes, base64. |
+| `data` | string |  | Its bytes, base64 (none: path has it). |
+| `path` | string |  | The file on this host it's copied from, whatever its size (taken only from a program on the host itself, not from another host). |
 
 #### InboxProposal
 

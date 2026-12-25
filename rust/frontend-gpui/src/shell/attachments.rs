@@ -144,12 +144,12 @@ impl Shell {
         }
     }
 
-    /// The inbox-ask:attached scene's: a picture (a gradient made here) and a PDF on an ask's box.
-    pub(super) fn scene_attach(&mut self, ask: HostItem) {
+    /// The scenes': a picture (a gradient made here) and a PDF on a box.
+    pub(super) fn scene_attach(&mut self, tray: &Tray) {
         let picture = image::RgbaImage::from_fn(320, 200, |x, y| image::Rgba([(60 + x / 2) as u8, 110, (140 + y / 2) as u8, 255]));
         let mut png = Vec::new();
         let _ = image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
-        let held = self.ask_attachments.entry(ask).or_default();
+        let held = self.tray_held_mut(tray);
         held.push(Held::of(Attached::Inline(Attachment { name: "mockup.png".into(), media_type: "image/png".into(), data: png })));
         held.push(Held::of(Attached::Inline(Attachment { name: "release-checklist.pdf".into(), media_type: "application/pdf".into(), data: b"%PDF-1.4\n%scene\n".to_vec() })));
     }

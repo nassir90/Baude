@@ -1379,6 +1379,7 @@ fn dropdown(
             .rounded(px(10.))
             .bg(theme.popover)
             .shadow_lg()
+            .occlude()
             .picks_on_release();
         for (i, c) in choices.into_iter().enumerate() {
             let pick = pick.clone();
@@ -1752,9 +1753,14 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                         .as_ref()
                         .is_some_and(|p| p.value == h.binding.value);
                     let h2 = h.clone();
+                    // (a model's, before its name)
+                    let mark = (form.var.kind == "model")
+                        .then(|| frontend_gpui::model_palette::icon(&h.binding.value, &h.shown(), 16.))
+                        .flatten();
                     card = card.child(
                         list_row(SharedString::from(format!("choice:{i}")), true)
                             .cursor_pointer()
+                            .children(mark.map(|m| m.text_color(theme.foreground)))
                             .child(div().flex_1().min_w_0().truncate().child(h.shown()))
                             .when(on, |el| {
                                 el.child(

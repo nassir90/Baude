@@ -1048,6 +1048,7 @@ impl Render for DocsPane {
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
                         .shadow_lg()
+                        .occlude()
                         .picks_on_release();
                     for (name, file) in entries {
                         let pick = name.clone();

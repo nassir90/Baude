@@ -1,0 +1,8 @@
+{
+  "id": "782-sent-once",
+  "rows": [],
+  "feature": "A message is drawn once, where it was sent, however its chat is opened again (BaudeInternal#782)",
+  "check": "Given a chat several messages were sent in from this app, each answered, and that has gone on well past them, when the app lets go of the chat and it's opened again from its end, then its end is the last thing said in it, and none of those messages is drawn after that; scrolled up, each is where it was sent, once. Given one the chat's agent hasn't taken in yet, when the chat is left and opened again, or its host's connection goes and comes back, then it's still drawn at the end. The same against a host on an older release.",
+  "gtk": "",
+  "gpui": "client_core::state::Transcript::drop_copied; client_core::history tests a_message_said_here_is_not_drawn_again_at_the_end_of_a_chat_opened_again_from_its_end"
+}

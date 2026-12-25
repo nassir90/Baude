@@ -45,7 +45,7 @@ pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)>
 
 /// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
-const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
+const SIDEBAR: Node = Node::new("box", &["baude-sidebar", "session-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
 pub(super) const SIDEBAR_WIDTH: f32 = 250.;
@@ -1338,7 +1338,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let size = (metrics.bar - 6.).min(34.);
         let icon_button = |id: &'static str| Button::new(id).custom(clear.clone()).size(px(size));
         let label_button =
-            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.));
+            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.)).flex_shrink();
+        // (a picker's place: it gives way in a narrow bar, its words cut, never past its icons)
+        let gives = |least: f32, el: gpui::Stateful<Div>, menu: Option<AnyElement>| {
+            hang(el.flex_shrink().min_w_0().w_full(), menu).flex_shrink().min_w(px(least))
+        };
+        let words = |text: String| div().min_w_0().truncate().child(text);
         // (where the package paints none, GTK's flat header button: a shade while it's on)
         let plain = |look: &super::skin::CssLook, on: bool| !look.rest.has_background() && on;
         let wear = |id: &'static str, look: &super::skin::CssLook, on: bool, button: Button| {
@@ -1363,13 +1368,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 label_button(id).child(
                     row()
+                        .min_w_0()
                         .gap(px(6.))
                         .text_color(ink)
-                        .child(label)
+                        .child(words(label))
                         .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
                 )
             };
         let title_font = skin.font("title");
+        let title_room = (title.chars().count() as f32 * metrics.body * 0.62).min(140.) + 16.;
         let (l, r) = (self.header_left.get(), self.header_right.get());
         let (title_left, title_right) = if self.header_width.get() - 2. * l.max(r) - 16. >= 160. {
             (l.max(r) + 8., l.max(r) + 8.)
@@ -1448,12 +1455,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 menu_for(Menu::Health),
             ));
         let right = row()
+            .min_w_0()
             .gap(px(4.))
             .pr(px(4.))
             .when_some(provider, |el, picker| {
                 let enabled = picker.choices.len() > 1;
                 let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
-                el.child(hang(
+                el.child(gives(
+                36.,
                     wear("provider", &provider_look, false,
                         dropdown("provider-button", &provider_look, picker.face(), enabled)
                             .tooltip(say(tip, &[]))
@@ -1465,7 +1474,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .when_some(account, |el, picker| {
                 let label = picker.choices.get(picker.picked).map(|c| c.label.clone()).unwrap_or_default();
-                el.child(hang(
+                el.child(gives(
+                36.,
                     wear(
                         "account",
                         &account_look,
@@ -1503,7 +1513,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         })),
                 )))
             })
-            .child(hang(
+            .child(gives(
+                58.,
                 wear(
                     "model",
                     &model_look,
@@ -1512,12 +1523,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .tooltip(model_slug.unwrap_or_else(|| say("common.model", &[])))
                         .child(
                             row()
+                                .min_w_0()
                                 .gap(px(6.))
                                 .text_color(ink_of(&model_look))
                                 .when(!model_name.is_empty(), |el| {
                                     el.child(svg().path(model_icon).size(px(16.)).flex_shrink_0().text_color(ink_of(&model_look)))
                                 })
-                                .child(model_name)
+                                .child(words(model_name))
                                 .child(tinted(
                                     "adwaita/pan-down-symbolic.svg",
                                     ink_of(&model_look),
@@ -1535,7 +1547,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Model),
             ))
-            .child(hang(
+            .child(gives(
+                36.,
                 wear(
                     "effort",
                     &effort_look,
@@ -1558,7 +1571,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Effort),
             ))
-            .child(hang(
+            .child(gives(
+                36.,
                 wear(
                     "mode",
                     &mode_look,
@@ -1648,7 +1662,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         } else {
                             measured(left, self.header_left.clone())
                         })
-                        .child(measured(right, self.header_right.clone())),
+                        // (room kept for the title: the pickers after it give way first)
+                        .child(div().flex_none().w(px(title_room)))
+                        .child(measured(right, self.header_right.clone()).min_w_0().flex_shrink()),
                 ),
         )
     }
@@ -1709,7 +1725,19 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let theme = cx.theme().clone();
         let key = group.key.clone();
         let hover_group = SharedString::from(format!("heading:{}", group.key));
-        let (colour, opacity) = if group.current {
+        // (the package's own CSS for a heading: its words' colour, and what the row's painted with, XP's white slab)
+        let list = Node::new("list", &["navigation-sidebar"]);
+        let heading = Node::new("row", &[]).at(first, false);
+        let folder = Node::new("label", if group.current { &["sidebar-folder", "current"] } else { &["sidebar-folder"] });
+        let words = skin.css(&[FRAME, SIDEBAR, list, heading, folder]);
+        let slab = Some(skin.css(&[FRAME, SIDEBAR, list, heading])).filter(|css| !dressed && css.has_background());
+        let own = words.color.map(hsla).filter(|_| !dressed).map(|c| {
+            if slab.is_some() { c } else { frontend_gpui::theme::seen_on(c, theme.sidebar, theme.foreground) }
+        });
+        let folder_ink = folder_ink.or(own);
+        let (colour, opacity) = if let Some(own) = own {
+            (own, 1.)
+        } else if group.current {
             (if dressed { skin.gold() } else { theme.link }, 1.)
         } else {
             (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
@@ -1759,7 +1787,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     }))
             });
         let tooltip = if group.tooltip.is_empty() { group.title.clone() } else { group.tooltip.clone() };
-        row()
+        let face = row();
+        let face = match &slab {
+            Some(css) => skin.dress(face, css),
+            None => face,
+        };
+        face
             .id(SharedString::from(format!("group:{}", group.key)))
             .group(hover_group)
             .gap(px(2.))
@@ -1868,6 +1901,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 .child(label)
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
+        let filter_ink = skin.css(&[FRAME, SIDEBAR, Node::new("label", &["dim-label"])]).color.map(hsla).unwrap_or(dim);
         let filters = row()
             .w_full()
             .justify_center()
@@ -1875,7 +1909,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .gap(px(2.))
             .mt(px(2.))
             .text_size(px(metrics.caption))
-            .text_color(dim)
+            .text_color(filter_ink)
             .child(hang(
                 flat("hosts").h(px(34.)).selected(self.menu == Some(Menu::Hosts))
                     .child(
@@ -1883,13 +1917,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         row()
                             .gap(px(4.))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(dim)
+                            .text_color(filter_ink)
                             .text_size(px(metrics.caption))
                             .child(filter_label(
                                 &say("subscriptions.all_hosts", &[]),
                                 self.view.sidebar_hosts.len(),
                             ))
-                            .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
+                            .child(tinted("adwaita/pan-down-symbolic.svg", filter_ink)),
                     )
                     .opens_on_press(self.menu == Some(Menu::Hosts), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Hosts),
@@ -1901,14 +1935,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         row()
                             .gap(px(4.))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(dim)
+                            .text_color(filter_ink)
                             .text_size(px(metrics.caption))
                             .child(if self.view.sidebar_groups.is_empty() {
                                 say("sidebar.all_groups", &[])
                             } else {
                                 filter_label(&say("sidebar.groups", &[]), self.view.sidebar_groups.len())
                             })
-                            .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
+                            .child(tinted("adwaita/pan-down-symbolic.svg", filter_ink)),
                     )
                     .opens_on_press(self.menu == Some(Menu::Groups), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
@@ -2123,10 +2157,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .and_then(|stamp| self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
                 let geometry = tree::Geometry::of(&group.rows, row_idx, group.bots);
                 let item = chat.clone();
-                // (a theme that sets the selected row's words in a colour of their own (XP, IceWM): everything on the
-                // row is drawn in it, dimmed where it'd be dim, not in what's picked for the unselected row's ground)
+                // (a theme that sets a row's words in a colour of their own (XP's, and the selected one's in XP and
+                // IceWM): everything on the row is drawn in it, dimmed where it'd be dim)
                 let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
-                let row_ink = label.color.map(hsla).filter(|_| active && !dressed);
+                let row_ink = label.color.map(hsla).filter(|_| !dressed);
                 let dim = row_ink.map_or(dim, |ink| ink.opacity(0.7));
                 let ink = if chat_row.asleep { dim } else { row_ink.unwrap_or(theme.foreground) };
                 let line_colour = ink.opacity(0.35);

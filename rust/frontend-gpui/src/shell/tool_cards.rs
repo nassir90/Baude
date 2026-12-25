@@ -165,7 +165,7 @@ fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx
         .flex_shrink_0()
         .px(px(7.))
         .py(px(1.))
-        .rounded(px(4.))
+        .rounded(px(4.).min(theme.radius))
         .text_size(px(c.metrics.body * 0.85))
         .font_weight(FontWeight::BOLD)
         .cursor_pointer()
@@ -204,7 +204,8 @@ pub(super) fn ask_button(
         .items_center()
         .min_w_0()
         .max_w(px(320.))
-        .rounded(px(6.))
+        // (square in a theme whose controls are)
+        .rounded(px(6.).min(theme.radius))
         .map(|el| match look {
             Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
             // (Adwaita's destructive-action: its red filled, white words; the theme's danger is the paler text red)
@@ -631,7 +632,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .gap(px(8.))
                     .px(px(6.))
                     .py(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(6.).min(theme.radius))
                     .when(!answered, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.05))).on_click(pick(Some(i))))
                     .child(mark(on))
                     .child(
@@ -650,7 +651,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                 .gap(px(8.))
                 .px(px(6.))
                 .py(px(4.))
-                .rounded(px(6.))
+                .rounded(px(6.).min(theme.radius))
                 .when(!answered, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.05))).on_click(pick(None)))
                 .child(mark(other))
                 .child(say("common.other", &[])),
@@ -673,7 +674,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(6.).min(theme.radius))
                     .bg(theme.primary)
                     .text_color(theme.primary_foreground)
                     .font_weight(FontWeight::BOLD)
@@ -699,7 +700,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(6.).min(theme.radius))
                     .when(answered, |el| el.opacity(0.5))
                     .when(!answered, |el| {
                         el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).on_click(move |_, _, cx| {
@@ -808,7 +809,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                             div()
                                 .px(px(6.))
                                 .py(px(1.))
-                                .rounded(px(6.))
+                                .rounded(px(6.).min(theme.radius))
                                 .text_size(px(m.body * 0.9))
                                 .bg(theme.foreground.opacity(0.08))
                                 .child(t.label)

@@ -270,6 +270,10 @@ impl Render for Shell {
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        // (under a dialog it would take the keyboard from it: once that's closed)
+        if self.area.overlays.is_empty() {
+            super::side_panel::signal::show_view(self, window, cx);
+        }
         // (a Bot's browser hosted here: out of sight unless the Browser page draws it this frame)
         #[cfg(target_os = "macos")]
         frontend_gpui::emission::host::hide_in(window.window_handle().window_id(), cx);
@@ -3309,7 +3313,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
             .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
-        let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
+        let at_list = self.at_list_view(window, cx).or_else(|| self.slash_list_view(window, cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
         let host = self
             .view
@@ -3422,7 +3426,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .child(div().flex_shrink_0().child(client_core::chat::cost_text(cost, model.as_deref())))
             .child(meter);
-        let empty = self.history.blocks.is_empty() && !saying;
+        // (a new chat's first message waiting in its queue is something in it: shown, not the greeting, BaudeInternal#787)
+        let empty = self.history.blocks.is_empty() && !saying && queued_alone.is_none();
         let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
@@ -3998,40 +4003,26 @@ pub(super) fn transcript_item_beside(
         // (where Claude Code compacted the conversation: a quiet line between two rules saying
         // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
         ChatBlock::Compaction(compaction) => {
-            use client_core::history::CompactState;
-            let failed = matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished);
-            let line = frontend_gpui::chat_marks::compact_line(
-                compaction.line(), failed, matches!(compaction.state, CompactState::Running(_)), metrics.body, cx,
-            );
-            let summary = compaction.summary.clone().filter(|s| !s.is_empty());
             let key = super::copied_text::compaction_key(compaction);
-            column().child(column()
-                .id(("compact", index))
-                .w_full()
-                .gap(px(2.))
-                .py(px(6.))
-                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
-                // (one whose place isn't read: its summary alone)
-                .when(compaction.state != CompactState::Unmarked, |el| el.child(line))
-                .when_some(summary, |el, summary| {
-                    let tools = client_core::history::tools_said(&compaction.tools);
-                    let open = disclosed.contains(&(key.clone(), false));
-                    let noted = open.then(|| frontend_gpui::chat_marks::note_open(key.clone(), index, tools.clone()));
-                    el.child(div().relative().w_full().child(fold(
-                        say("compaction.summary", &[]),
-                        (!tools.is_empty()).then_some(tools),
-                        false,
-                        key,
-                        &summary,
-                        disclosed,
-                        shell,
-                        index,
-                        metrics,
-                        &markdown_any,
-                        window,
-                        cx,
-                    )).children(noted))
-                }))
+            let summary = compaction.summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                let tools = client_core::history::tools_said(&compaction.tools);
+                fold(
+                    say("compaction.summary", &[]),
+                    (!tools.is_empty()).then_some(tools),
+                    false,
+                    key.clone(),
+                    summary,
+                    disclosed,
+                    shell,
+                    index,
+                    metrics,
+                    &markdown_any,
+                    window,
+                    cx,
+                )
+            });
+            let open = (summary.is_some() && disclosed.contains(&(key.clone(), false))).then_some(key);
+            column().child(frontend_gpui::chat_marks::compact_mark(index, compaction, summary, open, metrics.body, cx))
         }
         // (a background task's ending: one quiet line; red if it failed)
         ChatBlock::TaskNote(note) => div()
@@ -4218,7 +4209,6 @@ pub(super) fn transcript_item_beside(
         .into_any_element()
 }
 
-/// What a compaction's summary's open state is kept by, and a folded note's.
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text
 /// as Markdown under it, indented (compact.indent), made only while it's open. key: its open state's in disclosed.
 #[allow(clippy::too_many_arguments)]

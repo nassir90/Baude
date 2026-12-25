@@ -96,7 +96,7 @@ fn used_up(accounts: &AccountsReply, program: &str, key: &str) -> bool {
 /// Whether what's sent to a chat waits for its subscription (disabled, or used up till it resets): its host keeps it
 /// queued, sent once the subscription's back, and each queued message shows a muted zzz (as an offline one's cloud).
 pub fn asleep(chat: &Session, accounts: Option<&AccountsReply>) -> bool {
-    if chat.account_disabled == Some(true) {
+    if chat.account_disabled == Some(true) || crate::chat::exhausted(chat) {
         return true;
     }
     let Some(program) = chat.model.clone().flatten().as_deref().and_then(program_of) else { return false };
@@ -171,6 +171,31 @@ mod tests {
                 assert_eq!(msg.id.as_deref(), Some(id));
             }
         }
+    }
+
+    #[test]
+    fn a_chat_waits_for_its_subscription_as_its_host_says() {
+        let chat = |more: serde_json::Value| {
+            let mut chat = serde_json::json!({"id": "c1", "model": "opus"});
+            chat.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<Session>(chat).unwrap()
+        };
+        let now = crate::when::now();
+        assert!(!asleep(&chat(serde_json::json!({})), None));
+        assert!(asleep(&chat(serde_json::json!({"account_disabled": true})), None));
+        // (its usage not read here yet: its host's word is enough)
+        assert!(asleep(&chat(serde_json::json!({"account_exhausted": true, "account_resets": now + 600.0})), None));
+        assert!(!asleep(&chat(serde_json::json!({"account_exhausted": true, "account_resets": now - 1.0})), None), "reset since");
+    }
+
+    #[test]
+    fn a_chat_whose_first_message_waits_may_still_change_program() {
+        let untold = |json: serde_json::Value| crate::chat::untold(&serde_json::from_value::<Session>(json).unwrap());
+        assert!(untold(serde_json::json!({"id": "a", "draft": true})));
+        assert!(untold(serde_json::json!({"id": "a", "draft": false, "size": 0, "state": "stopped"})), "its message waiting");
+        assert!(!untold(serde_json::json!({"id": "a", "draft": false, "size": 0, "state": "working"})), "just given it");
+        assert!(!untold(serde_json::json!({"id": "a", "draft": false, "size": 120, "state": "stopped"})));
+        assert!(!untold(serde_json::json!({"id": "a"})), "a host that doesn't say");
     }
 
     #[test]

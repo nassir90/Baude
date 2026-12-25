@@ -54,9 +54,6 @@ mod chat_select;
 mod copied_text;
 mod revert;
 mod desktop_tell;
-mod desktop_toast;
-#[cfg(target_os = "macos")]
-mod notifier;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -83,6 +80,8 @@ mod new_host_scene;
 mod names_scene;
 #[cfg(feature = "snapshot")]
 mod stream_scene;
+#[cfg(feature = "snapshot")]
+mod dictation_restart_scene;
 #[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
@@ -160,6 +159,8 @@ struct Launch {
     layout: Option<client_core::panes::LayoutSpec>,
     /// A restart's Inbox: its page shown, its asks' tabs put back (inbox.rs put_inbox).
     inbox: Option<client_core::restart::InboxState>,
+    /// A restart's dictation, begun again once its chat's box is back (voice_restart.rs).
+    dictation: Option<client_core::restart::DictationState>,
 }
 
 impl Launch {
@@ -239,7 +240,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             if cfg!(windows) {
-                desktop_toast::identify(cx);
+                frontend_gpui::notices::identify(&frontend_gpui::notices::BAUDE, cx);
             }
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
@@ -290,6 +291,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(first) = first {
                 launch.layout = first.layout();
                 launch.inbox = first.inbox;
+                launch.dictation = first.dictation;
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
@@ -313,6 +315,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     panel: other.panel,
                     layout: other.layout(),
                     inbox: other.inbox.clone(),
+                    dictation: other.dictation.clone(),
                     ..Launch::default()
                 };
                 let bounds = restored_bounds(&other, bounds, cx);
@@ -326,6 +329,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // put behind the window it was started from)
                 None => cx
                     .spawn(async move |cx| match opening.await {
+                        Ok(_) if scene_restarts() => {}
                         Ok(window) => cx.update(|cx| {
                             cx.activate(true);
                             let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -489,6 +493,14 @@ fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gp
 }
 
 /// A Baude window: its shell over the network every window of the app shares.
+/// Whether this process is a dictation-restart scene's (dictation_restart_scene.rs).
+fn scene_restarts() -> bool {
+    #[cfg(feature = "snapshot")]
+    return dictation_restart_scene::going();
+    #[cfg(not(feature = "snapshot"))]
+    false
+}
+
 fn open_shell(
     launch: Launch,
     package: Theme,
@@ -498,7 +510,7 @@ fn open_shell(
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     // (measured, not looked at: never put in front of whoever's at the screen)
-    let hidden = cycle_probe::hidden(&launch.scene) || frontend_gpui::snapshot::hidden(launch.snapshot.is_some());
+    let hidden = cycle_probe::hidden(&launch.scene) || frontend_gpui::snapshot::hidden(launch.snapshot.is_some() || scene_restarts());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
@@ -1564,6 +1576,8 @@ impl Shell {
             }
         }
         #[cfg(feature = "snapshot")]
+        shell.scene_dictation_restart(window, cx);
+        #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
         }
@@ -1715,7 +1729,7 @@ impl Shell {
                     let launch = Launch { chat: Some(chat.id), ..Launch::default() };
                     open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
                 };
-                notifier::join(handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
+                frontend_gpui::notices::join(&frontend_gpui::notices::BAUDE, handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
             }
         }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
@@ -1748,6 +1762,9 @@ impl Shell {
         }
         shell.restored_drafts();
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
+        if let Some(kept) = launch.dictation.clone() {
+            shell.resume_dictation(kept, window, cx);
+        }
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {

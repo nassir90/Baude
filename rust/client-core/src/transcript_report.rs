@@ -7,7 +7,7 @@ use serde::Deserialize;
 // Raw Claude stream-json `tool_use.input` objects have per-tool schemas.
 use serde_json::Value;
 
-use crate::{copy::say, state::{LiveKind, Transcript}};
+use crate::{copy::say, history::CompactMeta, state::{LiveKind, Transcript}};
 
 /// Characters of each tool call's input, and of its result.
 pub const REPORT_ITEM: usize = 4000;
@@ -35,23 +35,9 @@ pub struct ReportEntry {
     #[serde(default, rename = "isApiErrorMessage")]
     pub is_api_error_message: Option<bool>,
     #[serde(default, rename = "compactMetadata")]
-    pub compact_metadata: Option<CompactMetadata>,
+    pub compact_metadata: Option<CompactMeta>,
     #[serde(default)]
     pub message: Option<ReportMessage>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct CompactMetadata {
-    #[serde(default)]
-    pub trigger: Option<String>,
-    #[serde(default)]
-    pub pre_tokens: Option<u64>,
-    #[serde(default, rename = "preTokens")]
-    pub pre_tokens_camel: Option<u64>,
-    #[serde(default)]
-    pub post_tokens: Option<u64>,
-    #[serde(default, rename = "postTokens")]
-    pub post_tokens_camel: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -164,36 +150,6 @@ pub fn capped(head: &[(String, String)], parts: &[String], most: usize) -> Strin
     out.join("\n\n").trim().to_owned() + "\n"
 }
 
-/// A compaction as its marker says it.
-fn compact_text(meta: Option<&CompactMetadata>) -> String {
-    let first = match meta.and_then(|m| m.trigger.as_deref()) {
-        Some("auto") => say("compaction.compacted_auto", &[]),
-        Some("manual") => say("compaction.compacted_manual", &[]),
-        _ => say("compaction.compacted", &[]),
-    };
-    let pre = meta
-        .and_then(|m| m.pre_tokens.or(m.pre_tokens_camel))
-        .unwrap_or(0);
-    let post = meta
-        .and_then(|m| m.post_tokens.or(m.post_tokens_camel))
-        .unwrap_or(0);
-    let mut parts = vec![first];
-    if pre > 0 {
-        parts.push(if post > 0 {
-            say(
-                "compaction.tokens_before_after",
-                &[
-                    ("pre", crate::chat::fmt_tokens(pre).into()),
-                    ("post", crate::chat::fmt_tokens(post).into()),
-                ],
-            )
-        } else {
-            crate::chat::fmt_tokens(pre)
-        });
-    }
-    parts.join(" · ")
-}
-
 fn when(e: &ReportEntry) -> String {
     e.timestamp
         .as_deref()
@@ -214,7 +170,7 @@ pub fn parts(entries: impl IntoIterator<Item = ReportEntry>, limit: usize) -> Ve
             let at = when(&e);
             parts.push(format!(
                 "## {}{}",
-                compact_text(e.compact_metadata.as_ref()),
+                e.compact_metadata.as_ref().map_or_else(|| CompactMeta::default().line(), CompactMeta::line),
                 if at.is_empty() {
                     String::new()
                 } else {

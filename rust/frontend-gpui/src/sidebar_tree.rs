@@ -30,6 +30,14 @@ pub fn fold_button(id: impl Into<gpui::ElementId>, folded: bool, ink: Hsla) -> g
         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(action.clone()).build(window, cx))
 }
 
+/// A muted warning sign at a row's end; said: its tip, and what a screen reader says.
+pub fn warning_mark(id: impl Into<gpui::ElementId>, said: String, color: Hsla) -> gpui::Stateful<Div> {
+    div().id(id).role(gpui::Role::Image).aria_label(said.clone())
+        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(said.clone()).build(window, cx))
+        .child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
+            .size(gpui_kit::icon_pixels(14.)).text_color(color))
+}
+
 /// A chat's row, inside its padding (rows.row 26, rows.pad 1 above and below).
 pub const ROW: f32 = 28.;
 /// A Bot's: twice a chat's (rows.bot).
@@ -243,6 +251,23 @@ mod tests {
         ] {
             assert_eq!(actual, value(name), "{name}");
         }
+    }
+
+    /// A screen reader is told what the sign is about, as its tip says.
+    #[gpui::test]
+    fn a_warning_mark_says_its_tip(cx: &mut gpui::TestAppContext) {
+        struct Row;
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().child(super::warning_mark("mark", "Unsent changes to Plan.".into(), gpui::black()))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("a tree");
+        assert!(tree.contains("Unsent changes to Plan."), "{tree}");
+        assert!(tree.to_lowercase().contains("image"), "{tree}");
     }
 
     #[test]

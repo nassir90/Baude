@@ -471,6 +471,7 @@ impl Shell {
             wells: Vec::new(),
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
+            dictation: None,
         };
         window
     }
@@ -485,34 +486,48 @@ impl Shell {
 
     /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
     /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
-    /// and every draft, as ☰ → Restart Baude does.
+    /// every draft, and a dictation going, as ☰ → Restart Baude does.
     pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let mut drafts = restart::RestartDrafts::default();
-        let mut windows = vec![self.restart_part(kept(window), &mut drafts, cx)];
+        // (first: its last words are the draft's)
+        let mut dictations = vec![self.hold_dictation(window, cx)];
+        let mut windows = vec![restart::WindowState { dictation: dictations[0].kept.clone(), ..self.restart_part(kept(window), &mut drafts, cx) }];
         self.leave_draft(cx);
         self.stop_pages(cx);
         let me = cx.entity_id();
-        for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
+        let others: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me).collect();
+        for other in &others {
             let handle = other.read(cx).window;
-            let place = handle.update(cx, |_, w, _| kept(w)).ok().flatten();
-            windows.push(other.read(cx).restart_part(place, &mut drafts, cx));
+            let (place, held) = handle
+                .update(cx, |_, w, cx| (kept(w), other.update(cx, |s, cx| s.hold_dictation(w, cx))))
+                .unwrap_or_default();
+            windows.push(restart::WindowState { dictation: held.kept.clone(), ..other.read(cx).restart_part(place, &mut drafts, cx) });
+            dictations.push(held);
             other.update(cx, |s, cx| {
                 s.leave_draft(cx);
                 s.stop_pages(cx);
             });
         }
-        let window = windows[0].clone();
         let state = drafts.finish(windows);
-        if let Err(e) = restart::keep(&state) {
-            self.toast(e.to_string(), cx);
-            return;
-        }
-        let args = restart::window_args(&window);
-        let error = match &program {
-            Some(program) => restart::exec_at(program, &args),
-            None => restart::exec_self(&args),
+        let error = match restart::keep(&state) {
+            Ok(()) => {
+                let args = restart::window_args(&state.windows[0]);
+                let error = match &program {
+                    Some(program) => restart::exec_at(program, &args),
+                    None => restart::exec_self(&args),
+                };
+                restart::forget();
+                error
+            }
+            Err(error) => error,
         };
-        restart::forget();
+        // (still here: what was being dictated goes on)
+        let mut dictations = dictations.into_iter();
+        self.dictation_stays(dictations.next().unwrap_or_default(), window, cx);
+        for (other, held) in others.iter().zip(dictations) {
+            let handle = other.read(cx).window;
+            let _ = handle.update(cx, |_, w, cx| other.update(cx, |s, cx| s.dictation_stays(held, w, cx)));
+        }
         self.toast(error.to_string(), cx);
     }
 

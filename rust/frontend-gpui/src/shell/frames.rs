@@ -910,6 +910,11 @@ impl Restoring {
         Restoring { spec, since: std::time::Instant::now(), placed: None }
     }
 
+    /// Whether those that could come at once have, and the keys are where they were.
+    pub fn begun(&self) -> bool {
+        self.placed.is_some()
+    }
+
     /// Its layout with only the window's own chat and those not back yet that ready allows.
     fn late(&self, ready: &impl Fn(&PaneSpec) -> bool) -> Option<LayoutSpec> {
         self.spec.keeping(&|p| p.pane == Some(PaneId::MAIN) || p.pane.is_none() && ready(p))

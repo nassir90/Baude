@@ -44,7 +44,7 @@ const APPS: [App; 4] = [
     },
     App {
         name: "Record",
-        id: "dev.baude.Record",
+        id: crate::record::APP_ID,
         icon: "record",
         follows_accent: true,
         command: &["record"],
@@ -270,14 +270,15 @@ pub fn baude_logo(accent: Option<&str>) -> String {
 }
 
 /// Keep the file alive until notify-send --wait returns. Show in Applications
-/// is optional, so the desktop may have no hicolor icon for Baude.
-pub fn notification_logo(accent: Option<&str>) -> io::Result<Option<tempfile::NamedTempFile>> {
+/// is optional, so the desktop may have no hicolor icon for the app (id).
+pub fn notification_logo(id: &str, accent: Option<&str>) -> io::Result<Option<tempfile::NamedTempFile>> {
     use std::io::Write;
-    if launchers(&APPS[0], false).get(1).is_some_and(|icon| icon.is_file()) {
+    let app = APPS.iter().find(|app| app.id == id).unwrap_or(&APPS[0]);
+    if launchers(app, false).get(1).is_some_and(|icon| icon.is_file()) {
         return Ok(None);
     }
     let mut file = tempfile::Builder::new().suffix(".svg").tempfile()?;
-    file.write_all(baude_logo(accent).as_bytes())?;
+    file.write_all(app_logo(app, accent).as_bytes())?;
     Ok(Some(file))
 }
 

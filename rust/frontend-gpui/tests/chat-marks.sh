@@ -8,7 +8,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_MARKS_CASE:-}"; then
-    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark code-dark-wrapped cards-dark cards-dark-wrapped items items-dark
+    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark code-dark-wrapped cards-dark cards-dark-wrapped items items-dark record-meta record-meta-dark record-meta-running record-meta-summary record-meta-summary-dark record-meta-find record-meta-find-folded record-notified
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_MARKS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -90,7 +90,31 @@ draw() {
 }
 theme=light
 case $case in *dark*) theme=dark ;; esac
+serve() {
+    "$bin/baude-daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
+        --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
+    host=$!
+    for _ in $(seq 100); do test -S "$BAUDE_RUNTIME_DIR/host.sock" && break; sleep 0.1; done
+}
 case $case in
+    # (Record's Meta, its conversation compacted: as it runs, done, its summary open and read past its heading)
+    record-notified)
+        # (Meta answers with Git in its page's place: what the desktop would have shown is said in the log)
+        export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
+        serve
+        draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x700 --scene "$theme" --scene "meta-behind:COMPACT these notes" --scene wait:9000
+        grep "^notification: Meta — compacted " "$sandbox/check.log" || { cat "$sandbox/check.log"; exit 1; }
+        exit
+        ;;
+    record-meta*)
+        export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
+        case $case in *running*) export FAKE_COMPACT_S=60 ;; esac
+        serve
+        set -- --scene "meta:COMPACT these notes" --scene wait:9000
+        case $case in *summary*) set -- "$@" --scene "meta-summary:${PAST:-150}" ;; *find-folded) set -- "$@" --scene "meta-find:settled" ;; *find) set -- "$@" --scene meta-summary:0 --scene "meta-find:settled" ;; esac
+        draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x700 --scene "$theme" "$@"
+        exit
+        ;;
     record*)
         case $case in record-summary*) export RECORD_ACT=summary:${PAST:-700} ;; esac
         chat=chat
@@ -100,11 +124,8 @@ case $case in
         exit
         ;;
 esac
-socket=$BAUDE_RUNTIME_DIR/host.sock id=$marks
-"$bin/baude-daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$socket" --exit-after-hours 0 \
-    >"$sandbox/host.log" 2>&1 </dev/null &
-host=$!
-for _ in $(seq 100); do test -S "$socket" && break; sleep 0.1; done
+id=$marks
+serve
 case $case in lone) id=$lone ;; code* | cards*) id=$code ;; items*) id=$items ;; esac
 set -- --session "$id" --snapshot "$sandbox/check.png" --size 1100x800 "--$theme"
 # (the chat's top for its prompt; past its mark for its summary)

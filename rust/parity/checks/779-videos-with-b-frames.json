@@ -1,0 +1,7 @@
+{
+ "id": "779-videos-with-b-frames",
+ "rows": [],
+ "feature": "A video with B-frames plays through",
+ "check": "Given an H.264 video whose frames are stored out of order (B-frames, as most are), when it's played, then its picture moves for as long as it lasts, every frame shown once, in order and in time with its sound; and so it does after it's moved along, and as an ask's looping video.",
+ "gpui": "cargo test -p frontend-gpui --features frontend-gpui/runtime-shaders --lib b_frames; rust/scenes/stream.sh VIDEO"
+}

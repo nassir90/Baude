@@ -584,6 +584,30 @@ impl DocsView {
         self.save_soon(now);
     }
 
+    /// The same, from an editor that was last given given: if the page has been read again since, what was typed goes
+    /// into that, and where it's about the same lines the other's are shown as a change to it. Whether it was taken (it
+    /// isn't while the page can't be written in).
+    pub fn typed_from(&mut self, given: &str, text: &str, now: Instant) -> bool {
+        if given == self.tracked.kept {
+            self.typed(text, now);
+            return self.tracked.kept == text;
+        }
+        if self.target.is_none() || !self.editable || !(self.sensitive || self.saving()) {
+            return false;
+        }
+        let written = self.tracked.written();
+        let both = together([given; 2], [text; 2], [&self.tracked.kept, &written]);
+        if both.clash[0] {
+            self.toast(say("bot_memory.conflict", &[]));
+        }
+        if both.seen != self.tracked.kept || both.text != written {
+            self.tracked = Tracked::new(&both.seen, &both.text);
+            self.reload = true;
+            self.save_soon(now);
+        }
+        true
+    }
+
     fn save_soon(&mut self, now: Instant) {
         let due = Some(now + Duration::from_millis(SAVE_MS));
         if self.doc.is_some() {
@@ -1228,18 +1252,11 @@ impl DocsView {
             }
             return self.doc_read(&page, r, now);
         }
-        // (the same lines written by both: what's written here kept, the host's shown as changes to it)
-        let (ours, both) = (page::merge(&was, &written, &text), page::merge(&was_seen, &kept, &seen));
-        if (ours.is_none() || both.is_none()) && owed.is_none() {
+        let both = together([&was_seen, &was], [&kept, &written], [&seen, &text]);
+        if both.clash != [false; 2] && owed.is_none() {
             self.toast(say("bot_memory.conflict", &[]));
         }
-        let now_seen = both.unwrap_or_else(|| page::merge_over(&was_seen, &kept, &seen));
-        let now_text = match ours {
-            Some(text) => text,
-            // (the page isn't there any more: what's written is all there is of it)
-            None if text.is_empty() && seen.is_empty() => now_seen.clone(),
-            None => page::merge_over(&was, &text, &written),
-        };
+        let (now_seen, now_text) = (both.seen, both.text);
         let saved = now_text == text && now_seen == seen;
         self.doc_read(&page, r, now);
         if !saved {
@@ -1494,6 +1511,30 @@ pub struct Unsaved {
 fn missing_error(err: &WireError) -> bool {
     let low = err.error.to_lowercase();
     low.contains("no such file") || low.contains("not found")
+}
+
+/// A page written here and there, put together: what's accepted of it, and all of it (each [accepted, all] as given),
+/// and where the two were about the same lines.
+struct Together {
+    seen: String,
+    text: String,
+    clash: [bool; 2],
+}
+
+/// on: what both were made from. About the same lines, what's written here is kept, and the other's shown as a change
+/// to it.
+fn together(on: [&str; 2], here: [&str; 2], there: [&str; 2]) -> Together {
+    let both = |n: usize| page::merge(on[n], here[n], there[n]);
+    let (seen, text) = (both(0), both(1));
+    let clash = [seen.is_none(), text.is_none()];
+    let seen = seen.unwrap_or_else(|| page::merge_over(on[0], here[0], there[0]));
+    let text = match text {
+        Some(text) => text,
+        // (the page isn't there any more: what's written is all there is of it)
+        None if there == ["", ""] => seen.clone(),
+        None => page::merge_over(on[1], there[1], here[1]),
+    };
+    Together { seen, text, clash }
 }
 
 /// tracked's kept made new (what's written in the editor).
@@ -1922,6 +1963,36 @@ mod tests {
         view.took(read, saved("Notes", "plain two\n", "plain\n", 1), now);
         assert_eq!(view.tracked().kept, "plain typed\n");
         assert_eq!(sent(&a_save(view.tick(now + Duration::from_secs(5)))).1, "plain typed\n");
+    }
+
+    /// A key typed before the page just read is drawn: it goes into that, whatever of it the Bot's still waiting to have
+    /// accepted stays so, and a line both changed is there to decide.
+    #[test]
+    fn whats_typed_before_the_page_read_is_drawn_loses_nothing() {
+        let (now, given) = (Instant::now(), "a\nb\n\nc\n");
+        for (seen, text, typed, here, all, said) in [
+            ("a\nb\n\nC\n", "a\nb\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\n", 0),
+            ("a\nB\n\nC\n", "a\nB\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nB\n\nC\n", 1),
+            ("a\nb\n\nC\n", "a\nb\n\nC\nd\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\nd\n", 0),
+        ] {
+            let mut view = DocsView::new();
+            let read = view.show(target()).remove(0).token;
+            view.took(read, memory(given, given, 1), now);
+            view.take_reload();
+            let read = view.read_memory().token;
+            view.took(read, memory(text, seen, 2), now);
+            assert!(view.typed_from(given, typed, now));
+            assert_eq!((view.tracked().kept.as_str(), view.tracked().written().as_str()), (here, all));
+            assert!(view.take_reload());
+            assert_eq!(view.take_toasts().len(), said);
+            // (and again before it's drawn: said once)
+            assert!(view.typed_from(typed, &typed.replace("b!", "b!!"), now));
+            assert_eq!(view.tracked().kept, here.replace("b!", "b!!"));
+            assert_eq!(view.tracked().written(), all.replace("b!", "b!!"));
+            assert!(view.take_toasts().is_empty());
+            let save = a_save(view.tick(now + Duration::from_secs(5)));
+            assert_eq!(sent(&save), (all.replace("b!", "b!!"), here.replace("b!", "b!!")));
+        }
     }
 
     /// The memory saved with the agent's writing put in, its reply lost: saved again, the agent's is still in it.

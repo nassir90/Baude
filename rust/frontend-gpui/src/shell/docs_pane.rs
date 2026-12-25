@@ -362,16 +362,20 @@ impl DocsPane {
         }
     }
 
+    fn say_toasts(&mut self, cx: &mut Context<Self>) {
+        let toasts = self.core.take_toasts();
+        if !toasts.is_empty() {
+            self.say(toasts.join("\n"), cx);
+        }
+    }
+
     /// Drawn again after the core changed: the page's lines afresh if it changed other than by typing, the save timer
     /// set, toasts said, the scenes' asks done.
     fn after(&mut self, cx: &mut Context<Self>) {
         if self.core.take_reload() {
             self.editor_stale = true;
         }
-        let toasts = self.core.take_toasts();
-        if !toasts.is_empty() {
-            self.say(toasts.join("\n"), cx);
-        }
+        self.say_toasts(cx);
         let unsaved = self.core.unsaved();
         if unsaved.is_empty() && cx.has_global::<Closed>() {
             let me = cx.entity_id();
@@ -641,24 +645,16 @@ impl DocsPane {
     /// what was typed right before that is this one's, never the next's.
     fn take_written(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone().filter(|_| self.shown() == self.given) else { return };
-        let kept = &self.core.tracked().kept;
-        let mut text = page_editor::written_over(&self.given_text, &editor.read(cx).value());
+        let text = page_editor::written_over(&self.given_text, &editor.read(cx).value());
         if text == self.given_text {
             return;
         }
-        let was = std::mem::replace(&mut self.given_text, text.clone());
-        // (it's been read again since, not drawn yet: what's typed goes into that)
-        if self.editor_stale {
-            text = page::merge_over(&was, &text, kept);
+        // (one not taken, the page just locked: looked at again when it isn't)
+        if self.core.typed_from(&self.given_text, &text, Instant::now()) {
+            self.given_text = text;
         }
-        if text != self.core.tracked().kept {
-            self.core.typed(&text, Instant::now());
-            // (not taken, the page just locked: looked at again when it isn't)
-            if self.core.tracked().kept != text {
-                self.given_text = was;
-            }
-            self.arm(cx);
-        }
+        self.say_toasts(cx);
+        self.arm(cx);
     }
 
     /// What the changes waiting put in, each under its passage, in the room the page's box leaves for it; the one
@@ -1296,20 +1292,20 @@ mod tests {
             text: Some(text.into()), seen: Some(Some(text.into())),
         }));
         for (now, here, waiting) in [
-            ("a map\nTuesday\nnine\n", "a map\nTuesday!\nnine\n", "a map\nTuesday!\nnine\n"),
-            ("a map\nWednesday\nnine\n", "a map\nTuesday!\nnine\n", "a map\nWednesday\nnine\n"),
+            ("a map\nTuesday\n\nnine\n", "a map\nTuesday!\n\nnine\n", "a map\nTuesday!\n\nnine\n"),
+            ("a map\nWednesday\n\nnine\n", "a map\nTuesday!\n\nnine\n", "a map\nWednesday\n\nnine\n"),
         ] {
             let (pane, cx) = cx.add_window_view(|_, cx| DocsPane::new(network.clone(), runtime.clone(), cx));
             pane.update_in(cx, |pane, _, cx| {
                 let target = DocsTarget { host: "h".into(), session: "s".into() };
                 let token = read(pane.core.show(Some(target)));
-                pane.core.took(token, memory("a map\nTuesday\neight\n"), Instant::now());
+                pane.core.took(token, memory("a map\nTuesday\n\neight\n"), Instant::now());
                 pane.after(cx);
             });
             cx.run_until_parked();
             pane.update_in(cx, |pane, window, cx| {
                 let editor = pane.editor(window, cx);
-                assert_eq!(editor.read(cx).value(), "a map\nTuesday\neight\n");
+                assert_eq!(editor.read(cx).value(), "a map\nTuesday\n\neight\n");
                 let token = read(pane.core.refresh());
                 pane.core.took(token, memory(now), Instant::now());
                 pane.after(cx);

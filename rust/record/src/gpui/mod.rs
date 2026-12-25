@@ -5224,9 +5224,9 @@ impl Record {
 enum AppDialog {
     Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
     Mesh,
-    /// A host's restart (its key): what it waits for, Restart and Force Restart; mesh: opened from Mesh, which it
-    /// closes to.
-    Restart { key: String, mesh: bool },
+    /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile; mesh: opened from
+    /// Mesh, which it closes to.
+    Restart { shown: client_core::restart_status::Shown, mesh: bool },
 }
 
 impl Record {
@@ -5273,8 +5273,8 @@ impl Record {
                 let (body, end) = frontend_gpui::app_dialogs_ui::mesh_body(self, look, cx);
                 ("mesh", kit::heading(say("mesh_versions.title", &[])).into_any_element(), end, body)
             }
-            AppDialog::Restart { key, .. } => {
-                let key = key.clone();
+            AppDialog::Restart { shown, .. } => {
+                let key = shown.key().to_owned();
                 return Some(frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx));
             }
         };
@@ -5303,7 +5303,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
         let mesh = matches!(self.app_dialog, Some(AppDialog::Mesh | AppDialog::Restart { mesh: true, .. }));
-        self.app_dialog = Some(AppDialog::Restart { key, mesh });
+        self.app_dialog = Some(AppDialog::Restart { shown: client_core::restart_status::Shown::new(&self.network, &key), mesh });
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
@@ -5319,7 +5319,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
         match &self.app_dialog {
             Some(AppDialog::Mesh) => RestartsShown::All,
-            Some(AppDialog::Restart { key, .. }) => RestartsShown::Of(key.clone()),
+            Some(AppDialog::Restart { shown, .. }) => RestartsShown::Of(shown.key().to_owned()),
             _ => RestartsShown::None,
         }
     }

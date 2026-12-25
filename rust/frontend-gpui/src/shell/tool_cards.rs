@@ -1015,31 +1015,103 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
 /// The pictures sent with a message: each as a tool's picture is drawn (at most PICTURE_MAX_H tall, the chat's width),
 /// in a row on your side. (Drawn simply for now; no large view on a click yet.)
 pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyElement {
-    let m = c.metrics;
-    let theme = cx.theme().clone();
-    let room = (m.chat_max * 0.86).max(40.);
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap(px(8.))
-        .children(images.iter().enumerate().filter_map(|(n, image)| {
+    let room = (c.metrics.chat_max * 0.86).max(40.);
+    div().flex().flex_wrap().justify_end().gap(px(8.)).children(sent_each(images, room, PICTURE_MAX_H, c, cx)).into_any_element()
+}
+
+/// Pictures sent to the chat, each at most wide × tall, viewed large by a click.
+pub(super) fn sent_each(images: &[ToolImage], wide: f32, tall: f32, c: &Ctx, cx: &App) -> Vec<AnyElement> {
+    let edge = cx.theme().border.opacity(0.5);
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(n, image)| {
             let (w, h) = frontend_gpui::picture::size(&image.data)?;
             let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-            let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
+            let scale = (wide / w).min(tall / h).min(1.);
             // (a click opens it large, among the chat's pictures in their order: lightbox.rs)
             let key = format!("sent:{:p}:{n}", std::sync::Arc::as_ptr(&image.data));
             let el = div()
                     .id(SharedString::from(key.clone()))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(theme.border.opacity(0.5))
+                    .border_color(edge)
                     .w(px(w * scale))
                     .h(px(h * scale))
-                    .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
+                    .child(frontend_gpui::picture::thumbnail(&image.data, px(tall)).size_full());
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
-        }))
-        .into_any_element()
+        })
+        .collect()
+}
+
+impl Shell {
+    /// A chat's list with an open summary's heading pinned over its top as it's read (chat_marks::pinned). well: the
+    /// chat's; none: Meta's conversation.
+    pub(super) fn with_pinned(&self, list: AnyElement, well: Option<super::wells::WellId>, body: f32, cx: &Context<Self>) -> gpui::Div {
+        let shell = cx.entity().downgrade();
+        frontend_gpui::chat_marks::pinned(list, cx.theme().list, body, move |open, _, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                match well {
+                    Some(well) => drop(this.with_well(well, |this| {
+                        this.collapse_room = None;
+                        let list = this.list.clone();
+                        this.fold_to_mark(open, &list);
+                    })),
+                    None => {
+                        let list = this.meta.list().clone();
+                        this.fold_to_mark(open, &list);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full()
+    }
+
+    /// The `summary:PX` scene: the chat's compaction's summary opened once it's read, the chat scrolled PX past its mark.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn summary_scene(past: f32, cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            let mut found = None;
+            for _ in 0..100 {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                found = weak.update(cx, |this, cx| {
+                    let (index, summary) = this.shown.iter().enumerate().find_map(|(i, b)| match b.as_ref() {
+                        client_core::history::ChatBlock::Compaction(c) => Some((i, c.summary.clone()?)),
+                        _ => None,
+                    })?;
+                    this.disclosed.insert((super::view::summary_key(&summary), false));
+                    this.list.remeasure_items(index..index + 1);
+                    cx.notify();
+                    Some(index)
+                }).ok().flatten();
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some(index) = found else { return };
+            // (laid out open first)
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.list.pause_following_tail();
+                this.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(past) });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A summary folded from its pinned heading: its mark at the top of the chat.
+    fn fold_to_mark(&mut self, open: &frontend_gpui::chat_marks::Open, list: &gpui::ListState) {
+        self.disclosed.remove(&(open.key.clone(), false));
+        if open.index < list.item_count() {
+            list.pause_following_tail();
+            list.remeasure_items(open.index..open.index + 1);
+            list.scroll_to(gpui::ListOffset { item_ix: open.index, offset_in_item: px(0.) });
+        }
+    }
 }
 
 /// The `tools` scene: a call of each kind its card draws differently, their parts opened, for a shot of them all

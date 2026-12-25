@@ -20,8 +20,8 @@ fn stopped_mark(text: &str) -> bool {
 pub enum ChatBlock {
     User(String),
     /// What a chat started from outside (another chat, a Bot, a script, the desktop app) was first asked: at its
-    /// top under "Started with this prompt", not as yours.
-    StartPrompt(String),
+    /// top under "Started with this prompt", not as yours. With the pictures sent with it.
+    StartPrompt { text: String, images: Vec<ToolImage> },
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
@@ -456,6 +456,8 @@ pub enum CompactState {
     Running(Option<u64>),
     #[default]
     Done,
+    /// Only its summary's known: where it happened isn't read (yet).
+    Unmarked,
     /// Failed, and claude's compact_error if it gave one.
     Failed(Option<String>),
     /// Its status ended with no result: none made (a PreCompact hook stopped it; nothing to do).
@@ -476,7 +478,7 @@ pub struct CompactMeta {
 }
 
 impl Compaction {
-    /// What its line says: "Conversation compacted automatically ·
+    /// What its line says (nothing: it has none): "Conversation compacted automatically ·
     /// 167k tokens of context → 18k · 41s"; "Compacting the conversation"; "Compaction failed: …".
     pub fn line(&self) -> String {
         match &self.state {
@@ -487,6 +489,7 @@ impl Compaction {
             CompactState::Failed(Some(error)) => say("compaction.failed_because", &[("error", error.as_str().into())]),
             CompactState::Failed(None) => say("compaction.failed", &[]),
             CompactState::Unfinished => say("compaction.unfinished", &[]),
+            CompactState::Unmarked => String::new(),
             CompactState::Done => {
                 let meta = &self.meta;
                 let mut parts = vec![say(
@@ -1285,7 +1288,7 @@ impl ChatHistory {
                 c.summary = Some(text);
                 c.tools = tools;
             }
-            None => self.blocks.push(ChatBlock::Compaction(Compaction { summary: Some(text), tools, ..Compaction::default() })),
+            None => self.blocks.push(ChatBlock::Compaction(Compaction { state: CompactState::Unmarked, summary: Some(text), tools, ..Compaction::default() })),
         }
         true
     }
@@ -1451,7 +1454,7 @@ impl ChatHistory {
         }
         self.blocks.truncate(to);
         std::sync::Arc::make_mut(&mut self.publications).retain(|at, _| *at < to);
-        self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt(_)));
+        self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt { .. }));
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
@@ -1738,13 +1741,23 @@ impl ChatHistory {
         }
         if user && self.blocks[before..].iter().any(|b| matches!(b, ChatBlock::User(_))) {
             if outside {
-                for b in &mut self.blocks[before..] {
-                    // (one its host says another sent (a Bot, a chat): drawn as theirs, who it's from on top)
-                    if let ChatBlock::User(text) = b
-                        && crate::sender::said_by(text).is_none()
-                    {
-                        *b = ChatBlock::StartPrompt(std::mem::take(text));
+                // (one its host says another sent (a Bot, a chat): drawn as theirs, who it's from on top)
+                let ours = |b: &ChatBlock| matches!(b, ChatBlock::User(t) if crate::sender::said_by(t).is_none());
+                if self.blocks[before..].iter().any(ours) {
+                    let (mut texts, mut images, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+                    for b in self.blocks.drain(before..) {
+                        match b {
+                            ChatBlock::Pictures(sent) => images.extend(sent),
+                            b if ours(&b) => {
+                                if let ChatBlock::User(text) = b {
+                                    texts.push(text);
+                                }
+                            }
+                            b => rest.push(b),
+                        }
                     }
+                    self.blocks.push(ChatBlock::StartPrompt { text: texts.join("\n\n"), images });
+                    self.blocks.append(&mut rest);
                 }
             }
             self.prompted = true;
@@ -2334,8 +2347,18 @@ mod tests {
         transcript.size = first.next;
         transcript.chunks.insert(0, first);
         let history = ChatHistory::read(&transcript);
-        assert_eq!(history.blocks[0], ChatBlock::StartPrompt("look into the build".into()));
+        assert_eq!(history.blocks[0], ChatBlock::StartPrompt { text: "look into the build".into(), images: vec![] });
         assert_eq!(history.blocks[2], ChatBlock::User("and the tests".into()));
+        // (with a picture, and said in two pieces after a reminder: one prompt, its picture in it)
+        let pictured = [
+            r#"{"type":"user","uuid":"1","turnOrigin":"peer","message":{"content":[{"type":"text","text":"<system-reminder>x</system-reminder>look at this"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}},{"type":"text","text":"and say"}]}}"#,
+        ];
+        let mut transcript = Transcript::default();
+        let first = page(0, &pictured);
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        let history = ChatHistory::read(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::StartPrompt { text, images }] if text == "look at this\n\nand say" && images.len() == 1), "{:?}", history.blocks);
         // (a typed first prompt, in a terminal ("human") or through Baude ("sdk"): yours)
         let typed = [r#"{"type":"user","uuid":"1","turnOrigin":"sdk","message":{"content":"hi"}}"#];
         let mut transcript = Transcript::default();

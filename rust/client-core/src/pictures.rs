@@ -20,7 +20,7 @@ pub fn visit_chat_images<'a>(
         match block.as_ref() {
             ChatBlock::Tool(tool) => tool_images(tool),
             ChatBlock::Tools(run) => run.calls().for_each(tool_images),
-            ChatBlock::Pictures(images) => {
+            ChatBlock::Pictures(images) | ChatBlock::StartPrompt { images, .. } => {
                 for image in images {
                     visit(None, image);
                 }

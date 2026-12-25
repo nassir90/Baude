@@ -32,10 +32,12 @@ pub enum Said {
         failed: bool,
         id: Option<String>,
     },
-    /// Where it was compacted, and the summary written, once read.
+    /// Where it was compacted (what its line says; empty: only its summary's here), and the summary written, once read,
+    /// without the list of the tools used before it (tools).
     Compact {
         text: String,
         summary: Option<String>,
+        tools: Vec<String>,
         id: Option<String>,
     },
 }
@@ -193,6 +195,15 @@ fn text_of(content: Option<&MessageContent>) -> String {
             .filter(|t| !t.trim().is_empty() && !baude_wire::is_image_scale_note(t))
             .collect::<Vec<_>>()
             .join("\n\n"),
+        _ => String::new(),
+    }
+}
+
+/// What's written, whole (a summary's: its reminders read by history::summary_tools).
+fn raw_text(content: Option<&MessageContent>) -> String {
+    match content {
+        Some(MessageContent::Text(s)) => s.clone(),
+        Some(MessageContent::Blocks(blocks)) => blocks.iter().filter(|b| b.kind == "text").filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n\n"),
         _ => String::new(),
     }
 }
@@ -388,20 +399,19 @@ impl Reader {
                 self.items.push(Said::Compact {
                     text: compact_text(&meta),
                     summary: None,
+                    tools: Vec::new(),
                     id: uuid,
                 });
                 continue;
             }
             let msg = d.message;
             if d.is_compact_summary == Some(true) {
-                if let Some(Said::Compact { summary, .. }) = self
-                    .items
-                    .iter_mut()
-                    .rev()
-                    .find(|i| matches!(i, Said::Compact { .. }))
-                    && summary.is_none()
-                {
-                    *summary = Some(text_of(msg.as_ref().and_then(|m| m.content.as_ref())));
+                let (said, used) = crate::history::summary_tools(&raw_text(msg.as_ref().and_then(|m| m.content.as_ref())));
+                let mark = self.items.iter_mut().rev().find(|i| matches!(i, Said::Compact { .. }));
+                match mark {
+                    Some(Said::Compact { summary: summary @ None, tools, .. }) => (*summary, *tools) = (Some(said), used),
+                    // (where it happened isn't in it: alone)
+                    _ => self.items.push(Said::Compact { text: String::new(), summary: Some(said), tools: used, id: uuid }),
                 }
                 continue;
             }
@@ -476,6 +486,7 @@ pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
             Said::Assistant { text, .. } => format!("**Claude:**\n\n{text}"),
             Said::Note { .. } => continue,
             Said::Compact { text, summary, .. } => match summary {
+                Some(s) if text.is_empty() => format!("**Summary of the earlier conversation:**\n\n{s}"),
                 Some(s) if !s.is_empty() => {
                     format!("*{text}*\n\n**Summary of the earlier conversation:**\n\n{s}")
                 }

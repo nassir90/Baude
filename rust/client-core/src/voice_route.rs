@@ -85,7 +85,7 @@ fn recent_messages(blocks: &[crate::history::ChatBlock]) -> Vec<(&'static str, S
     let mut messages = Vec::new();
     for block in blocks.iter().rev() {
         let (role, text) = match block {
-            ChatBlock::User(t) | ChatBlock::StartPrompt(t) => ("user", t),
+            ChatBlock::User(t) | ChatBlock::StartPrompt { text: t, .. } => ("user", t),
             ChatBlock::Reply(t) => ("assistant", t),
             _ => continue,
         };

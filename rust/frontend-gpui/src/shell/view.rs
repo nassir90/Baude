@@ -826,7 +826,7 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
         // Sender headers often exceed the prefix used for streaming replies.
         // Include the words so a later message cannot inherit Show more.
         ChatBlock::User(t) if t.starts_with("<baude-sender") => t.hash(&mut h),
-        ChatBlock::User(t) | ChatBlock::StartPrompt(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
+        ChatBlock::User(t) | ChatBlock::StartPrompt { text: t, .. } | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
             t.chars().take(80).collect::<String>().hash(&mut h)
         }
         ChatBlock::Tool(t) => t.id.hash(&mut h),
@@ -3422,7 +3422,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (let go of out of the chat (dragged past its edge): the drag over, its scrolling stopped)
                             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
-                            .child(transcript)
+                            .child(self.with_pinned(transcript.into_any_element(), Some(well), metrics.body, cx))
                             // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
                             // picture's own menu where it's on one)
                             .context_menu({
@@ -3896,9 +3896,11 @@ pub(super) fn transcript_item_beside(
             ))
         }
         // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours)
-        ChatBlock::StartPrompt(text) => {
+        ChatBlock::StartPrompt { text, images } => {
+            use frontend_gpui::chat_marks;
+            let pictures = super::tool_cards::sent_each(images, chat_marks::THUMB, chat_marks::THUMB, &cards, cx);
             let said = markdown("start-prompt", text, window, cx).into_any_element();
-            column().child(frontend_gpui::chat_marks::start_prompt(("start-prompt-box", key), said, metrics.body, window, cx))
+            column().child(chat_marks::start_prompt(("start-prompt-box", key), pictures, said, metrics.body, window, cx))
         }
         ChatBlock::User(text) => row().justify_end().items_end().gap(px(6.)).children(beside.take()).child(
             skin.dress(
@@ -3959,17 +3961,20 @@ pub(super) fn transcript_item_beside(
                 compaction.line(), failed, matches!(compaction.state, CompactState::Running(_)), metrics.body, cx,
             );
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
-            let key = format!("compaction:{:x}", frontend_gpui::ui::hash(summary.as_deref().unwrap_or("")));
+            let key = summary_key(summary.as_deref().unwrap_or(""));
             column().child(column()
                 .id(("compact", index))
                 .w_full()
                 .gap(px(2.))
                 .py(px(6.))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
-                .child(line)
+                // (one whose place isn't read: its summary alone)
+                .when(compaction.state != CompactState::Unmarked, |el| el.child(line))
                 .when_some(summary, |el, summary| {
                     let tools = client_core::history::tools_said(&compaction.tools);
-                    el.child(fold(
+                    let open = disclosed.contains(&(key.clone(), false));
+                    let noted = open.then(|| frontend_gpui::chat_marks::note_open(key.clone(), index, tools.clone()));
+                    el.child(div().relative().w_full().child(fold(
                         say("compaction.summary", &[]),
                         (!tools.is_empty()).then_some(tools),
                         false,
@@ -3982,7 +3987,7 @@ pub(super) fn transcript_item_beside(
                         &markdown_any,
                         window,
                         cx,
-                    ))
+                    )).children(noted))
                 }))
         }
         // (a background task's ending: one quiet line; red if it failed)
@@ -4164,6 +4169,11 @@ pub(super) fn transcript_item_beside(
         .py(px(metrics.message / 2.))
         .child(div().w_full().max_w(px(metrics.chat_max)).text_size(px(metrics.body)).child(item))
         .into_any_element()
+}
+
+/// What a compaction's summary is kept open by (Shell::disclosed).
+pub(super) fn summary_key(summary: &str) -> String {
+    format!("compaction:{:x}", frontend_gpui::ui::hash(summary))
 }
 
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text

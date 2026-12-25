@@ -15,12 +15,23 @@ use crate::ui::{column, icon, row};
 
 /// Past this, the prompt a chat was started with scrolls in its own box.
 const PROMPT_TALLEST: f32 = 260.;
+/// The longer side at most of a picture sent with it.
+pub const THUMB: f32 = 96.;
 /// Small text (a heading's, a mark's) against the chat's.
 pub const SMALL: f32 = 0.85;
 
 /// The prompt a chat was started with from outside: a dim heading, the prompt (said: drawn as Markdown by the caller) in
-/// a box that scrolls once it's long, a rule under it. body: the chat's text size.
-pub fn start_prompt(id: impl Into<ElementId>, said: AnyElement, body: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+/// a box that scrolls once it's long, the pictures sent with it first (each THUMB at most), a rule under it. body: the
+/// chat's text size.
+pub fn start_prompt(
+    id: impl Into<ElementId>, pictures: Vec<AnyElement>, said: AnyElement, body: f32, window: &mut Window, cx: &mut App,
+) -> AnyElement {
+    let said = column()
+        .w_full()
+        .gap(px(6.))
+        .when(!pictures.is_empty(), |el| el.child(div().flex().flex_wrap().gap(px(6.)).children(pictures)))
+        .child(said)
+        .into_any_element();
     let rule = div().h(px(1.)).my(px(6.)).bg(cx.theme().border);
     column()
         .w_full()
@@ -191,5 +202,42 @@ mod tests {
         assert_eq!(pin(&[at(-900., 1024.)]), None);
         // (two open: the one being read)
         assert_eq!(pin(&[at(-900., 600.), at(-280., 700.)]), Some(-280.));
+    }
+
+    /// A list as a chat's: a line, a mark with its summary open, more after it.
+    struct Chat { list: gpui::ListState, folded: Rc<RefCell<Vec<usize>>> }
+
+    impl gpui::Render for Chat {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let list = gpui::list(self.list.clone(), |index, _, cx| match index {
+                1 => div().w_full().py(px(6.)).child(div().h(px(20.))).child(
+                    div().relative().w_full().child(summary_heading("head", true, String::new(), 14., cx)).child(div().h(px(3000.)))
+                        .child(note_open("summary".into(), index, String::new())),
+                ).into_any_element(),
+                _ => div().w_full().h(px(900.)).into_any_element(),
+            }).flex_1().min_h_0().w_full();
+            let folded = self.folded.clone();
+            pinned(list.into_any_element(), gpui::white(), 14., move |open, _, _| folded.borrow_mut().push(open.index)).size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn the_pinned_heading_is_there_to_click_only_while_its_summary_is_read(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let list = gpui::ListState::new(3, gpui::ListAlignment::Top, px(800.));
+        let folded = Rc::new(RefCell::new(Vec::new()));
+        let (chat, cx) = cx.add_window_view(|_, _| Chat { list: list.clone(), folded: folded.clone() });
+        let mut click_top = |item_ix, offset: f32| {
+            list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(offset) });
+            chat.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.simulate_click(point(px(40.), px(12.)), gpui::Modifiers::default());
+            folded.take()
+        };
+        // (its mark at the top, its heading under it; then being read, to near its end; then past)
+        assert_eq!(click_top(1, 0.), [0; 0]);
+        assert_eq!(click_top(1, 400.), [1]);
+        assert_eq!(click_top(1, 2900.), [1]);
+        assert_eq!(click_top(2, 100.), [0; 0]);
     }
 }

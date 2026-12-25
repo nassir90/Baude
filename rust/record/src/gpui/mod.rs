@@ -29,6 +29,7 @@ use client_core::{
 use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
     assets::Assets,
+    chat_marks,
     page_editor,
     side_pages::{
         self as right_panel, Frame, PanelHost, Tab as PanelTab,
@@ -183,6 +184,8 @@ fn bots_runtime() -> &'static tokio::runtime::Runtime {
 struct Chat {
     chat: OpenChat,
     records: Records,
+    /// The compactions' summaries opened (Said::id's; its place's, if it has none).
+    summaries: std::collections::BTreeSet<String>,
     unexplained: unexplained::Marks,
 }
 
@@ -922,6 +925,24 @@ impl Record {
                     act if act.starts_with("unexplained") => this.unexplained_scene(act.strip_prefix("unexplained:").map(str::to_owned), cx),
                     #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
+                    // (summary:PX: the chat's compaction's summary opened, the chat scrolled PX past its mark)
+                    #[cfg(feature = "snapshot")]
+                    act if act.starts_with("summary:") => {
+                        let past = act["summary:".len()..].parse().unwrap_or(0.);
+                        let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) else { return };
+                        let Some((i, key)) = c.records.items.iter().enumerate().find_map(|(i, it)| matches!(it, Said::Compact { .. }).then(|| (i, summary_key(it, i)))) else { return };
+                        c.summaries.insert(key);
+                        cx.notify();
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(500)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                let Some(at) = this.chat_scroll.bounds_for_item(i) else { return };
+                                let top = this.chat_scroll.bounds().top() + this.chat_scroll.offset().y;
+                                this.chat_scroll.set_offset(gpui::point(px(0.), -(at.top() - top + px(past))));
+                                cx.notify();
+                            });
+                        }).detach();
+                    }
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
@@ -2288,6 +2309,7 @@ impl Record {
         self.tabs.push(Tab::Chat(Chat {
             chat,
             records,
+            summaries: Default::default(),
             unexplained: Default::default(),
         }));
         self.mark_unexplained_soon(&path, cx);
@@ -3984,15 +4006,14 @@ impl Record {
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
-                        Said::Start { text, .. } => div()
-                            .px(px(2.))
-                            .py_1()
-                            .child(
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                    .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .links_from(found_links).selectable(true).passage_marks(marks.clone()),
-                            )
-                            .into_any_element(),
+                        Said::Start { text, .. } => {
+                            let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
+                                .links_from(found_links).selectable(true).passage_marks(marks.clone())
+                                .into_any_element();
+                            let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);
+                            div().px(px(2.)).py_1().child(prompt).into_any_element()
+                        }
                         Said::Note { text, failed, .. } => div()
                             .text_sm()
                             .text_color(if *failed {
@@ -4002,12 +4023,39 @@ impl Record {
                             })
                             .child(text.clone())
                             .into_any_element(),
-                        Said::Compact { text, .. } => div()
-                            .text_sm()
-                            .text_center()
-                            .text_color(theme.muted_foreground)
-                            .child(text.clone())
-                            .into_any_element(),
+                        Said::Compact { text, summary, tools, .. } => {
+                            let key = summary_key(it, i);
+                            let open = c.summaries.contains(&key);
+                            let tools = client_core::history::tools_said(tools);
+                            let summary = summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                                let toggled = key.clone();
+                                let head = chat_marks::summary_heading(SharedString::from(format!("summary:{key}")), open, tools.clone(), metrics.body, cx)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) && !c.summaries.remove(&toggled) {
+                                            c.summaries.insert(toggled.clone());
+                                        }
+                                        cx.notify();
+                                    }));
+                                div().relative().w_full().flex().flex_col().child(head).when(open, |el| {
+                                    let said = TextView::markdown(said_id(c, i), summary.clone(), window, cx)
+                                        .links_from(found_links).selectable(true).passage_marks(marks.clone());
+                                    el.child(div().pl(px(18.)).pb(px(6.)).child(said)).child(chat_marks::note_open(key.clone(), i, tools.clone()))
+                                })
+                            });
+                            div()
+                                .id(("compact", i))
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .py(px(6.))
+                                .when(!text.is_empty(), |el| {
+                                    el.child(chat_marks::compact_line(text.clone(), false, false, metrics.body, cx).id(("compact-line", i))
+                                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx)))
+                                })
+                                .children(summary)
+                                .into_any_element()
+                        }
                     })
                     .collect();
                 // (nothing said in it yet: said so, as GTK's reader's status page)
@@ -4031,7 +4079,7 @@ impl Record {
                 {
                     self.chat_scroll.scroll_to_top_of_item(ix);
                 }
-                div()
+                let chat = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
                         this.meta.reading = Some(ev.position);
@@ -4058,7 +4106,19 @@ impl Record {
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
                         ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
                     }))
-                    .into_any_element()
+                    .into_any_element();
+                // (folded from there: its mark at the top)
+                chat_marks::pinned(chat, theme.background, metrics.body, move |open, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) {
+                            c.summaries.remove(&open.key);
+                        }
+                        this.chat_scroll.scroll_to_top_of_item(open.index);
+                        cx.notify();
+                    });
+                })
+                .size_full()
+                .into_any_element()
             }
             None => div()
                 .size_full()
@@ -4775,6 +4835,11 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 fn said_view(view: &str, chat: &Chat, index: usize) -> bool {
     let key = said_id(chat, index).to_string();
     view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+}
+
+/// What a compaction's summary is kept open by (Chat::summaries).
+fn summary_key(it: &Said, i: usize) -> String {
+    it.id().map_or_else(|| i.to_string(), str::to_owned)
 }
 
 fn said_id(chat: &Chat, i: usize) -> gpui::ElementId {

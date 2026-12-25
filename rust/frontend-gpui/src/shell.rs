@@ -1593,6 +1593,10 @@ impl Shell {
         shell.disclosed.extend(disclosed_scene);
         #[cfg(feature = "snapshot")]
         disclosure_probe::of(&launch.scene, cx.entity().downgrade());
+        #[cfg(feature = "snapshot")]
+        if let Some(past) = launch.scene.iter().find_map(|s| s.strip_prefix("summary:")?.parse().ok()) {
+            Self::summary_scene(past, cx);
+        }
         // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
         shell.disclosed.extend(
             launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),

@@ -749,7 +749,7 @@ fn a_message_not_answered_for_is_kept_whole_and_is_no_draft() {
     assert!(state.drafts.is_empty());
     let back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     assert_eq!(back.unanswered, vec![sent]);
-    assert_eq!(back.unanswered[0].files[0].clone().attachment(), Some(file));
+    assert_eq!(back.unanswered[0].files[0].clone().attached(), Some(Attached::Inline(file)));
     // (an older build's file has none)
     assert!(serde_json::from_str::<RestartState>(r#"{"windows":[],"drafts":[]}"#).unwrap().unanswered.is_empty());
 }

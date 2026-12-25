@@ -18,14 +18,14 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::types as wire;
+use baude_wire::{Outgoing, types as wire};
 use ring::digest;
 use serde_json::{Value, json};
 
 use crate::{
     agent_access::{self, Writer},
-    server::{Outgoing, Req, Server, failed},
-    wording::{say, say_with},
+    server::{Req, Server, failed},
+    wording::say_with,
 };
 
 /// The free space a file taken leaves on the disk.
@@ -137,7 +137,7 @@ pub(crate) fn asked(server: &Server, conn: u64, asked: &wire::AttachFile) -> Res
     if session.deleting.is_some() {
         return Err(no(say_with("host_errors.being_deleted", &[("session", asked.session.as_str().into())])));
     }
-    let count = |n: Option<&wire::Integer>| n.and_then(wire::Integer::as_i64).and_then(|n| u64::try_from(n).ok());
+    let count = |n: Option<&baude_wire::Integer>| n.and_then(baude_wire::Integer::as_i64).and_then(|n| u64::try_from(n).ok());
     if !crate::state::is_id(&asked.id) {
         return Err(no("a file's id is a uuid".into()));
     }

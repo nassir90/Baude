@@ -2791,6 +2791,7 @@ dependencies = [
  "url",
  "uuid",
  "which 6.0.3",
+ "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
 

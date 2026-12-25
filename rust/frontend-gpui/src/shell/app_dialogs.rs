@@ -1091,7 +1091,7 @@ impl Shell {
         }
     }
 
-    fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
+    pub(super) fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
         if i >= self.area.overlays.len() {
             return;
         }

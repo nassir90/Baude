@@ -1018,20 +1018,13 @@ impl HostBook {
     /// Hosts removed as servers.json is edited (by Baude or Record) are let go of here too.
     pub fn take_removed(&mut self, on_disk: &BTreeSet<String>) -> bool {
         self.sync_removed(on_disk);
-        let new: BTreeSet<_> = on_disk
-            .difference(&self.unremoved)
-            .filter(|key| !self.removed.contains(*key))
-            .cloned()
-            .collect();
         self.removed
             .extend(on_disk.difference(&self.unremoved).cloned());
         let gone: Vec<_> = self
             .remotes
             .values()
-            .filter(|remote| {
-                !remote.mine()
-                    && (new.contains(&remote.key) || remote.id().is_some_and(|id| new.contains(id)))
-            })
+            // (known as removed already, once a save here has read the file, and listed still)
+            .filter(|remote| !remote.mine() && self.is_removed(&remote.key, remote.id()))
             .map(|remote| remote.key.clone())
             .collect();
         for key in &gone {
@@ -1255,5 +1248,27 @@ mod mesh_tests {
         assert!(down(link("dropped", true)));
         assert!(!down(link("linked", true)) && !down(link("inactive", false)));
         assert!(!down(serde_json::json!([])), "unlinked there");
+    }
+}
+
+#[cfg(test)]
+mod removed_tests {
+    use super::*;
+
+    /// Record's removal, met first by a save here (which reads the file, and keeps what it says is removed), then by the
+    /// look for hosts removed: the host stayed listed, and connected, till the app restarted (BaudeInternal#762).
+    #[test]
+    fn a_host_the_other_app_removed_is_let_go_of_though_a_save_here_read_so_first() {
+        let mut book = HostBook::default();
+        let at = |name: &str| Where { via: WhereVia::Unix, path: Some(format!("/tmp/{name}.sock")), ..Where::default() };
+        let (gone, stays) = (book.add(at("gone"), true), book.add(at("stays"), true));
+        let on_disk = File { removed: BTreeSet::from([gone.clone()]), ..File::default() };
+        book.to_file(&on_disk);
+        assert!(book.take_removed(&on_disk.removed));
+        assert!(!book.remotes.contains_key(&gone) && book.remotes.contains_key(&stays));
+        assert!(!book.take_removed(&on_disk.removed));
+        // (added again by hand: kept, though the file's yet to be told)
+        book.add(at("gone"), true);
+        assert!(!book.take_removed(&on_disk.removed) && book.remotes.contains_key(&gone));
     }
 }

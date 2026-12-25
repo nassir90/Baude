@@ -315,6 +315,10 @@ mod account_mid_turn;
 #[path = "serve/permission_mode.rs"]
 mod permission_mode;
 
+#[cfg(unix)]
+#[path = "serve/subscribe_at_once.rs"]
+mod subscribe_at_once;
+
 /// One that subscribed with changes is sent all the chats once, then only the one renamed and the id of one deleted.
 #[cfg(unix)]
 #[test]

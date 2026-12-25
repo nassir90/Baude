@@ -388,8 +388,8 @@ pub(crate) struct ServerLock {
     pub fixed: Fixed,
 }
 
-/// What's settled as the host starts and never written after: the Server's own fields of the same names, for what
-/// needs only these.
+/// What's settled as the host starts and never put in another's place: the Server's own fields of the same names, for
+/// what needs only these. (An area with state of its own changes within it.)
 pub(crate) struct Fixed {
     pub id: String,
     pub name: String,

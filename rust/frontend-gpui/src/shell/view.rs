@@ -4222,8 +4222,6 @@ fn fold(
         .into_any_element()
 }
 
-
-
 /// At the chat's top while what's before it is on its way: over the chat, so nothing moves as it comes and goes.
 fn older_spinner(cx: &App) -> gpui::Div {
     use gpui_kit::Sizable as _;

@@ -842,6 +842,8 @@ struct Shell {
     older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
+    /// The older-after:SECS scene: how long a page of what's before is held back (its spinner, to be pictured).
+    scene_older_after: Option<Duration>,
     /// Permission asks answered here, by their chat and request id, till they're gone from it (both buttons let go
     /// of). The chat too: Codex's ids are its JSON-RPC ids, 0, 1, 2… in each of its processes, so another chat's,
     /// or this one's after Codex started again, came already greyed (BaudeInternal#686).
@@ -1394,6 +1396,9 @@ impl Shell {
             older_failed: None,
             scene_to_top: launch.scene.iter().find_map(|s| {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
+            }),
+            scene_older_after: launch.scene.iter().find_map(|s| {
+                Some(Duration::from_secs(s.strip_prefix("older-after:")?.parse().ok()?))
             }),
             answered_asks: BTreeSet::new(),
             replying: None,
@@ -2894,7 +2899,13 @@ impl Shell {
             return;
         }
         let id = item.id.clone();
-        let task = self.runtime.spawn(async move { client.read_chat_before(&id, first).await });
+        let held_back = self.scene_older_after;
+        let task = self.runtime.spawn(async move {
+            if let Some(time) = held_back {
+                tokio::time::sleep(time).await;
+            }
+            client.read_chat_before(&id, first).await
+        });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {

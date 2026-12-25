@@ -15,6 +15,7 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
+use frontend_gpui::link_menu::LinkMenu as _;
 use gpui_kit::{ActiveTheme, Sizable};
 
 use super::{
@@ -338,6 +339,7 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
     div().text_size(px(c.metrics.body * 0.85)).child(
         div().id(("publication", c.key)).opacity(0.6).cursor_pointer()
             .hover(|s| s.opacity(1.)).child(text)
+            .link_menu(url.as_str())
             .on_click(move |_, _, cx| cx.open_url(&url)),
     )
 }
@@ -777,6 +779,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                     .text_color(theme.link)
                     .cursor_pointer()
                     .child(url)
+                    .link_menu(to.as_str())
                     .on_click(move |_, _, cx| cx.open_url(&to))
                     .into_any_element()
             } else {

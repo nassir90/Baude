@@ -51,14 +51,16 @@ impl InputState {
 
         let prefix = self.menu_prefix.as_ref().filter(|_| is_enable)
             .map(|items| items(offset, &self.value(), cx)).unwrap_or_default();
+        // (a formatted table's cells have their links' menu themselves)
+        let link = self.link_items.as_ref().zip(self.page_hit(event.position))
+            .map(|(items, at)| items(at, &self.value(), cx)).unwrap_or_default();
         let action_context = self.focus_handle.clone();
         self.mouse_context_menu.update(cx, |this, cx| {
             this.mouse_position = event.position;
             this.menu.update(cx, |menu, cx| {
                 let mut menu_start = PopupMenu::new(cx);
-                if !prefix.is_empty() {
-                    for item in prefix { menu_start = menu_start.item(item); }
-                    menu_start = menu_start.separator();
+                for group in [link, prefix].into_iter().filter(|g| !g.is_empty()) {
+                    menu_start = group.into_iter().fold(menu_start, PopupMenu::item).separator();
                 }
                 let new_menu = menu_start
                     .when(is_code_editor, |m| {

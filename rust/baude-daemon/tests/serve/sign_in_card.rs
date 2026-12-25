@@ -139,7 +139,7 @@ fn it_goes_in_every_chat_on_a_subscription_thats_signed_in_to() {
 }
 
 #[test]
-fn an_account_signed_in_to_from_a_chats_card_is_said_so_in_it() {
+fn a_new_token_given_from_a_chats_card_takes_it_away() {
     let lab = Lab::new();
     let work = another(&lab);
     let mut open = lab.head();

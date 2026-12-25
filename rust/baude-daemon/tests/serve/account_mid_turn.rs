@@ -89,5 +89,8 @@ fn a_limit_the_turn_meets_is_the_old_ones() {
     lab.head().ask(message(&sid, SECOND, "and the lids"));
     assert!(on_account(&lab, "and the lids"));
     put_on(&lab, &sid, "");
-    assert_eq!(listed(&lab, &sid)["account_exhausted"], true, "the one it ran on is");
+    // (a host works out whether one's used up every few seconds, not each time it's asked)
+    let used_up = || listed(&lab, &sid)["account_exhausted"] == true;
+    let said = (0..150).any(|_| used_up() || { std::thread::sleep(std::time::Duration::from_millis(100)); false });
+    assert!(said, "the one it ran on is");
 }

@@ -181,7 +181,7 @@ abstract class RestartMockups(private val theme: String) {
     /** ⋮ → Mesh: the lines under a host, and its ⋮'s Restart…. */
     @Test fun mesh() {
         host(false)
-        Mesh.infos["h1"] = Mesh.conn("h1")!!.info!!.copy(commit = "0a1b2c3d4", mesh = Msg.MeshView(newest = "7d71fac59", members = emptyList()))
+        Mesh.infos["h1"] = Msg.Info(id = "h1", name = "lab-mac", commit = "0a1b2c3d4", mesh = Msg.MeshView(newest = "7d71fac59", members = emptyList()))
         activity.setContent { BaudeTheme { dev.baude.android.MeshScreen(back = {}) } }
         settle()
         shoot("mesh")

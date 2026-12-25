@@ -2129,7 +2129,9 @@ impl Render for EmissionView {
                             true
                         }
                         "w" if mine && !md.shift && !md.alt => {
-                            if let Some(id) = m.selected.borrow().clone() {
+                            // (taken out first: closing it picks another)
+                            let front = m.selected.borrow().clone();
+                            if let Some(id) = front {
                                 m.close_tab(&id);
                             }
                             true
@@ -2241,8 +2243,8 @@ fn typed(place: gpui::Div, model: &Rc<Model>, v: &Rc<wry::WebView>) -> gpui::Div
 
 pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
     use gpui_kit::WindowExt;
-    window.has_active_dialog(cx) || window.has_active_sheet(cx)
-        || !window.notifications(cx).is_empty()
+    // (a question or a message gpui draws itself, where the system has none of its own: Linux)
+    window.has_active_dialog(cx) || window.has_active_sheet(cx) || window.has_active_prompt() || !window.notifications(cx).is_empty()
 }
 
 pub struct Selected;

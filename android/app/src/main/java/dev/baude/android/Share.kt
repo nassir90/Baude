@@ -75,7 +75,7 @@ object Shares {
 
     /** What's shared put in the chat: its text after what's in the box, its files read and attached. */
     fun put(ctx: Context, chat: Chat, shared: Shared) {
-        shared.text?.let { chat.draft.value = listOfNotNull(chat.draft.value, it).joinToString("\n") }
+        shared.text?.let { Mesh.putAfter(chat, it) }
         if (shared.uris.isNotEmpty()) take(ctx, chat, shared.uris)
     }
 

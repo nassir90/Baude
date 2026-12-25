@@ -25,6 +25,7 @@ class Subagent(val toolUseId: String, description: String, kind: String, prompt:
     var prompt by mutableStateOf(prompt)
     val status = mutableStateOf("running") // (running, completed, failed, killed, interrupted)
     val agentId = mutableStateOf<String?>(null)
+    val parent = mutableStateOf<String?>(null) // (the Agent call of the subagent that started it, if one did)
     val activity = mutableStateOf<String?>(null)
     val usage = mutableStateOf<JSONObject?>(null)
 }

@@ -66,14 +66,8 @@ fun tasksFrom(chat: Chat, line: Line) {
             } else null
             info ?: return
             val id = info.getString("task_id")
-            val known = c.tasks[id]
-            if (known != null) {
-                if (known.optString("output_file").isBlank() && info.has("output_file"))
-                    c.tasks[id] = JSONObject(known.toString()).put("output_file", info.getString("output_file"))
-                return
-            }
+            if (c.tasks[id] != null) return startedAs(c, id, info.put("tool_use_id", call.id))
             taskEvent(c, "task_started", info.put("tool_use_id", call.id).put("is_backgrounded", true))
-            fromFile(c, id)
         }
         "task" -> {
             val id = o.optString("task_id").ifBlank { return }
@@ -82,7 +76,6 @@ fun tasksFrom(chat: Chat, line: Line) {
                 val kind = if (chat.calls.byId[use]?.base?.let { isAgent(it) } == true) "local_agent" else "local_bash"
                 taskEvent(c, "task_started", JSONObject().put("task_id", id).put("tool_use_id", use)
                     .put("task_type", kind).put("description", o.optString("summary")))
-                fromFile(c, id)
             }
             taskEvent(c, "task_notification", JSONObject().put("task_id", id)
                 .put("tool_use_id", use.ifBlank { c.tasks[id]?.optString("tool_use_id").orEmpty() })
@@ -93,26 +86,20 @@ fun tasksFrom(chat: Chat, line: Line) {
     }
 }
 
-private fun fromFile(c: Chrome, id: String) {
-    c.tasks[id] = JSONObject(c.tasks[id].toString()).put("from_file", true)
-}
-
-/** Tasks the transcript started that never ended and the chat's host doesn't list as running: interrupted, not
- * running for ever (settle_tasks). */
-fun settleTasks(chat: Chat) {
-    val c = chat.chrome
-    val listed = (Mesh.session(chat.hostId, chat.sid) ?: return).commands.orEmpty().mapNotNull { it.id }.toSet()
-    for ((id, t) in c.tasks.toMap()) {
-        if (t.optBoolean("from_file") && t.optString("status") == "running" && id !in listed)
-            c.tasks[id] = JSONObject(t.toString()).put("status", "interrupted")
-    }
+/** A task's status as its chat's host settles it (client-core's work.rs, status): one never said to have ended that its
+ * agent isn't running was interrupted, not running for ever. */
+fun taskStatus(chat: Chat, t: JSONObject): String {
+    val said = t.optString("status").ifBlank { "running" }
+    if (said != "running") return said
+    val listed = Mesh.session(chat.hostId, chat.sid) ?: return said
+    return if (runs(t.optString("task_id"), t.optString("task_type") == "local_agent", listed) ||
+        ofTurn(chat, t.optString("tool_use_id"))) said else "interrupted"
 }
 
 /** A task's line under its title (describe, marked): its kind, how it ended if it went wrong, what it's used, and
  * what it's doing while it runs. */
-fun describeTask(t: JSONObject): String {
+fun describeTask(t: JSONObject, status: String): String {
     val u = t.optJSONObject("usage")
-    val status = t.optString("status").ifBlank { "running" }
     return listOfNotNull(t.optString("subagent_type").ifBlank { null },
         status.takeIf { it != "running" && it != "completed" && it != "interrupted" },
         u?.optInt("tool_uses", 0)?.takeIf { it > 0 }?.let { Wording.SidePanel.toolUses(n = it) },
@@ -124,7 +111,7 @@ fun describeTask(t: JSONObject): String {
 
 /** A task's line on its list row (row_line): what it's doing while it runs; once ended, nothing, unless it failed or
  * was killed. */
-fun taskLine(t: JSONObject): String = when (val status = t.optString("status").ifBlank { "running" }) {
+fun taskLine(t: JSONObject, status: String): String = when (status) {
     "running" -> t.optString("activity")
     "completed", "interrupted" -> ""
     else -> status
@@ -147,6 +134,9 @@ private fun processTitle(chat: Chat, t: JSONObject, c: BaudeColors): Pair<Annota
 
 private fun commandOf(chat: Chat, t: JSONObject) = chat.calls.byId[t.optString("tool_use_id")]?.input?.optString("command").orEmpty()
 
+/** The chat's background commands that run now. */
+fun runningProcesses(chat: Chat) = processes(chat).filter { taskStatus(chat, it) == "running" }
+
 private fun processes(chat: Chat): List<JSONObject> {
     val c = chat.chrome
     return c.taskOrder.reversed().mapNotNull { c.tasks[it] }
@@ -159,7 +149,7 @@ private fun processes(chat: Chat): List<JSONObject> {
 private fun OutputReader(chat: Chat, t: JSONObject, state: ProcessesState, wanted: Boolean, here: Boolean) {
     val id = t.optString("task_id")
     val file = t.optString("output_file")
-    val running = t.optString("status") == "running"
+    val running = taskStatus(chat, t) == "running"
     LaunchedEffect(id, running, file, wanted, here) {
         if (!wanted || file.isBlank() || !takes(chat.hostId, Op.TASK_OUTPUT)) return@LaunchedEffect
         while (true) {
@@ -224,7 +214,7 @@ fun moveToBackground(chat: Chat, call: Call, said: Boolean = true) {
 private fun ProcessTitle(chat: Chat, t: JSONObject, modifier: Modifier, wrap: Boolean) {
     val c = LocalBaude.current
     val (title, code) = processTitle(chat, t, c)
-    val sub = if (wrap) describeTask(t) else taskLine(t) // (its page says the rest)
+    val sub = taskStatus(chat, t).let { if (wrap) describeTask(t, it) else taskLine(t, it) } // (its page says the rest)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = if (code) Type.body.copy(fontFamily = CodeFont.family) else Type.body, color = c.fg, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
@@ -264,6 +254,7 @@ internal fun RunningRows(hostId: String, sid: String, rows: List<Msg.Command>) {
 @Composable
 fun ProcessesPage(chat: Chat, here: Boolean) {
     val c = LocalBaude.current
+    Mesh.tick.value
     val state = processesState(chat)
     val rows = processes(chat)
     val shown = state.shown.value?.let { id -> rows.firstOrNull { it.optString("task_id") == id } }
@@ -274,17 +265,17 @@ fun ProcessesPage(chat: Chat, here: Boolean) {
     rows.forEach { t -> OutputReader(chat, t, state, state.open[t.optString("task_id")] == true, here) }
     Scrolled {
         FinishedLists(chat, "processes", rows, Wording.SidePanel.noProcesses, { it.optString("task_id") },
-            { it.optString("status").ifBlank { "running" } != "running" }) { t ->
+            { taskStatus(chat, it) != "running" }) { t ->
             val id = t.optString("task_id")
             val opened = state.open[id] == true
-            val running = t.optString("status") == "running"
+            val status = taskStatus(chat, t)
             Column {
                 Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { state.open[id] = !opened }
                     .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AgentStatus(t.optString("status").ifBlank { "running" })
+                    AgentStatus(status)
                     ProcessTitle(chat, t, Modifier.weight(1f), wrap = false)
-                    if (running && takes(chat.hostId, "control"))
+                    if (status == "running" && takes(chat.hostId, "control"))
                         IconButton(Adwaita.MediaPlaybackStop, Wording.SidePanel.stopProcess) { stop(chat, t) }
                     IconButton(if (opened) Adwaita.ListRemove else Adwaita.PanDown,
                         if (opened) Wording.SidePanel.hideOutput else Wording.SidePanel.showOutput) { state.open[id] = !opened }
@@ -301,14 +292,15 @@ fun ProcessesPage(chat: Chat, here: Boolean) {
 private fun ProcessPage(chat: Chat, t: JSONObject, state: ProcessesState, here: Boolean) {
     val c = LocalBaude.current
     val back = { state.shown.value = null }
+    val status = taskStatus(chat, t)
     BackHandler(onBack = back)
     OutputReader(chat, t, state, true, here)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 15.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AgentStatus(t.optString("status").ifBlank { "running" })
+            AgentStatus(status)
             ProcessTitle(chat, t, Modifier.weight(1f).padding(start = 6.dp), wrap = true)
-            if (t.optString("status") == "running" && takes(chat.hostId, "control"))
+            if (status == "running" && takes(chat.hostId, "control"))
                 IconButton(Adwaita.MediaPlaybackStop, Wording.SidePanel.stopProcess) { stop(chat, t) }
             IconButton(Adwaita.GoPrevious, Wording.SidePanel.allProcesses, onClick = back)
         }

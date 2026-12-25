@@ -43,6 +43,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
@@ -142,7 +145,7 @@ fun Popover(open: Boolean, dismiss: () -> Unit, offset: DpOffset = DpOffset.Zero
     val c = LocalThemeBaude.current
     PopupAt(offset, dismiss) { most ->
         val shape = RoundedCornerShape(Popups.radius)
-        CompositionLocalProvider(LocalBaude provides c, LocalTicks provides ticks) {
+        CompositionLocalProvider(LocalBaude provides c, LocalTicks provides ticks, LocalContentColor provides c.fg) { // (a title's said in it)
             Column((if (width != null) Modifier.width(width) else Modifier.widthIn(min = Popups.minWidth, max = most.width))
                 .heightIn(max = most.height).shadow(8.dp, shape).clip(shape).background(c.dialog)
                 .then(if (width != null) Modifier else Modifier.width(IntrinsicSize.Max))
@@ -166,9 +169,9 @@ fun MenuLine(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, label: 
 }
 
 /** A menu's item, checked if it's the one (or one of those) picked: its tick where the menu's Ticks put it; dot: a
- * colour before it (the accents'); onLongClick: pressed and held. */
+ * colour before it (the accents'); mine: a branch that's the chat's own, marked so; onLongClick: pressed and held. */
 @Composable
-fun MenuChoice(label: String, on: Boolean, enabled: Boolean = true, textColor: Color? = null, dot: Color? = null,
+fun MenuChoice(label: String, on: Boolean, enabled: Boolean = true, textColor: Color? = null, dot: Color? = null, mine: Boolean = false,
                onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val c = LocalBaude.current
     val ticks = LocalTicks.current
@@ -176,7 +179,9 @@ fun MenuChoice(label: String, on: Boolean, enabled: Boolean = true, textColor: C
         if (ticks == Ticks.START) Tick(on, enabled)
         dot?.let { Box(Modifier.size(14.dp).clip(CircleShape).background(it)) }
         Text(label, style = Type.body, color = textColor ?: if (enabled) c.fg else c.dim, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            overflow = if (mine) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).semantics { selected = on })
+        if (mine) Text("✦", style = Type.body, color = Tokens.Git.chat, modifier = Modifier.semantics { contentDescription = Wording.Git.thisChat })
         if (ticks == Ticks.END || ticks == Ticks.NONE && on) Tick(on, enabled)
     }
 }

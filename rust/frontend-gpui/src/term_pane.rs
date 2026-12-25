@@ -192,6 +192,8 @@ pub struct StripLook {
     pub ink: Hsla,
     pub font: Option<SharedString>,
     pub size: Pixels,
+    /// A theme's pictures for the tabs.
+    pub art: Option<crate::art::Tabs>,
 }
 
 /// The pane's tabs as a strip (libadwaita's tab bar: ✕ on the picked one), while there's more than one; then the
@@ -217,16 +219,13 @@ pub fn view(pane: &Entity<Pane>, look: StripLook, cx: &App) -> (Option<AnyElemen
                     .items_center()
                     .justify_center()
                     .relative()
-                    .rounded(px(6.))
                     .px(px(28.))
                     .text_size(look.size)
                     .when_some(look.font.clone(), |el, font| el.font_family(font))
-                    .text_color(ink)
-                    .when(picked, |el| el.bg(ink.opacity(0.1)))
-                    .hover(|el| el.bg(ink.opacity(0.07)))
+                    .map(|el| crate::art::tab(el, look.art.as_ref(), picked, ink))
                     .child(div().truncate().child(label))
                     .when(picked, |el| {
-                        el.child(crate::tab_strip::close_button(("close", i), ink, move |cx| closing_pane.update(cx, |this, cx| this.close_tab(&closing, cx))))
+                        el.child(crate::tab_strip::close_button(("close", i), crate::art::tab_ink(look.art.as_ref(), true, ink), move |cx| closing_pane.update(cx, |this, cx| this.close_tab(&closing, cx))))
                     })
                     .on_click(move |_, _, cx| picking.update(cx, |this, cx| this.pick(i, cx))),
             );

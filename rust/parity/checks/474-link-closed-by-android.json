@@ -1,0 +1,12 @@
+{
+  "id": "474-link-closed-by-android",
+  "rows": [
+    "P474-1",
+    "P714-1"
+  ],
+  "feature": "The phone rides out Android closing its link, and makes it again quickly",
+  "check": "Given a chat open on a host over a link, when the link's cut, then the chat keeps its transcript and says Reconnecting… beside a small cloud, with no can't-connect line for the first 30 s, and its Send button still works. When a message is sent then, then it waits in the chat, and goes out once, by itself, when the link's back. Given the app ended and opened again with its host out of reach, then Home lists the chats last seen and the chat has its transcript. When the app's brought back after sleep with a dead link, then a new one's up within a few seconds: the old one's asked if it's there and let go of after 1.5 s, a try that's stuck is cut short, requests made meanwhile are held and sent once, and the open chat is read again.",
+  "gtk": "",
+  "gpui": "",
+  "android": "Wire.kt Connection.resume, kick, probe, hold; Mesh.reach; LinkCache; ReconnectTest"
+}

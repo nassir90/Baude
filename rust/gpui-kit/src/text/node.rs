@@ -1559,6 +1559,7 @@ impl Node {
             .min_w(rems(total_least + 0.125))
             .border_1()
             .border_color(theme.border)
+            .when_some(theme.table_fill, |this, fill| this.bg(fill))
             .rounded(theme.radius)
             .overflow_hidden()
             .children(rows);

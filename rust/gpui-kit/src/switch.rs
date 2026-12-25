@@ -98,6 +98,9 @@ impl RenderOnce for Switch {
             false => (cx.theme().switch, cx.theme().switch_thumb),
         };
 
+        // (Baude) a theme whose accent is as light as the knob (Claude's, dark): the knob in what's read on the accent.
+        let toggle_bg = if checked && (bg.l - toggle_bg.l).abs() < 0.2 { cx.theme().primary_foreground } else { toggle_bg };
+
         let (bg, toggle_bg) = if self.disabled {
             (
                 if checked { bg.alpha(0.5) } else { bg },

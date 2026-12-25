@@ -54,7 +54,6 @@
     "pull_into": "{$head} into {$base}",
     "pull_into_base": "into {$base}",
     "host_too_old": "Baude on this chat's host is too old to read one. Update it there first",
-    "this_chat_branch": "{$branch}  (this chat)",
     "the_log": "The log",
     "more_branches": "+ {$n} more",
     "this_chat": "this chat",

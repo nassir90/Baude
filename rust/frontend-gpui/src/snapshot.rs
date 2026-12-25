@@ -146,7 +146,7 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 /// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
 /// "wheel=300" (scrolled up by that many pixels where it is, as a touchpad does; -300: down), "clicks=3" (the same by that
 /// many clicks of a wheel),
-/// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
+/// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by), "with=cmd" or "with=shift" (held through the steps after it; "with=": none). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
@@ -155,13 +155,17 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
     }
     let (mut at, mut held) = (point(px(0.), px(0.)), None);
-    let modifiers = Modifiers::default();
+    let mut modifiers = Modifiers::default();
     // (all of it: what's animating asks for its next frame, which none comes for in a window drawn by hand)
     let drawn = |_: gpui::AnyView, window: &mut gpui::Window, cx: &mut gpui::App| {
         window.refresh();
         window.draw(cx).clear(cx);
     };
     for step in steps.split_whitespace() {
+        if let Some(held) = step.strip_prefix("with=") {
+            modifiers = Modifiers { platform: held.contains("cmd"), shift: held.contains("shift"), ..Default::default() };
+            continue;
+        }
         let events = if let Some((button, to)) = step.split_once('@') {
             let button = if button == "right" { MouseButton::Right } else { MouseButton::Left };
             (at, held) = (place(to).unwrap_or(at), Some(button));

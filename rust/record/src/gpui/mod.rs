@@ -4640,16 +4640,9 @@ impl Render for Record {
                 })
             });
         let title = match &self.dress.title_font {
-            Some(font) => div()
-                .text_color(head_ink)
-                .font_family(font.clone())
-                .text_size(px(21.))
-                .child(name.clone()),
+            Some(font) => self.dress.over_scene(name.clone()).text_color(head_ink).font_family(font.clone()).text_size(px(21.)),
             // (not bold: Record's title is a plain label)
-            None => div()
-                .text_color(head_ink)
-                .text_size(px(self.body))
-                .child(name.clone()),
+            None => self.dress.over_scene(name.clone()).text_color(head_ink).text_size(px(self.body)),
         };
         // (the right panel's toggle, before ☰: pressed while it's shown, as the left bar's)
         let r = me.clone();

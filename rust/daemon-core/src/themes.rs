@@ -10,7 +10,6 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
-    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -319,14 +318,9 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 fn fetch(url: &str) -> std::result::Result<Vec<u8>, String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build()
-        .new_agent();
-    let mut response = agent
+    let mut response = baude_sitefeed::agent("baude-host")
         .get(url)
         .header("Cache-Control", "no-cache")
-        .header("User-Agent", "baude-host")
         .call()
         .map_err(|e| e.to_string())?;
     response
@@ -337,9 +331,9 @@ fn fetch(url: &str) -> std::result::Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Each theme kept here as a package brought up to date from the site's index. The names updated.
-fn site_update() -> std::result::Result<Vec<String>, String> {
-    let index: Index = serde_json::from_slice(&fetch(SITE_INDEX)?).map_err(|e| e.to_string())?;
+/// Each theme kept here as a package brought up to date from the site's index, at address. The names updated.
+fn site_update(address: &str) -> std::result::Result<Vec<String>, String> {
+    let index: Index = serde_json::from_slice(&fetch(address)?).map_err(|e| e.to_string())?;
     let mut updated = vec![];
     for name in names() {
         let Some(here) = package(&name) else { continue };
@@ -360,7 +354,7 @@ fn site_update() -> std::result::Result<Vec<String>, String> {
         let Some(url) = best.url.as_deref() else {
             continue;
         };
-        let url = match url::Url::parse(SITE_INDEX).and_then(|b| b.join(url)) {
+        let url = match url::Url::parse(address).and_then(|b| b.join(url)) {
             Ok(u) => u.to_string(),
             Err(_) => continue,
         };
@@ -393,7 +387,7 @@ fn site_soon() {
         *at = now();
     }
     let work = || {
-        if let Err(e) = site_update() {
+        if let Err(e) = site_update(SITE_INDEX) {
             eprintln!("themes: the site: {e}");
         }
     };
@@ -1238,6 +1232,68 @@ mod tests {
             assert!(names().contains(&lower));
             remove(&lower).unwrap();
         }
+    }
+
+    /// A site of one theme at three versions, and what a host with the first takes from it.
+    #[test]
+    fn a_newer_package_that_works_is_taken_from_the_site() {
+        use std::io::{BufRead, Write};
+        if std::env::var_os("BAUDE_THEME_TEST_CHILD").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("a_newer_package_that_works_is_taken_from_the_site")
+                .env("XDG_DATA_HOME", home.path())
+                .env("BAUDE_THEME_TEST_CHILD", home.path())
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let made = |version: &str, wire_min: i64| {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+            let manifest = serde_json::json!({"name": "Paper", "version": version, "format": 1, "baude": {"wire_min": wire_min}});
+            zip.write_all(manifest.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap().into_inner()
+        };
+        let next = baude_wire::constants::VERSION + 1;
+        // (3 works here, 9 is made for a newer Baude, and 4 isn't the file the index says)
+        let packages = [("3", 1, made("3", 1)), ("9", next, made("9", next)), ("4", 1, made("4", 1))];
+        let offers: Vec<Value> = packages.iter().map(|(version, wire_min, data)| {
+            let sha = if *version == "4" { "0".repeat(64) } else { hex::encode(ring::digest::digest(&ring::digest::SHA256, data)) };
+            serde_json::json!({"name": "Paper", "version": version, "baude": {"wire_min": wire_min}, "url": format!("themes/{version}"),
+                "size": data.len(), "sha256": sha})
+        }).collect();
+        let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = |list: &str| format!("http://{}/{list}.json", site.local_addr().unwrap());
+        let (whole, damaged) = (address("whole"), address("damaged"));
+        std::thread::spawn(move || {
+            for stream in site.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+                let asked = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let path = asked.split(' ').nth(1).unwrap();
+                let body = match path {
+                    "/whole.json" => serde_json::json!({"themes": offers[..2]}).to_string().into_bytes(),
+                    "/damaged.json" => serde_json::json!({"themes": offers}).to_string().into_bytes(),
+                    _ => packages.iter().find(|p| path.ends_with(p.0)).unwrap().2.clone(),
+                };
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let first = folder().parent().unwrap().join("first");
+        fs::create_dir_all(folder().join("Paper")).unwrap();
+        fs::write(&first, made("2", 1)).unwrap();
+        install_package(&first).unwrap();
+        let version = || package("Paper").unwrap().version;
+        assert_eq!(version().as_deref(), Some("2"));
+        assert_eq!(site_update(&whole).unwrap(), ["Paper"]);
+        assert_eq!(version().as_deref(), Some("3"));
+        // (nothing more on a second look; and one that came damaged isn't kept)
+        assert!(site_update(&whole).unwrap().is_empty());
+        assert!(site_update(&damaged).unwrap().is_empty());
+        assert_eq!(version().as_deref(), Some("3"));
     }
 
     #[test]

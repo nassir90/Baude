@@ -105,7 +105,7 @@ pub(crate) async fn call(journal: &Journal, env: &dyn Env, network: &Network, se
 async fn keep(journal: &Journal, env: &dyn Env, network: &Network, key: Option<String>, name: String, mut files: Files) -> Result<String, String> {
     let host = here(network)?;
     if files.css.is_none() && files.tokens.is_some() {
-        files.css = listed(network, &host).await?.into_iter().find(|t| t.name == name).and_then(|t| t.css.flatten()).filter(|c| !c.is_empty());
+        files.css = listed(network, &host).await?.into_iter().find(|t| t.name == name).and_then(|t| t.css).filter(|c| !c.is_empty());
     }
     let reply = save(network, &host, &name, &files).await?;
     env.theme_written(&name);

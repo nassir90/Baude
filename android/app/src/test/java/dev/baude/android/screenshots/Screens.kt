@@ -2927,6 +2927,31 @@ Which one leads the listing?
     @Test fun chatProcesses() = chatAt("13-chat-processes", "processes")
     @Test fun chatSideQuestions() = chatAt("14-chat-side-questions", "btw")
     @Test fun chatArtifacts() = chatAt("15-chat-artifacts", "artifacts")
+
+    /** A Codex chat that made a ChatGPT Site, and linked a Claude artifact: what it said, and both on its Artifacts page
+     * (BaudeInternal#812). */
+    @Test fun chatSite() = siteAt("15-chat-site", "chat")
+    @Test fun chatSiteArtifacts() = siteAt("15-chat-site-artifacts", "artifacts")
+
+    private fun siteAt(name: String, page: String) {
+        val site = "https://garden-planner-12.example-0001.chatgpt.site"
+        fun row(type: String, block: org.json.JSONObject) = org.json.JSONObject().put("type", type).put("uuid", "u${block.hashCode()}")
+            .put("message", org.json.JSONObject().put("content", org.json.JSONArray().put(block)))
+        fun call(id: String, action: String, input: org.json.JSONObject, said: String) = listOf(
+            row("assistant", org.json.JSONObject().put("type", "tool_use").put("id", id).put("name", "mcp__codex_apps__sites.$action").put("input", input)),
+            row("user", org.json.JSONObject().put("type", "tool_result").put("tool_use_id", id).put("content", said)))
+        val rows = call("s1", "create_site", org.json.JSONObject().put("title", "Garden planner").put("slug", "garden-planner-12"), "Site created.") +
+            call("s2", "get_deployment_status", org.json.JSONObject(), "Site URL: $site") +
+            row("assistant", org.json.JSONObject().put("type", "text").put("text", "Your planner is up: $site\n\n- [Plan the beds]($site/beds.html) by week\n" +
+                "- [Open the planner]($site) on any device\n\nIt uses the figures in https://claude.ai/artifact/harvest-by-week"))
+        val chat = Mesh.openChat("h1", "a")
+        chat.lines.add(Line("you", "Make my garden planner a ChatGPT Site"))
+        for (line in dev.baude.android.parse(rows.joinToString("\n", postfix = "\n").toByteArray())) {
+            Mesh.noted(chat, line)
+            if (line.kind == "bot") chat.lines.add(line)
+        }
+        render(name) { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = page) }
+    }
     @Test fun chatFiles() = chatAt("16-chat-files", "files")
     @Test fun chatGit() = chatAt("17-chat-git", "git")
     @Test fun chatSignal() = chatAt("18-chat-signal", "signal")

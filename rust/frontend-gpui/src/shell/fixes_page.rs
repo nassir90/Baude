@@ -1,6 +1,7 @@
 //! ☰ → Ongoing Feedback in Baude's window: frontend_gpui::fixes_ui's page (Record's too), shown as the main area's
 //! aside, its Merge and Discard asked in Baude's own alert, its pictures opened in the large view.
 
+use super::lightbox::LargeView as _;
 use std::sync::Arc;
 
 use frontend_gpui::fixes_ui::{self, FixesHost, FixesPage};

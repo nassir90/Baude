@@ -551,10 +551,7 @@ object Meta {
         running.clear()
         val fresh = Chat(host.value ?: "", "").also { it.sender = { t, _ -> send(t) } }
         chat = fresh
-        if (draft != null) {
-            fresh.clearBox.value = true
-            if (draft.isNotEmpty()) Mesh.later(50) { fresh.draft.value = draft }
-        }
+        fresh.draft.value = (draft ?: c.typed).ifBlank { null } // (what's written, not sent, stays in the box)
         version.value++
         save()
     }

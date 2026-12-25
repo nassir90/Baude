@@ -1014,8 +1014,8 @@ internal fun AskCard(host: String, a: Msg.InboxAsk, picked: Boolean = false, pic
         .clip(RoundedCornerShape(Gap.cardRadius))
         .combinedClickable(onClick = { if (picking && pick != null) pick() else open() }, onLongClick = pick)) { Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FadedLine(askTitle(v), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-                if (stopped) c.dim else c.fg, c.inside, Modifier.weight(1f)) // (its taps the card's: open, or pick)
+            FadedLine(foundIn(androidx.compose.ui.text.AnnotatedString(askTitle(v))), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
+                if (stopped) c.dim else c.fg, Modifier.weight(1f)) // (its taps the card's: open, or pick)
             if (!stopped) { // (a stopped one's "Not answered" is on its from line: the phone's too narrow for it beside the title)
                 Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
                 StatusDot("", true)
@@ -1035,21 +1035,6 @@ fun underTitle(v: Msg.InboxVersion): String {
     val body = v.body.orEmpty()
     val m = Regex("^\\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\\s*").find(body) ?: return body
     return if (m.groupValues[1].trim() == askTitle(v).trim()) body.substring(m.range.last + 1) else body
-}
-
-/** A line of text on one line, fading out into under where it's cut. */
-@Composable
-private fun FadedLine(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, under: Color, modifier: Modifier) {
-    var cut by remember(text) { mutableStateOf(false) }
-    Text(foundIn(androidx.compose.ui.text.AnnotatedString(text)), style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
-        onTextLayout = { cut = it.hasVisualOverflow }, modifier = modifier.drawWithContent {
-            drawContent()
-            if (cut) {
-                val w = 28.dp.toPx().coerceAtMost(size.width)
-                drawRect(Brush.horizontalGradient(listOf(under.copy(alpha = 0f), under), startX = size.width - w, endX = size.width),
-                    topLeft = Offset(size.width - w, 0f), size = Size(w, size.height))
-            }
-        })
 }
 
 // ------------------------------------------------------------------------------------------------ an ask opened --
@@ -1109,7 +1094,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         val ctx = androidx.compose.ui.platform.LocalContext.current
                         val pick = androidx.activity.compose.rememberLauncherForActivityResult(
                             androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                            take(ctx, uris) { it?.let(files::add) } // (images and PDFs with what's written, as a chat's box: #468)
                         }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
                             incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
@@ -1875,7 +1860,7 @@ fun AskInChat(id: String) {
     Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
         .padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
+            FadedLine(foundIn(androidx.compose.ui.text.AnnotatedString(askTitle(v))), Type.bold, c.fg, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
             Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.Inbox.replyTip) { Replying.start(h, a) }
                 .padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,

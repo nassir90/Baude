@@ -110,7 +110,8 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
 }
 
 /// The words sent to Meta are separate from the compact label in the composer.
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Passages {
     pub picks: Vec<String>,
     pub page: Option<String>,

@@ -91,7 +91,8 @@ class Chat(hostId: String, sid: String) {
     val lines = mutableStateListOf<Line>()
     val files = mutableStateListOf<Picked>() // (picked to send: kept as the phone's turned)
     val draft = mutableStateOf<String?>(null) // (text for the box: shared from another app, or kept as the app went)
-    val preparing = mutableStateOf(0)         // (picked, still being read)
+    val openers = ArrayList<(String, String) -> Unit>() // (its screens' ways to open another chat in their place)
+    val taking = mutableStateListOf<Taking>() // (picked, still being read)
     val ends = HashMap<String, Int>()         // (a record's uuid: how many lines were shown up to its end)
     val busy = mutableStateOf(false)
     val thinking = mutableStateOf(false)     // (at a turn, where its host doesn't list it: Meta's)
@@ -114,6 +115,7 @@ class Chat(hostId: String, sid: String) {
     val artifacts = mutableStateListOf<Artifact>() // (what it published, newest first: the Artifacts page)
     val agents = mutableStateListOf<Subagent>()    // (the subagents it started, newest first: the Subagents page)
     val btw = mutableStateListOf<SideQuestion>()   // (its side questions, newest first, while it's open)
+    val siteTitles = HashMap<String, String>()     // (the ChatGPT Sites it made: each one's slug, its title)
     val uses = HashMap<String, JSONObject>()       // (an Artifact or Agent call's id: the call, till its result's read)
     var rotated: Double? = null              // (when its Bot last rotated, as listed as it was first read: one since, and
     var rotatedKnown = false                 // it's read anew, whether the phone was connected then or not)
@@ -177,6 +179,7 @@ class Chat(hostId: String, sid: String) {
         stream.clear()
         agents.clear()
         artifacts.clear()
+        siteTitles.clear()
         senders.clear()
     }
 
@@ -965,6 +968,56 @@ object Mesh {
         return chat
     }
 
+    private val starting = HashMap<String, Any>() // ("host/session": the last chat being started in its place)
+
+    /** A chat started (msg, start) in the place of another on its host, on another program's model, say: opened where
+     * that one's shown (open, or whichever screen has it by now: the phone may have been turned), with what's written
+     * and attached in it. The last one started is the one opened; none, that one having been left meanwhile, its box
+     * with it. answered: why its host didn't start it, or null. */
+    fun startInstead(hostId: String, sid: String, msg: JSONObject, open: (String, String) -> Unit, answered: (String?) -> Unit) {
+        val key = "$hostId/$sid"
+        val mine = Any()
+        starting[key] = mine
+        ask(hostId, msg) { r ->
+            if (!starting.remove(key, mine)) return@ask
+            val id = Msg.Started.from(r).session?.id
+            val started = r.optString("op") == Op.STARTED && id != null
+            answered(if (started) null else Msg.Error.from(r).said.orEmpty())
+            val old = opened.firstOrNull { it.hostId == hostId && it.sid == sid }
+            val to = old?.openers?.let { l -> open.takeIf { it in l } ?: l.lastOrNull() }
+            if (!started || to == null) return@ask
+            val returns = Shares.returns // (shared to from another app: back still goes to it)
+            carryBox(old, openChat(hostId, id, hold = false))
+            to(hostId, id)
+            Shares.returns = returns
+        }
+    }
+
+    /** The chat kept to after all: none being started opens in its place. */
+    fun keepTo(hostId: String, sid: String) {
+        starting.remove("$hostId/$sid")
+    }
+
+    /** What's written and attached in old's box made new's, after what's in its own; a file still being read goes there
+     * too (BaudeInternal#815). Not a message being edited: that's of the chat it's in. */
+    private fun carryBox(old: Chat, new: Chat) {
+        if (new === old || old.reverting != null) return
+        val text = Queue.merged(old.draft.value.orEmpty(), old.boxText.value ?: old.typed)
+        if (text.isNotBlank()) new.draft.value = listOfNotNull(new.draft.value, text).joinToString("\n")
+        new.files.addAll(old.files)
+        for (t in old.taking) t.chat = new
+        new.taking.addAll(old.taking)
+        Queue.save(new) // (first: the files kept on disk are never without a draft that has them)
+        old.taking.clear()
+        old.files.clear()
+        old.draft.value = null
+        old.boxText.value = null
+        old.typed = ""
+        old.clearBox.value = true
+        boxSent(old) // (its host's draft of it emptied, as a send empties it)
+        Queue.save(old)
+    }
+
     /** Every chat let go of, however many screens held it (the tests' scenes, between one and the next). */
     fun closeAll() {
         for (chat in opened.toList()) { chat.holds = 1; release(chat) }
@@ -1450,7 +1503,12 @@ object Mesh {
             else mergeSubagent(existing, a.description, a.kind, a.prompt, a.agentId.value,
                 a.status.value.takeIf { existing.status.value == "running" && it != "running" })
         }
+        for ((slug, title) in part.siteTitles) if (slug !in chat.siteTitles) chat.siteTitles[slug] = title
         for (a in part.artifacts) if (chat.artifacts.none { it.url == a.url }) chat.artifacts.add(a)
+        // (one whose title's said only in what's before it)
+        for ((i, a) in chat.artifacts.toList().withIndex()) if (a.title == unnamedArtifact(a.url))
+            (part.artifacts.firstOrNull { it.url == a.url }?.title ?: siteTitle(chat.siteTitles, a.url))
+                ?.let { chat.artifacts[i] = a.copy(title = it) }
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
         chat.chrome.taskOrder.addAll(0, heard)
@@ -1481,6 +1539,7 @@ object Mesh {
             "use" -> {
                 val id = o.optString("id")
                 chat.uses[id] = o
+                siteMade(o)?.let { (slug, title) -> chat.siteTitles[slug] = title }
                 if (isAgent(o.optString("name"))) {
                     val input = o.optJSONObject("input") ?: JSONObject()
                     val desc = input.optString("description").ifBlank { Wording.SidePanel.subagent }
@@ -1514,7 +1573,7 @@ object Mesh {
                 o.optString("status").ifBlank { null }?.let { a.status.value = it }
             }
             "link" -> for (url in o.optJSONArray("urls").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } })
-                if (chat.artifacts.none { it.url == url }) chat.artifacts.add(0, Artifact(url, Wording.References.claudeArtifact))
+                if (chat.artifacts.none { it.url == url }) chat.artifacts.add(0, Artifact(url, siteTitle(chat.siteTitles, url) ?: unnamedArtifact(url)))
         }
     }
 
@@ -1550,13 +1609,15 @@ object Mesh {
         }
     }
 
-    /** An artifact added, or what's known of one updated in its place (a known title never made "Claude artifact"). */
-    private fun added(chat: Chat, a: Artifact) {
+    /** An artifact added, or what's known of one updated in its place (a known title never made "Claude artifact" or "ChatGPT Site"). */
+    private fun added(chat: Chat, said: Artifact) {
+        val unnamed = unnamedArtifact(said.url)
+        val a = if (said.title == unnamed) said.copy(title = siteTitle(chat.siteTitles, said.url) ?: unnamed) else said
         val i = chat.artifacts.indexOfFirst { it.url == a.url }
         if (i < 0) chat.artifacts.add(0, a)
         else {
             val was = chat.artifacts[i]
-            chat.artifacts[i] = Artifact(a.url, if (a.title == Wording.References.claudeArtifact) was.title else a.title,
+            chat.artifacts[i] = Artifact(a.url, if (a.title == unnamed) was.title else a.title,
                 a.version ?: was.version, a.icon ?: was.icon, a.description ?: was.description, a.path ?: was.path)
         }
     }
@@ -2027,7 +2088,7 @@ fun JSONArray?.list(): List<JSONObject> = if (this == null) emptyList() else (0 
 /** A transcript's lines (claude's JSONL) as a chat shows them, by Baude's rules: what you
  * wrote (reminders a client put before it left out), what the agent said and did, notes (the conversation
  * compacted, a background task ended, a turn stopped), and reverts' marks; and those the side pages note, not shown
- * (use: an Artifact or Agent call, result: a call's result, task: a background task's end, link: artifacts' links
+ * (use: an Artifact, Sites or Agent call, result: a call's result, task: a background task's end, link: artifacts' links
  * said). cutFirst: it starts partway into a line, which is left out. sidechain: a subagent's own (its records are). */
 fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = false): List<Line> {
     val out = ArrayList<Line>()
@@ -2129,7 +2190,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                     val call = JSONObject().put("id", b.optString("id")).put("name", name)
                         .put("input", b.optJSONObject("input") ?: JSONObject())
                     out.add(Line("call", "", uuid, said = call))
-                    if (isAgent(name) || name.substringAfterLast("__") == "Artifact") out.add(Line("use", "", uuid, said = call))
+                    if (isAgent(name) || publishes(name)) out.add(Line("use", "", uuid, said = call))
                 }
                 "tool_result" -> {
                     if (type == "user") {

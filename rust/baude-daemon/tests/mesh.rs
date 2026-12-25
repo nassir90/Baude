@@ -744,7 +744,18 @@ fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
     let mut changes = open("a");
     tell(&mut changes, json!({"op": "relay", "to": b, "req": 0}));
     tell(&mut changes, json!({"op": "subscribe", "changes": true, "req": 1}));
-    thread::sleep(Duration::from_secs(2));
+    // (each answered before the restart's asked for, so what they're told of it next is pushed to them)
+    for head in [&mut member, &mut here, &mut changes] {
+        loop {
+            let mut line = String::new();
+            assert!(head.read_line(&mut line).expect("answered in time") > 0, "the host hung up");
+            let got: Value = serde_json::from_str(&line).unwrap();
+            if got["op"] == "sessions" {
+                assert!(got["server"]["restart"].is_null(), "{line}");
+                break;
+            }
+        }
+    }
     assert_eq!(lab.ask("b", None, &json!({"op": "restart", "do": "free", "req": 2})).unwrap()["op"], "restart_pending");
 
     let hidden = json!([{"kind": "terminal", "name": ""}]);

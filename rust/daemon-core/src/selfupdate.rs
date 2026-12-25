@@ -344,17 +344,28 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
 /// reached. Everything said of a restart to a connection goes through this.
 pub(crate) fn shown(server: &Server, conn: u64, all: Vec<wire::RestartBlocker>) -> Vec<wire::RestartBlocker> {
     // (a connection gone since is told nothing it might not have seen)
-    let here = server.connections.contains_key(&conn);
+    let Some(connection) = server.connections.get(&conn) else {
+        return all.into_iter().map(|b| unnamed(b.kind)).collect();
+    };
     let sees = |b: &wire::RestartBlocker| match b.kind {
         wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
         wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
-            server.allowed(conn, "manage_read", b.session.as_ref().and_then(|s| server.sessions.get(s)))
+            match b.session.as_ref().map(|s| server.sessions.get(s)) {
+                Some(Some(session)) => server.allowed(conn, "manage_read", Some(session)),
+                // (a chat gone since: its own rule went with it, so only this machine's heads are told)
+                Some(None) => connection.origin.is_none(),
+                None => server.allowed(conn, "manage_read", None),
+            }
         }
         wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
     };
     all.into_iter()
-        .map(|b| if here && sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
+        .map(|b| if sees(&b) { b } else { unnamed(b.kind) })
         .collect()
+}
+
+fn unnamed(kind: wire::RestartBlockerKind) -> wire::RestartBlocker {
+    wire::RestartBlocker { kind, name: String::new(), ..Default::default() }
 }
 
 /// A pending restart as conn may see it.
@@ -362,15 +373,31 @@ pub(crate) fn restart_shown(server: &Server, conn: u64, state: wire::RestartStat
     wire::RestartState { blockers: shown(server, conn, state.blockers), ..state }
 }
 
-/// The host's Info as conn may see it: its restart's, the rest is the same to everyone (and the same Info, uncopied,
-/// where nothing's left out).
+/// The commands an update waits for, as conn may see them: one its rules hide is counted, neither it nor its chat said.
+fn waiting_shown(server: &Server, conn: u64, all: Vec<wire::Running>) -> Vec<wire::Running> {
+    let here = server.connections.get(&conn).is_some_and(|c| c.origin.is_none());
+    waiting_seen(all, |r| {
+        here || server.sessions.get(&r.session).is_some_and(|s| server.allowed(conn, "manage_read", Some(s)))
+    })
+}
+
+fn waiting_seen(all: Vec<wire::Running>, sees: impl Fn(&wire::Running) -> bool) -> Vec<wire::Running> {
+    all.into_iter()
+        .map(|r| if sees(&r) { r } else { wire::Running { session: String::new(), what: None } })
+        .collect()
+}
+
+/// The host's Info as conn may see it: what its update and its restart wait for, the rest is the same to everyone (and
+/// the same Info, uncopied, where nothing's left out).
 pub(crate) fn info_shown(server: &Server, conn: u64, info: &std::sync::Arc<wire::Info>) -> std::sync::Arc<wire::Info> {
-    let Some(state) = info.restart.clone().flatten() else { return info.clone() };
-    let seen = restart_shown(server, conn, state.clone());
-    if seen == state {
+    let restart = info.restart.clone().map(|r| r.map(|state| restart_shown(server, conn, state)));
+    let update = info.update.clone().map(|u| {
+        u.map(|u| wire::Update { waiting: u.waiting.map(|w| waiting_shown(server, conn, w)), ..u })
+    });
+    if restart == info.restart && update == info.update {
         return info.clone();
     }
-    std::sync::Arc::new(wire::Info { restart: Some(Some(seen)), ..wire::Info::clone(info) })
+    std::sync::Arc::new(wire::Info { restart, update, ..wire::Info::clone(info) })
 }
 
 /// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
@@ -581,6 +608,13 @@ pub(crate) fn update_state(server: &Server) -> Option<wire::Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_an_update_waits_for_is_counted_not_told_where_its_chat_is_hidden() {
+        let run = |session: &str, what: &str| wire::Running { session: session.into(), what: Some(what.into()) };
+        let shown = waiting_seen(vec![run("open", "make"), run("hidden", "deploy secret")], |r| r.session == "open");
+        assert_eq!(shown, [run("open", "make"), wire::Running { session: String::new(), what: None }]);
+    }
 
     #[test]
     fn an_update_waits_for_work_without_a_limit() {

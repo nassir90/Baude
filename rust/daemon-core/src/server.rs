@@ -1193,9 +1193,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
                 server.connections.get_mut(&conn).unwrap().head = Some((client.to_owned(), commit.map(str::to_owned)));
             }
+            let shown = {
+                let info = Arc::new(server.info());
+                crate::selfupdate::info_shown(&server, conn, &info)
+            };
             Some(Outgoing::from(wire::HelloReply {
                 req,
-                server: Some(wire::Info::clone(&crate::selfupdate::info_shown(&server, conn, &Arc::new(server.info())))),
+                server: Some(Arc::unwrap_or_clone(shown)),
                 ..Default::default()
             }))
         }
@@ -1213,6 +1217,8 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Mesh::publish(&mut server);
             }
             if first {
+                // (with nobody subscribed the look publishes nothing, so the last Info may be an old one)
+                server.info_dirty = true;
                 server.setup.claude_lookup.notify_one();
                 // (this machine's providers looked at again for a head that's come, and the mesh told)
                 Mesh::changed(&mut server);
@@ -1229,7 +1235,8 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             // (a member's head: the host's chats its rules let it read by id, the others (listed only) as its rules
             // say of a chat that's none of the host's: listing_for's)
             type Visible = (std::collections::HashSet<String>, std::collections::HashSet<String>, bool);
-            let visible: Option<Visible> = server.connections.get(&conn).and_then(|c| c.origin.as_ref()).is_some().then(|| {
+            let member = server.connections.get(&conn).is_some_and(|c| c.origin.is_some());
+            let may_see = move |server: &Server| -> Option<Visible> { member.then(|| {
                 let ours: std::collections::HashSet<String> = server.sessions.keys().cloned().collect();
                 let readable = server
                     .sessions
@@ -1238,12 +1245,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     .map(|s| s.session_id().to_owned())
                     .collect();
                 (readable, ours, server.allowed(conn, "manage_read", None))
-            });
+            }) };
+            let visible = may_see(&server);
             // (its Info as the look last made it: one newer goes to every app subscribed at the next look anyway. Made
             // again for each subscribe (the mesh, the heads, every model), it was most of subscribe's time under the
             // lock: BaudeInternal#618)
             let info = server.last_info.clone().unwrap_or_else(|| Arc::new(server.info()));
-            let info = crate::selfupdate::info_shown(&server, conn, &info);
+            let shown_info = crate::selfupdate::info_shown(&server, conn, &info);
             let (dir, tx) = (server.dir.clone(), server.connections[&conn].tx.clone());
             let seen = server.last_sessions.clone();
             let made = {
@@ -1254,7 +1262,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
                     let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
                     listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>| {
+                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>, visible: &Option<Visible>| {
                         let visible = visible.as_ref().map(|(readable, ours, others)| {
                             let sees = |id: &String| if ours.contains(id) { readable.contains(id) } else { *others };
                             chats.iter().map(|s| &s.id).filter(|id| sees(id)).cloned().collect()
@@ -1263,16 +1271,22 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                         (Outgoing::from(wire::Sessions { req: req.clone(), ..shown.whole() }).to_json(), shown)
                     };
                     let mut listing = Arc::new(listing);
-                    let mut answered = answer(&info, &listing);
+                    let mut answered = answer(&shown_info, &listing, &visible);
                     // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
-                    // since (this head among those it told) answered with that, never this older one after it)
+                    // since (this head among those it told) answered with that, never this older one after it; and
+                    // only what the rules let it see now, whatever they let it as this was made)
                     let mut server = host.lock().unwrap();
-                    if Arc::ptr_eq(&server.last_sessions, &seen) {
-                        server.last_sessions = listing;
-                    } else {
+                    let info = server.last_info.as_ref().unwrap_or(&info);
+                    let now = (crate::selfupdate::info_shown(&server, conn, info), may_see(&server));
+                    let newer = !Arc::ptr_eq(&server.last_sessions, &seen);
+                    if newer {
                         listing = server.last_sessions.clone();
-                        let newer = server.last_info.as_ref().map(|i| crate::selfupdate::info_shown(&server, conn, i));
-                        answered = answer(newer.as_ref().unwrap_or(&info), &listing);
+                    }
+                    if newer || now.0 != shown_info || now.1 != visible {
+                        answered = answer(&now.0, &listing, &now.1);
+                    }
+                    if !newer {
+                        server.last_sessions = listing;
                     }
                     let (line, shown) = answered;
                     let _ = if changes { tx.send_whole(line, shown) } else { tx.send(line) };

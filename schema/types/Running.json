@@ -5,7 +5,7 @@
   "properties": {
     "session": {
       "type": "string",
-      "description": "The session's id."
+      "description": "The session's id. Empty in info's update where the access rules of the host don't let the one told see that chat, what it runs left out too."
     },
     "what": {
       "type": "string",

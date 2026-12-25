@@ -103,7 +103,7 @@ case $case in
         export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
         serve
         draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x700 --scene "$theme" --scene "meta-behind:COMPACT these notes" --scene wait:9000
-        grep "^notification: Meta — Carrying on from the notes\." "$sandbox/check.log" || { cat "$sandbox/check.log"; exit 1; }
+        grep "^notification: Meta — compacted " "$sandbox/check.log" || { cat "$sandbox/check.log"; exit 1; }
         exit
         ;;
     record-meta*)

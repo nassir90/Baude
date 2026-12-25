@@ -108,14 +108,14 @@ pub(super) trait Act: 'static {
 
 pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>>) -> gpui::Div {
     let ink = theme.popover_foreground;
-    let button = |id: &'static str, tip: &'static str, color: gpui::Hsla, hover: gpui::Hsla| {
-        view::row().id(id).role(gpui::Role::Button).aria_label(tip)
+    let button = |id: &'static str, tip: SharedString, color: gpui::Hsla, hover: gpui::Hsla| {
+        view::row().id(id).role(gpui::Role::Button).aria_label(tip.clone())
             .size(px(28.)).justify_center().rounded(px(7.))
             .cursor_pointer().bg(color).children(gpui_kit::scene::named(id))
             .hover(move |el| el.bg(hover))
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
     };
-    let pause = button("voice-pause", if look.paused { "Resume transcription" } else { "Pause transcription" },
+    let pause = button("voice-pause", say(if look.paused { "voice.resume" } else { "voice.pause" }, &[]).into(),
         theme.primary.opacity(0.1), theme.primary.opacity(0.2))
         .map(|el| if look.paused {
             el.child(prefs_kit::icon("adwaita/media-playback-start-symbolic.svg", 16.).text_color(theme.primary))
@@ -126,7 +126,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
         })
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.pause(cx)));
     let tip = if look.status.is_some() { "Dismiss" } else { "Cancel transcription" };
-    let end = button("voice-cancel", tip, theme.danger.opacity(0.1), theme.danger.opacity(0.2))
+    let end = button("voice-cancel", tip.into(), theme.danger.opacity(0.1), theme.danger.opacity(0.2))
         .child(prefs_kit::icon("adwaita/window-close-symbolic.svg", 16.).text_color(theme.danger))
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.end(cx)));
     let controls = view::row().w_full().gap(px(6.))
@@ -138,7 +138,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             None => row.child(pause).child(end),
         })
         .when(look.can_send && look.status.is_none(), |row| {
-            let send = button("voice-send", "Send and keep dictating", theme.primary, theme.primary_hover)
+            let send = button("voice-send", "Send and keep dictating".into(), theme.primary, theme.primary_hover)
                 .child(prefs_kit::icon("baude/baude-return-symbolic.svg", 16.).text_color(theme.primary_foreground))
                 .when_some(acts.clone(), |el, a| el.on_click(move |ev, _, cx| {
                     // In the viewer, ↵ appears where the mic was. Ignore the second click of a double-click.

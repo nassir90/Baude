@@ -11,6 +11,8 @@
     "model_missing_default": "The default voice settings use {$model}, which isn't installed.",
     "start_tip": "Voice (hold: the host whose Codex it goes through)",
     "stop_tip": "End voice",
+    "pause": "Pause transcription",
+    "resume": "Resume transcription",
     "through": "Voice through",
     "on_title": "Voice on {$chat}",
     "on_body": "Listening, through {$host}",

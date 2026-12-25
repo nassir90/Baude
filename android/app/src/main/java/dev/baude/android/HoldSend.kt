@@ -161,9 +161,9 @@ internal fun HoldSend(
 internal fun DictatingMic(d: Dictation) {
     val c = LocalBaude.current
     val ink = if (d.receiving) c.accent else c.dim
-    BoxButton(Adwaita.AudioInputMicrophone, if (d.paused) "Resume dictation" else "Stop dictating",
+    BoxButton(Adwaita.AudioInputMicrophone, if (d.paused) Wording.Voice.resume else "Stop dictating",
         ink, (if (d.receiving) c.accentBg else c.dim).copy(alpha = 0.14f),
-        hold = if (d.paused) "Stop dictating" to { d.stop() } else "Pause dictation" to { d.togglePause() }) {
+        hold = if (d.paused) "Stop dictating" to { d.stop() } else Wording.Voice.pause to { d.togglePause() }) {
         if (d.paused) d.togglePause() else d.stop()
     }
 }

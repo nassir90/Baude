@@ -435,6 +435,8 @@ mod tests {
 
     #[test]
     fn slides() {
+        assert!(slide::Slide::if_moving(0., 300., true).is_none());
+        assert_eq!(slide::Slide::if_moving(0., 300., false).unwrap().to, 300.);
         assert_eq!(slide::ease_out_cubic(0.), 0.);
         assert_eq!(slide::ease_out_cubic(1.), 1.);
         assert!(slide::ease_out_cubic(0.5) > 0.5);

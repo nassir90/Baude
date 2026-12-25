@@ -1337,6 +1337,8 @@ impl Shell{
         } else {
             None
         };
+        // (kept still: a whole line, not a quarter of one)
+        let still = cx.reduce_motion();
         column()
             .w_full()
             .flex_shrink_0()
@@ -1345,7 +1347,7 @@ impl Shell{
                 // Animation belongs to the drawer, so hiding it cancels the pulse.
                 shell.child(div().absolute().top_0().left_0().w_full().h(px(2.)).overflow_hidden()
                     .bg(theme.primary.opacity(0.12))
-                    .child(div().absolute().h_full().w(relative(0.25)).bg(theme.primary)
+                    .child(div().absolute().h_full().w(relative(if still { 1. } else { 0.25 })).bg(theme.primary)
                         .with_animation("meta-shell-progress", Animation::new(std::time::Duration::from_millis(1500)).repeat().with_max_fps(30.),
                             |bar, t| bar.left(relative(0.375 * (1. - (t * std::f32::consts::TAU).cos()))))))
             })

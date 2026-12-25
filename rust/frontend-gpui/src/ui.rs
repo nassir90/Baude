@@ -159,6 +159,8 @@ pub fn dots_row(shown: client_core::dots::Dots, cx: &gpui::App) -> Div {
         _ => theme.muted_foreground,
     };
     let lit = match shown {
+        // (the system set to reduce motion: all three, still)
+        client_core::dots::Dots::Working(_) if cx.reduce_motion() => 3,
         client_core::dots::Dots::None => 0,
         client_core::dots::Dots::Asking => 1,
         client_core::dots::Dots::Working(n) => usize::from(n.min(3)),

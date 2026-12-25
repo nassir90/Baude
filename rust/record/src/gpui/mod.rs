@@ -4503,6 +4503,7 @@ impl Render for Record {
                 frost.push(right_panel::frost(w, h, bar_h, right_w));
             }
             b.show(frontend_gpui::scene::View {
+                still: cx.reduce_motion(),
                 size: (w as u32, h as u32),
                 shot: if open {
                     baude_scene::Shot::Chat

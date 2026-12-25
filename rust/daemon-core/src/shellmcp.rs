@@ -19,7 +19,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::codex::McpServerSpec;
+use crate::{codex::McpServerSpec, given};
+
+/// A tool's arguments, by name, in the order given: the tool's own (any JSON).
+type Arguments = serde_json::Map<String, Value>;
 
 /// How long a call may take, the server's start included: a task run or a wait for a reply can take minutes.
 const WAIT_S: f64 = 600.0;
@@ -87,7 +90,7 @@ static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::def
 struct Request {
     tool: String,
     #[serde(default)]
-    arguments: Option<Value>,
+    arguments: Option<Arguments>,
     #[serde(default)]
     help: bool,
 }
@@ -99,9 +102,61 @@ struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    tool: Option<Value>,
+    tool: Option<Tool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+/// A tool as its server lists it, as far as it's read here.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Tool {
+    #[serde(deserialize_with = "given::string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "given::string", skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    // (its arguments' JSON schema: any JSON, printed as it is)
+    #[serde(rename = "inputSchema")]
+    input_schema: Value,
+}
+
+/// What a tool's call gave (MCP's CallToolResult).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CallResult {
+    // (its items: any JSON, one of a kind not read here printed as it is)
+    #[serde(deserialize_with = "given::each")]
+    content: Vec<Value>,
+    // (any JSON: the tool's own, printed as it is)
+    #[serde(rename = "structuredContent")]
+    structured_content: Option<Value>,
+    #[serde(rename = "isError", deserialize_with = "given::only_true")]
+    is_error: bool,
+}
+
+/// An item of it.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Item {
+    Text {
+        #[serde(default, deserialize_with = "given::string")]
+        text: Option<String>,
+    },
+    Image {
+        #[serde(default, rename = "mimeType", deserialize_with = "given::string")]
+        mime_type: Option<String>,
+        #[serde(default, deserialize_with = "given::string")]
+        data: Option<String>,
+    },
+    Resource {
+        resource: ResourceText,
+    },
+}
+
+/// A resource that's text (its bytes: none here).
+#[derive(Deserialize)]
+struct ResourceText {
+    text: String,
 }
 
 /// Does a rule (Claude Code's: a tool, mcp__s for a whole server, mcp__s__*) name a tool.
@@ -140,10 +195,10 @@ fn command_of(server: &McpServerSpec, cwd: &str) -> Option<std::process::Command
 }
 
 /// A server's tools as it lists them.
-fn listed(name: &str, server: &McpServerSpec, cwd: &str, wait: f64) -> Result<Vec<Value>, String> {
+fn listed(name: &str, server: &McpServerSpec, cwd: &str, wait: f64) -> Result<Vec<Tool>, String> {
     let command = command_of(server, cwd).ok_or_else(|| format!("{name} is reached by URL, not run as a command"))?;
-    let reply = crate::mcpcall::exchange(name, command, wait, None, Value::Null).map_err(|e| e.0)?;
-    Ok(reply.tools.flatten().unwrap_or_default())
+    let reply = crate::mcpcall::exchange(name, command, wait, None, &Arguments::new()).map_err(|e| e.0)?;
+    Ok(reply.tools.flatten().unwrap_or_default().iter().filter_map(|t| given::read_as(t).ok()).collect())
 }
 
 /// The names of a server's tools: this binary's own servers' from their lists, any other's as it lists them.
@@ -155,11 +210,11 @@ fn names_of(name: &str, server: &McpServerSpec, cwd: &str) -> Vec<String> {
         "multiplex-tools" => Some(crate::tools::lists::MULTIPLEX),
         _ => None,
     });
-    let tools: Vec<Value> = match own {
+    let tools: Vec<Tool> = match own {
         Some(list) => serde_json::from_str(list).unwrap_or_default(),
         None => listed(name, server, cwd, LIST_S).unwrap_or_default(),
     };
-    tools.iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
+    tools.into_iter().filter_map(|t| t.name).collect()
 }
 
 /// A request answered (on a thread of its own: a call can take minutes).
@@ -170,7 +225,7 @@ fn answer(spec: &Spec, request: Request) -> Reply {
     };
     if request.help {
         return match listed(name, server, &spec.cwd, LIST_S) {
-            Ok(tools) => match tools.into_iter().find(|t| t["name"].as_str() == Some(own.as_str())) {
+            Ok(tools) => match tools.into_iter().find(|t| t.name.as_deref() == Some(&own)) {
                 Some(tool) => Reply { tool: Some(tool), ..Default::default() },
                 None => fail(format!("{name} doesn't list {own}")),
             },
@@ -186,8 +241,8 @@ fn answer(spec: &Spec, request: Request) -> Reply {
     let Some(command) = command_of(server, &spec.cwd) else {
         return fail(format!("{name} is reached by URL, not run as a command"));
     };
-    let arguments = request.arguments.unwrap_or_else(|| Value::Object(Default::default()));
-    match crate::mcpcall::exchange(name, command, WAIT_S, Some(&own), arguments) {
+    let arguments = request.arguments.unwrap_or_default();
+    match crate::mcpcall::exchange(name, command, WAIT_S, Some(&own), &arguments) {
         Ok(reply) => Reply { result: reply.result, ..Default::default() },
         Err(e) => fail(e.0),
     }
@@ -390,13 +445,13 @@ pub(crate) fn release(sid: &str) {
 
 /// A command's arguments as a tool's: one JSON object, or --name value pairs (--name=value too), each value JSON
 /// where it reads as JSON (a number, true, a list) and text where it doesn't.
-fn arguments(args: &[String]) -> Result<Value, String> {
+fn arguments(args: &[String]) -> Result<Arguments, String> {
     if let [only] = args
         && only.trim_start().starts_with('{')
     {
         return serde_json::from_str(only).map_err(|e| format!("the arguments aren't a JSON object: {e}"));
     }
-    let mut out = serde_json::Map::new();
+    let mut out = Arguments::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let Some(key) = arg.strip_prefix("--").filter(|k| !k.is_empty()) else {
@@ -409,21 +464,23 @@ fn arguments(args: &[String]) -> Result<Value, String> {
         let value = serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value));
         out.insert(key.replace('-', "_"), value);
     }
-    Ok(Value::Object(out))
+    Ok(out)
 }
 
 /// What a call's result says on stdout: its text as it is (a tool's JSON is text, for jq), an image saved and its path,
 /// anything else as JSON; true if the tool said it failed.
+/// (result: any JSON, the server's own)
 fn said(result: &Value, dir: &Path) -> (String, bool) {
     let mut out = Vec::new();
-    for (n, item) in result["content"].as_array().into_iter().flatten().enumerate() {
-        match item["type"].as_str() {
-            Some("text") => out.push(item["text"].as_str().unwrap_or_default().to_owned()),
-            Some("image") => {
+    let result = given::read_as::<CallResult>(result).unwrap_or_default();
+    for (n, item) in result.content.iter().enumerate() {
+        match given::read_as::<Item>(item) {
+            Ok(Item::Text { text }) => out.push(text.unwrap_or_default()),
+            Ok(Item::Image { mime_type, data }) => {
                 use base64::Engine;
-                let ext = item["mimeType"].as_str().and_then(|m| m.strip_prefix("image/")).unwrap_or("png");
+                let ext = mime_type.as_deref().and_then(|m| m.strip_prefix("image/")).unwrap_or("png");
                 let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(item["data"].as_str().unwrap_or_default())
+                    .decode(data.unwrap_or_default())
                     .unwrap_or_default();
                 let at = dir.join("out");
                 let _ = std::fs::create_dir_all(&at);
@@ -436,18 +493,16 @@ fn said(result: &Value, dir: &Path) -> (String, bool) {
                     Err(e) => out.push(format!("(an image it couldn't save: {e})")),
                 }
             }
-            Some("resource") if item["resource"]["text"].is_string() => {
-                out.push(item["resource"]["text"].as_str().unwrap_or_default().to_owned())
-            }
-            _ => out.push(item.to_string()),
+            Ok(Item::Resource { resource }) => out.push(resource.text),
+            Err(_) => out.push(item.to_string()),
         }
     }
     if out.is_empty()
-        && let Some(structured) = result.get("structuredContent").filter(|s| !s.is_null())
+        && let Some(structured) = result.structured_content
     {
         out.push(structured.to_string());
     }
-    (out.join("\n"), result["isError"].as_bool() == Some(true))
+    (out.join("\n"), result.is_error)
 }
 
 /// The command a link to this binary was run as (its name: mcp__server__tool): the call asked of its chat's socket,
@@ -476,10 +531,10 @@ pub fn shim(name: &str, args: &[String]) -> i32 {
         }
         Ok(Reply { tool: Some(tool), .. }) => {
             println!("usage: {name} '{{\"name\": value, …}}'  or  {name} --name value …\n");
-            if let Some(about) = tool["description"].as_str() {
+            if let Some(about) = tool.description {
                 println!("{about}\n");
             }
-            println!("{}", serde_json::to_string_pretty(&tool["inputSchema"]).unwrap_or_default());
+            println!("{}", serde_json::to_string_pretty(&tool.input_schema).unwrap_or_default());
             0
         }
         Ok(Reply { result, .. }) => {
@@ -569,7 +624,16 @@ mod tests {
 
     #[test]
     fn arguments_are_json_or_flags() {
-        let a = |v: &[&str]| arguments(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // (sent in the order given)
+        let sent = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            serde_json::to_string(&arguments(&args).unwrap()).unwrap()
+        };
+        assert_eq!(sent(&[r#"{"z": 1, "a": 2}"#]), r#"{"z":1,"a":2}"#);
+        assert_eq!(sent(&["--z", "1", "--a", "2"]), r#"{"z":1,"a":2}"#);
+        let a = |v: &[&str]| {
+            arguments(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|a| serde_json::to_value(a).unwrap())
+        };
         assert_eq!(a(&[r#"{"id": "x", "n": 2}"#]).unwrap(), serde_json::json!({"id": "x", "n": 2}));
         assert_eq!(
             a(&["--id", "abc", "--max-chars=20", "--wait", "true", "--names", "[\"a\"]"]).unwrap(),
@@ -594,6 +658,12 @@ mod tests {
         assert_eq!(std::fs::read(saved).unwrap(), b"hi");
         let (_, failed) = said(&serde_json::json!({"content": [{"type": "text", "text": "no"}], "isError": true}), &dir);
         assert!(failed);
+        // (text in a resource; what isn't read here, as it is; and structured content only where there's nothing else)
+        let odd = serde_json::json!({"content": [{"type": "resource", "resource": {"text": "in it"}},
+            {"type": "resource", "resource": {"uri": "u"}}, {"type": "new", "n": 1}, {"type": "text"}, 5], "structuredContent": {"a": 1}, "isError": "no"});
+        let want = "in it\n{\"type\":\"resource\",\"resource\":{\"uri\":\"u\"}}\n{\"type\":\"new\",\"n\":1}\n\n5";
+        assert_eq!(said(&odd, &dir), (want.to_owned(), false));
+        assert_eq!(said(&serde_json::json!({"content": [], "structuredContent": {"a": 1}}), &dir).0, "{\"a\":1}");
         std::fs::remove_file(saved).unwrap();
         let _ = std::fs::remove_dir(dir.join("out"));
         let _ = std::fs::remove_dir(&dir);
@@ -632,14 +702,14 @@ mod tests {
             }
         });
         let call = |tool: &str| {
-            ask(&dir, &Request { tool: tool.into(), arguments: Some(serde_json::json!({"a": 2, "b": 3})), help: false })
+            ask(&dir, &Request { tool: tool.into(), arguments: Some(serde_json::from_str(r#"{"a": 2, "b": 3}"#).unwrap()), help: false })
                 .unwrap()
         };
         assert_eq!(said(&call("mcp__fake__add").result.unwrap(), &dir).0, "5");
         assert!(call("mcp__fake__secret").error.unwrap().contains("approval"));
         assert!(call("mcp__other__x").error.unwrap().contains("isn't one of"));
         let help = ask(&dir, &Request { tool: "mcp__fake__add".into(), arguments: None, help: true }).unwrap();
-        assert_eq!(help.tool.unwrap()["name"], "add");
+        assert_eq!(help.tool.unwrap().name.as_deref(), Some("add"));
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_file(dir.join("fake.py")).unwrap();
         std::fs::remove_dir(&dir).unwrap();

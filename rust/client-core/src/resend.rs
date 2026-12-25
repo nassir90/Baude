@@ -34,7 +34,7 @@ pub struct Sent<'a> {
 /// kept: the host's name as the message has it (Unanswered::named), till the app, started again, has heard from it.
 pub fn unconfirmed(app: &crate::state::AppState, host: &str, id: &str, kept: &str) -> Option<(String, bool)> {
     if !app.unanswered.contains(id) { return None; }
-    let remote = app.hosts.remotes.get(host);
+    let remote = app.hosts.known(host);
     let there = remote.is_some_and(|r| r.client.is_some());
     let heard = remote.filter(|r| r.info.is_some() || kept.is_empty()).and_then(|r| r.label());
     let name = heard.unwrap_or(if kept.is_empty() { host } else { kept });
@@ -131,7 +131,7 @@ impl Network {
 
     fn reach(&self, sent: Sent) -> Reach {
         self.read(|app| {
-            let Some(remote) = app.hosts.remotes.get(sent.host) else {
+            let Some(remote) = app.hosts.known(sent.host) else {
                 // (as the app starts, a host's known by its id only once it's been reached)
                 return if sent.again && !app.hosts.is_removed(sent.host, None) { Reach::Away } else { Reach::Removed };
             };

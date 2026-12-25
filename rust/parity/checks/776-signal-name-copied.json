@@ -1,0 +1,7 @@
+{
+ "id": "776-signal-name-copied",
+ "rows": [],
+ "feature": "A name Signal links is copied as its words",
+ "check": "Given Signal on and a reply with a name that could be several things (its count after it), when the whole line is selected and copied, then the words are copied as written, with no logo or count in them; when the selection ends inside the name, only the letters selected are copied.",
+ "gpui": "cargo test -p gpui-kit --lib a_name_is_copied_as_its_words"
+}

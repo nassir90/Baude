@@ -266,7 +266,7 @@ impl Network {
 
     /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
-        self.read(|state| state.hosts.remotes.get(key)?.client.clone())
+        self.read(|state| state.hosts.known(key)?.client.clone())
     }
 
     /// The connection to a host for what waits on it: one that's out of reach is tried now, not at its next retry (nor
@@ -287,7 +287,7 @@ impl Network {
     /// A host's client, and which connection it's of (Remote's connection).
     pub fn connected(&self, key: &str) -> Option<(u64, Client)> {
         self.read(|state| {
-            let remote = state.hosts.remotes.get(key)?;
+            let remote = state.hosts.known(key)?;
             Some((remote.connection, remote.client.clone()?))
         })
     }
@@ -330,7 +330,7 @@ impl Network {
         let mut asked = None;
         loop {
             let at = self.read(|state| {
-                let remote = state.hosts.remotes.get(key);
+                let remote = state.hosts.known(key);
                 if let Some(remote) = remote && let Some(client) = remote.client.clone() {
                     if let Some(session) = starting.started(&remote.chats).filter(|_| remote.chats_listed) {
                         return At::Started(Box::new(session.clone()));

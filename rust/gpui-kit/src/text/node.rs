@@ -33,6 +33,15 @@ pub struct LinkMark {
     /// Optional identifier for footnotes.
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
+    /// (Baude) One of the view's names (TextView::names), not an address.
+    pub named: bool,
+}
+
+impl LinkMark {
+    /// Where it goes: one named ([words][name]) as the reply says further on.
+    pub(crate) fn found<'a>(&'a self, node_cx: &'a NodeContext) -> &'a LinkMark {
+        self.identifier.as_ref().and_then(|name| node_cx.link_refs.get(name)).unwrap_or(self)
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -121,6 +130,8 @@ pub(crate) struct InlineNode {
     pub(crate) image: Option<ImageNode>,
     /// The text styles, each tuple contains the range of the text and the style.
     pub(crate) marks: Vec<(Range<usize>, TextMark)>,
+    /// (Baude) Where in the source it's written, if it's words or a span of code (its backticks too): where names are.
+    pub(crate) source: Option<Range<usize>>,
 
     state: Arc<Mutex<InlineState>>,
 }
@@ -137,6 +148,7 @@ impl InlineNode {
             text: text.into(),
             image: None,
             marks: vec![],
+            source: None,
             state: Arc::new(Mutex::new(InlineState::default())),
         }
     }
@@ -150,6 +162,18 @@ impl InlineNode {
     pub(crate) fn marks(mut self, marks: Vec<(Range<usize>, TextMark)>) -> Self {
         self.marks = marks;
         self
+    }
+
+    pub(crate) fn source(mut self, at: Option<Span>) -> Self {
+        self.source = at.map(|at| at.start..at.end);
+        self
+    }
+
+    /// The view's names in it, where each is in its text: not in a link.
+    fn names<'a>(&'a self, node_cx: &'a NodeContext) -> impl Iterator<Item = (Range<usize>, &'a super::Name)> {
+        let found = node_cx.names.as_ref().zip(self.source.as_ref());
+        let linked = |at: &Range<usize>| self.marks.iter().any(|(r, mark)| mark.link.is_some() && r.start < at.end && at.start < r.end);
+        found.into_iter().flat_map(|(names, from)| names.within(from, &self.text)).filter(move |(at, _)| !linked(at))
     }
 }
 
@@ -285,6 +309,22 @@ impl Paragraph {
         self.children.push(text);
     }
 
+    /// mark added to the looks each part has (what's inside bold, or a link), so a link, code or bold in italic stays one. A
+    /// link's picture opens it, and an address written inside it opens it too, not itself.
+    pub(crate) fn mark(&mut self, mark: &TextMark) {
+        for child in &mut self.children {
+            if mark.link.is_some() {
+                if let Some(image) = child.image.as_mut() {
+                    image.link = mark.link.clone();
+                }
+                child.marks.iter_mut().for_each(|(_, inner)| inner.link = None);
+            }
+            if !child.text.is_empty() {
+                child.marks.push((0..child.text.len(), mark.clone()));
+            }
+        }
+    }
+
     pub(crate) fn push_image(&mut self, image: ImageNode) {
         self.children.push(InlineNode::image(image));
     }
@@ -309,25 +349,28 @@ impl Paragraph {
     fn drawn_len(&self, node_cx: &NodeContext, cx: &App) -> usize {
         // (a logo and the room round it, in letters)
         const LOGO: usize = 4;
+        let drawn = |len: usize, pill: &super::Pill| {
+            let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
+            len.saturating_sub(cut) + pill.after.len() + if pill.logo.is_some() { LOGO } else { 0 }
+        };
         let shorter = |node: &InlineNode| {
+            let (taken, named): (Vec<_>, Vec<_>) = node.names(node_cx).map(|(at, name)| (at, &name.pill)).unzip();
             let written = node.marks.iter().filter_map(|(range, style)| {
                 let link = style.link.as_ref()?;
-                let link = link.identifier.as_ref().and_then(|id| node_cx.link_refs.get(id)).unwrap_or(link);
+                let link = link.found(node_cx);
                 Some((range.clone(), link.url.to_string(), false))
             });
             let mut links: Vec<_> = written.collect();
             for (range, url) in node_cx.find_links(&node.text) {
                 let over = |taken: &Range<usize>| taken.start < range.end && range.start < taken.end;
-                if !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
+                if !taken.iter().any(over) && !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
                     links.push((range, url, true));
                 }
             }
-            links.into_iter().fold(node.text.len(), |len, (range, url, found)| {
+            let len = named.into_iter().fold(node.text.len(), drawn);
+            links.into_iter().fold(len, |len, (range, url, found)| {
                 let pill = node.text.get(range).and_then(|said| super::hooks::link_pill(&url, said, found, cx));
-                pill.map_or(len, |pill| {
-                    let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
-                    len.saturating_sub(cut) + LOGO
-                })
+                pill.map_or(len, |pill| drawn(len, &pill))
             })
         };
         self.children.iter().map(shorter).sum()
@@ -454,12 +497,12 @@ impl CodeBlock {
                             .child(
                                 div()
                                     .on_scroll(inside)
-                                    .child(Inline::new(
+                                    .child(super::found::scrolling_box(handle.clone(), Inline::new(
                                         "code",
                                         self.state.clone(),
                                         vec![],
                                         self.styles.clone(),
-                                    ).measure_first_line()),
+                                    ).measure_first_line())),
                             ),
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)
@@ -488,6 +531,8 @@ pub(crate) struct NodeContext {
     pub(crate) red_words: Option<super::hooks::WordFinder>,
     /// (Baude) TextView::links_from of the view drawing it now.
     pub(crate) links_from: Option<LinksFrom>,
+    /// (Baude) TextView::names of the view drawing it now.
+    pub(crate) names: Option<super::Names>,
     /// (Baude) TextView::picture_lines of the view drawing it now.
     pub(crate) picture_lines: bool,
 }
@@ -698,6 +743,8 @@ impl Paragraph {
         let mut monos: Vec<Range<usize>> = vec![];
         // (and the links the app found in plain text)
         let mut found: Vec<Range<usize>> = vec![];
+        // (and the app's names, each with what's drawn round it)
+        let mut named: Vec<(Range<usize>, super::Pill)> = vec![];
         let mut offset = 0;
 
         let mut ix = 0;
@@ -709,6 +756,7 @@ impl Paragraph {
                 // (Baude: a source fetched only if it's the web's; a local file read from disk; anything else, a
                 // relative path or a name, drawn as its alt text, not asked of the web as an address)
                 let url = image.url.to_string();
+                let link = image.link.as_ref().map(|link| link.found(node_cx).clone());
                 let mut pending = None;
                 let mut local = None;
                 let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
@@ -758,7 +806,7 @@ impl Paragraph {
                             HighlightStyle { font_style: Some(gpui::FontStyle::Italic), ..Default::default() },
                         ));
                         // (an image that's a link: its alt text the link, as a link's text is)
-                        if let Some(link) = image.link.clone() {
+                        if let Some(link) = link {
                             links.push((start..text.len(), link));
                         }
                     }
@@ -781,15 +829,15 @@ impl Paragraph {
                             highlights.clone(),
                         )
                         .probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos.clone())
-                        .pills(pills_in(&text, &links, &found, cx))
+                        .pills(pills_in(&text, &links, &found, std::mem::take(&mut named), cx)).names(node_cx.names.clone())
                         .into_any_element(),
                     );
                 }
                 flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
-                let line = (lines && image.link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
-                let menu = node_cx.picture_lines && image.link.is_none();
+                let line = (lines && link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
+                let menu = node_cx.picture_lines && link.is_none();
                 let corner = if node_cx.picture_lines { 6. } else { 0. };
                 // (such a view's pictures are at most this on their longer side)
                 const LONGEST: f32 = 480.;
@@ -827,7 +875,7 @@ impl Paragraph {
                             }).size_full(),
                         )
                         // (not a link: one the app opens itself, large (set_picture_opener), clickable)
-                        .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
+                        .when(link.is_none() && super::hooks::picture_wanted(&url), |this| {
                             let url = url.clone();
                             this.cursor(super::hooks::PICTURE_CURSOR).on_click(move |_, window, cx| {
                                 if super::hooks::open_picture(&url, window, cx) {
@@ -835,7 +883,7 @@ impl Paragraph {
                                 }
                             })
                         })
-                        .when_some(image.link.clone(), |this, link| {
+                        .when_some(link, |this, link| {
                             let title = image.title();
                             this.cursor_pointer()
                                 .tooltip(move |window, cx| {
@@ -889,33 +937,33 @@ impl Paragraph {
                         monos.push(inner_range.clone());
                     }
 
-                    if let Some(mut link_mark) = style.link.clone() {
+                    if let Some(link) = &style.link {
                         highlight.color = Some(cx.theme().link);
                         highlight.underline = Some(gpui::UnderlineStyle {
                             thickness: gpui::px(1.),
                             ..Default::default()
                         });
 
-                        // convert link references, replace link
-                        if let Some(identifier) = link_mark.identifier.as_ref() {
-                            if let Some(mark) = node_cx.link_refs.get(identifier) {
-                                link_mark = mark.clone();
-                            }
-                        }
-
-                        links.push((inner_range.clone(), link_mark));
+                        links.push((inner_range.clone(), link.found(node_cx).clone()));
                     }
 
                     node_highlights.push((inner_range, highlight));
                 }
 
                 // (Baude) paths and addresses in plain text linked, as the app finds them: not in code, not in a link
-                let taken: Vec<Range<usize>> = inline_node
+                let mut taken: Vec<Range<usize>> = inline_node
                     .marks
                     .iter()
                     .filter(|(_, style)| style.code || style.link.is_some())
                     .map(|(range, _)| range.clone())
                     .collect();
+                for (range, name) in inline_node.names(node_cx) {
+                    let inner = (offset + range.start)..(offset + range.end);
+                    node_highlights.push((inner.clone(), name.look));
+                    named.push((inner.clone(), name.pill.clone()));
+                    links.push((inner, LinkMark { url: name.url.clone(), named: true, ..Default::default() }));
+                    taken.push(range);
+                }
                 for (range, url) in node_cx.find_links(&inline_node.text) {
                     if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
                         continue;
@@ -930,7 +978,7 @@ impl Paragraph {
                         },
                     ));
                     found.push(inner.clone());
-                    links.push((inner, LinkMark { url: url.into(), identifier: None, title: None }));
+                    links.push((inner, LinkMark { url: url.into(), ..Default::default() }));
                 }
                 node_highlights.sort_by_key(|(r, _)| r.start);
                 highlights = gpui::combine_highlights(highlights, node_highlights).collect();
@@ -943,10 +991,10 @@ impl Paragraph {
         if text.len() > 0 {
             highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
             // (not in a table edited in place: a click there is found in its source by what's shown)
-            let pills = if cell.is_none() { pills_in(&text, &links, &found, cx) } else { Vec::new() };
+            let pills = if cell.is_none() { pills_in(&text, &links, &found, named, cx) } else { Vec::new() };
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).names(node_cx.names.clone()).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
@@ -956,23 +1004,25 @@ impl Paragraph {
 }
 
 /// (Baude) Which of a paragraph's links are drawn as pills (hooks::set_link_pills), in order: one written in several
-/// styles (its words part bold) is one link.
-fn pills_in(text: &str, links: &[(Range<usize>, LinkMark)], found: &[Range<usize>], cx: &App) -> Vec<(Range<usize>, super::Pill)> {
+/// styles (its words part bold) is one link. named: the app's names', as it draws them.
+fn pills_in(text: &str, links: &[(Range<usize>, LinkMark)], found: &[Range<usize>], named: Vec<(Range<usize>, super::Pill)>, cx: &App) -> Vec<(Range<usize>, super::Pill)> {
     let mut whole: Vec<(Range<usize>, &LinkMark)> = Vec::new();
-    for (range, link) in links {
+    for (range, link) in links.iter().filter(|(_, link)| !link.named) {
         match whole.last_mut() {
             Some((last, was)) if last.end == range.start && was.url == link.url => last.end = range.end,
             _ => whole.push((range.clone(), link)),
         }
     }
-    whole.sort_by_key(|(r, _)| r.start);
-    whole
+    let mut pills: Vec<_> = whole
         .into_iter()
         .filter_map(|(range, link)| {
             let pill = super::hooks::link_pill(&link.url, text.get(range.clone())?, found.contains(&range), cx)?;
             Some((range, pill))
         })
-        .collect()
+        .chain(named)
+        .collect();
+    pills.sort_by_key(|(r, _)| r.start);
+    pills
 }
 
 /// (Baude) A paragraph's highlights with the view's red words in them (TextView::red_words): not over code or a link.
@@ -1008,7 +1058,7 @@ mod red_word_tests {
             let find: super::super::hooks::WordFinder = Arc::new(|text| text.match_indices("the job").map(|(at, s)| at..at + s.len()).collect());
             let node_cx = NodeContext { red_words: Some(find), ..Default::default() };
             let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
-            let link = (16..23, LinkMark { url: "https://example.org".into(), identifier: None, title: None });
+            let link = (16..23, LinkMark { url: "https://example.org".into(), ..Default::default() });
             let got = red_words(text, vec![(4..7, bold)], &[8..15], &[link], &node_cx, cx);
             let red = Some(cx.theme().danger);
             assert_eq!(got.iter().map(|(r, h)| (r.clone(), h.color, h.font_weight)).collect::<Vec<_>>(), [(0..4, red, None), (4..7, red, Some(FontWeight::BOLD))]);
@@ -1035,10 +1085,11 @@ fn flush_empty_probes(children: &mut Vec<AnyElement>, probes: &mut Vec<super::in
 #[derive(Default, Clone, Copy)]
 struct NodeRenderOptions {
     in_list: bool,
-    todo: bool,
     ordered: bool,
     depth: usize,
     is_last: bool,
+    /// A nested list with something under the item it ends: a box at its own end keeps clear of that.
+    followed: bool,
 }
 
 impl NodeRenderOptions {
@@ -1227,6 +1278,14 @@ impl Node {
 }
 
 impl Node {
+    fn draws_nothing(&self) -> bool {
+        match self {
+            Node::Definition { .. } | Node::Unknown => true,
+            Node::Root { children } => children.iter().all(Node::draws_nothing),
+            _ => false,
+        }
+    }
+
     fn render_list_item(
         item: &Node,
         ix: usize,
@@ -1240,98 +1299,85 @@ impl Node {
                 children,
                 spread,
                 checked,
-            } => v_flex()
-                .id("li")
-                .when(*spread, |this| this.child(div()))
-                .children({
-                    let mut items: Vec<Div> = Vec::with_capacity(children.len());
-
-                    for (child_ix, child) in children.iter().enumerate() {
-                        match child {
-                            Node::Paragraph(_) => {
-                                let last_not_list = child_ix > 0
-                                    && !matches!(children[child_ix - 1], Node::List { .. });
-
-                                let text = child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                );
-
-                                // merge content into last item.
-                                if last_not_list {
-                                    if let Some(item_item) = items.last_mut() {
-                                        item_item.extend(vec![
-                                            div().overflow_hidden().child(text).into_any_element(),
-                                        ]);
-                                        continue;
-                                    }
-                                }
-
-                                items.push(
-                                    h_flex()
-                                        .flex_1()
-                                        .relative()
-                                        .items_start()
-                                        .content_start()
-                                        .when(!options.todo && checked.is_none(), |this| {
-                                            let prefix = list_item_prefix(ix, options.ordered, options.depth);
-                                            let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
-                                            this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
-                                                mark.font_weight(FontWeight::BOLD).text_color(ink)
-                                            }))
-                                        })
-                                        .when_some(*checked, |this, checked| {
-                                            // Todo list checkbox
-                                            this.child(
-                                                div()
-                                                    .flex()
-                                                    .mt(rems(0.4))
-                                                    .mr_1p5()
-                                                    .size(rems(0.875))
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(cx.theme().radius.half())
-                                                    .border_1()
-                                                    .border_color(cx.theme().primary)
-                                                    .text_color(cx.theme().primary_foreground)
-                                                    .when(checked, |this| {
-                                                        this.bg(cx.theme().primary).child(
-                                                            Icon::new(IconName::Check)
-                                                                .size_2()
-                                                                .text_xs(),
-                                                        )
-                                                    }),
-                                            )
-                                        })
-                                        .child(div().overflow_hidden().child(text)),
-                                );
-                            }
-                            Node::List { .. } => {
-                                items.push(div().ml(rems(1.)).child(child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                )));
-                            }
-                            _ => {}
-                        }
+            } => {
+                // (what it says is beside its marker, one thing under another; a nested list and what's after it, under
+                // the item, a little in)
+                let mut rows: Vec<Div> = Vec::with_capacity(1);
+                let mut said: Vec<AnyElement> = Vec::with_capacity(children.len());
+                let mut marked = false;
+                // (a link's address written under it, a comment: nothing to see, and no gap for it)
+                let children: Vec<&Node> = children.iter().filter(|child| !child.draws_nothing()).collect();
+                for (at, child) in children.iter().copied().enumerate() {
+                    let next = children.get(at + 1).copied();
+                    let drawn = child.render_block(
+                        NodeRenderOptions {
+                            depth: options.depth + 1,
+                            is_last: match child {
+                                // (its items as close as ever, whatever's written with a blank line between)
+                                Node::List { .. } => next.is_none(),
+                                Node::Paragraph(_) => next.is_none_or(|next| matches!(next, Node::List { .. })),
+                                // (a box keeps clear of the item after it)
+                                _ => next.is_none() && options.is_last && !options.followed,
+                            },
+                            followed: matches!(child, Node::List { .. }) && next.is_none() && (!options.is_last || options.followed),
+                            ..options
+                        },
+                        node_cx,
+                        window,
+                        cx,
+                    );
+                    if matches!(child, Node::List { .. }) {
+                        rows.push(div().ml(rems(1.)).child(drawn));
+                        continue;
                     }
-                    items
-                })
-                .into_any_element(),
+                    said.push(drawn);
+                    if next.is_some_and(|next| !matches!(next, Node::List { .. })) {
+                        continue;
+                    }
+                    let said = v_flex().flex_auto().min_w_0().overflow_hidden().children(said.drain(..));
+                    if std::mem::replace(&mut marked, true) {
+                        rows.push(div().ml(rems(1.)).child(said));
+                        continue;
+                    }
+                    rows.push(
+                        h_flex()
+                            .flex_1()
+                            .relative()
+                            .items_start()
+                            .content_start()
+                            .when(checked.is_none(), |this| {
+                                let prefix = list_item_prefix(ix, options.ordered, options.depth);
+                                let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
+                                this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
+                                    mark.font_weight(FontWeight::BOLD).text_color(ink)
+                                }))
+                            })
+                            .when_some(*checked, |this, checked| {
+                                // Todo list checkbox
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .mt(rems(0.4))
+                                        .mr_1p5()
+                                        .size(rems(0.875))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(cx.theme().radius.half())
+                                        .border_1()
+                                        .border_color(cx.theme().primary)
+                                        .text_color(cx.theme().primary_foreground)
+                                        .when(checked, |this| {
+                                            this.bg(cx.theme().primary)
+                                                .child(Icon::new(IconName::Check).size_2().text_xs())
+                                        }),
+                                )
+                            })
+                            .child(said),
+                    );
+                }
+                v_flex().id("li").when(*spread, |this| this.child(div())).children(rows).into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }
@@ -1630,14 +1676,7 @@ impl Node {
                         .id("blockquote")
                         .w_full()
                         // (its bar and words of the text's own colour: a message waiting is grey, and so is its quote)
-                        .map(|block| {
-                            let (ink, theme) = (window.text_style().color, cx.theme());
-                            block
-                                .text_color(ink.opacity(theme.quote_opacity))
-                                .border_l(px(theme.quote_width))
-                                .border_color(ink.opacity(theme.quote_rule_opacity))
-                                .pl(px(theme.quote_padding))
-                        })
+                        .map(|block| super::style::quoted(block, window.text_style().color, cx))
                         .children({
                             let children_len = children.len();
                             children.into_iter().enumerate().map(move |(index, c)| {
@@ -1653,7 +1692,8 @@ impl Node {
                 .children({
                     let mut items = Vec::with_capacity(children.len());
                     let mut ix = *start;
-                    for item in children.into_iter() {
+                    let last = children.len().saturating_sub(1);
+                    for (at, item) in children.iter().enumerate() {
                         let is_item = item.is_list_item();
 
                         items.push(Self::render_list_item(
@@ -1661,6 +1701,7 @@ impl Node {
                             ix,
                             NodeRenderOptions {
                                 ordered: *ordered,
+                                is_last: at == last,
                                 ..options
                             },
                             node_cx,
@@ -1998,6 +2039,47 @@ mod picture_tests {
             show(text, lines, cx);
             assert!(cx.debug_bounds("from").is_none());
         }
+    }
+
+    #[gpui::test]
+    fn everything_in_a_list_item_is_drawn_one_thing_under_another(cx: &mut TestAppContext) {
+        struct Page { text: String }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).child(div().debug_selector(|| "page".into()).child(
+                    crate::text::TextView::markdown(SharedString::from(self.text.clone()), self.text.clone(), window, cx)
+                        .code_block_actions(|block, _, _| {
+                            let code = block.code().trim().to_owned();
+                            div().debug_selector(move || code).size(px(5.))
+                        }),
+                ))
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page { text: String::new() });
+        let mut tall = |text: &str, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| { page.text = text.into(); cx.notify(); });
+            cx.run_until_parked();
+            cx.debug_bounds("page").unwrap().size.height
+        };
+        let (one, two) = (tall("- a", cx), tall("- a\n- b", cx));
+        assert!(two > one * 1.5);
+        // (a second paragraph under the first, not beside it; a quote, a heading, a table)
+        for (what, text) in [("paragraph", "- a\n\n  b"), ("quote", "- a\n\n  > b"), ("heading", "- a\n\n  ## b"), ("table", "- a\n\n  | b | c |\n  |---|---|\n  | d | e |")] {
+            assert!(tall(text, cx) > one * 1.5, "{what}");
+        }
+        // (a comment, a link's address: no taller for them)
+        assert_eq!(tall("- a\n  <!-- c -->\n- b", cx), two);
+        assert_eq!(tall("- a [b]\n\n  [b]: https://example.invalid\n- b", cx), two);
+        // (the next item clear of a box's foot, a nested list's last too)
+        for text in ["- a\n\n  ```\n  c\n  ```\n", "- a\n  - b\n\n    ```\n    c\n    ```\n"] {
+            let gap = tall(&format!("{text}- d"), cx) - tall(text, cx) - one;
+            assert!(gap > px(2.), "{gap}");
+        }
+        // (code, in a list of either kind, in a list in one, after one)
+        tall("- a\n\n  ```\n  first\n  ```\n- b\n  1. c\n\n     ```\n     second\n     ```\n\n  ```\n  third\n  ```\n- ```\n  fourth\n  ```", cx);
+        let tops = ["first", "second", "third", "fourth"].map(|code| cx.debug_bounds(code).unwrap_or_else(|| panic!("{code} isn't drawn")).top());
+        assert!(tops.is_sorted(), "{tops:?}");
     }
 
     #[gpui::test]

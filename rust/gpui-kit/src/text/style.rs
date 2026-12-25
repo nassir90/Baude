@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, FontWeight, Hsla, Pixels, Rems, StyleRefinement, px, rems,
+    App, FontWeight, Hsla, Pixels, Rems, StyleRefinement, Styled, px, rems,
 };
 
 use crate::{ActiveTheme as _, highlighter::HighlightTheme};
@@ -146,4 +146,14 @@ mod tests {
         assert!(light == light.clone());
         assert!(light != TextViewStyle { is_dark: true, ..light.clone() }, "its code's colours are made again");
     }
+}
+
+/// A quote's box: the bar at its left and its words, fainter shades of ink (the colour of the text it's in).
+pub(super) fn quoted<E: Styled>(block: E, ink: Hsla, cx: &App) -> E {
+    let theme = cx.theme();
+    block
+        .text_color(ink.opacity(theme.quote_opacity))
+        .border_l(px(theme.quote_width))
+        .border_color(ink.opacity(theme.quote_rule_opacity))
+        .pl(px(theme.quote_padding))
 }

@@ -602,7 +602,7 @@ mod tests {
         soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
         let_go.add_permits(2 * AT_ONCE);
         assert_eq!(moved.await.unwrap().0, told(far, 1000));
-        // (those under way as it moved, then the one it's at: asked for together with the few after it, in any order)
+        // (those under way as it moved, then the one it's at, among those asked for along with it: each is its own task)
         assert!(asked.lock().unwrap()[1 + AT_ONCE..].iter().take(AT_ONCE).any(|n| *n == far / PART));
         assert!(asked.lock().unwrap().iter().all(|n| *n <= AT_ONCE as u64 || *n >= far / PART));
     }

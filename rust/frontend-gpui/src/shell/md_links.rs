@@ -122,7 +122,7 @@ fn not_opened(shell: &super::Shell, linked: &Linked, why: &str) -> String {
         Linked::Here { .. } => shell.frame.local.clone().unwrap_or_default(),
         Linked::Remote { host, .. } => host.clone(),
     };
-    let name = shell.network.read(|app| app.hosts.remotes.get(&host).and_then(|r| r.label().map(str::to_owned))).unwrap_or(host);
+    let name = shell.network.read(|app| app.hosts.name_of(&host).map(str::to_owned)).unwrap_or_else(|| say("hosts.this_chats", &[]));
     say("html_links.not_opened", &[("path", linked.path().to_string_lossy().as_ref().into()), ("host", name.as_str().into()), ("why", why.into())])
 }
 
@@ -220,14 +220,10 @@ pub(super) fn show_menu(shell: &gpui::WeakEntity<super::Shell>, menu: Menu, at: 
     shell.update(cx, |this, cx| this.link_menu(menu, at, window, cx)).is_ok()
 }
 
-/// A link of Signal's reply right-clicked (signal_ui): an address as any other, a name what it copies.
-pub(super) fn signal_menu(shell: &gpui::WeakEntity<super::Shell>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
+/// A name of Signal's in a reply right-clicked (signal_ui): what it copies.
+pub(super) fn name_menu(shell: &gpui::WeakEntity<super::Shell>, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
     pressed_chat(shell, cx);
-    let menu = match link {
-        frontend_gpui::signal_ui::LinkAt::Url(url) => Menu::of(&url),
-        frontend_gpui::signal_ui::LinkAt::Name(copied) => Menu::Copy(copied),
-    };
-    show_menu(shell, menu, at, window, cx);
+    show_menu(shell, Menu::Copy(copied), at, window, cx);
 }
 
 /// A window whose links open through shell, over it: each Baude window's its own (⌘N's too), a frame's the one it's of.

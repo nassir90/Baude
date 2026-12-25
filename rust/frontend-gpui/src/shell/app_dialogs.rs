@@ -443,6 +443,14 @@ impl Shell {
         window
     }
 
+    /// What's written in the Memory and Shared pages saved now, or kept for the next run: the app's quitting, or
+    /// becoming another program, which no quit handler hears of.
+    pub(super) fn stop_pages(&mut self, cx: &mut Context<Self>) {
+        for pane in self.shared.iter().chain(&self.side.memory.pane).cloned().collect::<Vec<_>>() {
+            pane.update(cx, |p, cx| p.stop(cx));
+        }
+    }
+
     /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
     /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
     /// and every draft, as ☰ → Restart Baude does.
@@ -450,12 +458,16 @@ impl Shell {
         let mut drafts = restart::RestartDrafts::default();
         let mut windows = vec![self.restart_part(kept(window), &mut drafts, cx)];
         self.leave_draft(cx);
+        self.stop_pages(cx);
         let me = cx.entity_id();
         for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
             let handle = other.read(cx).window;
             let place = handle.update(cx, |_, w, _| kept(w)).ok().flatten();
             windows.push(other.read(cx).restart_part(place, &mut drafts, cx));
-            other.update(cx, |s, cx| s.leave_draft(cx));
+            other.update(cx, |s, cx| {
+                s.leave_draft(cx);
+                s.stop_pages(cx);
+            });
         }
         let window = windows[0].clone();
         let state = drafts.finish(windows);
@@ -1224,12 +1236,7 @@ impl Shell {
                 self.ask_update(ready, cx)
             }
             "find" => {
-                self.on_open_find(&super::main_menu::OpenFind, window, cx);
-                if let Some(input) = self.find_input() {
-                    let words = arg.clone().unwrap_or_default();
-                    input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
-                    self.find_look(&words, cx);
-                }
+                self.find_words(arg.as_deref().unwrap_or_default(), window, cx);
             }
             "inbox" => {
                 self.inbox_inputs.scene_host_away = arg.as_deref() == Some("away");
@@ -1522,9 +1529,10 @@ pub(super) fn launch_record<T: 'static>(
                         if let Some(said) = client_core::record_launch::died(&mut child) {
                             let _ = weak.update(cx, |this, cx| toast(this, said, cx));
                         }
-                        break;
+                        return;
                     }
                 }
+                baude_children::leave(child);
             })
             .detach();
         }

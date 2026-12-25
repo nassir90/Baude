@@ -61,13 +61,34 @@ pub struct Entry {
     pub hint: Option<String>,
     pub sources: Vec<(String, String)>,
     pub path: Option<String>,
+    pub line: Option<i64>,
     pub github: Option<RefPr>,
+    /// Its logo and its dim line, as its host says them (a file's folder; never its kind: the logo says it).
+    pub icon: Option<String>,
+    pub summary: String,
+    /// When it last changed (seconds since 1970), where its host knows.
+    pub at: Option<f64>,
+}
+
+/// A name as a host's catalogue lists it: one its glossary had looked up (saved), or one only found there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub surface: String,
+    pub canonical: String,
+    pub saved: bool,
+    pub entry: Entry,
 }
 
 #[derive(Default, Deserialize)]
 struct RawCatalogueItem {
     surface: Option<String>,
+    canonical: Option<String>,
+    icon: Option<String>,
+    what: Option<String>,
+    summary: Option<String>,
+    kind: Option<String>,
     path: Option<String>,
+    line: Option<i64>,
     entry: Option<RawCatalogueEntry>,
 }
 
@@ -77,6 +98,7 @@ struct RawCatalogueEntry {
     hint: Option<String>,
     #[serde(default)]
     sources: Vec<Vec<String>>,
+    at: Option<f64>,
     github: Option<RefPr>,
 }
 
@@ -84,6 +106,10 @@ struct RawCatalogueEntry {
 pub struct Live {
     pub databases: Option<(Instant, Vec<Table>, Vec<(String, String, String)>)>,
     pub catalogue: Option<(Instant, BTreeMap<String, Entry>)>,
+    /// The catalogue kept isn't all of it yet: its host still looking, or its databases not read.
+    pub partial: bool,
+    /// Its host answered: with none (not reached yet, as a chat opens), a list of names asks again.
+    pub answered: bool,
 }
 
 impl Signal {
@@ -307,45 +333,62 @@ impl Signal {
     }
 
     /// The catalogue of the folder (made by the host: Catalogue): its names and where each is known from,
-    /// and the running databases' tables. Asked again after TTL.
+    /// and the running databases' tables. Asked again after TTL, or while its host is still looking.
     pub fn catalogue(&self) -> BTreeMap<String, Entry> {
-        if let Some((at, cat)) = &self.live.lock().unwrap().catalogue
+        self.read_catalogue(false)
+    }
+
+    /// The rest of the catalogue after catalogue_soon, its host waited for while it's looking: whether it still is.
+    /// None: it didn't answer.
+    pub fn catalogue_rest(&self) -> Option<bool> {
+        self.read_catalogue(true);
+        let live = self.live.lock().unwrap();
+        live.answered.then_some(live.partial)
+    }
+
+    fn read_catalogue(&self, wait: bool) -> BTreeMap<String, Entry> {
+        if let live = self.live.lock().unwrap()
+            && !live.partial
+            && let Some((at, cat)) = &live.catalogue
             && at.elapsed() < TTL
         {
             return cat.clone();
         }
-        let mut cat: BTreeMap<String, Entry> = BTreeMap::new();
-        let req = Catalogue {
-            op: CatalogueOp::Value,
-            req: None,
-            trace: None,
-            cwd: Some(self.folder.clone()),
-            wait: None,
-        };
-        if let Some(reply) = self
-            .ask_wire::<Catalogue, CatalogueReply>(&req)
-            .filter(|r| r.error.is_none())
-        {
-            cat = catalogue_entries(reply);
-        }
-        for t in self.databases().0 {
-            let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
-                kind: "symbol".into(),
-                ..Entry::default()
-            });
-            let what = if t.engine == "arango" {
-                "Database collection"
-            } else {
-                "Database table"
-            };
-            if !entry.sources.iter().any(|(w, _)| w == what) {
-                entry
-                    .sources
-                    .push((what.into(), format!("{}, {}", t.database, t.engine)));
-            }
-        }
-        self.live.lock().unwrap().catalogue = Some((Instant::now(), cat.clone()));
+        let reply = self.host_catalogue(wait);
+        let answered = reply.is_some();
+        let (mut cat, busy) = reply.unwrap_or_else(|| (self.catalogue_now(), false));
+        add_tables(&mut cat, &self.databases().0);
+        let mut live = self.live.lock().unwrap();
+        live.catalogue = Some((Instant::now(), cat.clone()));
+        (live.partial, live.answered) = (busy, answered);
         cat
+    }
+
+    /// The catalogue as its host has it now, without waiting for the databases (a list's names come sooner): whether
+    /// there's more to come (catalogue_rest reads it). None: its host didn't answer.
+    pub fn catalogue_soon(&self) -> Option<bool> {
+        if let live = self.live.lock().unwrap()
+            && !live.partial
+            && live.answered
+            && live.catalogue.as_ref().is_some_and(|(at, _)| at.elapsed() < TTL)
+        {
+            return Some(false);
+        }
+        let (mut cat, _) = self.host_catalogue(false)?;
+        let mut live = self.live.lock().unwrap();
+        if let Some((_, tables, _)) = &live.databases {
+            add_tables(&mut cat, tables);
+        }
+        live.catalogue = Some((Instant::now(), cat));
+        (live.partial, live.answered) = (true, true);
+        Some(true)
+    }
+
+    /// The folder's names from its host, and whether it's still looking. None: no answer.
+    fn host_catalogue(&self, wait: bool) -> Option<(BTreeMap<String, Entry>, bool)> {
+        let reply = self.ask_wire::<Catalogue, CatalogueReply>(&catalogue_request(&self.folder, wait)).filter(|r| r.error.is_none())?;
+        let busy = reply.busy == Some(true);
+        Some((catalogue_entries(reply), busy))
     }
 
     /// The catalogue as it was last read (nothing asked: the main loop's).
@@ -480,42 +523,70 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     r
 }
 
-/// A catalogue reply's names: each name, its kind and where it's known from (its sources, its path, its
-/// GitHub issue or pull request). Signal's catalogue, and Record's # list (the folder's issues and pull requests).
-pub fn catalogue_entries(reply: CatalogueReply) -> BTreeMap<String, Entry> {
-    let mut cat: BTreeMap<String, Entry> = BTreeMap::new();
-    for raw in reply.items.unwrap_or_default() {
-        // Wire schema `CatalogueReply.items` holds open JSON objects (`BTreeMap<String, Value>`).
-        let Ok(it) = serde_json::from_value::<RawCatalogueItem>(Value::Object(
-            raw.into_iter().collect(),
-        )) else {
-            continue;
-        };
-        let Some(e) = it.entry else { continue };
-        let surface = it.surface.unwrap_or_default();
-        if surface.is_empty() {
-            continue;
+/// What asks a host for a folder's names: those it has now, or (wait) once it has them all, or has waited a while.
+pub fn catalogue_request(folder: &str, wait: bool) -> Catalogue {
+    Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.to_owned()), wait: wait.then_some(true) }
+}
+
+/// The running databases' tables among the names (a name also known as something else keeps that, and gains this).
+fn add_tables(cat: &mut BTreeMap<String, Entry>, tables: &[Table]) {
+    for t in tables {
+        let arango = t.engine == "arango";
+        let what = if arango { "Database collection" } else { "Database table" };
+        let where_ = format!("{}, {}", t.database, t.engine);
+        let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
+            kind: "symbol".into(),
+            icon: Some("db".into()),
+            summary: format!("{} ({})", t.database, t.container),
+            ..Entry::default()
+        });
+        if arango && entry.icon.as_deref() == Some("db") {
+            entry.icon = Some("arango".into());
         }
-        let sources: Vec<(String, String)> = e
-            .sources
-            .into_iter()
-            .filter_map(|mut s| {
-                let first = s.first().cloned()?;
-                let second = s.get(1).cloned().unwrap_or_default();
-                s.clear();
-                Some((first, second))
-            })
-            .collect();
-        cat.insert(
-            surface,
-            Entry {
-                kind: e.kind.unwrap_or_else(|| "symbol".into()),
+        if !entry.sources.iter().any(|(w, _)| w == what) {
+            entry.sources.push((what.into(), where_));
+        }
+    }
+}
+
+/// A catalogue reply's names as their host lists them, the glossary's own first.
+pub fn catalogue_listed(reply: CatalogueReply) -> Vec<Listed> {
+    // Wire schema `CatalogueReply.items` holds open JSON objects (`BTreeMap<String, Value>`).
+    let read = |raw: BTreeMap<String, Value>| serde_json::from_value::<RawCatalogueItem>(Value::Object(raw.into_iter().collect())).ok();
+    reply.items.unwrap_or_default().into_iter().filter_map(|raw| {
+        let it = read(raw.into_iter().collect())?;
+        let surface = it.surface.filter(|s| !s.is_empty())?;
+        let saved = it.entry.is_none();
+        let e = it.entry.unwrap_or_default();
+        let mut sources: Vec<(String, String)> = e.sources.into_iter().filter_map(|s| {
+            let mut s = s.into_iter();
+            Some((s.next()?, s.next().unwrap_or_default()))
+        }).collect();
+        if sources.is_empty() {
+            sources.extend(it.what.map(|what| (what, String::new())));
+        }
+        let updated = || e.github.as_ref()?.updated.as_deref()?.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond() as f64 / 1000.);
+        Some(Listed {
+            canonical: it.canonical.unwrap_or_default(),
+            saved,
+            entry: Entry {
+                kind: e.kind.or(it.kind).unwrap_or_else(|| "symbol".into()),
                 hint: e.hint,
                 sources,
                 path: it.path,
+                line: it.line,
+                at: e.at.or_else(updated),
                 github: e.github,
+                icon: it.icon,
+                summary: it.summary.unwrap_or_default(),
             },
-        );
-    }
-    cat
+            surface,
+        })
+    }).collect()
+}
+
+/// A catalogue reply's names by name, those its glossary had left out (the glossary's read here itself): each one's
+/// kind and where it's known from. Signal's catalogue, and Record's # list (the folder's issues and pull requests).
+pub fn catalogue_entries(reply: CatalogueReply) -> BTreeMap<String, Entry> {
+    catalogue_listed(reply).into_iter().filter(|l| !l.saved).map(|l| (l.surface, l.entry)).collect()
 }

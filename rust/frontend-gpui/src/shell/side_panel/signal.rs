@@ -1,7 +1,6 @@
 //! Signal in Baude's window: frontend_gpui::signal_ui's (Record's reader's too), the window its host: its chat shown,
 //! the side panel's Git, Files and Signal pages, the chat's list laid out again as links change, md_links' links.
 
-use std::ops::Range;
 
 use client_core::{side_panel::Page, state::HostItem};
 use gpui::{App, Context, Entity, WeakEntity};
@@ -76,15 +75,11 @@ impl SignalHost for Shell {
         super::views::open_code(self, path, line, cx);
     }
 
-    fn signal_find_links(text: &str) -> Vec<(Range<usize>, String)> {
-        super::super::md_links::find_in_chat(text)
-    }
-
     fn signal_open_url(this: &WeakEntity<Self>, url: &str, cx: &mut App) {
         super::super::md_links::open(this, url, cx);
     }
 
-    fn signal_link_menu(this: &WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, window: &mut gpui::Window, cx: &mut App) {
-        super::super::md_links::signal_menu(this, link, at, window, cx);
+    fn signal_name_menu(this: &WeakEntity<Self>, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut gpui::Window, cx: &mut App) {
+        super::super::md_links::name_menu(this, copied, at, window, cx);
     }
 }

@@ -1,18 +1,21 @@
 //! What's written and picked and not sent as the app restarts itself (BaudeInternal#778), for
 //! rust/scenes/unfinished-restart.sh: BAUDE_SCENE_UNFINISHED (Asked, as JSON) is read by both processes. The first fills
-//! an agent's questions, an Inbox ask's form and reply, Meta's box and a form of Meta's, and restarts; the next says
+//! an agent's questions, an Inbox ask's form and reply, Meta's box and a form of Meta's, asks on the side of a chat, and restarts; the next says
 //! what came back, and draws it. Its windows stay off the screen.
 use std::time::{Duration, Instant};
 
 use client_core::{
     restart::Unfinished,
-    side_panel::tasks::{Field, FormValue},
+    side_panel::{
+        Page,
+        tasks::{Field, FormValue},
+    },
     state::HostItem,
 };
 use frontend_gpui::meta_forms::MetaFormsOps as _;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 
-use super::Shell;
+use super::{Shell, side_panel::side_questions};
 
 const ASKED: &str = "BAUDE_SCENE_UNFINISHED";
 /// What the first process had, as JSON: set for the next one.
@@ -73,13 +76,16 @@ async fn wait_for<T>(owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, wha
 
 /// The window as the ask's page, and as its chat with Meta over it.
 async fn shots(name: String, ask: &HostItem, owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
-    for page in ["inbox", "chat", "meta"] {
+    for page in ["inbox", "chat", "side", "meta"] {
         let _ = owner.update(cx, |s, cx| {
             s.view.inbox_open = page == "inbox";
             if page == "inbox" {
                 s.open_ask(ask.clone(), cx);
             }
             s.voice.drawer = page == "meta";
+            if page == "side" {
+                s.show_page(Page::SideQuestions, cx);
+            }
             cx.notify();
         });
         cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -96,6 +102,21 @@ async fn shots(name: String, ask: &HostItem, owner: &WeakEntity<Shell>, cx: &mut
 }
 
 async fn fill_and_restart(asked: Asked, ask: HostItem, fields: Vec<Field>, owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
+    // (one asked on the side and answered, and one being typed)
+    let _ = owner.update(cx, |s, cx| {
+        s.view.inbox_open = false;
+        side_questions::ask(s, "Which session has waited longest?", cx);
+    });
+    wait_for(owner, cx, "the side question's answer", |s| {
+        side_questions::kept(s).iter().any(|(_, q)| q.list.iter().any(|q| !q.past.is_empty() && q.draft.is_empty())).then_some(())
+    })
+    .await;
+    let _ = owner.update(cx, |s, cx| {
+        super::side_panel::lists::with(s, cx, |chat, _, _| {
+            chat.questions.list[0].draft = "And the one after it?".into();
+            chat.questions.draft = "Did the nightly build pass?".into();
+        });
+    });
     let page = ask.clone();
     let _ = owner.update(cx, |s, cx| {
         s.view.inbox_open = true;
@@ -154,6 +175,7 @@ async fn came_back(asked: Asked, had: Unfinished, ask: HostItem, owner: &WeakEnt
     said("Meta's form", now.meta_forms == had.meta_forms);
     said("the Inbox reply", now.replies == had.replies);
     said("the files on it", now.reply_files == had.reply_files);
+    said("the side questions", !had.side_questions.is_empty() && now.side_questions == had.side_questions);
     said("the ask's form", now.answers == had.answers);
     // (in their form, not only kept for it)
     said("the questions", now.questions == had.questions && waiting == 0);

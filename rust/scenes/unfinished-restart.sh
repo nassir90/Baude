@@ -1,5 +1,6 @@
 # SCENE_SETUP for scenes.sh: what's written and picked and not sent as the app restarts (BaudeInternal#778): an agent's
-# questions half answered, an Inbox ask's form and reply with files on it, Meta's box and a form of Meta's.
+# questions half answered, an Inbox ask's form and reply with files on it, Meta's box and a form of Meta's, a
+# side question answered and what's typed under it and over it.
 #
 #   ASKING=form SHOT=chat SCENE_SETUP=rust/scenes/unfinished-restart.sh rust/scenes/scenes.sh OUT
 #
@@ -28,6 +29,6 @@ for case in ${CASES:-menu itself}; do
     wait "$app" 2>/dev/null || status=1
     echo "== $case"
     grep "unfinished-scene\|panicked" "$out/$case.log" || true
-    [ "$(grep -c "unfinished-scene.*: back$" "$out/$case.log")" = 6 ] || status=1
+    [ "$(grep -c "unfinished-scene.*: back$" "$out/$case.log")" = 7 ] || status=1
 done
 exit $status

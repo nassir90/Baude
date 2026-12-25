@@ -365,12 +365,18 @@ impl SideQuestion {
     fn kept(&self, live: &[LiveMessage]) -> KeptQuestion {
         let said = self.said(live);
         let starting = self.session.is_none() && self.past.is_empty() && self.refused.is_none();
+        let mut past: Vec<_> = said.thread.live.into_iter().filter(|f| f.kind == LiveKind::Other).collect();
         let unanswered = (said.busy || starting).then(|| self.asks.last().map_or(&self.question, |a| &a.text));
         let draft = match unanswered {
-            Some(text) if self.draft.trim().is_empty() => crate::markdown_box::with_bullets(text),
+            Some(text) if self.draft.trim().is_empty() => {
+                // (its turn, and what had come of it, go with it)
+                let turn = past.iter().rposition(|f| yours(f).is_some()).unwrap_or(0);
+                past.truncate(turn.max(self.past.len()));
+                crate::markdown_box::with_bullets(text)
+            }
             _ => self.draft.clone(),
         };
-        let past = said.thread.live.iter().filter(|f| f.kind == LiveKind::Other).map(|f| f.json().to_owned()).collect();
+        let past = past.iter().map(|f| f.json().to_owned()).collect();
         KeptQuestion { question: self.question.clone(), past, draft, expanded: self.expanded }
     }
 }
@@ -409,8 +415,9 @@ impl ChatQuestions {
         Self { shown: kept.shown.and_then(|at| list.get(at)).map(|q| q.key), list, draft: kept.draft, next }
     }
 
-    /// Whether an automatic restart waits for something here: words typed and not asked, or an answer still coming. live: a question's session's messages, none left once its host's connection is
-    /// lost: that answer isn't coming any more.
+    /// Whether an automatic restart waits for something here: words typed and not asked, or an answer still coming.
+    /// live: a question's session's messages, none left once its host's connection is lost: that answer isn't coming
+    /// any more.
     pub fn unfinished(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> bool {
         let typed = |text: &str| !text.trim().is_empty();
         let answering = |q: &SideQuestion| {
@@ -617,6 +624,11 @@ mod tests {
         let now = q.said(&[said("so"), result()]);
         assert_eq!(now.follow_ups.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["sure?", "and?"]);
         assert_eq!(now.thread.live.iter().filter_map(theirs).collect::<Vec<_>>(), ["because", "yes", "so"]);
+        // (restarted as one's being answered: what was asked back in the box, not in the thread too)
+        q.asks.push(Asked::new("then?".into(), 2));
+        let kept = q.kept(&[said("so"), result(), said("wel")]);
+        assert_eq!((kept.past.len(), kept.draft.as_str()), (8, "then?"));
+        q.asks.pop();
         // (restarted again: all of it kept)
         assert_eq!(q.kept(&[said("so"), result()]).past.len(), 7 + 1);
         assert_eq!(SideQuestion::default().opening("why?"), format!("{PREFACE}why?"));

@@ -1077,7 +1077,7 @@ fn revision_recovers_its_own_original_and_page() {
         id: "p".into(), name: "mcp__app__propose_edit".into(),
         input: serde_json::json!({"page":"Work:Launch","old_text":"Monday","new_text":"Friday"}),
         output: Some("Edit e1 to Work:Launch shown on the page".into()),
-        description: String::new(), body: String::new(), images: vec![], failed: false, ended: true, interrupted: false,
+        description: String::new(), body: String::new(), images: vec![], failed: false, ended: true, interrupted: false, background: None,
     };
     assert_eq!(cards.read(&call, &[]).unwrap().page, "Launch");
     let original = call.clone();

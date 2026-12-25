@@ -98,6 +98,7 @@ use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod cycle_probe;
+mod bar_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
@@ -281,7 +282,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let wait = launch.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok()).unwrap_or(0);
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
-                || cycle_probe::rest(&launch.scene).is_some();
+                || cycle_probe::rest(&launch.scene).is_some()
+                || bar_probe::step(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
@@ -1812,6 +1814,12 @@ impl Shell {
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(step) = bar_probe::step(&launch.scene) {
+            Self::bar_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(by) = bar_probe::scrolled(&launch.scene) {
+            Self::bar_scrolled(by, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);

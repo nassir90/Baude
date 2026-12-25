@@ -877,6 +877,7 @@ pub(super) struct Quad {
     tree: Node,
     browsers: BTreeMap<u32, Browser>,
     terminals: BTreeMap<u32, (Entity<TermView>, gpui::Subscription)>,
+    pub(super) agents: BTreeMap<u32, super::agent_pane::AgentPane>,
     /// The gap the pointer's over.
     hovered: Option<Grip>,
     /// The panes' room as last drawn (its width and height), and its top left in the window (an Alt drag's place in it).
@@ -939,6 +940,7 @@ impl Quad {
             tree: Node::Pane(PaneId::MAIN),
             browsers: BTreeMap::new(),
             terminals: BTreeMap::new(),
+            agents: BTreeMap::new(),
             hovered: None,
             size: Default::default(),
             origin: Default::default(),
@@ -1062,7 +1064,7 @@ impl Shell {
         let host = host.map_or_else(|| here.clone(), Ok)?;
         let quad = self.quad.as_ref().ok_or("No panes here")?;
         match kind {
-            Kind::Chat => Err("A chat's pane is its well".into()),
+            Kind::Chat | Kind::Subagent => Err("Say which chat or subagent the pane shows".into()),
             Kind::Browser => {
                 let slot = panes::free(quad.browsers.values().filter_map(|b| match b {
                     Browser::Here(_, slot, _) => Some(*slot),
@@ -1127,8 +1129,8 @@ impl Shell {
         }
     }
 
-    /// A new browser's or terminal's number: never one a closed pane had, which Meta may still name.
-    fn next_pane(&mut self) -> u32 {
+    /// A new browser's, terminal's or subagent's number: never one a closed pane had, which Meta may still name.
+    pub(super) fn next_pane(&mut self) -> u32 {
         self.panes_made += 1;
         self.panes_made
     }
@@ -1145,6 +1147,7 @@ impl Shell {
         match (id, self.quad.as_mut()) {
             (PaneId::Chat(n), _) => self.drop_well(n, cx),
             (PaneId::Browser(n), Some(q)) => drop(q.browsers.remove(&n)),
+            (PaneId::Subagent(n), Some(q)) => drop(q.agents.remove(&n)),
             (PaneId::Terminal(n), Some(q)) => {
                 if let Some((term, _)) = q.terminals.remove(&n) {
                     Self::stop_terminals(&term, cx);
@@ -1182,12 +1185,35 @@ impl Shell {
     /// A pane as Meta reads it.
     fn pane_said(&self, id: PaneId, cx: &gpui::App) -> PaneSpec {
         let (title, host) = self.pane_title(id, cx);
-        let chat = match id {
-            PaneId::Chat(n) => self.well_chat(n).map(|c| c.id).filter(|c| !c.is_empty()),
+        let agent = match id {
+            PaneId::Subagent(n) => self.quad.as_ref().and_then(|q| q.agents.get(&n)),
             _ => None,
         };
+        let chat = match id {
+            PaneId::Chat(n) => self.well_chat(n).map(|c| c.id).filter(|c| !c.is_empty()),
+            _ => agent.map(|a| a.chat.id.clone()),
+        };
+        // (a subagent's is said: chats on two hosts may have one id)
         let host = host.filter(|_| !matches!(id, PaneId::Chat(_)));
-        PaneSpec { pane: Some(id), kind: Some(id.kind()), host, chat, title: Some(title), focused: false }
+        PaneSpec { pane: Some(id), kind: Some(id.kind()), host, chat, subagent: agent.map(|a| a.call.clone()), title: Some(title), focused: false }
+    }
+
+    /// The chat a subagent's pane says it's in: on the host it names, else on this machine if it has that chat, else
+    /// wherever it is.
+    fn subagent_chat(&self, pane: &PaneSpec) -> Result<client_core::state::HostItem, String> {
+        let chat = pane.chat.as_deref().unwrap_or_default();
+        let on: Vec<String> = self
+            .network
+            .read(|app| app.hosts.remotes.iter().filter(|(_, h)| h.chats.iter().any(|c| c.id == chat)).map(|(key, _)| key.clone()).collect());
+        let host = match &pane.host {
+            Some(name) => on.iter().find(|key| key.eq_ignore_ascii_case(name) || self.res_host_name(key).eq_ignore_ascii_case(name)),
+            None => on.iter().find(|key| Some(*key) == self.frame.local.as_ref()),
+        };
+        match (host, &pane.host) {
+            (Some(host), _) => Ok(client_core::state::HostItem { host: host.clone(), id: chat.to_owned() }),
+            (None, None) => self.chat_named(Some(chat)),
+            (None, Some(name)) => Err(format!("{name} has no chat {chat}.")),
+        }
     }
 
     /// A pane's title (a chat's name, a page's title), and its host's name.
@@ -1218,6 +1244,10 @@ impl Shell {
                     .and_then(|q| q.terminals.get(&n))
                     .and_then(|(t, _)| t.read(cx).pane.read(cx).current().map(|t| t.read(cx).host_label()));
                 (say("multiplex.terminal_menu", &[]), host)
+            }
+            PaneId::Subagent(n) => {
+                let host = q.and_then(|q| q.agents.get(&n)).map(|a| self.res_host_name(&a.chat.host));
+                (self.agent_pane_said(n).map(|(_, title, _)| title).unwrap_or_default(), host)
             }
         }
     }
@@ -1250,6 +1280,7 @@ impl Shell {
         for p in spec.panes().into_iter().filter(|p| p.pane.is_none_or(|id| !old.contains(&id))) {
             match p.kind {
                 Some(Kind::Chat) => chats.push(p.chat.as_deref().map(|c| self.chat_named(Some(c))).transpose()?),
+                Some(Kind::Subagent) => chats.push(Some(self.subagent_chat(p)?)),
                 _ => drop(self.pane_host(p.host.as_deref())?),
             }
         }
@@ -1263,6 +1294,10 @@ impl Shell {
             }
             let id = match p.kind {
                 Some(Kind::Chat) => PaneId::Chat(self.new_well(chats.next().flatten(), None, window, cx)),
+                Some(Kind::Subagent) => {
+                    let (chat, call) = chats.next().flatten().zip(p.subagent.clone()).ok_or("Say which subagent the pane shows")?;
+                    self.agent_pane_open(chat, call, cx)?
+                }
                 kind => {
                     let host = self.pane_host(p.host.as_deref())?;
                     self.pane_open(kind.unwrap_or(Kind::Terminal), Some(host), None, false, window, cx)?
@@ -1342,6 +1377,23 @@ impl Shell {
         opened.map(|_| ())
     }
 
+    /// A subagent in a pane beside another, given the keys.
+    pub(super) fn agent_beside(&mut self, chat: client_core::state::HostItem, call: String, base: PaneId, side: Side, cx: &mut Context<Self>) -> Result<PaneId, String> {
+        // (a chat in a window of its own isn't among these panes)
+        let base = self.pane_named(&base.to_string()).unwrap_or(PaneId::MAIN);
+        if self.quad.as_ref().is_some_and(|q| q.tree.panes().len() >= panes::MOST) {
+            return Err(say("tiles.full", &[("n", (panes::MOST as i64).into())]));
+        }
+        self.quad.get_or_insert_with(Quad::alone);
+        let new = self.agent_pane_open(chat, call, cx)?;
+        if let Some(q) = self.quad.as_mut() {
+            q.tree = q.tree.clone().beside(base, new, side);
+        }
+        self.pane_active(new, cx);
+        self.panes_changed(cx);
+        Ok(new)
+    }
+
     /// A pane closed: those beside it take its room. The window's own chat stays.
     pub(super) fn close_pane(&mut self, pane: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let id = self.pane_named(pane)?;
@@ -1387,6 +1439,7 @@ impl Shell {
         const LAST: std::time::Duration = std::time::Duration::from_secs(60);
         let Some(mut r) = self.restoring.take() else { return };
         let there = |p: &PaneSpec| match (p.kind, &p.chat, &p.host) {
+            (Some(Kind::Subagent), ..) => self.subagent_chat(p).is_ok(),
             (Some(Kind::Chat), Some(chat), _) => self.chat_named(Some(chat)).is_ok(),
             (Some(Kind::Chat), None, _) => true,
             (_, _, Some(host)) => self.pane_host(Some(host)).is_ok(),
@@ -1438,6 +1491,7 @@ impl Shell {
                                 term.read(cx).pane.clone().update(cx, |p, cx| p.focus_current(cx));
                             }
                         }
+                        PaneId::Subagent(n) => self.agent_pane_focus(n, window, cx),
                         PaneId::Browser(_) => {}
                     }
                     self.pane_active(id, cx);
@@ -1517,10 +1571,20 @@ impl Shell {
         // (this machine's own not said: only another's tells anything)
         let here = self.frame.local.as_ref().map(|k| self.res_host_name(k));
         let host = host.filter(|h| Some(h) != here.as_ref());
+        // (a subagent's: how it's going in its icon's place, and the chat it's in)
+        let agent = match id {
+            PaneId::Subagent(n) => self.agent_pane_said(n),
+            _ => None,
+        };
+        let host = match &agent {
+            Some((_, _, chat)) => Some([Some(chat.clone()), host].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+            None => host,
+        };
         let icon = match id {
             PaneId::Chat(_) => "baude/baude-app-baude-symbolic.svg",
             PaneId::Browser(_) => "adwaita/web-browser-symbolic.svg",
             PaneId::Terminal(_) => "adwaita/utilities-terminal-symbolic.svg",
+            PaneId::Subagent(_) => "adwaita/system-users-symbolic.svg",
         };
         let button = |name: &'static str, path: &'static str, tip: String| {
             div()
@@ -1547,7 +1611,10 @@ impl Shell {
             .pl(px(10.))
             .pr(px(4.))
             .text_size(px(Metrics::of(&self.package).caption))
-            .child(super::view::tinted(icon, theme.muted_foreground))
+            .child(match agent.and_then(|(mark, ..)| mark) {
+                Some(mark) => frontend_gpui::ui::mark(mark, &theme),
+                None => super::view::tinted(icon, theme.muted_foreground).into_any_element(),
+            })
             .child(div().flex_shrink_1().min_w_0().truncate().child(title))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).children(host))
             .children(term.map(|term| {
@@ -1572,6 +1639,7 @@ impl Shell {
         match id {
             PaneId::MAIN => main.take().unwrap_or_else(empty),
             PaneId::Chat(n) => self.draw_well(n, window, cx),
+            PaneId::Subagent(n) => self.agent_pane_body(n, width as f32, window, cx),
             PaneId::Terminal(n) => self.quad.as_ref().and_then(|q| q.terminals.get(&n)).map_or_else(empty, |(t, _)| t.clone().into_any_element()),
             PaneId::Browser(n) => match self.quad.as_ref().and_then(|q| q.browsers.get(&n)) {
                 Some(Browser::Here(view, ..)) => {

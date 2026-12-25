@@ -398,6 +398,7 @@ impl Record {
             let _ = me.update(cx, |this, cx| {
                 (this.right_open, this.right_page) = (true, 0);
                 (this.settings_open, this.app_dialog) = (false, None);
+                this.dialog_took = None;
                 // (its programs go on)
                 if let Some(terminal) = this.terminal.clone().filter(|t| t.read(cx).over_window()) {
                     terminal.update(cx, |t, cx| t.hide(cx));

@@ -1,10 +1,11 @@
 {
-  "description": "The main area in panes (tiling.Tiles): the chat's pane, always there and never closed, and beside it Multiplex terminals and a host's Emission, in rows and columns of any depth, laid out by Meta (layout, set_layout). With one pane the window is as it always was.",
+  "description": "The main area in panes (tiling.Tiles): the chat's pane, always there and never closed, and beside it more chats, Multiplex terminals, a host's Emission and subagents' transcripts, in rows and columns of any depth, laid out by Meta (layout, set_layout). With one pane the window is as it always was.",
   "apps": [
     "baude"
   ],
   "opens": [
-    "Meta's set_layout (Meta shell or Meta's page): \"put a terminal on the right\", \"two browsers side by side\""
+    "Meta's set_layout (Meta shell or Meta's page): \"put a terminal on the right\", \"two browsers side by side\"",
+    "The Subagents page's Open in a Pane, on a subagent's page"
   ],
   "copy": [
     "tiles"
@@ -55,6 +56,35 @@
           "source": [
             {
               "issue": "BaudeInternal#574"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "subagent pane",
+      "shows": "A subagent's transcript, as its page in the side panel shows it, whichever chat it's in, open or not: drawn as the main chat is, kept at its newest till it's scrolled up, filling in as the subagent works. Its bar: its status mark in place of an icon (a spinner while it runs), what it was started for, then the chat it's in, dimmed (and its host, where that's another machine). One that's over stays till its pane's closed.",
+      "actions": [
+        {
+          "by": "Meta's set_layout, {\"kind\": \"subagent\", \"subagent\": id}",
+          "does": "Lays it out with the other panes; app_index subagents lists those running in every chat"
+        },
+        {
+          "by": "key Ctrl+F / ⌘F",
+          "does": "opens a find bar inside this transcript"
+        }
+      ],
+      "decisions": [
+        {
+          "said": "find every running subagent and organise them in a grid for me",
+          "rule": "A subagent running in any chat can have a pane of its own, and Meta can find and lay out all of them.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            },
+            {
+              "issue": "BaudeInternal#760"
             }
           ]
         }

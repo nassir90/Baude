@@ -37,6 +37,21 @@ impl Drop for VoiceLease {
     }
 }
 
+/// When a key was last pressed and not seen let go: a press again soon after is it held, going again. (A key-up can be
+/// lost as the window's left, so one long after isn't: the longest wait before a key repeats is 2 s.)
+#[derive(Default)]
+struct LastPress(Option<std::time::Instant>);
+
+impl LastPress {
+    fn again(&mut self, now: std::time::Instant) -> bool {
+        self.0.replace(now).is_some_and(|at| now.duration_since(at) < Duration::from_millis(2500))
+    }
+
+    fn let_go(&mut self) {
+        self.0 = None;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Voice {
     pub(super) draft_target: Option<gpui::EntityId>,
@@ -74,7 +89,8 @@ pub(super) struct Voice {
     /// key-up, even once what it began is over (a hold abandoned, a send done).
     pub(super) space_down: bool,
     /// When the chat's box last had an Enter, till its key-up: another soon after is that one held.
-    enter_at: Option<std::time::Instant>,
+    enter_at: LastPress,
+    space_at: LastPress,
     pub(super) dictation: Option<baude_voice::Dictation>,
     pub(super) dictation_owner: Option<HostItem>,
     /// A restart's dictation, till its chat's box is back to go on in (voice_restart.rs).
@@ -101,6 +117,16 @@ impl Voice {
             ..Default::default()
         }
     }
+    /// A key down in the window: whether it's Space held, going again. (X11 repeats only the key pressed last, so any
+    /// other key ends that)
+    fn space_again(&mut self, key: &str, now: std::time::Instant) -> bool {
+        if key != "space" {
+            self.space_at.let_go();
+            return false;
+        }
+        self.space_at.again(now)
+    }
+
     /// The field a live caption's drawn in, holding it: laid out as the draft is, its newest lines in sight.
     pub(super) fn caption_field(&self, caption: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
         let (field, last) = self.caption.get_or_init(|| (cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).shown_only()
@@ -481,11 +507,17 @@ impl Shell {
         ""
     }
 
+    /// The window left: its keys are let go elsewhere, their key-ups never seen here.
+    pub(super) fn window_left(&mut self) {
+        self.voice.space_at.let_go();
+    }
+
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         if ev.keystroke.key == "space" {
             self.voice.space_down = false;
+            self.voice.space_at.let_go();
         } else if ev.keystroke.key == "enter" {
-            self.voice.enter_at = None;
+            self.voice.enter_at.let_go();
         }
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
@@ -510,10 +542,9 @@ impl Shell {
         }
     }
 
-    /// An Enter in the chat's box: whether it's one held, going again. (an action doesn't say; a key-up can be lost as the
-    /// window's left, so one long after isn't: the longest wait before a key repeats is 2 s)
+    /// An Enter in the chat's box: whether it's one held, going again (an action doesn't say).
     pub(super) fn enter_again(&mut self) -> bool {
-        self.voice.enter_at.replace(std::time::Instant::now()).is_some_and(|at| at.elapsed() < Duration::from_millis(2500))
+        self.voice.enter_at.again(std::time::Instant::now())
     }
 
     /// Enter in the chat's box while it's dictated into: what's in it sent, as by Space held, and the dictation goes on.
@@ -544,9 +575,12 @@ impl Shell {
 
     pub(super) fn voice_key_down(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = &ev.keystroke;
+        // (under X11 gpui says no key's held: each time Space goes again comes as a press of its own, BaudeInternal#800)
+        let again = self.voice.space_again(&key.key, std::time::Instant::now());
+        let held = ev.is_held || (again && cx.compositor_name() == "X11");
         // (a fresh Space (not a repeat) with a hold still pending: its key-up was lost; dropped, doing nothing, never
         // left swallowing every Space after or firing what it reached on the next)
-        if key.key == "space" && !ev.is_held {
+        if key.key == "space" && !held {
             // (a fresh press: whatever the last one began, its key-up was seen or lost)
             self.voice.space_down = false;
             if baude_voice::Dictation::drop_stale(&mut self.voice.dictation) {
@@ -565,7 +599,7 @@ impl Shell {
             && let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
             // (a Call's turn: Enter sends it, as Space does, when the box is empty)
             call.send_turn();
-        } else if key.key == "space" && !ev.is_held && plain
+        } else if key.key == "space" && !held && plain
             && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
             // (Space in the box being dictated into: held, sent; Shift+Space held, sent now; let go too soon, nothing)
             if let Some(d) = self.voice.dictation.as_mut() { d.press_send(key.modifiers.shift); }
@@ -573,11 +607,11 @@ impl Shell {
         } else if key.key != "space" || !plain
             // (a dictation stopped and finishing its last words isn't the box's: its Space types)
             || !((self.voice.dictation.as_ref().is_some_and(|d| !d.finishing()) && self.dictation_focused(window, cx))
-                || (ev.is_held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
+                || (held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
                     && self.composer.read(cx).value().is_empty()
                     && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window))))
                 // (never a new hold over a dictation going in another box)
-                || (!ev.is_held && self.voice.dictation.is_none() && self.hold_space(None, key.modifiers.shift, window, cx))) {
+                || (!held && self.voice.dictation.is_none() && self.hold_space(None, key.modifiers.shift, window, cx))) {
             return false;
         }
         window.prevent_default();
@@ -1867,6 +1901,30 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn space_after_another_key_is_a_press_of_its_own() {
+        let (mut voice, start) = (Voice::default(), std::time::Instant::now());
+        let mut key = |key, ms| voice.space_again(key, start + Duration::from_millis(ms));
+        assert!(!key("space", 0));
+        assert!(key("space", 660));
+        // (its key-up named by another symbol, Shift+Space's on some layouts, so not known for it; a letter typed)
+        assert!(!key("a", 700));
+        assert!(!key("space", 800));
+    }
+
+    #[test]
+    fn a_key_going_again_is_held_till_its_let_go() {
+        let (mut key, start) = (LastPress::default(), std::time::Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        // (held: X11 says each repeat as a press, the first after the desktop's wait)
+        assert_eq!([0, 660, 700, 740].map(|ms| key.again(at(ms))), [false, true, true, true]);
+        // (let go, and tapped at once)
+        key.let_go();
+        assert!(!key.again(at(800)));
+        // (its key-up lost as another window was gone to)
+        assert!(!key.again(at(9000)));
+    }
+
     #[test]
     fn approval_requires_explicit_words() {
         assert_eq!(decision("Approve request."), Some(true));

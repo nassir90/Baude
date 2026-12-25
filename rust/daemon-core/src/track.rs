@@ -33,6 +33,17 @@ pub(crate) struct Track {
     /// Agent call id -> (its parent call, whether it was asked to run in the background).
     agent_calls: BTreeMap<String, (Option<String>, bool)>,
     background_agents: BTreeSet<String>,
+    /// The subagents running, by their Agent call.
+    running_agents: BTreeMap<String, RunningAgent>,
+}
+
+/// A subagent running: what it was started for, its kind, since when, and its task once that's said.
+#[derive(Clone, Debug, Default)]
+struct RunningAgent {
+    what: String,
+    kind: Option<String>,
+    since: f64,
+    task: Option<String>,
 }
 
 /// An id an agent gives, if it's one.
@@ -57,6 +68,12 @@ impl Track {
                     if AGENT_TOOLS.contains(&name) {
                         let background = c.input.get("run_in_background") == Some(&serde_json::Value::Bool(true));
                         self.agent_calls.insert(cid.to_owned(), (parent.clone(), background));
+                        if let Some(id) = given_id(Some(cid)) {
+                            let kind = c.input_str("subagent_type").filter(|k| !k.is_empty()).map(str::to_owned);
+                            let what = what(c.input_str("description"), c.input_str("prompt"));
+                            self.running_agents.entry(id).or_insert(RunningAgent { what, kind, since: now(), task: None });
+                            changed = true;
+                        }
                     } else if COMMAND_TOOLS.contains(&name) && !self.calls.contains_key(cid) {
                         self.calls.insert(
                             cid.to_owned(),
@@ -82,6 +99,17 @@ impl Track {
                     let call = self.calls.remove(&tid);
                     changed |= call.is_some();
                     let text = &c.content;
+                    // (its call's answered: it's over, unless its task goes on. One that failed or was stopped has no
+                    // notification to come)
+                    let failed = c.is_error == Some(true);
+                    if self.running_agents.get(&tid).is_some_and(|a| failed || a.task.is_none()) && !text.contains("Async agent launched") {
+                        if failed {
+                            self.agent_tasks.retain(|_, agent| agent.as_ref() != Some(&tid));
+                            self.background_agents.remove(&tid);
+                        }
+                        self.agent_over(&tid);
+                        changed = true;
+                    }
                     if let Some(call) = &call
                         && let Some(task) = backgrounded(text)
                         && !self.tasks.contains_key(&task)
@@ -96,6 +124,9 @@ impl Track {
                         && let Some(agent) = async_agent(text)
                         && !self.agent_tasks.contains_key(&agent)
                     {
+                        if let Some(running) = self.running_agents.get_mut(&tid) {
+                            running.task = Some(agent.clone());
+                        }
                         self.agent_tasks.insert(agent, Some(tid.clone()));
                         self.background_agents.insert(tid);
                         changed = true;
@@ -110,6 +141,14 @@ impl Track {
                 if said.subtype_is("task_started") && said.task_type.as_deref() == Some("local_agent") {
                     changed |= !self.agent_tasks.contains_key(task);
                     self.agent_tasks.insert(task.to_owned(), tool.clone());
+                    if let Some(tool) = &tool {
+                        let described = what(said.description.as_deref(), None);
+                        let running = self
+                            .running_agents
+                            .entry(tool.clone())
+                            .or_insert_with(|| RunningAgent { what: described, since: now(), ..RunningAgent::default() });
+                        running.task = given_id(Some(task));
+                    }
                     let (over, background) =
                         tool.as_deref().and_then(|t| self.agent_calls.get(t)).cloned().unwrap_or((None, false));
                     if let Some(tool) = tool
@@ -136,6 +175,7 @@ impl Track {
                     if let Some(agent) = self.agent_tasks.remove(task) {
                         changed = true;
                         if let Some(agent) = &agent {
+                            self.agent_over(agent);
                             self.background_agents.remove(agent);
                         }
                         self.calls.retain(|_, c| c.parent != agent);
@@ -152,11 +192,37 @@ impl Track {
                     .collect();
                 self.calls.retain(|k, _| keep.contains(k));
                 changed = self.calls.len() != before;
+                // (one whose task hasn't said it's over is running still, as running_tasks has it)
+                let over: Vec<String> = self
+                    .running_agents
+                    .iter()
+                    .filter(|(id, a)| a.task.is_none() && !self.in_background_agent(Some(id)))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                changed |= !over.is_empty();
+                for id in over {
+                    self.running_agents.remove(&id);
+                }
             }
             _ => {}
         }
         self.order.retain(|k| self.calls.contains_key(k));
         changed
+    }
+
+    /// A subagent's over, and those it started that weren't sent to the background.
+    fn agent_over(&mut self, id: &str) {
+        self.running_agents.remove(id);
+        let under: Vec<String> = self
+            .running_agents
+            .keys()
+            .filter(|k| !self.background_agents.contains(*k))
+            .filter(|k| self.agent_calls.get(*k).is_some_and(|(p, _)| p.as_deref() == Some(id)))
+            .cloned()
+            .collect();
+        for id in under {
+            self.agent_over(&id);
+        }
     }
 
     fn in_background_agent(&self, tool: Option<&str>) -> bool {
@@ -206,6 +272,23 @@ impl Track {
             .collect()
     }
 
+    /// The subagents running, as a listing says them, oldest first.
+    pub fn running_subagents(&self) -> Vec<baude_wire::types::Subagent> {
+        let mut running: Vec<_> = self.running_agents.iter().collect();
+        running.sort_by(|a, b| a.1.since.total_cmp(&b.1.since));
+        running
+            .into_iter()
+            .map(|(id, a)| baude_wire::types::Subagent {
+                id: id.clone(),
+                task: a.task.clone(),
+                what: Some(a.what.clone()),
+                kind: a.kind.clone(),
+                since: Some(crate::state::number(a.since)),
+                parent: self.agent_calls.get(id).and_then(|(p, _)| p.clone()),
+            })
+            .collect()
+    }
+
     /// The subagents running in the background, by id.
     pub fn background_agents(&self) -> Vec<String> {
         self.background_agents.iter().cloned().collect()
@@ -216,7 +299,8 @@ impl Track {
             && self.tasks.is_empty()
             && self.agent_tasks.is_empty()
             && self.agent_calls.is_empty()
-            && self.background_agents.is_empty())
+            && self.background_agents.is_empty()
+            && self.running_agents.is_empty())
     }
 
     /// Its claude's gone: nothing it ran is running. The task_ids of background tasks and subagents that were.
@@ -296,5 +380,44 @@ mod tests {
         assert_eq!(t.running_tasks(), ["a9", "bash_1"]);
         follow(&mut t, json!({"type":"system","subtype":"task_notification","task_id":"bash_1"}));
         assert_eq!(t.forget(), ["a9"]);
+    }
+
+    /// BaudeInternal#760: each subagent running is listed by its call, one started by another under it, till it ends.
+    #[test]
+    fn running_subagents_are_listed_till_they_end() {
+        let mut t = Track::default();
+        let start = |id: &str, parent: Option<&str>, background: bool| {
+            json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "tool_use", "id": id, "name": "Agent",
+                "input": {"description": format!("Look into {id}"), "subagent_type": "Explore", "run_in_background": background}}]}})
+        };
+        let ids = |t: &Track| t.running_subagents().into_iter().map(|a| a.id).collect::<BTreeSet<_>>();
+        let set = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        assert!(t.follow(&Said::of(&start("fore", None, false))));
+        follow(&mut t, start("under", Some("fore"), false));
+        follow(&mut t, start("back", None, true));
+        assert_eq!(ids(&t), set(&["fore", "under", "back"]));
+        let under = t.running_subagents().into_iter().find(|a| a.id == "under").unwrap();
+        assert_eq!((under.parent.as_deref(), under.what.as_deref(), under.kind.as_deref()), (Some("fore"), Some("Look into under"), Some("Explore")));
+        follow(&mut t, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "back", "content": "Async agent launched. agentId: a7 (internal)"}]}}));
+        // (its answer ends it, and one it left unfinished)
+        follow(&mut t, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "fore", "content": "Done"}]}}));
+        assert_eq!(ids(&t), set(&["back"]));
+        // (one in the background goes on past the turn; one that isn't doesn't)
+        follow(&mut t, start("cut", None, false));
+        follow(&mut t, json!({"type": "result"}));
+        assert_eq!(ids(&t), set(&["back"]));
+        assert_eq!(t.running_subagents()[0].task.as_deref(), Some("a7"));
+        follow(&mut t, json!({"type": "system", "subtype": "task_notification", "task_id": "a7"}));
+        assert!(ids(&t).is_empty());
+        follow(&mut t, json!({"type": "system", "subtype": "task_started", "task_id": "a8", "task_type": "local_agent", "tool_use_id": "told", "description": "Told of"}));
+        assert_eq!(t.running_subagents()[0].what.as_deref(), Some("Told of"));
+        // (one whose task goes on past its answer does; one that failed is over, its task with it)
+        follow(&mut t, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "told", "content": "Started"}]}}));
+        assert_eq!(ids(&t), set(&["told"]));
+        follow(&mut t, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "told", "content": "It failed", "is_error": true}]}}));
+        assert!(ids(&t).is_empty() && t.agent_tasks.is_empty());
+        follow(&mut t, start("last", None, false));
+        t.forget();
+        assert!(ids(&t).is_empty());
     }
 }

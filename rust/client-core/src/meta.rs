@@ -823,6 +823,31 @@ impl Journal {
         Some(change)
     }
 
+    /// change, as undoing (or redoing) action leaves things with the others done and undone as they are: a theme's files
+    /// as the last save of it standing left them, else as they were before the first; a look back to the one before
+    /// it only while that one's standing.
+    fn settled(&self, action: &Action, mut change: Change, undo: bool) -> Change {
+        let actions = self.actions.borrow();
+        let stands = |a: &Action| if a.id == action.id { !undo } else { !a.undone };
+        match &mut change {
+            Change::Theme(saved) => {
+                let saves: Vec<_> = actions.iter().filter_map(|a| match &a.change {
+                    Change::Theme(s) if s.same(saved) => Some((stands(a), s)),
+                    _ => None,
+                }).collect();
+                saved.settle(&saves);
+            }
+            Change::Preview { before, .. } => {
+                let shown = |a: &&Action| matches!(&a.change, Change::Preview { after, .. } if after == before);
+                if !actions.iter().take_while(|a| a.id != action.id).any(|a| shown(&a) && stands(a)) {
+                    *before = None;
+                }
+            }
+            _ => {}
+        }
+        change
+    }
+
     /// Those actions kept: out of the changes bar.
     pub fn keep(&self, ids: &[String]) {
         for a in self.actions.borrow_mut().iter_mut().filter(|a| ids.contains(&a.id)) {
@@ -879,6 +904,20 @@ fn one_sidebar_decision_per_turn_independent_of_settings_and_repeated_calls() {
     journal.keep(&ids());
     assert!(ids().is_empty());
     assert!(!journal.batch("setting")[0].kept);
+}
+
+#[test]
+fn an_undone_look_isnt_gone_back_to() {
+    let journal = Journal::default();
+    let look = |before: Option<&str>, after: &str| journal.showed_theme(None, String::new(), before.map(Into::into), Some(after.into()));
+    (look(None, "X"), look(Some("X"), "Y"));
+    let back = || {
+        let second = journal.actions()[1].clone();
+        match journal.settled(&second, second.change.clone(), true) { Change::Preview { before, .. } => before, _ => unreachable!() }
+    };
+    assert_eq!(back().as_deref(), Some("X"));
+    journal.actions.borrow_mut()[0].undone = true;
+    assert_eq!(back(), None);
 }
 
 /// A tool's arguments, as Meta gave them (the tool's own fields; anything missing its default).
@@ -1206,7 +1245,8 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             }
             let mut said = Vec::new();
             for x in picked.iter().rev() {
-                if let Some(change) = journal.reversible(x)
+                let change = journal.reversible(x).map(|change| journal.settled(x, change, undo));
+                if let Some(change) = change
                     && let Err(e) = apply(env, network, &change, undo).await
                 {
                     return error(if undo {
@@ -1389,8 +1429,12 @@ async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) ->
         Change::Rename { chat, before, after } => rename(network, chat, if undo { before } else { after }).await,
         Change::Archive { chats, archived } => archive(network, chats, if undo { !archived } else { *archived }).await,
         Change::Model(added) => crate::meta_models::put_back(network, added, undo).await,
-        Change::Theme(saved) => crate::meta_themes::put_back(env, network, saved, undo).await,
-        Change::Preview { before, after } => env.preview_theme(if undo { before } else { after }.as_deref()),
+        Change::Theme(saved) => crate::meta_themes::put_back(env, network, saved).await,
+        // (another shown since, or one picked in Settings: nothing of this one's to undo)
+        Change::Preview { after, .. } if undo && env.previewed() != *after => Ok(()),
+        // (the one before it gone since: Settings')
+        Change::Preview { before, .. } if undo => env.preview_theme(before.as_deref()).or_else(|_| env.preview_theme(None)),
+        Change::Preview { after, .. } => env.preview_theme(after.as_deref()),
         Change::Layout { before, after } => env.set_layout(if undo { before } else { after }).map(|_| ()),
     }
 }

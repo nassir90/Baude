@@ -108,14 +108,17 @@ impl Theme {
         if light == dark { light } else { asked }
     }
 
-    /// Whether its windows' words can be told from what they're on, light and dark (1.5:1 at least).
+    /// Whether its windows' words can be told from what they're drawn on (the frame, and the inside chats are read
+    /// on), light and dark: 1.5:1 at least, as see-through as the words are.
     pub fn legible(&self) -> bool {
         [Mode::Light, Mode::Dark].into_iter().all(|mode| {
-            let light = |name| self.color(mode, name).map(|c| skin::luminance(skin::rgb_f(c)) + 0.05);
-            match (light("libadwaita.window_fg_color"), light("libadwaita.window_bg_color")) {
-                (Some(words), Some(ground)) => words.max(ground) / words.min(ground) >= 1.5,
-                _ => true,
-            }
+            let Some(words) = self.color(mode, "libadwaita.window_fg_color") else { return true };
+            ["baude.frame", "baude.inside"].into_iter().filter_map(|name| self.color(mode, name)).all(|ground| {
+                let (w, g, seen) = (skin::rgb_f(words), skin::rgb_f(ground), f64::from(words.0[3]) / 255.);
+                let drawn = [0, 1, 2].map(|i| g[i] + (w[i] - g[i]) * seen);
+                let (w, g) = (skin::luminance(drawn) + 0.05, skin::luminance(g) + 0.05);
+                w.max(g) / w.min(g) >= 1.5
+            })
         })
     }
 

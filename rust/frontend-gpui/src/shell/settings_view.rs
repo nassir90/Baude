@@ -112,13 +112,18 @@ impl Shell {
             cx.notify();
         }
         let picked = self.area.settings.theme();
-        frontend_gpui::theme::preview_over(picked, cx);
+        let kept = || self.area.file.as_ref().and_then(|_| client_core::state::Settings::load_default().ok()).map_or_else(|| self.area.settings.theme.clone(), |s| s.theme);
+        frontend_gpui::theme::preview_over(picked, kept, cx);
         let theme = frontend_gpui::theme::drawn(picked, cx);
         if theme != self.applied_theme {
             // (an installed theme is a folder holding its package, or the folder unpacked: BaudeInternal#1043)
             let path = match frontend_gpui::theme::previewed(picked, cx) {
                 Some(name) => client_core::themes::kept(&name),
-                None => client_core::themes::picked_in(&self.area.settings),
+                // (the one it was started in, till another's picked)
+                None => match &self.launch_theme {
+                    Some((path, over)) if over.as_deref() == picked => Some(path.clone()),
+                    _ => client_core::themes::picked_in(&self.area.settings),
+                },
             };
             self.applied_theme = theme;
             match frontend_gpui::theme::load_picked(path.as_deref()) {

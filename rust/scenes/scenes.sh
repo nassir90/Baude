@@ -278,16 +278,20 @@ if [ "${SCENES:-}" = meta-themes ]; then
     make="meta-tool:create_theme:{\"name\": \"Sepia\", \"tokens\": $sepia, \"css\": \".user-bubble { border-radius: 2px; }\"}"
     again="meta-tool:create_theme:{\"name\": \"Sepia\", \"tokens\": $forest}"
     look='meta-tool:preview_theme:{"name": "Sepia"}' undo='meta-tool:undo:{"action": "last"}'
+    install="meta-tool:install_theme:{\"path\": \"$sandbox/themes/Forest\"}"
     mkdir -p "$sandbox/themes/Forest" && printf '%s' "$forest" >"$sandbox/themes/Forest/tokens.json"
     for mode in ${MODES:-light dark}; do
-        for scene in ${ONLY:-shown undone remade remade-undone installed gone}; do
+        for scene in ${ONLY:-shown undone remade remade-undone installed gone older-undone looks-undone}; do
             rm -rf "$XDG_DATA_HOME/baude/themes/Sepia" "$XDG_DATA_HOME/baude/themes/Forest"
             case $scene in
                 shown) steps=("$make" "$look") ;;
                 undone) steps=("$make" "$look" "$undo") ;;
                 remade) steps=("$make" "$look" "$again") ;;
                 remade-undone) steps=("$make" "$look" "$again" "$undo") ;;
-                installed) steps=("meta-tool:install_theme:{\"path\": \"$sandbox/themes/Forest\"}" 'meta-tool:preview_theme:{"name": "Forest"}') ;;
+                installed) steps=("$install" 'meta-tool:preview_theme:{"name": "Forest"}') ;;
+                # (the first making undone: the second stays; two looks undone, the first one first: Settings' again)
+                older-undone) steps=("$make" "$look" "$again" 'meta-tool:undo:{"action": "a1"}') ;;
+                looks-undone) steps=("$make" "$install" "$look" 'meta-tool:preview_theme:{"name": "Forest"}' 'meta-tool:undo:{"action": "a3"}' 'meta-tool:undo:{"action": "a4"}') ;;
                 gone) steps=("$make" "$look" 'meta-tool:undo:{"action": "a1"}' 'meta-tool:preview_theme:{"name": "Sepia"}') ;;
             esac
             args=(); for step in "${steps[@]}"; do args+=(--scene "$step"); done

@@ -80,9 +80,11 @@ pub fn preview(name: Option<&str>, picked: Option<&str>, cx: &mut App) {
     shown.preview = name.map(|name| (name.to_owned(), picked.map(str::to_owned)));
 }
 
-/// One shown for a look let go of once another theme's been picked in Settings since.
-pub fn preview_over(picked: Option<&str>, cx: &mut App) {
-    if cx.try_global::<Shown>().is_some_and(|s| s.preview.as_ref().is_some_and(|(_, over)| over.as_deref() != picked)) {
+/// One shown for a look let go of once another theme's been picked in Settings since. now: Settings' as it's kept, asked
+/// only then (a window may not have heard of a pick made just before the look, and isn't to end it).
+pub fn preview_over(picked: Option<&str>, now: impl FnOnce() -> Option<String>, cx: &mut App) {
+    let over = cx.try_global::<Shown>().and_then(|s| s.preview.as_ref()).map(|(_, over)| over.clone());
+    if over.is_some_and(|over| over.as_deref() != picked && now() != over) {
         preview(None, None, cx);
     }
 }
@@ -546,11 +548,19 @@ mod tests {
         // (nor is one whose words are all but its background's colour drawn)
         let faint = root.path().join("Faint");
         std::fs::create_dir(&faint).unwrap();
-        let tokens = |words: &str| format!(r##"{{"modifiers": {{"theme": {{"contexts": {{"light": [{{"libadwaita": {{"window_fg_color": {{"$value": {{"hex": "{words}"}}}}}}}}]}}}}}}}}"##);
-        std::fs::write(faint.join("tokens.json"), tokens("#f0f0f0")).unwrap();
-        assert_eq!(super::or_default(Some(&faint), Some(&faint), "test").unwrap().name, "Default");
-        std::fs::write(faint.join("tokens.json"), tokens("#303030")).unwrap();
-        assert_eq!(super::or_default(Some(&faint), Some(&faint), "test").unwrap().name, "Faint");
+        let drawn = |words: &str, ground: &str| {
+            let colour = |hex: &str| serde_json::json!({"$value": {"hex": hex}});
+            // (the window's own ground isn't what the words are drawn on: frame and inside are)
+            let light = serde_json::json!({"libadwaita": {"window_fg_color": colour(words), "window_bg_color": colour("#808080")},
+                "baude": {"frame": colour(ground), "inside": colour(ground)}});
+            let tokens = serde_json::json!({"modifiers": {"theme": {"contexts": {"light": [light]}}}});
+            std::fs::write(faint.join("tokens.json"), tokens.to_string()).unwrap();
+            super::or_default(Some(&faint), Some(&faint), "test").unwrap().name
+        };
+        assert_eq!(drawn("#f0f0f0", "#fafafa"), "Default");
+        assert_eq!(drawn("#101010", "#202020"), "Default");
+        assert_eq!(drawn("#303030", "#fafafa"), "Faint");
+        assert_eq!(drawn("#808080", "#fafafa"), "Faint");
     }
 
     #[gpui::test]
@@ -565,7 +575,9 @@ mod tests {
             assert!(before.name.as_deref() == Some("Sepia") && drawn(Some("XP"), cx) != before);
             assert_eq!((drawn(None, cx).name, previewed(None, cx)), (None, None));
             // (another picked in Settings: the look's over, and doesn't come back with the first)
-            super::preview_over(None, cx);
+            super::preview_over(None, || Some("XP".into()), cx);
+            assert!(previewed(Some("XP"), cx).is_some(), "a window that hasn't heard yet");
+            super::preview_over(None, || None, cx);
             assert_eq!(drawn(Some("XP"), cx).name.as_deref(), Some("XP"));
         });
     }

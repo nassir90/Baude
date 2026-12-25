@@ -150,14 +150,16 @@ pub(crate) fn names() -> Vec<String> {
     out
 }
 
-// Undo must restore the absence of an override, never unpack the fallback.
+/// A theme's own files here, never its package's or a bundled one's (undoing a save puts back their absence): None if
+/// it has no folder of its own; neither, for a package alone.
 fn local_files(name: &str) -> Result<Option<wire::ThemeFiles>> {
     let dir = folder().join(name);
-    if [CSS_FILE, TOKENS_FILE, PACKAGE_FILE].iter().any(|file| dir.join(file).is_file()) {
-        files(name)
-    } else {
-        Ok(None)
+    let [css, tokens, package] = [CSS_FILE, TOKENS_FILE, PACKAGE_FILE].map(|file| dir.join(file).is_file());
+    if !(css || tokens || package) {
+        return Ok(None);
     }
+    let read = if css || tokens { files(name)? } else { None }.unwrap_or_default();
+    Ok(Some(wire::ThemeFiles { css: Some(read.css.flatten().filter(|_| css)), tokens: Some(read.tokens.flatten().filter(|_| tokens)) }))
 }
 
 /// A theme's files as written: {"css": text or null, "tokens": data or null}; None if it isn't here.
@@ -1112,7 +1114,8 @@ pub(crate) fn save(
             SIZE_MAX / 1024
         ));
     }
-    if css.is_none() && tokens.is_none() {
+    // (a package's needs none: those over it taken away)
+    if css.is_none() && tokens.is_none() && !folder().join(name).join(PACKAGE_FILE).is_file() {
         return Err("A theme has CSS, tokens or both.".into());
     }
     // (the tokens as given and kept: a theme's tokens.json, the schema's object of any JSON, read here as a resolver)
@@ -1288,6 +1291,13 @@ mod tests {
         install_package(&first).unwrap();
         let version = || package("Paper").unwrap().version;
         assert_eq!(version().as_deref(), Some("2"));
+        // (its CSS replaced, and that undone: the package alone again, with no files over it)
+        let before = save("Paper", Some("/* mine */"), None).unwrap().unwrap();
+        assert_eq!((before.css.clone().flatten(), before.tokens.clone().flatten()), (None, None));
+        assert_eq!(local_files("Paper").unwrap().unwrap().css.flatten().as_deref(), Some("/* mine */"));
+        save("Paper", None, None).unwrap();
+        assert!(!folder().join("Paper").join(CSS_FILE).exists() && version().is_some());
+        assert!(save("Other", None, None).is_err());
         assert_eq!(site_update(&whole).unwrap(), ["Paper"]);
         assert_eq!(version().as_deref(), Some("3"));
         // (nothing more on a second look; and one that came damaged isn't kept)

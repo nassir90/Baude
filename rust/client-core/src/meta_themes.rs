@@ -40,6 +40,13 @@ struct Files {
     tokens: Option<Tokens>,
 }
 
+impl Files {
+    /// These, and of what they leave out, was's.
+    fn over(&self, was: &Self) -> Self {
+        Self { css: self.css.clone().or_else(|| was.css.clone()), tokens: self.tokens.clone().or_else(|| was.tokens.clone()) }
+    }
+}
+
 impl From<wire::ThemeFiles> for Files {
     fn from(files: wire::ThemeFiles) -> Self {
         Self { css: files.css.flatten(), tokens: files.tokens.flatten() }
@@ -53,6 +60,22 @@ pub(crate) struct Saved {
     name: String,
     before: Option<Files>,
     after: Files,
+    /// What undoing or redoing it leaves (None: no such theme).
+    left: Option<Files>,
+}
+
+impl Saved {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        (&self.host, &self.name) == (&other.host, &other.name)
+    }
+
+    /// What's left, of every save of this theme, oldest first, each with whether it stands.
+    pub(crate) fn settle(&mut self, saves: &[(bool, &Self)]) {
+        self.left = match saves.iter().rev().find(|(stands, _)| *stands) {
+            Some((_, last)) => Some(last.after.clone()),
+            None => saves.first().and_then(|(_, first)| first.before.clone()),
+        };
+    }
 }
 
 fn save_msg(name: &str, files: &Files) -> wire::ThemeSave {
@@ -93,26 +116,31 @@ pub(crate) async fn call(journal: &Journal, env: &dyn Env, network: &Network, se
     let done = match tool {
         "preview_theme" => preview(journal, env, network, settings, key, a.name.trim()).await,
         "install_theme" => match from_disk(&a.path, &a.name).await {
-            Ok((name, files)) => keep(journal, env, network, key, name, files).await,
+            Ok((name, files)) => keep(journal, env, network, key, name, files, false).await,
             Err(e) => Err(e),
         },
-        _ => keep(journal, env, network, key, a.name.trim().to_owned(), Files { css: a.css, tokens: a.tokens }).await,
+        _ => keep(journal, env, network, key, a.name.trim().to_owned(), Files { css: a.css, tokens: a.tokens }, true).await,
     };
     done.map_or_else(error, text)
 }
 
-/// A theme saved on this machine's host. Given tokens alone, the CSS it has is kept.
-async fn keep(journal: &Journal, env: &dyn Env, network: &Network, key: Option<String>, name: String, mut files: Files) -> Result<String, String> {
+/// A theme saved on this machine's host. rest: what isn't given of the theme's that name has (its CSS, its tokens) kept.
+async fn keep(journal: &Journal, env: &dyn Env, network: &Network, key: Option<String>, name: String, mut files: Files, rest: bool) -> Result<String, String> {
     let host = here(network)?;
-    if files.css.is_none() && files.tokens.is_some() {
-        files.css = listed(network, &host).await?.into_iter().find(|t| t.name == name).and_then(|t| t.css).filter(|c| !c.is_empty());
+    let mut reply = save(network, &host, &name, &files).await?;
+    let before = reply.before.flatten().map(Files::from);
+    if rest && let Some(was) = &before {
+        // (the host says what it had as it's saved over: put with what's given)
+        let whole = files.over(was);
+        if whole != files {
+            files = whole;
+            reply = save(network, &host, &name, &files).await?;
+        }
     }
-    let reply = save(network, &host, &name, &files).await?;
     env.theme_written(&name);
     let label = say("meta_actions.theme_saved", &[("name", name.as_str().into())]);
     let css = files.css.is_some();
-    let saved = Saved { host, name: name.clone(), before: reply.before.flatten().map(Files::from), after: files };
-    let id = journal.saved_theme(key, label, saved);
+    let id = journal.saved_theme(key, label, Saved { host, name: name.clone(), before, after: files, left: None });
     let theme = reply.theme.unwrap_or_default();
     let count = |colours: &Option<BTreeMap<String, String>>| colours.as_ref().map_or(0, BTreeMap::len);
     Ok(format!(
@@ -131,8 +159,7 @@ async fn preview(journal: &Journal, env: &dyn Env, network: &Network, settings: 
             return Err(format!("There's no theme {name}: they're {}.", names.join(", ")));
         }
     }
-    // (Settings' own: nothing shown in its place)
-    let after = name.filter(|n| settings.theme.as_deref() != Some(*n)).map(str::to_owned);
+    let after = name.map(str::to_owned);
     let before = env.previewed();
     env.preview_theme(after.as_deref())?;
     env.show("setting:theme", &[]);
@@ -142,12 +169,12 @@ async fn preview(journal: &Journal, env: &dyn Env, network: &Network, settings: 
         return Ok(format!("Showing {shown} already; Settings has {kept}."));
     }
     let id = journal.showed_theme(key, say("meta_actions.theme_previewed", &[("name", shown.as_str().into())]), before, after);
-    Ok(format!("{id}: showing {shown}; Settings still has {kept}. Its row is under your reply, for the user to keep it."))
+    Ok(format!("{id}: showing {shown}; Settings still has {kept}. The Theme row under your reply opens Settings, where the user picks it to keep it."))
 }
 
-/// A theme saved put back as it was (one that was new: taken away), or saved again.
-pub(crate) async fn put_back(env: &dyn Env, network: &Network, saved: &Saved, undo: bool) -> Result<(), String> {
-    match if undo { saved.before.as_ref() } else { Some(&saved.after) } {
+/// A theme's files as an undo or a redo of saving it leaves them (Journal::settled): saved, or the theme taken away.
+pub(crate) async fn put_back(env: &dyn Env, network: &Network, saved: &Saved) -> Result<(), String> {
+    match &saved.left {
         Some(files) => drop(save(network, &saved.host, &saved.name, files).await?),
         None => {
             let client = network.client(&saved.host).ok_or_else(away)?;
@@ -234,6 +261,24 @@ mod tests {
         std::fs::write(dir.join("theme.css"), "x".repeat(FILE_MOST as usize + 1)).unwrap();
         assert!(read_theme(&dir, "").unwrap_err().ends_with("is over 256 KB."));
         assert!(read_theme(&root.path().join("gone.css"), "").is_err());
+    }
+
+    #[test]
+    fn whats_left_is_the_last_save_standing() {
+        let css = |text: &str| Files { css: Some(text.into()), tokens: None };
+        let made = |before: Option<Files>, after| Saved { host: "here".into(), name: "Sepia".into(), before, after, left: None };
+        let (first, second) = (made(None, css("one")), made(Some(css("one")), css("two")));
+        let left = |stands: [bool; 2]| {
+            let mut undone = first.clone();
+            undone.settle(&[(stands[0], &first), (stands[1], &second)]);
+            undone.left
+        };
+        assert_eq!(left([false, true]), Some(css("two")));
+        assert_eq!(left([true, false]), Some(css("one")));
+        assert_eq!(left([false, false]), None);
+        let coloured = Files { css: None, tokens: Some(Tokens::new()) };
+        assert_eq!(coloured.over(&css("one")), Files { css: Some("one".into()), tokens: Some(Tokens::new()) });
+        assert_eq!(css("two").over(&css("one")), css("two"));
     }
 
     #[test]

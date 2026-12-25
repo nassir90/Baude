@@ -1014,6 +1014,8 @@ struct Shell {
     /// Settings, ☰ and the app's dialogs (area.rs).
     area: area::Area,
     applied_theme: frontend_gpui::theme::Drawn,
+    /// The theme given at launch (--theme), and Settings' then: drawn till another's picked there.
+    launch_theme: Option<(PathBuf, Option<String>)>,
     pending_theme: Option<Theme>,
     /// The scene of a theme Settings picked, started once the window's at hand (None inside: none drawn).
     pending_scene: Option<Option<PathBuf>>,
@@ -1557,6 +1559,7 @@ impl Shell {
                 .or_else(|| launch.snapshot.as_ref().map(|p| p.with_extension("ready"))),
             area: area::Area::default(),
             applied_theme: Default::default(),
+            launch_theme: None,
             pending_theme: None,
             pending_scene: None,
             main_entries: Default::default(),
@@ -1837,7 +1840,8 @@ impl Shell {
         shell.follow_settings(cx);
         // (a theme given at launch stays till another's picked in Settings: the one settings.json says now taken as
         // applied, so settings_changed doesn't put it over the launch's)
-        if launch.theme.is_some() {
+        if let Some(path) = &launch.theme {
+            shell.launch_theme = Some((path.clone(), shell.area.settings.theme.clone()));
             shell.applied_theme.name = shell.area.settings.theme.clone();
         }
         shell.restored_drafts(launch.new_session.clone(), window, cx);

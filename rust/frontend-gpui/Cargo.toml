@@ -38,6 +38,7 @@ gpui-kit = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"], optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"], optional = true }
 jiff = { version = "0.2", optional = true }
@@ -61,7 +62,6 @@ tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
-serde = { workspace = true, optional = true }
 tempfile = "3"
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSArray", "NSError", "NSData", "NSDictionary", "NSURL", "NSURLRequest", "NSURLResponse", "NSValue", "NSProcessInfo"] }

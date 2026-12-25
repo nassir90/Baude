@@ -39,6 +39,7 @@ use client_core::copy::say;
 use client_core::outbox::To;
 
 mod account_menu;
+mod agent_pane;
 mod app_dialogs;
 mod app_update;
 mod area;
@@ -1014,8 +1015,10 @@ struct Shell {
     overlay_focus: gpui::FocusHandle,
     /// The window's root, tracked: what has the focus must be drawn under it, or keys reach nothing (focus_drawn).
     root_focus: gpui::FocusHandle,
-    /// What had the focus, not drawn, at the last draw (focus_drawn waits a draw before calling it lost).
-    focus_unseen: Option<Option<gpui::FocusHandle>>,
+    /// Whether what has the focus is still drawn (focus_drawn).
+    drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
+    /// What an update's dialog took the keys from, given them back as it closes.
+    dialog_took: Option<gpui::FocusHandle>,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
@@ -1542,7 +1545,8 @@ impl Shell {
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
-            focus_unseen: None,
+            drawn_focus: Default::default(),
+            dialog_took: None,
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
@@ -1959,14 +1963,19 @@ impl Shell {
         // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
         // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
         let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
-        self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
-            if self.frame.local.as_deref() == Some(c.host.as_str()) {
-                folder.clone().map(md_links::Base::Here)
-            } else {
-                let home = self.network.read(|app| app.hosts.remotes.get(&c.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
-                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
-            }
-        })
+        self.link_base_of(self.view.selected_chat.as_ref()?, folder)
+    }
+
+    /// The same of any chat, by its folder.
+    fn link_base_of(&self, chat: &HostItem, folder: Option<PathBuf>) -> Option<md_links::Base> {
+        if chat.host.is_empty() || chat.id.is_empty() {
+            return None;
+        }
+        if self.frame.local.as_deref() == Some(chat.host.as_str()) {
+            return folder.map(md_links::Base::Here);
+        }
+        let home = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
+        Some(md_links::Base::Remote { host: chat.host.clone(), session: chat.id.clone(), folder, home })
     }
 
     /// The open chat's host and folder: whose pull requests a bare #12 is one of, and who's asked where one stands.
@@ -2171,6 +2180,7 @@ impl Shell {
         self.meta_refresh(cx);
         // (its other chat wells, beside it and in its frames)
         self.refresh_wells(cx);
+        self.agent_panes_read(cx);
         self.outgoing_seen();
         // (Meta's own conversations: its page's, not the left bar's)
         let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
@@ -2346,7 +2356,11 @@ impl Shell {
         // entity remains registered with the main one.
         let id = composer.entity_id();
         cx.observe_window_activation(window, move |this, window, cx| {
-            if !window.is_window_active() && this.composer.entity_id() == id {
+            if window.is_window_active() {
+                return;
+            }
+            this.window_left();
+            if this.composer.entity_id() == id {
                 this.cancel_jump(cx);
             }
         }).detach();

@@ -1,0 +1,9 @@
+{
+ "id": "798-voice-models-linux",
+ "rows": [],
+ "feature": "The speech models install on Linux",
+ "check": "Given a Linux computer with no shasum on its path, when the speech models are installed from Settings → Dependencies → Voice, then each file is fetched, checked and unpacked, and dictation starts. A file that isn't what it should be stops it, said in its terminal.",
+ "gtk": "",
+ "gpui": "frontend-gpui --install-voice-models cpu, with BAUDE_VOICE_DIR a new folder",
+ "tests": "the_installer_checks_files_without_shasum"
+}

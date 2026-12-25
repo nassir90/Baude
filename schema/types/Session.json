@@ -105,6 +105,13 @@
       },
       "description": "The task_ids of background tasks and subagents its agent is running now; none once its agent's gone."
     },
+    "running_subagents": {
+      "type": "array",
+      "items": {
+        "$ref": "Subagent.json"
+      },
+      "description": "The subagents its agent is running now, oldest first; none once its agent's gone. Not given by a host too old to say."
+    },
     "cut": {
       "type": ["number", "null"],
       "description": "When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it."

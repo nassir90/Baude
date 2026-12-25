@@ -19,7 +19,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px,
 };
-use gpui_kit::{ActiveTheme, Disableable};
+use gpui_kit::ActiveTheme;
 
 use super::Shell;
 
@@ -35,15 +35,8 @@ thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The running executable is fixed until restart. Resolve it on the update
-/// worker before publishing an offer, never on every sidebar redraw.
-pub(super) fn running_build() -> &'static app_update::BuildInfo {
-    static BUILD: std::sync::OnceLock<app_update::BuildInfo> = std::sync::OnceLock::new();
-    BUILD.get_or_init(|| app_update::build_info(App::Gpui))
-}
-
 fn look(asked: bool) -> Found {
-    running_build();
+    app_update::running_build();
     app_update::look(App::Gpui, asked)
 }
 
@@ -97,7 +90,7 @@ fn ready_program() -> Option<PathBuf> {
         let ready = f.ready()?;
         // (what the restart goes for, written down first: checked once it's started again, BaudeInternal#701)
         if ready.sha256.is_none() { return None; }
-        let _ = app_update::record_update_intent(App::Gpui, running_build(), ready);
+        let _ = app_update::record_update_intent(App::Gpui, app_update::running_build(), ready);
         Some(ready.program.clone())
     })
 }
@@ -230,6 +223,8 @@ impl Shell {
     /// itself after that, till its person restarts onto it or a newer one comes.
     pub(super) fn decline_update(&mut self, code: u64, manual: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
+        // (the keys back in the chat's box: they were the dialog's)
+        self.focus_box = true;
         if manual {
             hold(Some(code));
             self.restart_onto(None, window, cx);
@@ -242,155 +237,27 @@ impl Shell {
     pub(super) fn restart_update(&mut self, ready: app_update::Ready, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.area.overlays.retain(|o| !matches!(o, super::area::Overlay::Update(..)));
         if ready.sha256.is_none() { return; }
-        let _ = app_update::record_update_intent(App::Gpui, running_build(), &ready);
+        let _ = app_update::record_update_intent(App::Gpui, app_update::running_build(), &ready);
         self.restart_onto(Some(ready.program.clone()), window, cx);
         app_update::forget_update_intent(App::Gpui);
         cx.notify();
     }
 
-    /// The update's confirmation (BaudeInternal#701): the build running, the version offered (its commits, when it was
-    /// published), that its download's checksum was checked (and its size), what's new with a link to its release, and,
-    /// off a checkout's own build, that it moves off it. Manual restart can still relaunch the current build.
+    /// The update's confirmation, as Record's (frontend_gpui::update_dialog).
     pub(super) fn update_dialog_view(&mut self, i: usize, look: super::prefs_kit::Look, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
-        use super::prefs_kit::{self as kit, Response};
         let Some(super::area::Overlay::Update(ready, manual)) = self.area.overlays.get(i) else {
             return div().into_any_element();
         };
-        let manual = *manual;
-        let ready = ready.clone();
-        let built = running_build();
-        let field = |label: String, value: AnyElement| {
-            kit::row()
-                .w_full()
-                .items_start()
-                .gap(px(12.))
-                .child(div().w(px(120.)).flex_none().text_color(look.dim).child(label))
-                .child(div().flex_1().min_w_0().child(value))
-                .into_any_element()
-        };
-        let mut new_version = vec![div().child(ready.label()).into_any_element()];
-        let mut said = Vec::new();
-        if let Some(n) = ready.commits_ahead {
-            said.push(say("update_bar.commits_ahead", &[("n", (n as i64).into())]));
-        }
-        if let Some(at) = ready.published_at.as_deref().filter(|a| !a.is_empty()) {
-            said.push(at.get(..10).unwrap_or(at).to_owned());
-        }
-        if let Some(size) = ready.size {
-            said.push(client_core::size::said(Some(size as f64), client_core::size::Bytes::Decimal));
-        }
-        if !said.is_empty() {
-            new_version.push(kit::dim(said.join(" · "), look).into_any_element());
-        }
-        // (what comes with it: every app of the suite, updated together (C-773))
-        if let Some(apps) = ready.apps_said() {
-            new_version.push(kit::dim(apps, look).into_any_element());
-        }
-        let mut rows = vec![
-            field(say("update_bar.current_build", &[]), div().child(built.label()).into_any_element()),
-            field(say("update_bar.new_version", &[]), kit::column().gap(px(2.)).children(new_version).into_any_element()),
-        ];
-        // (a checksum checked says nothing; one that couldn't be, a red panel: BaudeInternal#705)
-        if ready.sha256.is_none() {
-            let danger = cx.theme().danger;
-            rows.push(
-                kit::row()
-                    .id("update-unverified")
-                    .w_full()
-                    .items_start()
-                    .gap(px(8.))
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(danger.opacity(0.6))
-                    .bg(danger.opacity(0.14))
-                    .text_color(danger)
-                    .child(kit::icon("adwaita/dialog-warning-symbolic.svg", 16.).text_color(danger))
-                    .child(div().flex_1().min_w_0().child(say("update_bar.sha_unverified", &[])))
-                    .into_any_element(),
-            );
-        }
-        if ready.notes.as_deref().is_some_and(|n| !n.trim().is_empty()) || ready.release_url.is_some() {
-            let mut whats = kit::column().gap(px(6.));
-            if let Some(notes) = ready.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-                whats = whats.child(
-                    // (the release's notes as Markdown, as a reply's drawn: BaudeInternal#706)
-                    div()
-                        .id("update-notes")
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .child(
-                            gpui_kit::text::TextView::markdown("update-notes-text", notes.trim().to_owned(), window, cx).style(
-                                // (headings a step over its text, under the dialog's title: a reply's third and fourth)
-                                gpui_kit::text::TextViewStyle::default().heading_font_size({
-                                    let steps = [3, 4].map(|level| gpui_kit::text::heading_scale(level, cx));
-                                    move |level, text| text * steps[usize::from(level > 2)]
-                                }),
-                            ),
-                        ),
-                );
-            }
-            if let Some(url) = ready.release_url.clone() {
-                whats = whats.child(
-                    div()
-                        .id("update-release-notes")
-                        .text_color(look.accent)
-                        .cursor_pointer()
-                        .child(say("update_bar.release_notes", &[]))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                );
-            }
-            rows.push(field(say("update_bar.whats_new", &[]), whats.into_any_element()));
-        }
-        if ready.switches_from_checkout {
-            let folder = match &built.source {
-                // (home as ~, as a folder's said everywhere else)
-                app_update::BuildSource::Checkout { top, .. } => {
-                    let top = top.to_string_lossy().into_owned();
-                    match std::env::var("HOME").ok().filter(|h| !h.is_empty() && top.starts_with(h.as_str())) {
-                        Some(home) => format!("~{}", &top[home.len()..]),
-                        None => top,
-                    }
-                }
-                _ => String::new(),
-            };
-            rows.push(
-                kit::row()
-                    .w_full()
-                    .items_start()
-                    .gap(px(8.))
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(look.warning.opacity(0.12))
-                    .text_color(look.warning)
-                    .child(kit::icon("adwaita/dialog-warning-symbolic.svg", 16.).text_color(look.warning))
-                    .child(div().flex_1().min_w_0().child(say("update_bar.switch_warning", &[("folder", folder.as_str().into())])))
-                    .into_any_element(),
-            );
-        }
-        let (go, code) = (ready.clone(), ready.code);
-        let responses = vec![
-            kit::response("update-later", say(if manual { "update_bar.restart_current" } else { "update_bar.later" }, &[]), Response::Plain)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.decline_update(code, manual, window, cx);
-                }))
-                .into_any_element(),
-            kit::response("update-go", say("update_bar.restart_update", &[]), Response::Suggested)
-                .disabled(go.sha256.is_none())
-                .on_click(cx.listener(move |this, _, window, cx| this.restart_update(go.clone(), window, cx)))
-                .into_any_element(),
-        ];
-        kit::alert(
-            "update-dialog",
-            say("update_bar.dialog_title", &[]),
-            None,
-            Some(kit::column().w_full().gap(px(12.)).children(rows).into_any_element()),
-            responses,
-            520.,
+        let (ready, manual, code) = (ready.clone(), *manual, ready.code);
+        frontend_gpui::update_dialog::update_dialog(
+            &ready,
+            manual,
             look,
+            window,
+            cx,
+            move |this: &mut Self, window, cx| this.decline_update(code, manual, window, cx),
+            |this, ready, window, cx| this.restart_update(ready, window, cx),
         )
-        .into_any_element()
     }
 
     /// Something open or half done in this window that a restart would take from under you: a dialog of any kind, a
@@ -424,7 +291,7 @@ impl Shell {
             Found::Ready(ready) => {
                 // (what it moves to under it, muted: its new commits for a checkout's build, else that its download
                 // was checked; its tooltip from what to what)
-                let from = running_build().label();
+                let from = app_update::running_build().label();
                 let tip = format!("{from} → {}", ready.label());
                 // (its new commits, muted; a checksum that couldn't be checked, in red; a checked one, nothing)
                 let sub = match (ready.commits_ahead, ready.sha256.is_some()) {

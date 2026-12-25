@@ -38,7 +38,8 @@
           "name": "header",
           "shows": "Status mark (same as the row, updates live), the title as a heading (one line, ellipsised), under it the same one-line info as the row's subtitle (hidden if empty, wraps), and a back button ‹ at the right end.",
           "actions": [
-            {"by": "click back (tooltip \"All subagents\")", "does": "closes into the list row", "copy": ["side_panel.all_subagents"]}
+            {"by": "click back (tooltip \"All subagents\")", "does": "closes into the list row", "copy": ["side_panel.all_subagents"]},
+            {"by": "click Open in a Pane (just before back)", "does": "shows this subagent in a pane of the main area, right of the chat, or under the last subagent's pane; one that has a pane already: that pane is given the keys", "copy": ["side_panel.open_in_pane"]}
           ]
         },
         {

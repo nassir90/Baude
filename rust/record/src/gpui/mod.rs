@@ -130,9 +130,9 @@ pub fn run(launch: Launch) -> ExitCode {
                             me.scale = scale;
                             me.apply_sizes();
                             #[cfg(target_os = "macos")]
-                            if launch.snapshot.is_none() {
+                            if !launch.still() {
                                 let (weak, handle) = (cx.weak_entity(), window.window_handle());
-                                let open = move |_, cx: &mut App| Record::meta_told(&weak, handle, cx);
+                                let open = move |_, cx: &mut App| Record::meta_open_told(&weak, handle, cx);
                                 // (its one window closed, it quits: a click then starts it again)
                                 frontend_gpui::notices::join(&frontend_gpui::notices::RECORD, handle, open, |_, _| {}, cx);
                             }
@@ -573,7 +573,7 @@ impl Record {
             host_search: frontend_gpui::host_list::search(window, cx),
             feedback_shown: None,
             handle: Some(window.window_handle()),
-            still: launch.snapshot.is_some(),
+            still: launch.still(),
             export_rows: Vec::new(),
             hosted,
             parked,
@@ -816,7 +816,7 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-behind:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
         }

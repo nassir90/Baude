@@ -210,7 +210,7 @@ impl Record {
     }
 
     /// The meta:TEXT scenes, in turn: TEXT said to Meta once this machine's host is reached, the next once it's answered
-    /// (a minute at most each); among them meta-revert:N (⟳ on your N-th message, from 0) and meta-find:WORDS.
+    /// (a minute at most each); among them meta-behind:TEXT (said, then Git shown in Meta's place), meta-revert:N (⟳ on your N-th message, from 0) and meta-find:WORDS.
     pub(super) fn meta_scene(&mut self, steps: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {
             for (n, step) in steps.into_iter().enumerate() {
@@ -234,9 +234,12 @@ impl Record {
                             if let Some(at) = at { this.meta_revert(at, window, cx); }
                         }
                         Some(("meta-find", words)) => this.meta_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx)),
-                        Some((_, text)) => {
+                        Some((kind, text)) => {
                             this.meta.input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
                             this.meta_send(window, cx);
+                            if kind == "meta-behind" {
+                                this.right_page = client_core::record::right_index("git");
+                            }
                         }
                         None => {}
                     }
@@ -296,22 +299,42 @@ impl Record {
             watch.watch(app, &chat);
             watch.changes(app)
         });
-        let seen = self.right_open && self.right_page == 0 && cx.active_window() == Some(window);
+        let seen = self.right_open && self.right_page == 0 && !self.covered(cx) && cx.active_window() == Some(window);
         // (a conversation cleared since: nothing of it to go back to)
         let Some(tell) = tells.into_iter().find(|tell| tell.item == chat).filter(|_| !seen && self.res_settings.notify()) else { return };
         let me = cx.entity().downgrade();
         let notice = notices::Notice { title: "Meta".to_owned(), body: notify::one_line(&tell.body), chat, face: None };
         let accent = self.res_settings.accent().map(str::to_owned);
-        notices::post(&notices::RECORD, notice, accent.as_deref(), self.still, window, cx, move |cx| Self::meta_told(&me, window, cx));
+        notices::post(&notices::RECORD, notice, accent.as_deref(), self.still, window, cx, move |cx| Self::meta_open_told(&me, window, cx));
     }
 
-    /// A notification of Meta's clicked: the window brought up with Meta shown.
-    pub(super) fn meta_told(me: &gpui::WeakEntity<Self>, window: gpui::AnyWindowHandle, cx: &mut gpui::App) {
+    /// Whether something's over the whole window: Settings, Kubernetes, Docker, Databases, the terminal or a dialog of
+    /// ☰'s.
+    fn covered(&self, cx: &gpui::App) -> bool {
+        self.settings_open || self.app_dialog.is_some() || self.resource_open()
+            || self.terminal.as_ref().is_some_and(|t| t.read(cx).over_window())
+    }
+
+    fn resource_open(&self) -> bool {
+        use frontend_gpui::resources::{ResourcesHost as _, ResourcesOps as _, Which};
+        self.res_is_open(Which::Kube) || self.res_is_open(Which::Docker) || self.views().databases.is_some()
+    }
+
+    /// A notification of Meta's clicked: the window brought up with Meta shown. Kubernetes, Docker or Databases stays
+    /// open over it: closing one stops the shells in it.
+    pub(super) fn meta_open_told(me: &gpui::WeakEntity<Self>, window: gpui::AnyWindowHandle, cx: &mut gpui::App) {
         let _ = cx.update_window(window, |_, window, cx| {
             window.activate_window();
             let _ = me.update(cx, |this, cx| {
                 (this.right_open, this.right_page) = (true, 0);
-                this.meta.input.update(cx, |input, cx| input.focus(window, cx));
+                (this.settings_open, this.app_dialog) = (false, None);
+                // (its programs go on)
+                if let Some(terminal) = this.terminal.clone().filter(|t| t.read(cx).over_window()) {
+                    terminal.update(cx, |t, cx| t.hide(cx));
+                }
+                if !this.resource_open() {
+                    this.meta.input.update(cx, |input, cx| input.focus(window, cx));
+                }
                 cx.notify();
             });
         });

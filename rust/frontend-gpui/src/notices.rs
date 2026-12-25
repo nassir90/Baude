@@ -21,6 +21,7 @@ pub struct Sender {
     /// Its logo (schema/icons/apps) and its command.
     icon: &'static str,
     /// What its command opens a chat by, if it does.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     chat_flag: Option<&'static str>,
 }
 

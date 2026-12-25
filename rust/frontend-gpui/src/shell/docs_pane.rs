@@ -612,7 +612,7 @@ impl DocsPane {
             let struck = std::rc::Rc::new(move |text: &str| page_editor::row_bytes(text, &rows.borrow()));
             let editor =
                 page_editor::new_input_changed(&kept, &self.scroll, struck, page_editor::struck, self.empty.clone(), window, cx);
-            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, _, cx| {
+            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, cx| {
                 this.take_written(cx);
             }));
             self.editor_stale = false;
@@ -624,7 +624,10 @@ impl DocsPane {
         if std::mem::take(&mut self.editor_stale) || !same {
             let kept = self.core.tracked().kept.clone();
             if same {
-                page_editor::change_text(&editor, &kept, window, cx);
+                if !page_editor::change_text(&editor, &kept, window, cx) {
+                    self.editor_stale = true;
+                    return editor;
+                }
             } else {
                 page_editor::set_text(&editor, &kept, window, cx);
                 editor.update(cx, |e, _| e.forget_history());

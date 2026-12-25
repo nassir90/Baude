@@ -25,6 +25,7 @@ pub(super) struct Preview {
 // cell padding are not visible bytes and must never count towards a hit.
 fn spans(
     node: &markdown::mdast::Node,
+    text: &str,
     base: usize,
     at: &mut usize,
     out: &mut Vec<(Range<usize>, usize)>,
@@ -32,23 +33,81 @@ fn spans(
     use markdown::mdast::Node;
     if let Some(children) = node.children() {
         for child in children {
-            spans(child, base, at, out);
+            spans(child, text, base, at, out);
         }
         return;
     }
     let Some(pos) = node.position() else { return };
-    let n = match node {
-        Node::Text(t) => t.value.len(),
-        Node::InlineCode(t) => t.value.len(),
-        _ => return,
+    let Some(raw) = text.get(pos.start.offset..pos.end.offset) else { return };
+    let start = pos.start.offset - base;
+    match node {
+        Node::Text(t) => written(&t.value, raw, start, true, at, out),
+        Node::InlineCode(t) => {
+            let ticks = raw.len() - raw.trim_start_matches('`').len();
+            // (the space a name starting with a backtick is set off by)
+            let inside = &raw[ticks..];
+            let space = usize::from(inside.starts_with(' ') && !t.value.starts_with(' '));
+            written(&t.value, &inside[space..], start + ticks + space, false, at, out);
+        }
+        // (a line's end in a cell, drawn as one)
+        Node::Html(t) if t.value.to_ascii_lowercase().starts_with("<br") => {
+            out.push((*at..*at + 1, start));
+            *at += 1;
+        }
+        _ => {}
+    }
+}
+
+/// Where a leaf's words (value) are in what was written for them (raw, from start): a run for each stretch written as
+/// it's read, a new one after an escape's backslash (in code: a bar's alone) and for a character reference.
+fn written(
+    value: &str,
+    raw: &str,
+    start: usize,
+    prose: bool,
+    at: &mut usize,
+    out: &mut Vec<(Range<usize>, usize)>,
+) {
+    let (mut read, mut from) = (0, 0);
+    // (the run being read: where it starts in the words and in what's written)
+    let mut run = (0, 0);
+    let mut end = |run: (usize, usize), read: usize| {
+        if read > run.0 {
+            out.push((*at + run.0..*at + read, start + run.1));
+        }
     };
-    let skip = if matches!(node, Node::InlineCode(_)) {
-        (pos.end.offset - pos.start.offset - n) / 2
-    } else {
-        0
-    };
-    out.push((*at..*at + n, pos.start.offset - base + skip));
-    *at += n;
+    while let Some(said) = value[read..].chars().next() {
+        let rest = &raw[from..];
+        let after = rest.strip_prefix('\\').and_then(|r| r.chars().next());
+        let escaped = match prose {
+            true => after == Some(said) && said.is_ascii_punctuation(),
+            false => after == Some('|') && said == '|',
+        };
+        let reference = rest
+            .strip_prefix('&')
+            .and_then(|r| r.find(';'))
+            .map(|n| n + 2)
+            .filter(|n| prose && !value[read..].starts_with(&rest[..*n]));
+        if escaped {
+            end(run, read);
+            from += 1;
+            run = (read, from);
+        } else if let Some(n) = reference {
+            end(run, read);
+            let one = read + said.len_utf8();
+            end((read, from), one);
+            (read, from) = (one, from + n);
+            run = (read, from);
+            continue;
+        } else if !rest.starts_with(said) {
+            // (written some other way: the rest as near as it can be told)
+            break;
+        }
+        read += said.len_utf8();
+        from += said.len_utf8();
+    }
+    end(run, value.len());
+    *at += value.len();
 }
 
 pub(super) fn parse(text: &str) -> Vec<Preview> {
@@ -77,6 +136,7 @@ pub(super) fn parse(text: &str) -> Vec<Preview> {
                 let Some(pos) = cell.position() else { continue };
                 spans(
                     cell,
+                    text,
                     bytes.start,
                     &mut 0,
                     offsets.entry(pos.start.offset - bytes.start).or_default(),
@@ -151,6 +211,7 @@ impl InputState {
                     if index >= text.len() {
                         return None;
                     }
+                    let index = cell.written(index);
                     let (run, start) = table
                         .spans
                         .get(&range.start)?
@@ -234,6 +295,7 @@ impl InputState {
             .search_panel
             .as_ref()
             .and_then(|panel| panel.read(cx).matcher().map(|m| m.matched_ranges.clone()));
+        let words = self.page_cells.clone();
         let wrapper = &mut self.text_wrapper;
         for table in &mut wrapper.tables {
             let overlaps = |range: &Range<usize>| {
@@ -280,6 +342,7 @@ impl InputState {
                     hovered: table.bounds.get().is_some_and(|b| b.contains(&window.mouse_position())),
                     cells: table.cells.clone(),
                     wrapped: table.wrapped.clone(),
+                    words: words.clone(),
                     edit: std::rc::Rc::new(move |row, window, cx| {
                         let _ = edit.update(cx, |state, cx| {
                             // The alignment line sits between the header and first data row.
@@ -384,6 +447,29 @@ mod tests {
         assert_eq!(next[1].height, gpui::px(120.));
         let runs = next[1].spans.values().last().unwrap();
         assert_eq!(runs[1].1 + 1, raw.find("[[Maps]]").unwrap());
+    }
+
+    #[test]
+    fn a_cells_words_are_found_where_they_were_written() {
+        // (each the cell, the words it's read as, and a stretch of them: where that's written)
+        for (cell, words, find) in [
+            ("[[Maps\\|日本]] @Rain", "[[Maps|日本]] @Rain", "本"),
+            ("[[A\\|x]] [[B\\|y]] @Rain", "[[A|x]] [[B|y]] @Rain", "@Rain"),
+            ("**Trail:** \\*[[Maps]]", "Trail: *[[Maps]]", "Maps"),
+            ("Fish &amp; [[Maps]]", "Fish & [[Maps]]", "Maps"),
+            ("AT&T; [[Maps]]", "AT&T; [[Maps]]", "Maps"),
+            ("C:\\\\ [[Maps]]", "C:\\ [[Maps]]", "Maps"),
+            ("`` a\\|b` `` [[Maps]]", "a|b` [[Maps]]", "Maps"),
+            ("[[One]]<br>[[Maps]]", "[[One]]\n[[Maps]]", "Maps"),
+        ] {
+            let raw = format!("| Label |\n| --- |\n| {cell} |");
+            let table = super::parse(&raw).remove(0);
+            let runs = table.spans.values().last().unwrap();
+            assert_eq!(runs.last().unwrap().0.end, words.len(), "{cell}: {runs:?}");
+            let at = words.find(find).unwrap();
+            let (run, start) = runs.iter().find(|(r, _)| r.contains(&at)).unwrap();
+            assert_eq!(start + at - run.start, raw.find(find).unwrap(), "{cell}: {runs:?}");
+        }
     }
 
     #[test]

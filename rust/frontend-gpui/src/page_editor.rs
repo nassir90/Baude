@@ -98,7 +98,7 @@ pub fn new_input_changed<T>(
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
     let shown = shown(text);
-    let base = page_looks::styler(empty);
+    let base = page_looks::styler(empty.clone());
     let ranges = changed.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
@@ -111,6 +111,7 @@ pub fn new_input_changed<T>(
             .searchable(true)
             .outer_scroll(scroll)
             .page_layout(page_looks::layout)
+            .page_cells(page_looks::cell_words(empty))
             // (a table with a change in it is shown as it's written)
             .page_changes(move |input| ranges(&input.value()))
             .styled(styler)
@@ -118,32 +119,23 @@ pub fn new_input_changed<T>(
     })
 }
 
-/// A page's box given its Markdown as it's become with the page open: only what differs is put in, so the caret and
-/// the page keep their place. Nothing before it can be undone: that'd save the page without what's been decided, or
-/// without what somebody else wrote.
-pub fn change_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
+/// A page's box given its Markdown as it's become with the page open (changed elsewhere, or a change to it decided):
+/// only what differs is put in, so the caret and the page keep their place, and what's typed can still be undone, but
+/// not that. False: not now, as an input method's composing in it.
+#[must_use]
+pub fn change_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) -> bool {
     let next = shown(text);
     let now = input.read(cx).value().to_string();
     if now == next {
-        return;
+        return true;
     }
-    let (range, put) = difference(&now, &next);
-    SET.with(|s| s.borrow_mut().insert(input.entity_id(), next.clone()));
-    input.update(cx, |i, cx| {
-        let caret = i.cursor();
-        let caret = if caret >= range.end { caret + put.len() - range.len() } else { caret.min(range.start) };
-        i.apply_review(range, put.to_owned(), window, cx);
-        i.set_cursor(caret, window, cx);
-        i.forget_history();
-    });
-}
-
-/// The stretch of now that isn't in next, and what next has there.
-fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
-    let head = now.chars().zip(next.chars()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum::<usize>();
-    let tail = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b);
-    let tail = tail.map(|(c, _)| c.len_utf8()).sum::<usize>();
-    (head..now.len() - tail, &next[head..next.len() - tail])
+    if input.read(cx).is_composing() {
+        return false;
+    }
+    let edits = page::edits(&now, &next);
+    SET.with(|s| s.borrow_mut().insert(input.entity_id(), next));
+    input.update(cx, |i, cx| i.put_elsewhere(&edits, window, cx));
+    true
 }
 
 /// A page's Markdown as its box holds it: real bullets, and a line's end one character, as the box makes it.
@@ -187,11 +179,6 @@ pub fn written_over(kept: &str, value: &str) -> String {
     lines.join("\n")
 }
 
-/// A page's box's text as Markdown (its bullets "-" again).
-pub fn text_of(input: &Entity<InputState>, cx: &App) -> String {
-    client_core::markdown_box::to_markdown(&input.read(cx).value())
-}
-
 thread_local! {
     /// What each page's box was last given from outside (set_text), by its entity: the change that makes isn't one
     /// typed, so watch doesn't hand it on (a page's "* " items would otherwise be saved back as "- " untouched).
@@ -208,12 +195,12 @@ pub fn set_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx:
 }
 
 /// A page's box watched: each change, its "- " made a real bullet as it's written (as a message box's: a character
-/// for a character, the caret kept), and its Markdown handed to changed.
+/// for a character, the caret kept), and changed told (what the page is now: written_over).
 pub fn watch<T: 'static>(
     input: &Entity<InputState>,
     window: &mut Window,
     cx: &mut Context<T>,
-    changed: impl Fn(&mut T, &Entity<InputState>, String, &mut Context<T>) + 'static,
+    changed: impl Fn(&mut T, &Entity<InputState>, &mut Context<T>) + 'static,
 ) -> gpui::Subscription {
     cx.subscribe_in(input, window, move |this, input, event: &gpui_kit::input::InputEvent, window, cx| {
         if let gpui_kit::input::InputEvent::Change = event {
@@ -223,8 +210,7 @@ pub fn watch<T: 'static>(
             if given.as_deref() == Some(value.as_str()) {
                 return;
             }
-            let text = text_of(input, cx);
-            changed(this, input, text, cx);
+            changed(this, input, cx);
             let input = input.clone();
             window.defer(cx, move |window, cx| make_bullets(&input, window, cx));
         }
@@ -435,20 +421,6 @@ mod tests {
         assert_eq!(written_over("```\n- a\n- b", "```rust\n• a\n• b"), "```rust\n- a\n- b");
         assert_eq!(written_over("", "new"), "new");
         assert_eq!(written_over("gone", ""), "");
-    }
-
-    #[test]
-    fn a_change_is_put_in_where_it_differs() {
-        let put = |now: &str, next: &str| {
-            let (range, put) = difference(now, next);
-            assert_eq!(format!("{}{put}{}", &now[..range.start], &now[range.end..]), next);
-            (range, put.to_owned())
-        };
-        assert_eq!(put("• one\n• two", "• one\n• 1½\n• two"), (12..12, "1½\n• ".to_owned()));
-        assert_eq!(put("aa", "aaa"), (2..2, "a".to_owned()));
-        assert_eq!(put("é\nè", "è"), (0..3, String::new()));
-        assert_eq!(put("", "new").0, 0..0);
-        assert_eq!(put("gone", "").0, 0..4);
     }
 
     #[test]

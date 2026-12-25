@@ -10,6 +10,7 @@ use client_core::markdown_page::{self as page, LineKind, Look};
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
 use gpui_kit::ActiveTheme;
 use gpui_kit::input::{InputState, LineMark, PageLine, Styler};
+use gpui_kit::text::CellWord;
 pub use gpui_kit::text::{code_shade, heading, heading_scale};
 
 /// The pages a page links to that have nothing on them yet, by name: their links are grey.
@@ -216,6 +217,33 @@ fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<Page
         .collect()
 }
 
+/// A table's cell's [[pages]] and @names, as they're drawn in the page's lines: no brackets, empty's links grey.
+pub fn cell_words(empty: EmptyLinks) -> impl Fn(&str, &App) -> Vec<CellWord> {
+    move |text, cx| {
+        // (most cells have none, and every cell's asked of as it's drawn)
+        if !text.contains("[[") && !text.contains('@') {
+            return Vec::new();
+        }
+        let mut words = Vec::new();
+        let mut at = 0;
+        // (a cell's own lines, at its <br>s)
+        for said in text.split('\n') {
+            let looks = page::line_looks(said, &|name| !empty.borrow().contains(name)).into_iter().next();
+            for (range, _) in page::links(said).into_iter().filter(|(_, to)| !matches!(to, page::LinkTo::Uri(_))) {
+                let found = looks.iter().flat_map(|line| &line.spans).find(|(r, look)| {
+                    range.start <= r.start && r.end <= range.end && matches!(look, Look::Link | Look::NewLink | Look::Ref)
+                });
+                if let Some((shown, look)) = found {
+                    let moved = |r: &std::ops::Range<usize>| at + r.start..at + r.end;
+                    words.push(CellWord { range: moved(&range), shown: moved(shown), look: style(*look, cx) });
+                }
+            }
+            at += said.len() + 1;
+        }
+        words
+    }
+}
+
 /// A page's box's words styled, empty's links grey.
 pub fn styler(empty: EmptyLinks) -> Styler {
     std::rc::Rc::new(move |text, cx| styles(text, page::line_looks(text, &|name| !empty.borrow().contains(name)), style(Look::Ref, cx), cx))
@@ -255,4 +283,29 @@ fn styles(text: &str, looks: Vec<page::LineLook>, names: HighlightStyle, cx: &Ap
         at = whole.end + 1;
     }
     out
+}
+
+#[cfg(test)]
+mod cell_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_cells_links_are_drawn_without_their_brackets(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let empty = EmptyLinks::default();
+            empty.borrow_mut().insert("Later".into());
+            let find = cell_words(empty);
+            let text = "Trail: [[Maps]], [[Work:Plans|plans]] and [[Later]] by @Rain, https://example.org/a";
+            let words = find(text, cx);
+            let shown: Vec<&str> = words.iter().map(|w| &text[w.shown.clone()]).collect();
+            assert_eq!(shown, ["Maps", "plans", "Later", "@Rain"]);
+            assert_eq!(&text[words[1].range.clone()], "[[Work:Plans|plans]]");
+            assert!(words[0].look == style(Look::Link, cx) && words[2].look == style(Look::NewLink, cx) && words[3].look == style(Look::Ref, cx));
+            assert!(find("12 mm", cx).is_empty());
+            let text = "[[Maps]]\n[[Work]]";
+            let shown: Vec<String> = find(text, cx).iter().map(|w| text[w.shown.clone()].to_owned()).collect();
+            assert_eq!(shown, ["Maps", "Work"], "each of a cell's lines");
+        });
+    }
 }

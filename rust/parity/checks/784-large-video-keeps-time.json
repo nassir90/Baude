@@ -1,0 +1,7 @@
+{
+ "id": "784-large-video-keeps-time",
+ "rows": [],
+ "feature": "A video too large to decode in time keeps time with its sound",
+ "check": "Given an H.264 video too large for the machine to decode as fast as it's played, when it's played, then its picture stays with the sound and the bar: fewer of its frames are shown, none of them wrong, and it goes on from the next whole frame as soon as that's due, rather than falling further behind for as long as it plays.",
+ "gpui": "cargo test -p frontend-gpui --features frontend-gpui/runtime-shaders --lib late; rust/scenes/stream.sh VIDEO"
+}

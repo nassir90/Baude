@@ -33,7 +33,7 @@ use crate::{
     chat::fmt_tokens,
     connection::{Client, Error},
     copy::say,
-    history::{ChatBlock, ChatHistory, HistoryUpdate, grouped, kept_blocks},
+    history::{ChatBlock, ChatHistory, HistoryUpdate, grouped, share},
     network::Network,
     state::{HostItem, Transcript, TranscriptChunk},
 };
@@ -981,17 +981,18 @@ impl Shown {
             self.reading = Some(Arc::clone(&token));
             return Some(Reading { token, has, history, update: Some(update) });
         }
-        let rebuilds = self.history.rebuilds;
+        let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
         self.history.apply_snapshot(update);
-        self.drawn(has, self.history.rebuilds != rebuilds);
+        self.drawn(has, (self.history.rebuilds == rebuilds).then_some(settled));
         None
     }
 
-    fn drawn(&mut self, has: Has, rebuilt: bool) {
+    /// keep: the blocks as they were before the update (share); None, read again from the start.
+    fn drawn(&mut self, has: Has, keep: Option<usize>) {
         self.has = Some(has);
-        self.arcs = kept_blocks(&self.history.blocks, &self.arcs, rebuilt);
+        share(&mut self.arcs, &self.history, keep, |_| None);
         self.blocks = grouped(&self.arcs, &self.blocks);
-        self.changed = Some(rebuilt || self.changed == Some(true));
+        self.changed = Some(keep.is_none() || self.changed == Some(true));
     }
 }
 
@@ -1101,7 +1102,7 @@ impl Subagents {
         if let Some(shown) = self.shown.as_mut().filter(|shown| shown.reading.as_ref().is_some_and(|t| Arc::ptr_eq(t, &read.token))) {
             shown.reading = None;
             shown.history = read.history;
-            shown.drawn(read.has, true);
+            shown.drawn(read.has, None);
         }
     }
 

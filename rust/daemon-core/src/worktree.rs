@@ -273,7 +273,7 @@ pub(crate) fn note(path: &str, branch: &str) -> Value {
         },
         |(_, n)| n,
     );
-    json!({"type": "_note", "text": format!("worktree {name} was removed: made again from its branch {branch}")})
+    json!({"type": "_note", "text": format!("Worktree {name} was removed: made again from its branch {branch}")})
 }
 
 /// The error a request whose chat's folder is gone is answered with: what to do, said as it is, and why and where.

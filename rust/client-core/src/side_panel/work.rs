@@ -15,11 +15,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{
     Integer,
     types::{
-        File, ReadFile, ReadFileOp, Session, SessionState, Subagents as SubagentsRequest,
+        File, ReadFile, ReadFileOp, Session, Subagents as SubagentsRequest,
         SubagentsOp, SubagentsReply,
     },
 };
-use regex::Regex;
 use serde::Deserialize;
 // Raw Claude stream-json frames, tool_use.input, and Subagents.have [size, mtime] wire tuples.
 use serde_json::Value;
@@ -27,6 +26,7 @@ use serde_json::Value;
 use super::{
     artifacts::{Artifact, Artifacts},
     rows::{Mark, Row, tree_order},
+    told::{runs, started, task_notification},
 };
 use crate::{
     chat::fmt_tokens,
@@ -305,58 +305,6 @@ pub struct Work {
     subagents_taken: Option<(u64, u64)>,
 }
 
-fn backgrounded() -> &'static Regex {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"Command (?:running in background|was manually backgrounded by user) with ID: (\S+?)\.?\s+Output is being written to: (\S+)",
-        )
-        .unwrap()
-    })
-}
-
-fn agent_id() -> &'static Regex {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"agentId: (\w+)").unwrap())
-}
-
-/// Tags parsed from a `<task-notification>` block.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TaskNotification {
-    pub status: String,
-    pub summary: String,
-    pub task_id: String,
-    pub tool_use_id: String,
-    pub output_file: String,
-    pub result: String,
-    pub usage: String,
-}
-
-/// What a <task-notification> says: its tags, or None for other text.
-pub fn task_notification(text: &str) -> Option<TaskNotification> {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"(?s)^\s*<task-notification>(.*?)</task-notification>").unwrap()
-    });
-    let body = re.captures(text)?.get(1)?.as_str().to_owned();
-    let tag = |name: &str| {
-        Regex::new(&format!(r"(?s)<{name}>(.*?)</{name}>"))
-            .ok()
-            .and_then(|re| re.captures(&body))
-            .map(|c| c[1].trim().to_owned())
-            .unwrap_or_default()
-    };
-    Some(TaskNotification {
-        status: tag("status"),
-        summary: tag("summary"),
-        task_id: tag("task-id"),
-        tool_use_id: tag("tool-use-id"),
-        output_file: tag("output-file"),
-        result: tag("result"),
-        usage: tag("usage"),
-    })
-}
-
 /// A tool result's text (its blocks' text joined).
 fn result_text(content: Option<&MessageContent>) -> String {
     match content {
@@ -590,37 +538,22 @@ impl Work {
     /// A tool result that says its call went on in the background (task_from_result): a task of its own.
     fn from_result(&mut self, tool_use_id: &str, call: &Call, text: &str, from_file: bool) {
         let cf = call.fields.clone();
-        let (tid, info) = if let Some(m) = backgrounded().captures(text) {
-            let tid = m[1].to_owned();
-            let description = cf
-                .description
-                .filter(|d| !d.is_empty())
-                .or(cf.command);
-            (
-                tid,
-                TaskFields {
-                    task_type: Some("local_bash".into()),
-                    output_file: Some(m[2].trim_end_matches('.').to_owned()),
-                    description,
-                    ..TaskFields::default()
-                },
-            )
-        } else if text.contains("Async agent launched")
-            && let Some(m) = agent_id().captures(text)
-        {
-            let tid = m[1].to_owned();
-            (
-                tid,
-                TaskFields {
-                    task_type: Some("local_agent".into()),
-                    description: cf.description,
-                    subagent_type: cf.subagent_type,
-                    prompt: cf.prompt,
-                    ..TaskFields::default()
-                },
-            )
+        let Some((tid, output_file)) = started(text) else { return };
+        let info = if output_file.is_some() {
+            TaskFields {
+                task_type: Some("local_bash".into()),
+                output_file,
+                description: cf.description.filter(|d| !d.is_empty()).or(cf.command),
+                ..TaskFields::default()
+            }
         } else {
-            return;
+            TaskFields {
+                task_type: Some("local_agent".into()),
+                description: cf.description,
+                subagent_type: cf.subagent_type,
+                prompt: cf.prompt,
+                ..TaskFields::default()
+            }
         };
         if self.index.contains_key(&tid) {
             return;
@@ -699,25 +632,9 @@ impl Work {
         if task.status != "running" {
             return &task.status;
         }
-        let Some(listing) = listing else {
-            return if task.from_file {
-                "interrupted"
-            } else {
-                "running"
-            };
-        };
-        let alive = if listing.state == Some(SessionState::Stopped) {
-            false
-        } else if let Some(running) = &listing.running_tasks {
-            running.contains(&task.task_id)
-        } else {
-            // (an older host, without running_tasks: at least a command missing from commands has ended)
-            task.is_agent()
-                || listing
-                    .commands
-                    .iter()
-                    .flatten()
-                    .any(|c| c.id == task.task_id)
+        let alive = match listing {
+            Some(listing) => runs(&task.task_id, task.is_agent(), listing),
+            None => !task.from_file,
         };
         if alive { "running" } else { "interrupted" }
     }
@@ -1335,9 +1252,9 @@ impl Part {
     }
 }
 
-/// The last 4000 bytes of a process's output (read_tail), through its host (read_file), else from this machine.
+/// The last 6000 bytes of a process's output, through its host (read_file), else from this machine.
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
-    const LIMIT: u64 = 4000;
+    const LIMIT: u64 = 6000;
     if let Some(client) = client {
         let read = async |offset: u64, limit: u64| -> Result<File, Error> {
             let ask = ReadFile {

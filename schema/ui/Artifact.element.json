@@ -1,10 +1,11 @@
 {
-  "description": "What the chat shows of Claude's artifacts (pages published on claude.ai): the Artifact tool's card with a \"Published <title> ↗ v2\" line, and artifact links in replies read as their titles. Every artifact is also listed on the side panel's Artifacts page.",
+  "description": "What the chat shows of artifacts (Claude's pages published on claude.ai, and ChatGPT Sites, on chatgpt.site): the Artifact tool's card with a \"Published <title> ↗ v2\" line, and artifact links in replies read as their titles. Every artifact is also listed on the side panel's Artifacts page.",
   "apps": [
     "baude"
   ],
   "opens": [
     "An Artifact tool call whose result says \"Published <file> at https://claude.ai/artifact/…\"",
+    "A call to Codex's Sites app that deploys a Site, or asks how that stands, whose result says \"Site URL: https://….chatgpt.site\"",
     "An artifact link in a reply",
     "A Claude Desktop transcript's frame-link record"
   ],
@@ -15,7 +16,7 @@
   "parts": [
     {
       "name": "publish card",
-      "shows": "A normal tool card (ToolCall) named \"Artifact\" with its description as the summary. Right under its header line, always visible: \"Published \" then the artifact's title as a link followed by ↗, then dimmed (55%) \"v<version>\" when the result gives one. The title is: the call's title, else the published HTML file's <title> (or a Markdown file's first # heading), else its file name humanized and capitalized (ops_dashboard.html → \"Ops dashboard\"), else \"Artifact\". Link tooltip: its URL.",
+      "shows": "A normal tool card (ToolCall) named \"Artifact\" with its description as the summary. Right under its header line, always visible: \"Published \" then the artifact's title as a link followed by ↗, then dimmed (55%) \"v<version>\" when the result gives one. The title is: the call's title, else the published HTML file's <title> (or a Markdown file's first # heading), else its file name humanized and capitalized (ops_dashboard.html → \"Ops dashboard\"), else \"Artifact\". A Site's is the one Sites gives, else the one the chat made it with, else \"ChatGPT Site\"; its calls before it's up are ordinary tool cards. Link tooltip: its URL.",
       "copy": [
         "artifacts.untitled"
       ],
@@ -31,9 +32,10 @@
     },
     {
       "name": "link in a reply",
-      "shows": "Inline at text size: the title the chat knows for that URL (from a publish), else \"Claude artifact\", followed by ↗, as a link (tooltip the URL). Updates to the real title once a publish names it. Recorded on the side panel's Artifacts list.",
+      "shows": "Inline at text size: the title the chat knows for that URL (from a publish), else \"Claude artifact\" (\"ChatGPT Site\" for one), followed by ↗, as a link (tooltip the URL). A link with words of its own keeps them. A page within a Site is an ordinary link. Updates to the real title once a publish names it. Recorded on the side panel's Artifacts list.",
       "copy": [
-        "references.claude_artifact"
+        "references.claude_artifact",
+        "references.chatgpt_site"
       ],
       "actions": [
         {

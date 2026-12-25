@@ -52,7 +52,7 @@ case $target in
       strip --strip-debug "$stage/$crate" "$stage/pi-claude"
     fi
     # (starts on Ubuntu 22.04 and Debian 12, as README.md says: nothing in it needs a newer glibc than 22.04's)
-    needs=$(for f in "$stage"/*; do objdump -T "$f"; done | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+    needs=$(for f in "$stage"/*; do objdump -T "$f" || exit 1; done | { grep -oE 'GLIBC_[0-9.]+' || true; } | sort -Vu | tail -1)
     echo "Needs ${needs:-no glibc}"
     if [ "$(printf '%s\n' "$needs" GLIBC_2.35 | sort -V | tail -1)" != GLIBC_2.35 ]; then
       echo "$stem needs $needs: Linux packages are built in Ubuntu 22.04 (rust-release.yml)" >&2

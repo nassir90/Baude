@@ -4,7 +4,7 @@
 use std::{sync::Weak, time::Duration};
 
 use crate::{
-    chat::{ChatOpenError, FirstRead, Newest, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, newest, unsigned},
+    chat::{ChatOpenError, FirstRead, Newest, TRANSCRIPT_FIRST, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, newest, unsigned},
     connection::{Client, Error},
     history::ChatHistory,
     mirror,
@@ -125,13 +125,14 @@ async fn fill(
     Ok(())
 }
 
-/// What was passed over of chat's transcript, the newest first. (One that doesn't come is read as it's scrolled up to:
+/// What was passed over of chat's transcript, the newest first, a small piece at a time: what's asked for meanwhile (the
+/// next chat clicked) comes after the piece on its way, not after a whole picture. (One that doesn't come is read as it's scrolled up to:
 /// the chat's open without it.)
 async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) {
     let mut last = None;
     while let Some((from, to)) = of(network, chat, Transcript::hole).filter(|hole| last != Some(*hole)) {
         last = Some((from, to));
-        if lifetime.upgrade().is_none() || client.read_page_before(&chat.id, to, to - from).await.is_err() {
+        if lifetime.upgrade().is_none() || client.read_page_before(&chat.id, to, (to - from).min(TRANSCRIPT_FIRST)).await.is_err() {
             return;
         }
         landed(network, chat, to).await;
@@ -173,10 +174,7 @@ fn shows(network: &Network, chat: &HostItem) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        chat::TRANSCRIPT_FIRST,
-        hosts::{FoundBy, Remote},
-    };
+    use crate::hosts::{FoundBy, Remote};
 
     const HELD: u64 = 40_000;
 

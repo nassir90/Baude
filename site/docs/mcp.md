@@ -4684,7 +4684,7 @@ An error a process on a host's machine had, kept by that host by its fingerprint
 | `file` | string/null |  | The file it was raised in, under the checkout, relative to it. |
 | `line` | integer/null |  | Its line there. |
 | `function` | string/null |  | The function. |
-| `stack` | array of string |  | Its frames (file:line function), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after callback module.Class.method)" alone, the last that ran. |
+| `stack` | array of string |  | Its frames (file:line function, or the function alone where the build carries no line numbers), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after callback module.Class.method)" alone, the last that ran. |
 | `count` | integer | yes | Times it happened. |
 | `first` | number | yes | When it first happened, in seconds since the epoch. |
 | `last` | number | yes | When it last happened. |
@@ -4745,12 +4745,12 @@ What a process holds of one kind, in a memory snapshot: one of an app's or the h
 
 #### TelemetryLine
 
-A line of code the line profiler timed.
+A line of code the line profiler timed, or a whole function where the build it runs carries no line numbers (a released host's).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `file` | string | yes | Its file: under the checkout, relative to it. |
-| `line` | integer | yes | Its line number. |
+| `file` | string | yes | Its file: under the checkout, relative to it; empty for a whole function. |
+| `line` | integer | yes | Its line number; 0 for a whole function. |
 | `function` | string | yes | The function it's in. |
 | `code` | string/null |  | The line's text, stripped. |
 | `hits` | integer | yes | Times it ran. |

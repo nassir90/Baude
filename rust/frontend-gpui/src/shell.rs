@@ -79,6 +79,8 @@ mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
 #[cfg(feature = "snapshot")]
+mod list_follows_scene;
+#[cfg(feature = "snapshot")]
 mod names_scene;
 #[cfg(feature = "snapshot")]
 mod stream_scene;
@@ -109,6 +111,7 @@ mod session_list;
 mod cycle_probe;
 mod bar_probe;
 mod switch_probe;
+mod freeze_scene;
 mod meta_long_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
@@ -246,6 +249,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
+    // (a window that stands still tells of itself: Settings → Telemetry. Not a shot's or a scene's, but the one for it)
+    if (launch.snapshot.is_none() && launch.scene.is_empty()) || freeze_scene::each(&launch.scene).is_some() {
+        client_core::freezes::install("baude");
+    }
     // (before the window: a chat shown at once waits for as little of it as may be)
     client_core::warm::ahead();
     // (text drawn as GTK's is: not thickened)
@@ -1655,6 +1662,10 @@ impl Shell {
             shell.scene_new_host(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("list-follows:")) {
+            shell.scene_list_follows(case.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(step) = launch.scene.iter().find_map(|s| s.strip_prefix("names:")) {
             shell.scene_names(step.to_owned(), window, cx);
         }
@@ -1848,6 +1859,9 @@ impl Shell {
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);
+        if let Some(each) = freeze_scene::each(&launch.scene) {
+            Self::freeze_scene(each, cx);
+        }
         if let Some(rounds) = switch_probe::rounds(&launch.scene) {
             Self::switch_chats(rounds, &launch.scene, window.window_handle(), cx);
         }

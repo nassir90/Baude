@@ -11,7 +11,18 @@ use gpui::{
 };
 
 thread_local! {
-    static ABOVE: RefCell<HashMap<WindowId, Vec<Bounds<Pixels>>>> = RefCell::default();
+    static ABOVE: RefCell<HashMap<WindowId, Vec<(Bounds<Pixels>, Over)>>> = RefCell::default();
+}
+
+/// What floats over a place, if anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Over {
+    #[default]
+    Nothing,
+    /// Gone by itself, and never given the keys: a tooltip, a toast.
+    Passing,
+    /// A menu, a list, a view over the window.
+    Held,
 }
 
 /// A window's next frame begins: nothing's over it yet (Root).
@@ -26,18 +37,23 @@ pub(crate) fn begin(window: &Window) {
     });
 }
 
-/// Whether something floats over bounds in the frame being drawn. Asked as it's painted: by then all of it's laid out.
-pub fn covers(window: &Window, bounds: Bounds<Pixels>) -> bool {
+/// What floats over bounds in the frame being drawn. Asked as it's painted: by then all of it's laid out.
+pub fn over(window: &Window, bounds: Bounds<Pixels>) -> Over {
     let id = window.window_handle().window_id();
-    ABOVE.with_borrow(|all| all.get(&id).is_some_and(|over| over.iter().any(|o| o.intersects(&bounds))))
+    ABOVE.with_borrow(|all| all.get(&id).into_iter().flatten().filter(|(at, _)| at.intersects(&bounds)).map(|(_, over)| *over).max().unwrap_or_default())
 }
 
-/// el, drawn over the window's content: its place kept (covers).
+/// el, drawn over the window's content: its place kept (over).
 pub fn above(el: impl IntoElement) -> Above {
-    Above(el.into_any_element())
+    Above(el.into_any_element(), Over::Held)
 }
 
-pub struct Above(AnyElement);
+/// el, a tooltip or a toast: drawn over the window's content for a moment.
+pub fn passing(el: impl IntoElement) -> Above {
+    Above(el.into_any_element(), Over::Passing)
+}
+
+pub struct Above(AnyElement, Over);
 
 impl Element for Above {
     type RequestLayoutState = ();
@@ -58,7 +74,7 @@ impl Element for Above {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
             let id = window.window_handle().window_id();
-            ABOVE.with_borrow_mut(|all| all.entry(id).or_default().push(bounds));
+            ABOVE.with_borrow_mut(|all| all.entry(id).or_default().push((bounds, self.1)));
         }
         self.0.prepaint(window, cx);
     }
@@ -115,7 +131,8 @@ mod tests {
     /// A page at the right of the window, and a list that floats at x, or none.
     struct Page {
         list: Option<f32>,
-        covered: Rc<Cell<Option<bool>>>,
+        tip: bool,
+        covered: Rc<Cell<Option<Over>>>,
     }
 
     impl Render for Page {
@@ -124,8 +141,9 @@ mod tests {
             div().size_full()
                 .child(div().absolute().left(px(400.)).top_0().w(px(200.)).h(px(300.)).child(
                     // (drawn first: what floats over it is laid out after it, and known all the same)
-                    canvas(|_, _, _| (), move |bounds, _, window, _| covered.set(Some(covers(window, bounds)))).size_full(),
+                    canvas(|_, _, _| (), move |bounds, _, window, _| covered.set(Some(over(window, bounds)))).size_full(),
                 ))
+                .children(self.tip.then(|| div().absolute().left(px(380.)).top_0().child(passing(div().w(px(60.)).h(px(20.))))))
                 .children(self.list.map(|x| deferred(anchored().position(point(px(x), px(20.))).child(div().w(px(150.)).h(px(80.))))))
         }
     }
@@ -136,20 +154,22 @@ mod tests {
         let covered = Rc::new(Cell::new(None));
         let mut page = None;
         let window = cx.open_window(size(px(600.), px(300.)), |window, cx| {
-            let view = cx.new(|_| Page { list: None, covered: covered.clone() });
+            let view = cx.new(|_| Page { list: None, tip: false, covered: covered.clone() });
             page = Some(view.clone());
             crate::Root::new(view, window, cx)
         });
         let page = page.unwrap();
-        let mut seen = |list| {
-            page.update(cx, |p, cx| { p.list = list; cx.notify(); });
+        let mut seen = |list, tip| {
+            page.update(cx, |p, cx| { p.list = list; p.tip = tip; cx.notify(); });
             cx.update_window(window.into(), |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); }).unwrap();
             covered.get()
         };
-        assert_eq!(seen(None), Some(false));
-        assert_eq!(seen(Some(300.)), Some(true), "its right end is over the page");
-        assert_eq!(seen(Some(100.)), Some(false), "beside the page");
-        assert_eq!(seen(Some(450.)), Some(true));
-        assert_eq!(seen(None), Some(false), "closed");
+        assert_eq!(seen(None, false), Some(Over::Nothing));
+        assert_eq!(seen(Some(300.), false), Some(Over::Held), "its right end is over the page");
+        assert_eq!(seen(Some(100.), false), Some(Over::Nothing), "beside the page");
+        assert_eq!(seen(Some(450.), false), Some(Over::Held));
+        assert_eq!(seen(None, true), Some(Over::Passing), "a tooltip over its edge");
+        assert_eq!(seen(Some(450.), true), Some(Over::Held), "and a list as well");
+        assert_eq!(seen(None, false), Some(Over::Nothing), "closed");
     }
 }

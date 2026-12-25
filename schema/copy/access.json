@@ -52,6 +52,7 @@
     "profile_read_only": "Read Only",
     "own_policy": "Its own",
     "sandbox": "Sandbox",
+    "sandbox_none": "No sandbox",
     "sandbox_workspace": "Writes only in its folder",
     "sandbox_read_only": "Writes nothing",
     "sandbox_on": "Sandboxed by {$program}",

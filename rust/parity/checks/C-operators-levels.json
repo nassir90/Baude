@@ -4,5 +4,5 @@
   "feature": "One ladder of levels: what each person may do on a host",
   "check": "Given a host with an owner and somebody invited to it with a level, when they use it from their own machine, then: with none they see no chats, no names and nobody about; with Baude Read they see and read every chat, and starting one, writing, deleting, a terminal and files outside chats are refused by the level it needs; with Host Read they read its files, Git and Claude Code's own chats too, but never its keys; with Baude Write they start chats of their own, whose agents are held in a sandbox, and ask of others'; with Host Write they do all its owner does. A level has all those before it. A refusal says which level it needs and where.",
   "gtk": "",
-  "gpui": "baude-daemon tests/operators.rs each_has_what_they_were_given_and_no_more; daemon-core access and needs tests"
+  "gpui": "baude-daemon tests/operators.rs each_has_what_they_were_given_and_no_more; daemon-core access and needs tests; rust/scenes/operators.sh read (Baude Read), ask (Baude Write, somebody else's chat), access (each one's level) and hosts"
 }

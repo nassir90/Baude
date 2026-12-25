@@ -531,12 +531,22 @@ fn built_in_name(name: &str) -> Option<String> {
     Some(say(key, &[]))
 }
 
-/// The profile a chat's agent has, by name; one with a policy of its own says so.
+/// The profile a chat's agent has, by name: the built-in one that does as its policy says, where none was picked (its
+/// host's default, or what its starter's level gives it); one set by hand says it's the chat's own.
 pub fn profile_of(chat: &Session) -> Option<String> {
     chat.policy.as_ref()?;
     Some(match chat.profile.as_ref().and_then(Option::as_deref) {
         Some(name) => built_in_name(name).unwrap_or_else(|| name.to_owned()),
-        None => say("access.own_policy", &[]),
+        None => {
+            let policy = chat.policy.as_ref()?;
+            let named = match (policy.sandbox, Level::from(policy.level)) {
+                (AgentPolicySandbox::None, _) => "access.profile_unrestricted",
+                (AgentPolicySandbox::Workspace, Level::BaudeWrite) => "access.profile_workspace",
+                (AgentPolicySandbox::ReadOnly, Level::HostRead) => "access.profile_read_only",
+                _ => "access.own_policy",
+            };
+            say(named, &[])
+        }
     })
 }
 
@@ -551,11 +561,11 @@ pub fn sandbox_named(sandbox: AgentPolicySandbox) -> String {
     )
 }
 
-/// A policy in a line: how it's contained, and the most its tools may do. With no sandbox the level says nothing (a
-/// shell reaches everything), so it isn't said.
+/// A policy in a line: how it's contained, and the most its tools may do. With no sandbox that's Host Write whatever
+/// its level says: a shell reaches everything.
 pub fn policy_said(policy: &AgentPolicy) -> String {
     match policy.sandbox {
-        AgentPolicySandbox::None => say("access.can_host_write", &[]),
+        AgentPolicySandbox::None => format!("{} · {}", say("access.sandbox_none", &[]), Level::HostWrite.named()),
         contained => format!("{} · {}", sandbox_named(contained), Level::from(policy.level).named()),
     }
 }
@@ -731,5 +741,17 @@ mod tests {
         };
         assert_eq!(["auto", "bypassPermissions", "dontAsk", "plan"].map(start), ["default", "default", "default", "plan"]);
         assert!(model_barred("codex/gpt-5").is_some() && model_barred("claude-opus-5-6").is_none());
+    }
+
+    #[test]
+    fn given_a_chat_with_no_profile_picked_when_its_agents_is_said_then_its_what_it_does_and_its_own_only_if_set_by_hand() {
+        let of = |policy: serde_json::Value, profile: Option<&str>| {
+            profile_of(&serde_json::from_value(json!({"id": "c", "policy": policy, "profile": profile})).unwrap()).unwrap()
+        };
+        assert_eq!(of(json!({"sandbox": "none", "level": "host_write"}), None), "Unrestricted");
+        assert_eq!(of(json!({"sandbox": "workspace", "level": "baude_write"}), None), "Workspace");
+        assert_eq!(of(json!({"sandbox": "workspace", "level": "none"}), None), "Its own");
+        assert_eq!(of(json!({"sandbox": "workspace", "level": "none"}), Some("Reviewers")), "Reviewers");
+        assert_eq!(policy_said(&serde_json::from_value(json!({"sandbox": "none", "level": "none"})).unwrap()), "No sandbox · Host Write");
     }
 }

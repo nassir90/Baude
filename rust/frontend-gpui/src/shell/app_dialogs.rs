@@ -1400,6 +1400,23 @@ impl Shell {
                 })
                 .detach();
             }
+            // (invite:<level>: Settings → Access, an invitation to this machine's host at that level, its code made)
+            "invite" => {
+                use client_core::access::Level;
+                use frontend_gpui::operators_ui::OperatorsOps as _;
+                let level = arg.as_deref().and_then(Level::of).unwrap_or(Level::BaudeRead);
+                self.open_settings(Some("access"), window, cx);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                    let _ = this.update(cx, |this, cx| this.invite_shown(level, cx));
+                })
+                .detach();
+            }
+            // (new-hosts: the machines beside New session, listed)
+            "new-hosts" => {
+                self.menu = Some(super::Menu::Host);
+                cx.notify();
+            }
             // (share:<id>: a chat's Share)
             "share" => {
                 let id = arg.unwrap_or_default();

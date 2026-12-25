@@ -5,8 +5,8 @@
 # window). The pages are Ada's desktop, drawn offscreen. No ssh, no agent (the fake claude), nothing of yours read;
 # only the processes it starts are stopped.
 #
-#   rust/scenes/operators.sh OUT [SHOT …]     all of them, or some: chat typing read ask share access try operator
-#                                             usage mesh; MODES="light dark"
+#   rust/scenes/operators.sh OUT [SHOT …]     all of them, or some: chat read ask share access changes try invite
+#                                             operator usage mesh hosts; MODES="light dark"
 #
 # Needs cargo build -p baude-daemon -p baude-testkit, -p client-core --example at-app and -p frontend-gpui --features
 # snapshot (macOS: and runtime-shaders).
@@ -15,7 +15,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 target=${CARGO_TARGET_DIR:-$root/target}/debug
 app=${BAUDE_GPUI_BIN:-$target/frontend-gpui} daemon=${BAUDE_DAEMON_BIN:-$target/baude-daemon}
 mkdir -p "${1:?a folder for the pictures}"; out=$(cd "$1" && pwd); shift
-shots=("$@"); [ $# -gt 0 ] || shots=(chat typing read ask share access try operator usage mesh)
+shots=("$@"); [ $# -gt 0 ] || shots=(chat read ask share access changes try invite operator usage mesh hosts)
 
 box=$(mktemp -d /tmp/ops.XXXXXX); pids=()
 cleanup() {
@@ -163,13 +163,18 @@ settle="wait:${WAIT:-6000}"
 for mode in ${MODES:-light dark}; do
     for one in "${shots[@]}"; do
         case $one in
-            chat|typing) shot "$one" "$mode" --session "$plan" --scene "$settle" ;;
+            chat) shot "$one" "$mode" --session "$plan" --scene "$settle" ;;
             # (Mina's, only to read; Sam's, to ask about)
             read) shot read "$mode" --session "$notes" --scene "$settle" ;;
             ask) shot ask "$mode" --session "$rota" --scene "$settle" ;;
             share) shot share "$mode" --session "$plan" --open "share:$plan" --scene "$settle" ;;
             access) shot access "$mode" --session "$plan" --open settings:access --scene "$settle" ;;
             try) shot try "$mode" --session "$plan" --open "access-try:$sam:host_write" --scene "$settle" ;;
+            # (the whole page: its history under the profiles, each change with who made it and Undo)
+            changes) SIZE=1250x1700 shot changes "$mode" --session "$plan" --open settings:access --scene "$settle" ;;
+            invite) shot invite "$mode" --session "$plan" --open invite:baude_read --scene "$settle" ;;
+            # (where Ada may start one: not on Mina's)
+            hosts) shot hosts "$mode" --session "$plan" --open new-hosts --scene "$settle" ;;
             operator) shot operator "$mode" --session "$plan" --open settings:operator --scene "$settle" ;;
             usage) shot usage "$mode" --session "$plan" --open settings:usage --scene "$settle" ;;
             mesh) shot mesh "$mode" --session "$plan" --open mesh --scene "$settle" ;;

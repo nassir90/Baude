@@ -828,7 +828,7 @@ pub trait OperatorsOps: HostPagesHost {
                         label: access::profile_name(p),
                         note: Some(access::policy_said(&p.policy)),
                         face: None,
-                        on: picked.as_deref() == Some(p.name.as_str()),
+                        on: picked.as_deref().map_or_else(|| access::profile_name(p) == value, |name| name == p.name),
                         pick: Rc::new(move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                             this.res_call_host::<_, AgentPolicyReply>(&item.host, access::chat_profile_msg(&item.id, &name), cx, |this, reply, cx| {
                                 if let Err(why) = reply {
@@ -941,6 +941,13 @@ pub trait OperatorsOps: HostPagesHost {
         let make = kit::response("invite-make", say("common.create", &[]), Response::Suggested).disabled(asking).on_click(cx.listener(|this, _, _, cx| this.invite(cx))).into_any_element();
         let cancel = close("common.cancel", cx);
         kit::alert("invite", heading, None, Some(body.into_any_element()), vec![cancel, make], 460., look).into_any_element()
+    }
+
+    /// An invitation to the first host listed that's mine to invite to, made (the invite scene).
+    fn invite_shown(&mut self, level: Level, cx: &mut Context<Self>) {
+        let Some(host) = self.hp().operators.listed.first().cloned() else { return };
+        self.open_dialog(Dialog::Invite { host, level, made: None, asking: false }, cx);
+        self.invite(cx);
     }
 
     fn invite(&mut self, cx: &mut Context<Self>) {

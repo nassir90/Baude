@@ -4,5 +4,5 @@
   "feature": "A chat or Bot shared with one person",
   "check": "Given somebody with no level on a host, when a chat's owner shares it with them, then they see that chat and no other. Read: they read it. Ask: they ask of it in a copy that can't change anything, and writing in it is refused. Write: they write in it as its owner does, but don't delete it, move it, rewind it or share it on. Only those it's shared with: people with Baude Read don't see it, those who may read the machine's files still do, and it says so.",
   "gtk": "",
-  "gpui": "baude-daemon tests/operators.rs"
+  "gpui": "baude-daemon tests/operators.rs; rust/scenes/operators.sh share and ask; client-core access.rs and row_menu.rs tests"
 }

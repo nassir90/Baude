@@ -38,6 +38,8 @@ pub(crate) fn set(server: &Server, session: &mut Session, asked: &wire::Bot) -> 
         let was_bot = session.meta.bot.is_some();
         let since = session.meta.bot.as_ref().and_then(|b| b.since).unwrap_or_else(now);
         session.meta.bot = Some(crate::meta::BotMeta { name: name.clone(), since: Some(since) });
+        // (made of a new chat nothing's been said in: there for good all the same, so kept on disk and listed)
+        session.meta.draft = false;
         session.meta.bot_child_done = false;
         session.meta.bot_child_archive_at = None;
         let docs = crate::docs::docs_folder(&folder)?;

@@ -277,6 +277,10 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
 }
 
 #[cfg(unix)]
+#[path = "serve/first_message.rs"]
+mod first_message;
+
+#[cfg(unix)]
 #[path = "serve/lost_answer.rs"]
 mod lost_answer;
 

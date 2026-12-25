@@ -53,6 +53,32 @@ impl Done {
     }
 }
 
+/// What was in Meta's box as it was sent: kept till it's delivered, to put back if it isn't.
+struct Draft {
+    question: String,
+    passages: record_meta::Passages,
+    marks: gpui_kit::text::PassageMarks,
+    /// The notebook open then: the one it's about (a quote of a page goes back only while its notebook is).
+    source: Option<String>,
+}
+
+/// A message on its way: where to, and what the send took with it, given back if it fails.
+struct Sending {
+    host: String,
+    chat: Option<HostItem>,
+    /// How its chat is started, if this is the first said in it.
+    start: Option<client_core::wire::types::Start>,
+    draft: Draft,
+    /// What Meta's told of the notebook open as it was sent, in full and in brief, if it doesn't know.
+    context: Option<(String, String)>,
+    untold: bool,
+    turn: Vec<Done>,
+    undone: bool,
+}
+
+/// How long a message waits for the names of the project it quotes: then it goes without them.
+const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Meta's conversation in Record: its chat (the link's), what's shown of it, the box, this turn's changes.
 pub(super) struct MetaPanel {
     link: Rc<Link>,
@@ -60,10 +86,10 @@ pub(super) struct MetaPanel {
     pub(super) passages: record_meta::Passages,
     pub(super) reading: Option<gpui::Point<gpui::Pixels>>,
     pub(super) marks: gpui_kit::text::PassageMarks,
-    pub(super) source_chat: String,
     pub(super) adding: bool,
     pub(super) restored: bool,
-    failed: Vec<(Option<String>, record_meta::Passages, String, gpui_kit::text::PassageMarks, String)>,
+    /// What wasn't sent and couldn't go back in the box, there being something else in it.
+    failed: Vec<Draft>,
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
@@ -71,6 +97,8 @@ pub(super) struct MetaPanel {
     answering: bool,
     /// What was said first, shown till the transcript has it.
     pub(super) first_said: Option<String>,
+    /// A later message not taken yet: shown after what the transcript has.
+    going: Option<String>,
     /// Its transcript's been asked for since: read once its first turn's over, for that first message's own record (the
     /// host says nothing of it), so it can be gone back to like the rest.
     pub(super) read_back: bool,
@@ -137,7 +165,6 @@ impl MetaPanel {
             passages: Default::default(),
             reading: None,
             marks: Default::default(),
-            source_chat: String::new(),
             adding: false,
             restored: false,
             failed: Vec::new(),
@@ -145,6 +172,7 @@ impl MetaPanel {
             drawn: u64::MAX,
             answering: false,
             first_said: None,
+            going: None,
             read_back: false,
             note: None,
             starting: false,
@@ -172,11 +200,29 @@ impl MetaPanel {
     fn chat(&self) -> Option<HostItem> {
         self.link.chat.borrow().clone()
     }
+
+    /// Why the last send failed.
+    #[cfg(test)]
+    pub(super) fn why(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// The message shown as said and not taken yet.
+    #[cfg(test)]
+    pub(super) fn shown_going(&self) -> Option<String> {
+        self.going.clone().or_else(|| self.first_said.clone())
+    }
+
+    /// Whether a message is on its way.
+    #[cfg(test)]
+    pub(super) fn sending(&self) -> bool {
+        self.starting
+    }
 }
 
 impl Record {
     /// This machine's host's key, as the network has it (where Meta's chat runs).
-    fn own_host(&self) -> Option<String> {
+    pub(super) fn own_host(&self) -> Option<String> {
         self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()))
     }
 
@@ -528,12 +574,6 @@ impl Record {
     }
 
     /// What's typed sent to Meta: its chat started with it (and what's open) the first time, else said to it.
-    pub(super) fn resume_meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.waiting() && self.project.resume(client_core::markdown_box::to_markdown(&self.meta.input.read(cx).value()).trim(), &self.meta.passages) {
-            self.meta_send(window, cx);
-        }
-    }
-
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = client_core::markdown_box::to_markdown(&self.meta.input.read(cx).value()).trim().to_owned();
         if (text.is_empty() && self.meta.passages.label().is_none()) || self.meta.starting || revert::asked(&self.meta.reverting) {
@@ -569,7 +609,6 @@ impl Record {
             self.meta.note = None;
             return cx.notify();
         }
-        if self.project.defer(&text, &self.meta.passages) { return; }
         self.meta.note = None;
         self.meta.lit.clear();
         // (another model picked since that this conversation can't go on with: a new one)
@@ -590,26 +629,11 @@ impl Record {
             let uuid = rev.uuid.clone();
             return self.meta_commit_revert(chat.clone(), uuid, window, cx);
         }
-        let question = text;
-        let page = self.meta.passages.page.clone();
-        let file = match (page.as_deref(), self.current.clone()) {
-            (Some(p), Some(id)) if self.here() && !self.hosted.has(&id) =>
-                self.store.page_file(&id, p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            _ => String::new(),
-        };
-        let current = page.as_ref().and_then(|p| self.notebook()?.pages.get(p))
-            .is_some_and(|body| self.meta.passages.picks.first().is_some_and(|s| body.contains(s)));
-        let names = if page.is_none() { self.project.names.as_slice() } else { &[] };
-        let text = self.meta.passages.message(&question, &file, current, names);
         let start = if chat.is_none() {
-            let (told, brief) = self.meta_told();
-            let settings = &self.res_settings;
             // (the pages' files' folder: made if no page has been written there yet, or the host refuses it)
             let pages = client_core::record::data_dir().join("pages");
             let _ = std::fs::create_dir_all(&pages);
-            let cwd = pages.to_string_lossy().into_owned();
-            let first = self.network.read(|app| record_meta::first_message(settings, app, &text, &told, &brief));
-            match record_meta::start(settings, &cwd, first) {
+            match record_meta::start(&self.res_settings, &pages.to_string_lossy(), String::new()) {
                 Ok(start) => Some(start),
                 Err(e) => {
                     self.meta.note = Some(e);
@@ -619,18 +643,29 @@ impl Record {
         } else {
             None
         };
+        let page = self.meta.passages.page.clone();
+        let file = match (page.as_deref(), self.current.clone()) {
+            (Some(p), Some(id)) if self.here() && !self.hosted.has(&id) =>
+                self.store.page_file(&id, p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let current = page.as_ref().and_then(|p| self.notebook()?.pages.get(p))
+            .is_some_and(|body| self.meta.passages.picks.first().is_some_and(|s| body.contains(s)));
+        self.meta.restored = false;
+        let draft = Draft {
+            question: text,
+            passages: std::mem::take(&mut self.meta.passages),
+            marks: std::mem::take(&mut self.meta.marks),
+            source: self.current.clone(),
+        };
+        draft.marks.begin_frame();
+        input.update(cx, |i, cx| i.set_value("", window, cx));
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
-        self.meta.restored = false;
-        let marks = std::mem::take(&mut self.meta.marks);
-        marks.begin_frame();
-        let source_chat = std::mem::take(&mut self.meta.source_chat);
-        let passages = std::mem::take(&mut self.meta.passages);
-        let source = self.current.clone();
-        input.update(cx, |i, cx| i.set_value("", window, cx));
-        let previous = std::mem::take(&mut self.meta.turn);
-        let was_undone = std::mem::take(&mut self.meta.undone);
+        let (turn, undone) = (std::mem::take(&mut self.meta.turn), std::mem::take(&mut self.meta.undone));
+        // (shown as said, and as being answered, from now: the names it goes with may still be on their way)
         self.meta.starting = true;
+        let shown = record_meta::said_of(&draft.passages.message(&draft.question, &file, current, &[]));
         if start.is_some() {
             // (a revert waiting was in the last conversation, which is as it was)
             self.meta.reverting = None;
@@ -639,55 +674,89 @@ impl Record {
             self.meta.untold = false;
             self.meta.sent.clear();
             self.meta.about = Some(self.store.host.clone());
-            self.meta.first_said = Some(record_meta::said_of(&text));
+            self.meta.first_said = Some(shown);
             self.meta.read_back = false;
             self.meta.drawn = u64::MAX;
         } else {
-            self.meta.blocks.push(ChatBlock::User(record_meta::said_of(&text)));
+            self.meta.blocks.push(ChatBlock::User(shown.clone()));
+            self.meta.going = Some(shown);
         }
-        let id = client_core::meta::new_id();
-        self.meta.sent.insert(start.is_none().then(|| id.clone()), (question.clone(), passages.clone()));
-        let previous_notebook = self.meta.notebook.clone();
+        let names = match &draft.passages {
+            record_meta::Passages { chat: Some(chat), page: None, picks, .. } if !picks.is_empty() => self.project.names_of(chat),
+            _ => Ok(Vec::new()),
+        };
+        // (as it all is now: another notebook, host or chat may be picked before it's on its way)
         let same_host = self.meta.about.as_ref() == Some(&self.store.host);
         // (another host's notebooks open: told once it's back on this one's)
         let untold = same_host && std::mem::take(&mut self.meta.untold);
+        let context = (start.is_some() || same_host && (untold || self.meta.notebook.changed(self.current.as_deref())))
+            .then(|| self.meta_told());
+        let sending = Sending { host, chat, start, draft, context, untold, turn, undone };
+        match names {
+            Ok(names) => {
+                let text = sending.draft.passages.message(&sending.draft.question, &file, current, &names);
+                self.meta_deliver(sending, text, window, cx);
+            }
+            Err(load) => {
+                let host = self.own_host().unwrap_or_default();
+                let names = cx.background_executor().spawn(async move { load.names(&host) });
+                let late = cx.background_executor().timer(NAMES_WAIT);
+                cx.spawn_in(window, async move |weak, cx| {
+                    let names = match futures_util::future::select(names, late).await {
+                        futures_util::future::Either::Left((names, _)) => names,
+                        futures_util::future::Either::Right(_) => Vec::new(),
+                    };
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        let text = sending.draft.passages.message(&sending.draft.question, &file, current, &names);
+                        this.meta_deliver(sending, text, window, cx);
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// A message taken out of the box handed to its host, with what Meta's told beside it: `text` is what it says.
+    fn meta_deliver(&mut self, sending: Sending, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Sending { host, chat, mut start, draft, context, untold, turn, undone } = sending;
+        let id = client_core::meta::new_id();
+        self.meta.sent.insert(start.is_none().then(|| id.clone()), (draft.question.clone(), draft.passages.clone()));
+        let previous_notebook = self.meta.notebook.clone();
         let mut outgoing = text;
-        if same_host && start.is_some() {
-            self.meta.notebook.sent(self.current.clone());
-        } else if same_host && (untold || self.meta.notebook.changed(self.current.as_deref())) {
-            let (full, brief) = self.meta_told();
+        if let Some((full, brief)) = context {
             let prompt = self.network.read(|app| record_meta::first_message(&self.res_settings, app, &outgoing, &full, &brief));
             // If even the brief context did not fit, retry on the next message.
-            if prompt != outgoing {
-                self.meta.notebook.sent(self.current.clone());
+            if start.is_some() || prompt != outgoing {
+                self.meta.notebook.sent(draft.source.clone());
             }
-            outgoing = prompt;
+            match &mut start {
+                Some(start) => start.prompt = Some(prompt),
+                None => outgoing = prompt,
+            }
         }
         let told = std::mem::take(&mut self.meta.told);
         outgoing = meta::with_told(&outgoing, &told);
         let network = self.network.clone();
+        let first = start.is_some();
         let task = bots_runtime().spawn(client_core::meta::say_to(network, host.clone(), Some(id), start, chat, outgoing));
         cx.spawn_in(window, async move |weak, cx| {
             let done = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.meta.starting = false;
+                this.meta.going = None;
                 if !matches!(&done, Ok(Ok(_))) {
-                    if (passages.page.is_none() || source == this.current) && this.meta.passages.label().is_none() && input.read(cx).value().is_empty() {
-                        this.meta.restored = true;
-                        this.meta.marks = marks;
-                        this.meta.source_chat = source_chat;
-                        this.meta.passages = passages;
-                        input.update(cx, |i, cx| message_box::put_back(i, &question, window, cx));
-                    } else {
-                        this.meta.failed.push((source, passages, question, marks, source_chat));
-                    }
+                    this.meta_unsent(draft, window, cx);
+                    // (it isn't said: it's in the box again)
+                    if first { this.meta.first_said = None; }
+                    this.meta.drawn = u64::MAX;
                     this.meta.notebook = previous_notebook;
                     this.meta.untold |= untold;
                     this.meta.told.splice(0..0, told);
-                }
-                if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
-                    this.meta.turn = previous;
-                    this.meta.undone = was_undone;
+                    if this.meta.turn.is_empty() {
+                        this.meta.turn = turn;
+                        this.meta.undone = undone;
+                    }
                 }
                 match done {
                     Ok(Ok(Some(id))) => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id }),
@@ -701,6 +770,23 @@ impl Record {
         })
         .detach();
         cx.notify();
+    }
+
+    /// A message that couldn't be sent put back in the box, or kept for Restore Question if there's something in it.
+    fn meta_unsent(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let free = self.meta.passages.label().is_none() && self.meta.input.read(cx).value().is_empty();
+        if free && (draft.passages.page.is_none() || draft.source == self.current) {
+            self.meta_put_back(draft, window, cx);
+        } else {
+            self.meta.failed.push(draft);
+        }
+    }
+
+    fn meta_put_back(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.meta.restored = true;
+        self.meta.marks = draft.marks;
+        self.meta.passages = draft.passages;
+        self.meta.input.update(cx, |i, cx| message_box::put_back(i, &draft.question, window, cx));
     }
 
     /// Whether a message of yours can be reverted now: not while Meta's answering, and not on Codex's models, whose
@@ -798,7 +884,10 @@ impl Record {
             .find(|(k, _, _)| *k == self.store.host)
             .map(|(_, n, _)| n)
             .unwrap_or_else(|| HERE_HOST.to_owned());
-        let folder = self.project.folder.clone();
+        // (another chat just picked, its folder still being looked up: as its transcript has it)
+        let folder = self.project.folder.clone().or_else(|| {
+            self.chat_read().filter(|c| self.project.loading && !c.cwd.is_empty()).map(|c| c.cwd.clone())
+        });
         let folder = folder.as_deref().ok_or("no chat is read beside the notes");
         let here = self.here();
         let id = self.current.clone();
@@ -866,6 +955,12 @@ impl Record {
         // (one taken back, still in what's read of its transcript)
         if !self.meta.gone.as_ref().is_some_and(|gone| gone.leave_out(&mut blocks, &mut own)) {
             self.meta.gone = None;
+        }
+        // (it may be there before its host says it has it)
+        if let Some(going) = &self.meta.going
+            && !blocks.iter().rev().find_map(|b| match b { ChatBlock::User(t) => Some(t), _ => None }).is_some_and(|t| t.trim() == going.trim())
+        {
+            blocks.push(ChatBlock::User(going.clone()));
         }
         self.meta.own = own;
         self.meta.blocks = blocks;
@@ -1193,22 +1288,23 @@ impl Record {
                 }
                 el.child(bar)
             })
-            .when_some(self.meta.failed.iter().rposition(|(id, p, ..)| p.page.is_none() || *id == self.current), |el, ix| {
+            .when_some(self.meta.failed.iter().rposition(|d| d.passages.page.is_none() || d.source == self.current), |el, ix| {
                 el.child(Button::new("recover-question").ghost().small()
                     .label(say("record_meta.restore_question", &[]))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if ix >= this.meta.failed.len() { return; }
-                        let (_, passages, question, marks, source_chat) = this.meta.failed.remove(ix);
-                        let input = this.meta.input.clone();
-                        let draft = input.read(cx).value().to_string();
-                        if !draft.is_empty() || !this.meta.passages.picks.is_empty() {
-                            this.meta.failed.push((this.current.clone(), std::mem::take(&mut this.meta.passages), draft, std::mem::take(&mut this.meta.marks), std::mem::take(&mut this.meta.source_chat)));
+                        let draft = this.meta.failed.remove(ix);
+                        let question = this.meta.input.read(cx).value().to_string();
+                        if !question.is_empty() || !this.meta.passages.picks.is_empty() {
+                            this.meta.failed.push(Draft {
+                                question,
+                                passages: std::mem::take(&mut this.meta.passages),
+                                marks: std::mem::take(&mut this.meta.marks),
+                                source: this.current.clone(),
+                            });
                         }
-                        this.meta.restored = true;
-                        this.meta.marks = marks;
-                        this.meta.source_chat = source_chat;
-                        this.meta.passages = passages;
-                        input.update(cx, |i, cx| { message_box::put_back(i, &question, window, cx); i.focus(window, cx); });
+                        this.meta_put_back(draft, window, cx);
+                        this.meta.input.update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
                     })))
             })

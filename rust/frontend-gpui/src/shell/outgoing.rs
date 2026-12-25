@@ -702,6 +702,8 @@ impl Shell {
                 let given = given.clone();
                 async move { client.send_chat_as(&given.0, &given.1, &given.2, &given.3).await }
             }).await.map_err(|e| e.to_string())?;
+            // (or its host queued it: its subscription found out only as it came; a queue told later takes it back, unsay)
+            let held = held || network.read(|app| client_core::queue::queued(app, &item).iter().any(|t| t.id == uuid));
             if !held {
                 if let Some(line) = resumes {
                     network.noted(&item, &line, Some(&uuid), false);
@@ -709,13 +711,16 @@ impl Shell {
                 // (its pictures with it: the transcript's copy, the same message, is left out as it comes)
                 network.said_with(&item.host, &item.id, &uuid, &said, &attachments, after);
             }
-            Ok::<(), String>(())
+            Ok::<bool, String>(held)
         });
         self.sending(&id, false, task.abort_handle());
         cx.spawn(async move |weak, cx| {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
-                if let Err(why) = result { return this.refused(&id, why, cx); }
+                let held = match result {
+                    Ok(held) => held,
+                    Err(why) => return this.refused(&id, why, cx),
+                };
                 if held { this.outbox.take(&id); } else { this.outbox.gone(&id); }
                 this.child_drafts.sent(&chat);
                 if this.pending_chat.as_ref() == Some(&chat) {

@@ -66,7 +66,9 @@ mod pending;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
 #[cfg(feature = "snapshot")]
-mod reading_scene;
+mod late_host_scene;
+#[cfg(all(test, unix))]
+mod reading_tests;
 #[cfg(feature = "snapshot")]
 mod typed_over_scene;
 #[cfg(feature = "snapshot")]
@@ -922,8 +924,6 @@ impl Record {
                     action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("unexplained") => this.unexplained_scene(act.strip_prefix("unexplained:").map(str::to_owned), cx),
-                    #[cfg(feature = "snapshot")]
-                    "reading-folders" => this.reading_scene(window,cx),
                     // (summary:PX: the chat's compaction's summary opened, the chat scrolled PX past its mark)
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("summary:") => {
@@ -3624,7 +3624,7 @@ impl Record {
     }
 
     fn load_project(&mut self, request: client_core::record::reading::Load, cx: &mut Context<Self>) {
-        let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default());
+        let host = self.own_host().unwrap_or_default();
         let load = cx.background_executor().spawn(async move { request.run(&host) });
         cx.spawn(async move |weak, cx| {
             let (generation, result) = load.await;
@@ -3755,7 +3755,7 @@ impl Record {
         let Some(start) = self.meta.reading.take() else { return };
         if !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
-        let add = self.meta.adding && self.meta.source_chat == chat.chat.path
+        let add = self.meta.adding && self.meta.passages.chat.as_ref().is_some_and(|c| c.path == chat.chat.path)
             && self.meta.passages.page.is_none() && self.meta.marks.count() == self.meta.passages.picks.len();
         let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
             .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
@@ -3764,9 +3764,8 @@ impl Record {
         if let Some((view, words)) = live.filter(|(_, t)| (start != ev.position || ev.click_count > 1) && t.trim().chars().count() > 2) {
             let Some(removed) = marks.replace_intersections(&view, add) else { return };
             if !add {
-                *quote = Default::default();
+                *quote = client_core::record::meta::Passages::of_chat(&chat.chat);
                 self.meta.restored = false;
-                self.meta.source_chat = chat.chat.path.clone();
             } else {
                 for index in removed { quote.remove(index); }
             }
@@ -3885,7 +3884,7 @@ impl Record {
                 let me = cx.entity().downgrade();
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
-                let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
+                let at_pop = frontend_gpui::ref_list::view(self, &text, window, cx);
                 let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), true, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
@@ -4253,7 +4252,6 @@ impl Render for Record {
             self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())).zip(folder),
         );
         frontend_gpui::fixes_ui::watch_notes(self, cx);
-        self.resume_meta_send(window, cx);
         if !self.project.loading && let Some(name) = self.project.pending.take() {
             self.resolve_ref(&name, window, cx);
         }

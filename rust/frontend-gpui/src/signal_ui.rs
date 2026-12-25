@@ -638,6 +638,25 @@ fn reply_links(text: &str) -> Rc<Vec<Link>> {
     signal.with(|s| with(|w| w.found.links(s, text, &message)))
 }
 
+/// Where a reply that isn't drawn names pull requests Signal found, and what each one's pill stands for.
+pub fn named_pulls(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let Some(signal) = current().filter(|_| with(|w| w.links)) else { return Vec::new() };
+    // (not among those kept for what's drawn, which a long chat's would push out)
+    let found = signal.with(|s| links::links(s, text));
+    found.iter().filter_map(|link| Some((link.start..link.end, link.pull.as_ref()?.pill(said(text, link))?.copied))).collect()
+}
+
+/// A link's words in a reply, as Markdown reads them: in code, not its backticks, nor a space inside each of its ends.
+fn said<'a>(text: &'a str, link: &Link) -> &'a str {
+    let span = &text[link.start..link.end];
+    if !link.code {
+        return span;
+    }
+    let code = span.trim_matches('`');
+    let inner = code.strip_prefix(' ').and_then(|code| code.strip_suffix(' '));
+    inner.filter(|code| !code.trim().is_empty()).unwrap_or(code)
+}
+
 /// The names Signal knows in a reply, for the view that draws its Markdown (TextView::names): each with its look, its logo,
 /// how many it may be and its tooltip, or as its pull request's pill. None: it has none, or Signal's links are off.
 pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -> Option<Names> {
@@ -647,15 +666,7 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
     }
     let theme = cx.theme();
     let all = found.iter().map(|link| {
-        let said = match &text[link.start..link.end] {
-            // (as Markdown reads it: a space inside each of its ends isn't in it)
-            span if link.code => {
-                let code = span.trim_matches('`');
-                let inner = code.strip_prefix(' ').and_then(|code| code.strip_suffix(' '));
-                inner.filter(|code| !code.trim().is_empty()).unwrap_or(code)
-            }
-            words => words,
-        };
+        let said = said(text, link);
         let (colour, line, wavy) = match link.look {
             Look::Found | Look::Several(_) => (theme.link, Some(theme.link), false),
             Look::Pending => (theme.link.opacity(0.55), None, false),

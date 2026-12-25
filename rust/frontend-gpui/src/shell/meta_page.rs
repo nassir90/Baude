@@ -195,6 +195,13 @@ impl MetaPage {
         }
     }
 
+    /// A scene's blocks as its conversation.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_blocks(&mut self, blocks: Rc<Vec<Arc<ChatBlock>>>) {
+        self.list.reset(blocks.len());
+        self.blocks = blocks;
+    }
+
     /// Its conversation's list (tool_cards::toggle measures a card in it again).
     pub fn list(&self) -> &ListState {
         &self.list

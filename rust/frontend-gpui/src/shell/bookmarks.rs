@@ -46,7 +46,7 @@ impl Shell {
     /// A right-click in the chat: with a passage selected, its menu (Copy, and Bookmark… in a Bot's chats) where the
     /// pointer is. Nothing selected: left to what's under it.
     pub(super) fn chat_sel_menu_at(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.chat_sel_text().is_none() {
+        if !self.chat_sel_any(cx) {
             return false;
         }
         let items = self.selection_items(window.window_handle(), cx);
@@ -78,7 +78,7 @@ impl Shell {
     /// Bookmark…: the selected passage in a box with a note to write, for the chat's Bot.
     fn ask_bookmark(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let (Some(quote), Some((bot_host, bot, bot_name)), Some(chat)) =
-            (self.chat_sel_text(), target(self), self.view.selected_chat.clone())
+            (self.chat_sel_text(cx), target(self), self.view.selected_chat.clone())
         else {
             return;
         };

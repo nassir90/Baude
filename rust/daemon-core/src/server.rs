@@ -214,6 +214,8 @@ pub(crate) fn off_lock(
     });
 }
 
+/// How many times a subscribe's answer is made again off the host's lock before it's made under it.
+const REMADE: usize = 2;
 /// How often the menu bar's item is looked at with no app connected.
 const MENU_LOOK: Duration = Duration::from_secs(2);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
@@ -1285,33 +1287,44 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                         let shown = Shown { info: info.clone(), chats: chats.clone(), archived, visible };
                         let whole = wire::Sessions { req: req.clone(), ..shown.whole() };
                         let lines = if parts { in_parts(whole) } else { vec![whole] };
-                        (lines.into_iter().map(|part| Outgoing::from(part).to_json()).collect::<Vec<_>>(), shown)
+                        (lines.into_iter().map(|part| line_of(Outgoing::from(part).to_json())).collect::<Vec<_>>(), shown)
                     };
-                    let mut listing = Arc::new(listing);
-                    let mut answered = answer(&shown_info, &listing, &visible);
-                    // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
-                    // since (this head among those it told) answered with that, never this older one after it; and
-                    // only what the rules let it see now, whatever they let it as this was made)
-                    let mut server = host.lock().unwrap();
-                    let info = server.last_info.as_ref().unwrap_or(&info);
-                    let now = (crate::selfupdate::info_shown(&server, conn, info), may_see(&server));
-                    let newer = !Arc::ptr_eq(&server.last_sessions, &seen);
-                    if newer {
-                        listing = server.last_sessions.clone();
-                    }
-                    if newer || now.0 != shown_info || now.1 != visible {
-                        answered = answer(&now.0, &listing, &now.1);
-                    }
-                    if !newer {
-                        server.last_sessions = listing;
-                    }
+                    // (the same as the last published: that one, shared with every head that's been told it, not a copy
+                    // for each to keep)
+                    let mut listing = if listing == *seen { seen.clone() } else { Arc::new(listing) };
+                    // (sent under the lock, as the look publishes: a look that's published a newer listing since (this
+                    // head among those it told) answered with that, never this older one after it; and only what the
+                    // rules let it see now, whatever they let it as this was made. Made again off the lock where it's
+                    // not that any more, and under it only if it still isn't after REMADE times. What it read isn't
+                    // kept as the last published: every other subscribe going on took it for a newer one, and made its
+                    // whole answer again under the lock; and a look that found the same told no one else of it)
+                    let (mut info_now, mut visible, mut seen, mut tries) = (shown_info, visible, seen, 0);
+                    let (answered, _server) = loop {
+                        let answered = answer(&info_now, &listing, &visible);
+                        let server = host.lock().unwrap();
+                        let info = server.last_info.as_ref().unwrap_or(&info);
+                        let now = (crate::selfupdate::info_shown(&server, conn, info), may_see(&server));
+                        let newer = !Arc::ptr_eq(&server.last_sessions, &seen);
+                        if newer {
+                            listing = server.last_sessions.clone();
+                            seen = listing.clone();
+                        }
+                        if !newer && now.0 == info_now && now.1 == visible {
+                            break (answered, server);
+                        }
+                        (info_now, visible) = now;
+                        if tries == REMADE {
+                            break (answer(&info_now, &listing, &visible), server);
+                        }
+                        tries += 1;
+                    };
                     let (lines, shown) = answered;
                     let mut lines = lines.into_iter();
                     if let Some(first) = lines.next() {
-                        let _ = if changes { tx.send_whole(first, shown) } else { tx.send(first) };
+                        let _ = tx.send_whole(first, changes.then_some(shown));
                     }
                     for part in lines {
-                        let _ = tx.send(part);
+                        let _ = tx.send_whole(part, None);
                     }
                 }
             };

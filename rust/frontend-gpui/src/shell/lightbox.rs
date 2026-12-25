@@ -99,8 +99,11 @@ const ABOVE: f32 = 8.;
 const BELOW: f32 = 40.;
 const BAR: f32 = 50.;
 
-/// How long a flight takes (BAUDE_LIGHTBOX_FLY_MS, as GTK's; 0: none).
-fn fly() -> Duration {
+/// How long a flight takes (BAUDE_LIGHTBOX_FLY_MS; 0: none, as with the system set to reduce motion).
+fn fly(cx: &App) -> Duration {
+    if cx.reduce_motion() {
+        return Duration::ZERO;
+    }
     Duration::from_millis(
         std::env::var("BAUDE_LIGHTBOX_FLY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(240),
     )
@@ -753,8 +756,8 @@ impl Shell {
             window.focus(&before, cx);
         }
         // (from where it's got to, if it's still on its way in: as long back as it's come)
-        let gone = l.opened.elapsed().min(fly());
-        l.closing = Some(Instant::now() - (fly() - gone));
+        let gone = l.opened.elapsed().min(fly(cx));
+        l.closing = Some(Instant::now() - (fly(cx) - gone));
         let generation = l.generation;
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(gone).await;
@@ -830,14 +833,14 @@ impl Shell {
         let n = l.items.len();
         // (how far it's flown: 0 in the picture clicked, 1 open)
         let t = match l.closing {
-            Some(at) => 1. - (at.elapsed().as_secs_f32() / fly().as_secs_f32().max(0.001)).min(1.),
-            None => (l.opened.elapsed().as_secs_f32() / fly().as_secs_f32().max(0.001)).min(1.),
+            Some(at) => 1. - (at.elapsed().as_secs_f32() / fly(cx).as_secs_f32().max(0.001)).min(1.),
+            None => (l.opened.elapsed().as_secs_f32() / fly(cx).as_secs_f32().max(0.001)).min(1.),
         };
-        let flying = if fly().is_zero() { false } else { t < 1. || l.closing.is_some() };
+        let flying = if fly(cx).is_zero() { false } else { t < 1. || l.closing.is_some() };
         if flying {
             window.request_animation_frame();
         }
-        let e = if fly().is_zero() { if l.closing.is_some() { 0. } else { 1. } } else { ease(t) };
+        let e = if fly(cx).is_zero() { if l.closing.is_some() { 0. } else { 1. } } else { ease(t) };
         let source = l.source.clone().filter(|_| l.at == l.first);
         FLYING.with_borrow_mut(|f| *f = source.clone().filter(|_| flying));
         let stage_box = stage(window);

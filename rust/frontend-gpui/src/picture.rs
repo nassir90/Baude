@@ -726,6 +726,12 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert_eq!(watch(&path, cx).into_iter().collect::<Vec<_>>(), [0, 100, 200]);
+        // (the system set to reduce motion: it stops on the frame it's on, a next one already waited for shown first)
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        watch(&path, cx);
+        assert_eq!(watch(&path, cx).len(), 1);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        assert_eq!(watch(&path, cx).into_iter().collect::<Vec<_>>(), [0, 100, 200]);
         page.update(cx, |page, cx| {
             page.video = None;
             cx.notify();

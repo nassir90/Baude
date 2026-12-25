@@ -1357,6 +1357,8 @@ class Session(Obj):
         commands (array of Command): What its agent is running; none once its agent's gone.
         running_tasks (array of string): The task_ids of background tasks and subagents its agent is running
             now; none once its agent's gone.
+        running_subagents (array of Subagent): The subagents its agent is running now; none once its agent's
+            gone.
         cut (number or None): When the host process stopped its agent at a turn or asking (shutting down, a
             quit, a restart), so a head can offer to carry it on; null once a user message is sent to it.
         bot (BotListing or None): A Bot's; null for a chat.
@@ -1434,7 +1436,7 @@ class Session(Obj):
             user wrote in it since. Ended and not seen: every head keeps its notification of it, and its dot,
             till it is; then every head takes them back.
     """
-    _refs = {"commands": "Command", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
+    _refs = {"commands": "Command", "running_subagents": "Subagent", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
              "browser": "BotRef", "bot_of": "BotOf", "task_run": "TaskRunRef", "account": "Account",
              "held": "HeldMessage", "asks": "Ask", "ended": "TurnEnd", "seen": "TurnEnd"}
 
@@ -1476,6 +1478,18 @@ class StoredSender(Obj):
             failed: an error, or its agent ended before its turn did).
         shown (string): What heads show of the message in place of its text: set by the host only (a held answer
             sent: its shown, its agent having been told more).
+    """
+
+
+class Subagent(Obj):
+    """A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.
+
+        id (string): Its Agent call's tool_use_id: what a head knows a subagent by.
+        task (string): Its task_id, once its agent's said it: its transcript is agent-<task>.jsonl.
+        what (string): What it was started for, 80 characters at most.
+        kind (string): The kind of subagent, where its call names one.
+        since (number): When it started, epoch seconds.
+        parent (string): The Agent call of the subagent that started it, if one did.
     """
 
 
@@ -3498,6 +3512,8 @@ class TranscriptReply(Obj):
         offset (integer): Where data starts.
         next (integer): Where the next read starts.
         size (integer): The transcript's size.
+        line (integer): Where the line that data starts part way through begins (left out if data starts at a line's
+            start).
         data (string): The lines.
     """
 
@@ -3564,7 +3580,8 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "Record": Record, "RestartBlocker": RestartBlocker, "RestartState": RestartState, "Running": Running,
          "Sender": Sender, "ServerAccount": ServerAccount, "ServerHost": ServerHost, "ServerPair": ServerPair,
          "ServerPaired": ServerPaired, "ServerPairing": ServerPairing, "ServerSignIn": ServerSignIn,
-         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "SubagentFile": SubagentFile,
+         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "Subagent": Subagent,
+         "SubagentFile": SubagentFile,
          "Tab": Tab, "Task": Task, "TaskBinding": TaskBinding, "TaskChoice": TaskChoice, "TaskField": TaskField,
          "TaskLogLine": TaskLogLine, "TaskRun": TaskRun, "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger,
          "TaskVariable": TaskVariable, "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters,
@@ -5832,15 +5849,17 @@ class Ops(Area):
         """themes (Themes): The themes this host keeps, each worked out (Settings → Theme, on every app)."""
         return self._call("themes", {}, host, ThemesReply)
 
-    def transcript(self, *, session=None, offset=None, limit=None, host=None):
+    def transcript(self, *, session=None, offset=None, limit=None, exact=None, host=None):
         """transcript (Transcript): Whole lines of a session's transcript.
 
             session (string): The session's id.
             offset (integer): From here.
             limit (integer): This much at most.
+            exact (boolean): Just that much, though it ends part way through a line: a long line (a picture's) read
+                in pieces. (A host from before it sends on to the line's end.)
         """
         return self._call("transcript", {"session": session, "offset": offset,
-                                         "limit": limit}, host, TranscriptReply)
+                                         "limit": limit, "exact": exact}, host, TranscriptReply)
 
     def trust_folder(self, *, session=None, folder=None, config=None, host=None):
         """trust_folder (TrustFolder): Claude Code told to trust a chat's folder (its .claude.json's

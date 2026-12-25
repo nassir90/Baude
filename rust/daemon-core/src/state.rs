@@ -645,6 +645,7 @@ impl Session {
             state,
             commands: self.running_commands(),
             running_tasks: self.track.running_tasks(),
+            running_subagents: self.track.running_subagents(),
             peeks,
             doing,
             acting: self.acting && working,
@@ -667,6 +668,7 @@ pub(crate) struct ListingSnapshot {
     state: wire::SessionState,
     commands: Vec<wire::Command>,
     running_tasks: Vec<String>,
+    running_subagents: Vec<wire::Subagent>,
     peeks: Vec<wire::SessionPeeksItem>,
     doing: Vec<wire::SessionDoingItem>,
     acting: bool,
@@ -725,6 +727,7 @@ impl ListingSnapshot {
             subagents: Some(number(info.subagents_mtime as f64)),
             commands: Some(self.commands),
             running_tasks: Some(self.running_tasks),
+            running_subagents: Some(self.running_subagents),
             cut: Some(meta.cut.map(number)),
             bot: Some(bot_name.map(|name| wire::BotListing {
                 name: name.to_owned(),

@@ -107,6 +107,12 @@ pub fn diff_box(language: &str, hunk: Hunk) -> impl IntoView + use<> {
     })
 }
 
+/// Code on a line of its own, in its language's colours, with no box.
+pub fn coloured(text: &str, language: &str) -> Vec<AnyView> {
+    let pieces: Vec<Piece> = tokens(text, language).into_iter().map(|(a, b, token)| (a..b, Some(token))).collect();
+    spans(text, &pieces)
+}
+
 fn spans(text: &str, pieces: &[Piece]) -> Vec<AnyView> {
     let mut out = Vec::with_capacity(pieces.len() * 2 + 1);
     let mut at = 0;

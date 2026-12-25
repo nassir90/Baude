@@ -129,12 +129,13 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
     // (the window's, not the chat pane's: what's picked in a form is there after a look at the Inbox)
     provide_context(crate::toolcards::Cards::new(&shell));
     crate::sidebar::attach_open(&shell);
+    provide_context(crate::side_panel::Panel::new(&shell));
     provide_context(shell);
     provide_context(crate::overlay::Over::new());
     provide_context(crate::mainmenu::AddHost::new());
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
     view! {
-        <div class="baude-window" class:chat-open=chat_open>
+        <div class="baude-window" class:chat-open=chat_open class:has-pages=move || view.with(|v| v.selected_chat.is_some() && !v.inbox_open)>
             <header class="headerbar baude-frame">
                 <div class="start">
                     <Show when=chat_open>
@@ -156,6 +157,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
                     }}
                 </div>
                 <div class="end">
+                    <crate::side_panel::PanelButton/>
                     <MainMenu on_signed_out=on_signed_out/>
                 </div>
             </header>
@@ -166,6 +168,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
                         <InboxPage/>
                     </Show>
                 </div>
+                <crate::side_panel::SidePanel/>
             </main>
             <crate::overlay::Overlays/>
         </div>

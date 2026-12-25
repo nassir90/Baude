@@ -30,7 +30,7 @@ use crate::{
 pub const PANEL_WIDTH: f32 = 362.;
 /// The least the chat beside the panel can be (its composer's least): the
 /// side bars stop there (P115).
-pub const CHAT_LEAST: f32 = 276.;
+pub const CHAT_LEAST: f32 = width::CHAT_LEAST as f32;
 /// The rule's grab: this far either side of it (GTK's paned handle).
 const GRIP: f32 = 6.;
 
@@ -75,16 +75,9 @@ pub struct Tab {
     pub icon: SharedString,
 }
 
-/// A page's icon as an asset path: its own where schema/icons has it, else its fallback (themed_icon).
+/// A page's icon as an asset path.
 pub fn icon_path(page: core::Page) -> SharedString {
-    let (name, fallback) = page.icon();
-    let path = |name: &str| format!("adwaita/{name}.svg");
-    let pick = if crate::assets::icon(&path(name)).is_some() {
-        name
-    } else {
-        fallback
-    };
-    path(pick).into()
+    format!("adwaita/{}.svg", page.icon()).into()
 }
 
 /// A page's button: its key, name and icon.

@@ -1920,7 +1920,8 @@ mod tests {
             cookie(".accounts.google.com"),
             cookie("www.bbc.co.uk"),
             cookie("github.com"),
+            cookie("192.168.0.12"),
         ]);
-        assert_eq!(got, vec!["bbc.co.uk", "github.com", "google.com"]);
+        assert_eq!(got, vec!["192.168.0.12", "bbc.co.uk", "github.com", "google.com"]);
     }
 }

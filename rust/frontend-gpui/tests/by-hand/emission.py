@@ -1,11 +1,14 @@
 """Emission's own window used by hand (hand.m) on a Mac: python3 emission.py EMISSION HAND.DYLIB OUT CASE…
 Cases: keys (⌘C, ⌘X, ⌘V and ⌘A typed in a page), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
-(a download's banner and a dialog over the page). Everything's in a home of its own; a local page; nothing's opened."""
+(a download's banner), over (a menu, then a dialog, over the page). Everything's in a home of its own; a local page;
+nothing's opened."""
+import hashlib
 import http.server
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -38,6 +41,8 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 # (as profiles.rs names a Bot's profile)
 PROFILES = uuid.UUID(int=0x6b1f0d3e_3c4e_4f51_9b0e_7a1e5e6d2c11)
+
+STORES = Path.home() / "Library/WebKit/emission-gpui/WebsiteDataStore"
 
 
 def until(what, read, ok=bool, seconds=20):
@@ -86,16 +91,35 @@ class App:
             except (ConnectionRefusedError, FileNotFoundError):
                 return None
             return views if isinstance(views, dict) and views["pages"] and views["pages"][0]["url"] == url else None
-        self.page = until("page", up)["pages"][0]["at"]
-        time.sleep(1)
+        until("page", up)
+        # (where it is once the window's laid out)
+        self.page, before = self.at(), None
+        while self.page != before:
+            time.sleep(1.5)
+            self.page, before = self.at(), self.page
 
-    def ask(self, op, **kwargs):
-        for sock in (self.root / "BAUDE_RUNTIME_DIR/emission").glob("*.sock"):
-            with socket.socket(socket.AF_UNIX) as s:
-                s.settimeout(25)
-                s.connect(str(sock))
-                s.sendall(json.dumps(dict(op=op, **kwargs)).encode() + b"\n")
-                return json.loads(s.makefile("rb").readline())
+    def view(self):
+        return self.hand("views")["pages"][0]
+
+    def at(self):
+        return self.view()["at"]
+
+    def ask(self, pid, op, **kwargs):
+        """An op of a profile's own Emission, by its socket (as profiles.rs names it); None: none's there."""
+        name = hashlib.sha1(f"{self.kept}\0{pid}".encode()).hexdigest()[:20] + ".sock"
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(25)
+            try:
+                s.connect(str(self.root / "BAUDE_RUNTIME_DIR/emission" / name))
+            except (FileNotFoundError, ConnectionRefusedError):
+                return None
+            s.sendall(json.dumps(dict(op=op, **kwargs)).encode() + b"\n")
+            return json.loads(s.makefile("rb").readline())
+
+    def bots_own(self):
+        """The Bot's browser's processes, by its id: this test's alone."""
+        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        return [int(line.split()[0]) for line in ps.splitlines() if f"--bot {self.bot}" in line]
 
     def js(self, expr):
         return self.hand("js " + expr)
@@ -108,23 +132,27 @@ class App:
         self.hand("key " + keys)
         time.sleep(0.3)
 
+    def bar(self, x, y):
+        self.hand(f"click {x} {y}")
+        time.sleep(1)
+
     def close(self):
+        for pid in self.bots_own():
+            os.kill(pid, signal.SIGKILL)
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        # (WebKit keeps a profile's store in the person's own Library, by its id: these profiles')
+        for profile in json.loads((self.kept / "profiles.json").read_text())["profiles"]:
+            if profile["name"] in (self.name, "Juniper"):
+                for case in (str.lower, str.upper):
+                    shutil.rmtree(STORES / case(str(uuid.UUID(profile["id"]))), ignore_errors=True)
 
 
-def keys(app, out):
-    said = []
-
-    def check(what, got, wanted):
-        said.append(got == wanted)
-        print(f"  {'ok    ' if got == wanted else 'FAILED'} {what}: {got!r}" + ("" if got == wanted else f", not {wanted!r}"))
-
-    print("  ", app.hand("views"))
+def keys(app, out, check):
     app.hand("clip nothing yet")
     app.click(60, 50)
     check("clicked: the box has the keys", app.js("document.activeElement.id"), "a")
@@ -150,7 +178,62 @@ def keys(app, out):
     check("⌘V, copied in another app", app.js("b.value"), "South wind")
     print("   the page heard:", app.js("heard.join(' ')"))
     print("   picture:", app.hand(f"shot {out}/keys.png"))
-    return all(said)
+
+
+def said(app, out, check):
+    top = app.at()[1]
+    app.click(40, 268)
+    file = app.root / "HOME/Downloads/notes.zip"
+    until("file", file.exists)
+    time.sleep(1)
+    now = app.view()
+    check("the banner's row is over the page", now["at"][1] > top and not now["hidden"], True)
+    print("   picture:", app.hand(f"shot {out}/said.png"))
+    app.bar(960, now["at"][1] - 22)
+    check("its Show shows the file", app.hand("opened"), [str(file)])
+    time.sleep(9)
+    check("gone after 8 s, the page back in its place", app.at()[1], top)
+
+
+def over(app, out, check):
+    app.click(60, 50)
+    app.bar(785, 23)
+    check("a menu: the page out of its way", app.view()["hidden"], True)
+    print("   picture:", app.hand(f"shot {out}/over-menu.png"))
+    app.bar(770, 205)  # (New Profile…)
+    check("a dialog: the page out of its way", app.view()["hidden"], True)
+    app.hand("text Meadow")
+    time.sleep(0.5)
+    print("   picture:", app.hand(f"shot {out}/over-dialog.png"))
+    check("typed in it, not in the page", app.js("a.value"), "North wind")
+    app.key("escape")
+    time.sleep(1)
+    check("closed: the page back", app.view()["hidden"], False)
+    app.click(60, 50)
+    app.hand("text !")
+    time.sleep(0.3)
+    check("and typed in again", "!" in app.js("a.value"), True)
+    print("   picture:", app.hand(f"shot {out}/over-after.png"))
+
+
+def signins(app, out, check):
+    check("the Bot's browser isn't running", [app.ask(app.bots, "sites"), app.bots_own()], [None, []])
+    app.bar(785, 23)
+    app.bar(800, 238)  # (Copy Sign-ins to a Bot…)
+    app.bar(321, 249)  # (the site)
+    print("   picture:", app.hand(f"shot {out}/signins.png"))
+    app.bar(657, 289)  # (Copy)
+    sheet = until("word of it", lambda: app.hand("sheet"), seconds=40)
+    check("said", sheet[:2], ["Sign-ins copied", "“Juniper” is now signed in to 127.0.0.1."])
+    check("the Bot's browser was started", len(app.bots_own()), 1)
+    check("signed in there", (app.ask(app.bots, "sites") or {}).get("sites"), ["127.0.0.1"])
+    app.hand("press OK")
+    time.sleep(1)
+    check("the page back", app.view()["hidden"], False)
+    for pid in app.bots_own():
+        os.kill(pid, signal.SIGTERM)
+    time.sleep(3)
+    check("the Bot's browser gone when told to stop", app.bots_own(), [])
 
 
 if __name__ == "__main__":
@@ -165,7 +248,14 @@ if __name__ == "__main__":
             app = App(root, binary, hand, url, f"Hand {uuid.uuid4().hex[:8]}")
             try:
                 app.ready(url)
-                passed = globals()[case](app, out)
+                marks = []
+
+                def check(what, got, wanted):
+                    marks.append(got == wanted)
+                    print(f"  {'ok    ' if marks[-1] else 'FAILED'} {what}: {got!r}" + ("" if marks[-1] else f", not {wanted!r}"))
+
+                globals()[case](app, out, check)
+                passed = all(marks)
             except AssertionError as why:
                 passed = False
                 print("  ", why, "\n", (root / "app.log").read_text()[-1500:])

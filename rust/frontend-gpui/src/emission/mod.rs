@@ -232,6 +232,15 @@ pub struct Model {
 
 pub fn run(launch: Launch) -> ExitCode {
     crate::log_to_stderr();
+    // (a Bot's, started by Copy Sign-ins, has that thread's signals: macOS blocks them on its background ones, and it
+    // stayed when told to stop)
+    #[cfg(unix)]
+    // SAFETY: an empty set of this thread's own; no others are running yet.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
     let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {

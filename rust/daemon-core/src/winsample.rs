@@ -42,6 +42,17 @@ const FRAMES_MAX: usize = 128;
 /// A stack (its frames' addresses, the innermost first), and how many samples had it.
 pub(crate) type Sample = (Vec<usize>, i64);
 
+/// Where the function that has the code at an address starts, as the image's own unwind table has it (None: it has none
+/// there: one that calls nothing and saves nothing).
+pub(crate) fn function_start(at: usize) -> Option<usize> {
+    let mut image = 0;
+    // SAFETY: a look in the loaded images' tables, by address; what it gives stays there with its image.
+    unsafe {
+        let function = RtlLookupFunctionEntry(at as u64, &mut image, std::ptr::null_mut());
+        (!function.is_null()).then(|| image as usize + (*function).BeginAddress as usize)
+    }
+}
+
 /// The process sampled from start until it's dropped.
 pub(crate) struct Sampler {
     samples: Arc<Mutex<HashMap<Vec<usize>, i64>>>,
@@ -315,5 +326,42 @@ impl Copy {
             15 => r.R15,
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TEMPORARY (BaudeInternal#821): how many of this program's functions its .pdb names.
+    #[test]
+    #[ignore = "a count"]
+    fn names_there_are() {
+        unsafe {
+            let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as usize;
+            let nt = base + *((base + 0x3c) as *const u32) as usize;
+            let (rva, size) = (*((nt + 24 + 112 + 24) as *const u32) as usize, *((nt + 24 + 112 + 28) as *const u32) as usize);
+            let (mut named, mut ours, mut none, mut shown) = (0, 0, 0, 0);
+            for i in 0..size / 12 {
+                let start = base + *((base + rva + i * 12) as *const u32) as usize;
+                let mut found = None;
+                backtrace::resolve((start + 1) as *mut c_void, |s| {
+                    if s.addr().is_some_and(|a| a as usize == start) || s.lineno().is_some() {
+                        found = Some(s.name().map(|n| format!("{n:#}")).unwrap_or_default());
+                    } else if shown < 25 {
+                        shown += 1;
+                        println!("not its own: {:?}", s.name().map(|n| format!("{n:#}")));
+                    }
+                });
+                match found {
+                    Some(name) => {
+                        named += 1;
+                        ours += i32::from(name.trim_start_matches(['<', '&']).starts_with("daemon_core::"));
+                    }
+                    None => none += 1,
+                }
+            }
+            println!("COUNT functions {} named {named} (daemon_core's {ours}) unnamed {none}", size / 12);
+        }
     }
 }

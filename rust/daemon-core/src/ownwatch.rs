@@ -63,10 +63,11 @@ fn ours(file: &Path) -> Option<String> {
     let file = &lexical(file);
     let rel = roots.iter().find_map(|root| file.strip_prefix(root).ok()).or_else(|| {
         // (a path the compiler gave relative to the workspace: rust/'s own crates)
-        file.is_relative().then_some(file)
+        // (on Windows one with a root and no drive, std's /rustc/…, isn't absolute)
+        (!file.has_root()).then_some(file)
     })?;
     let shown = rel.to_string_lossy().replace('\\', "/");
-    let shown = if file.is_relative() {
+    let shown = if !file.has_root() {
         format!("rust/{shown}")
     } else {
         shown
@@ -153,6 +154,18 @@ struct Frame {
     function: String,
 }
 
+/// Whether a name with no line, found for the code at an address, is that function's own (named: where what it names
+/// starts). A released Windows build's names are its public ones: one that isn't there gets the name before it.
+fn is_its_name(at: usize, named: Option<*mut std::ffi::c_void>) -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return crate::winsample::function_start(at).is_none_or(|start| named.is_some_and(|named| named as usize == start));
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (at, named);
+        true
+    }
+}
+
 impl Frame {
     /// None: not this code's. One with no file or line is by its function's name.
     fn of(file: Option<&Path>, line: Option<u32>, name: &str) -> Option<Self> {
@@ -180,7 +193,9 @@ fn stack() -> Vec<Frame> {
     for frame in backtrace::Backtrace::new().frames() {
         for sym in frame.symbols() {
             let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
-            if let Some(frame) = Frame::of(sym.filename(), sym.lineno(), &name)
+            // (a return address: the call's before it)
+            if (sym.lineno().is_some() || is_its_name((frame.ip() as usize).saturating_sub(1), sym.addr()))
+                && let Some(frame) = Frame::of(sym.filename(), sym.lineno(), &name)
                 && !frame.function.starts_with("daemon_core::ownwatch::")
             {
                 out.push(frame);
@@ -506,6 +521,9 @@ impl Sampling {
                 let mut found = vec![];
                 backtrace::resolve(at as *mut std::ffi::c_void, |sym| {
                     let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
+                    if sym.lineno().is_none() && !is_its_name(at - 1, sym.addr()) {
+                        return;
+                    }
                     found.extend(Frame::of(sym.filename(), sym.lineno(), &name));
                 });
                 found

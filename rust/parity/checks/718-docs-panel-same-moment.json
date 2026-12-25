@@ -1,0 +1,10 @@
+{
+ "id": "718-docs-panel-same-moment",
+ "rows": [
+  "P297-1"
+ ],
+ "feature": "A Memory page or doc changed by somebody else at the very moment it's typed in loses neither",
+ "check": "Given a Bot's Memory page or a page of its docs open and being typed in, when another device saves it with other lines changed and a key's typed before the page is drawn again, then both are in the page and in its file. Given the other device changed the same line, then the line written here stays, the other's is shown under it as a change to accept or reject, and the file has the other's till that's decided. A Bot's change already waiting there still waits. Given a notice over the page, then it's whole, on as many lines as it needs, and covers neither Accept nor Reject.",
+ "gpui": "--page memory --scene meanwhile:OLD:NEW:LINE:TEXT (another client saves the memory with OLD made NEW; TEXT is written at LINE's end before that's drawn); after type:LINE:TEXT, the save finds the other's: the notice",
+ "tests": "whats_typed_before_the_page_read_is_drawn_loses_nothing a_key_typed_as_anothers_words_come_in_loses_neither"
+}

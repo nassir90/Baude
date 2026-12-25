@@ -362,20 +362,16 @@ impl DocsPane {
         }
     }
 
-    fn say_toasts(&mut self, cx: &mut Context<Self>) {
-        let toasts = self.core.take_toasts();
-        if !toasts.is_empty() {
-            self.say(toasts.join("\n"), cx);
-        }
-    }
-
     /// Drawn again after the core changed: the page's lines afresh if it changed other than by typing, the save timer
     /// set, toasts said, the scenes' asks done.
     fn after(&mut self, cx: &mut Context<Self>) {
         if self.core.take_reload() {
             self.editor_stale = true;
         }
-        self.say_toasts(cx);
+        let toasts = self.core.take_toasts();
+        if !toasts.is_empty() {
+            self.say(toasts.join("\n"), cx);
+        }
         let unsaved = self.core.unsaved();
         if unsaved.is_empty() && cx.has_global::<Closed>() {
             let me = cx.entity_id();
@@ -489,8 +485,10 @@ impl DocsPane {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |pane, cx| {
                     pane.scene_waits = false;
-                    let ask = pane.core.refresh().into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))).unwrap();
-                    pane.core.took(ask.token, read, Instant::now());
+                    // (none while what's written waits to be saved: its save finds the other's)
+                    if let Some(ask) = pane.core.refresh().into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))) {
+                        pane.core.took(ask.token, read, Instant::now());
+                    }
                     pane.after(cx);
                     pane.scene_type(&line, &text, window, cx);
                 });
@@ -703,7 +701,6 @@ impl DocsPane {
         if self.core.typed_from(&self.given_text, &text, Instant::now()) {
             self.given_text = text;
         }
-        self.say_toasts(cx);
         self.arm(cx);
     }
 
@@ -1232,9 +1229,6 @@ impl Render for DocsPane {
                     .child(page),
             );
         }
-        if let Some(bar) = self.review_bar(cx) {
-            inside = inside.child(bar);
-        }
         if let Some((toast, _)) = &self.toast {
             inside = inside.child(
                 div().relative().child(
@@ -1243,10 +1237,12 @@ impl Render for DocsPane {
                         .bottom(px(12.))
                         .left_0()
                         .right_0()
+                        .px(px(12.))
                         .flex()
                         .justify_center()
                         .child(
                             div()
+                                .min_w_0()
                                 .px(px(16.))
                                 .py(px(8.))
                                 .rounded(px(18.))
@@ -1256,6 +1252,9 @@ impl Render for DocsPane {
                         ),
                 ),
             );
+        }
+        if let Some(bar) = self.review_bar(cx) {
+            inside = inside.child(bar);
         }
         let rule = pages.is_some().then(|| {
             div()

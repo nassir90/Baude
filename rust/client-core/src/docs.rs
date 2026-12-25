@@ -597,9 +597,6 @@ impl DocsView {
         }
         let written = self.tracked.written();
         let both = together([given; 2], [text; 2], [&self.tracked.kept, &written]);
-        if both.clash[0] {
-            self.toast(say("bot_memory.conflict", &[]));
-        }
         if both.seen != self.tracked.kept || both.text != written {
             self.tracked = Tracked::new(&both.seen, &both.text);
             self.reload = true;
@@ -1970,10 +1967,10 @@ mod tests {
     #[test]
     fn whats_typed_before_the_page_read_is_drawn_loses_nothing() {
         let (now, given) = (Instant::now(), "a\nb\n\nc\n");
-        for (seen, text, typed, here, all, said) in [
-            ("a\nb\n\nC\n", "a\nb\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\n", 0),
-            ("a\nB\n\nC\n", "a\nB\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nB\n\nC\n", 1),
-            ("a\nb\n\nC\n", "a\nb\n\nC\nd\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\nd\n", 0),
+        for (seen, text, typed, here, all) in [
+            ("a\nb\n\nC\n", "a\nb\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\n"),
+            ("a\nB\n\nC\n", "a\nB\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nB\n\nC\n"),
+            ("a\nb\n\nC\n", "a\nb\n\nC\nd\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\nd\n"),
         ] {
             let mut view = DocsView::new();
             let read = view.show(target()).remove(0).token;
@@ -1984,8 +1981,7 @@ mod tests {
             assert!(view.typed_from(given, typed, now));
             assert_eq!((view.tracked().kept.as_str(), view.tracked().written().as_str()), (here, all));
             assert!(view.take_reload());
-            assert_eq!(view.take_toasts().len(), said);
-            // (and again before it's drawn: said once)
+            // (and again before it's drawn)
             assert!(view.typed_from(typed, &typed.replace("b!", "b!!"), now));
             assert_eq!(view.tracked().kept, here.replace("b!", "b!!"));
             assert_eq!(view.tracked().written(), all.replace("b!", "b!!"));

@@ -58,6 +58,7 @@ pub mod docs;
 pub mod dots;
 pub mod follow;
 pub mod keys;
+pub mod kube_contexts;
 pub mod kube_view;
 pub mod sender;
 #[cfg(not(target_arch = "wasm32"))]

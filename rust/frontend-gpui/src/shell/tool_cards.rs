@@ -36,6 +36,10 @@ pub(super) struct Asks {
     pub answered: BTreeSet<String>,
     /// The subagents the side panel's Subagents page lists, by their call's id: their card's View opens their page.
     pub agents: BTreeSet<String>,
+    /// The calls whose background task ended with its agent, never told of (Shell::cut_tasks).
+    pub cut: BTreeSet<String>,
+    /// What ended background commands wrote, by chat and call (Shell::read_task_outputs).
+    pub written: std::rc::Rc<std::collections::BTreeMap<(client_core::state::HostItem, String), String>>,
     /// The mesh calls' lines (start_session, message_chat) by their call's id, as the hosts' listings read now: their
     /// cards' (mesh_card).
     pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
@@ -222,6 +226,9 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         }
         if opening {
             this.disclosed.insert(key);
+            // (what couldn't be read before asked for again)
+            std::rc::Rc::make_mut(&mut this.task_outputs).retain(|_, text| !text.is_empty());
+            this.read_task_outputs(cx);
         }
         // (the list it's in: Meta's while its page is shown, else the chat's; a side panel transcript's cards are drawn
         // again with the window)
@@ -280,7 +287,7 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
     let key = tool_view::run_key(run);
     // (opened by itself when a call in it asks the person, and left open after: Shell::open_asked_runs)
     let open = c.disclosed.contains(&(key.clone(), false));
-    let running = run.calls().any(ToolCall::running);
+    let running = run.calls().any(|call| call.running() && !c.asks.cut.contains(&call.id));
     // (what it read, small at the line's end: opened, its calls' cards show them, the line as tall as with them and its
     // words on one line either way, so the arrow stays under the pointer)
     let thumbs = super::linked_media::run_thumbs(run, &key, &c.shell, cx);
@@ -363,8 +370,11 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         view
     });
     let answered_in_inbox = made.is_some() && ask_view.is_none();
-    let interrupted = tool_view::interrupted(tool);
+    let cut = c.asks.cut.contains(&tool.id);
+    let interrupted = tool_view::interrupted(tool) || cut;
     let (show_view, output) = tool_view::card_actions(tool, c.asks.agents.contains(&tool.id));
+    let written = c.asks.chat.as_ref().and_then(|chat| c.asks.written.get(&(chat.clone(), tool.id.clone())));
+    let output = output.map(|said| written.map(String::as_str).filter(|w| !w.trim().is_empty()).unwrap_or(said));
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
@@ -444,7 +454,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                 None => el.child(div().flex_1().min_w_0().truncate().child(tool.description.clone())),
             }
         })
-        .when(output.is_none() && interrupted, |el| {
+        .when((output.is_none() || cut) && interrupted, |el| {
             el.child(
                 div()
                     .flex_shrink_0()
@@ -452,7 +462,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     .child(format!("· {}", say("meta.interrupted", &[]))),
             )
         })
-        .when(output.is_none() && !interrupted && tool.running(), |el| {
+        .when((output.is_none() || tool.in_background()) && !interrupted && tool.running(), |el| {
             el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
         })
         // (a Meta call that changed things: Keep and Undo for what it changed, on its line)
@@ -1161,6 +1171,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         failed: false,
         ended: true,
         interrupted: false,
+        background: None,
     };
     let edit = call(
         "scene-edit",
@@ -1643,6 +1654,7 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
         failed: false,
         ended: output.is_some(),
         interrupted: false,
+        background: None,
     };
     let done = call(
         "mesh-done",
@@ -1699,6 +1711,7 @@ pub(super) fn ask_user_block(id: &str) -> history::ChatBlock {
         failed: false,
         ended: true,
         interrupted: false,
+        background: None,
     })
 }
 
@@ -1721,6 +1734,7 @@ pub(super) fn question_block() -> history::ChatBlock {
         failed: false,
         ended: false,
         interrupted: false,
+        background: None,
     })
 }
 

@@ -1018,10 +1018,11 @@ fn flush_empty_probes(children: &mut Vec<AnyElement>, probes: &mut Vec<super::in
 #[derive(Default, Clone, Copy)]
 struct NodeRenderOptions {
     in_list: bool,
-    todo: bool,
     ordered: bool,
     depth: usize,
     is_last: bool,
+    /// A nested list with something under the item it ends: a box at its own end keeps clear of that.
+    followed: bool,
 }
 
 impl NodeRenderOptions {
@@ -1210,6 +1211,14 @@ impl Node {
 }
 
 impl Node {
+    fn draws_nothing(&self) -> bool {
+        match self {
+            Node::Definition { .. } | Node::Unknown => true,
+            Node::Root { children } => children.iter().all(Node::draws_nothing),
+            _ => false,
+        }
+    }
+
     fn render_list_item(
         item: &Node,
         ix: usize,
@@ -1228,19 +1237,22 @@ impl Node {
                 // the item, a little in)
                 let mut rows: Vec<Div> = Vec::with_capacity(1);
                 let mut said: Vec<AnyElement> = Vec::with_capacity(children.len());
-                for (at, child) in children.iter().enumerate() {
-                    let next = children.get(at + 1);
+                let mut marked = false;
+                // (a link's address written under it, a comment: nothing to see, and no gap for it)
+                let children: Vec<&Node> = children.iter().filter(|child| !child.draws_nothing()).collect();
+                for (at, child) in children.iter().copied().enumerate() {
+                    let next = children.get(at + 1).copied();
                     let drawn = child.render_block(
                         NodeRenderOptions {
                             depth: options.depth + 1,
-                            todo: checked.is_some(),
                             is_last: match child {
                                 // (its items as close as ever, whatever's written with a blank line between)
                                 Node::List { .. } => next.is_none(),
                                 Node::Paragraph(_) => next.is_none_or(|next| matches!(next, Node::List { .. })),
                                 // (a box keeps clear of the item after it)
-                                _ => next.is_none() && options.is_last,
+                                _ => next.is_none() && options.is_last && !options.followed,
                             },
+                            followed: matches!(child, Node::List { .. }) && next.is_none() && (!options.is_last || options.followed),
                             ..options
                         },
                         node_cx,
@@ -1256,7 +1268,7 @@ impl Node {
                         continue;
                     }
                     let said = v_flex().flex_auto().min_w_0().overflow_hidden().children(said.drain(..));
-                    if !rows.is_empty() {
+                    if std::mem::replace(&mut marked, true) {
                         rows.push(div().ml(rems(1.)).child(said));
                         continue;
                     }
@@ -1266,7 +1278,7 @@ impl Node {
                             .relative()
                             .items_start()
                             .content_start()
-                            .when(!options.todo && checked.is_none(), |this| {
+                            .when(checked.is_none(), |this| {
                                 let prefix = list_item_prefix(ix, options.ordered, options.depth);
                                 let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
                                 this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
@@ -1995,6 +2007,14 @@ mod picture_tests {
         // (a second paragraph under the first, not beside it; a quote, a heading, a table)
         for (what, text) in [("paragraph", "- a\n\n  b"), ("quote", "- a\n\n  > b"), ("heading", "- a\n\n  ## b"), ("table", "- a\n\n  | b | c |\n  |---|---|\n  | d | e |")] {
             assert!(tall(text, cx) > one * 1.5, "{what}");
+        }
+        // (a comment, a link's address: no taller for them)
+        assert_eq!(tall("- a\n  <!-- c -->\n- b", cx), two);
+        assert_eq!(tall("- a [b]\n\n  [b]: https://example.invalid\n- b", cx), two);
+        // (the next item clear of a box's foot, a nested list's last too)
+        for text in ["- a\n\n  ```\n  c\n  ```\n", "- a\n  - b\n\n    ```\n    c\n    ```\n"] {
+            let gap = tall(&format!("{text}- d"), cx) - tall(text, cx) - one;
+            assert!(gap > px(2.), "{gap}");
         }
         // (code, in a list of either kind, in a list in one, after one)
         tall("- a\n\n  ```\n  first\n  ```\n- b\n  1. c\n\n     ```\n     second\n     ```\n\n  ```\n  third\n  ```\n- ```\n  fourth\n  ```", cx);

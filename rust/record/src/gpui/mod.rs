@@ -5821,6 +5821,10 @@ impl frontend_gpui::settings_ui::SettingsHost for Record {
         &self.model_search
     }
 
+    fn settings_focus(&self) -> Option<gpui::FocusHandle> {
+        Some(self.focus.clone())
+    }
+
     fn settings_themes(&self) -> Option<&client_core::wire::types::ThemesReply> {
         self.themes.as_ref()
     }

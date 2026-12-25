@@ -3151,22 +3151,10 @@ impl Record {
             this.settings_open = false;
             cx.notify();
         }));
-        // (its pages switched across its header, as Baude's: General, then the host pages (frontend_gpui::host_pages))
-        let tabs = frontend_gpui::host_pages::HostPagesOps::page_tabs(self, look, cx);
-        let header = kit::header(vec![], tabs, vec![close.into_any_element()]);
+        // (its pages switched as Baude's: General, then the host pages (frontend_gpui::host_pages))
         if let Some(body) = frontend_gpui::host_pages::HostPagesOps::page_body(self, look, window, cx) {
-            let page = kit::column()
-                .id("record-settings-page")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(32.))
-                .py(px(24.))
-                .gap(px(24.))
-                .children(body);
-            let height = f32::from(window.viewport_size().height) - 48.;
-            return kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look)
-                .into_any_element();
+            let page = kit::column().id("record-settings-page").children(body);
+            return frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx);
         }
         // (a switch row, as Baude's switch_row)
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
@@ -3251,20 +3239,13 @@ impl Record {
         let shared = frontend_gpui::settings_ui::shared_rows(self, false, look, cx);
         let page = kit::column()
             .id("record-settings-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
-            .gap(px(24.))
             .child(meta)
             .child(kit::group(None, None, [full,check].into_iter().chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look))
             .child(kit::group(None, None, feedback, look));
-        let height = f32::from(window.viewport_size().height) - 48.;
-        kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
+        frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx)
     }
 
     // ---- drawing
@@ -5550,13 +5531,13 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
         Self::ask_first(heading, body, go, kind, window, cx, move |this, _, cx| frontend_gpui::fixes_ui::act(this, what, cx));
     }
 
-    fn fixes_open_picture(&mut self, data: std::sync::Arc<[u8]>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+    fn fixes_open_picture(&mut self, data: std::sync::Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
         // (a file here opened as it is; a round's, from the host, written to a temporary file first)
         let file = match path.filter(|p| std::path::Path::new(p).is_file()) {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
-                if std::fs::write(&file, &data).is_err() {
+                if std::fs::write(&file, &data[..]).is_err() {
                     return;
                 }
                 file

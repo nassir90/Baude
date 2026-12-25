@@ -691,7 +691,7 @@ impl Shell {
         let media = match path {
             Some(path) => super::linked_media::File::here(path.as_ref()).expect("local media fixture").shown(),
             None => super::lightbox::Shown {
-                data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
+                data: std::sync::Arc::new(include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").to_vec().into()),
                 name: "flow.png".into(), ..Default::default()
             },
         };

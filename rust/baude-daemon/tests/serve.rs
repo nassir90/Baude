@@ -296,6 +296,10 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
 mod first_message;
 
 #[cfg(unix)]
+#[path = "serve/start_waits.rs"]
+mod start_waits;
+
+#[cfg(unix)]
 #[path = "serve/lost_answer.rs"]
 mod lost_answer;
 

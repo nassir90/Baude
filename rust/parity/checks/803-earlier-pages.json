@@ -1,0 +1,8 @@
+{
+  "id": "803-earlier-pages",
+  "rows": [],
+  "feature": "A chat gone back to fills its pane with what came before, however long the lines in it are (BaudeInternal#803)",
+  "check": "Given a chat whose agent read twelve files of 1.6 MB each and then answered, when it's opened, or left for another chat and opened again, twice, then the earlier tool calls and messages load above the answer until the pane's full, without scrolling, and scrolled up the chat goes on to its first message. The same against a host on an older release.",
+  "gtk": "",
+  "gpui": "client_core::state::Transcript::insert; client_core::state test earlier_pages_come_on_through_a_line_longer_than_a_page"
+}

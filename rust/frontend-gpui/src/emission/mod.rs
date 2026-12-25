@@ -1880,7 +1880,8 @@ impl Render for EmissionView {
                 .rounded(px(8.))
                 .p(px(4.))
                 .flex()
-                .flex_col();
+                .flex_col()
+                .occlude();
             for (i, o) in self.offers.iter().enumerate() {
                 let (url, m) = (o.url.clone(), Rc::clone(&self.model));
                 let me = cx.entity().downgrade();

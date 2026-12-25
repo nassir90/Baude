@@ -2814,6 +2814,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
                     return;
                 }
+                if frontend_gpui::menu_ui::over_list(this, window) {
+                    return;
+                }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
                 // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
                 if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {

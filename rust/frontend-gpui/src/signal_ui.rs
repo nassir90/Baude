@@ -1063,6 +1063,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                             .border_1()
                             .border_color(theme.border)
                             .shadow_md()
+                            .occlude()
                             .child(text)
                             .when(show, |el| {
                                 el.child(

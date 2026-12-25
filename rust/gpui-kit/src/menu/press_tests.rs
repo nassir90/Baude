@@ -159,7 +159,7 @@ fn a_hand_made_list_is_too(cx: &mut TestAppContext) {
     down(cx, button, LEFT);
     drag_to(cx, point(px(500.), px(400.)), LEFT);
     cx.simulate_click(item, Modifiers::default());
-    assert!(taken(&picked).is_empty());
+    assert_eq!(taken(&picked), ["under"], "the list's gone");
 }
 
 #[gpui::test]
@@ -218,8 +218,6 @@ fn a_click_on_a_list_isnt_whats_under_its(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_click(item, Modifiers::default());
     assert_eq!(taken(&picked), ["own"]);
-    down(cx, button, LEFT);
-    up(cx, button, LEFT);
     cx.simulate_click(below, Modifiers::default());
     assert_eq!(taken(&picked), ["under"], "past the list's end it's still there to click");
 }

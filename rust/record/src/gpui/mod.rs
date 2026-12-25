@@ -4366,8 +4366,10 @@ impl Render for Record {
                 self.menu_drop = Some(format!("family-{view}"));
             }
         }
+        // (the wheel and the pointer over a dialog are its own, never the window's under it)
+        let over = |dialog: gpui::AnyElement| div().absolute().inset_0().occlude().child(dialog);
         let app_dialog = self.app_dialog_view(window, cx).map(|dialog| {
-            // (the wheel and the pointer over it are its own, and Tab's stops)
+            // (and Tab's stops)
             div().absolute().inset_0().occlude().track_focus(&self.dialog_focus).tab_group().child(dialog).into_any_element()
         });
         let main_menu = self.menu_open.then(|| {
@@ -4377,6 +4379,9 @@ impl Render for Record {
                     .children(rows)
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                         use frontend_gpui::resources::ResourcesHost;
+                        if frontend_gpui::menu_ui::over_list(this, window) {
+                            return;
+                        }
                         this.menu_open = false;
                         this.menu_shut = Some(std::time::Instant::now());
                         if this.menu_drop.take().is_some() {
@@ -4814,11 +4819,11 @@ impl Render for Record {
             .children(name_card)
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
-            .children(settings)
-            .children(group_editor)
-            .children(palette)
+            .children(settings.map(|el| over(el.into_any_element())))
+            .children(group_editor.map(|el| over(el.into_any_element())))
+            .children(palette.map(|el| over(el.into_any_element())))
             .children(capture_bar)
-            .children(feedback)
+            .children(feedback.map(|el| over(el.into_any_element())))
             .children(app_dialog)
             .children(scene_menu)
             .children(main_menu)

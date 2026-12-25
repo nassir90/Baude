@@ -4,6 +4,7 @@
 //! as, and Send again for what the failed turn sent. client_core::chat_login decides what it says (as GTK's
 //! chat_login.rs).
 
+use frontend_gpui::link_menu::LinkMenu as _;
 #[allow(unused_imports)]
 use frontend_gpui::{host_pages::HostPagesOps as _, resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _}};
 use std::sync::Arc;
@@ -291,6 +292,7 @@ impl Shell {
                         .text_color(theme.link)
                         .cursor_pointer()
                         .child(label)
+                        .link_menu(url.as_str())
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }

@@ -23,6 +23,7 @@ use gpui_kit::{
     input::{Input, InputEvent, InputState},
 };
 
+use crate::link_menu::LinkMenu as _;
 use crate::ui::{column, icon, row};
 
 /// An image of a round's (read from the host) or a note's capture (read here), as it's come.
@@ -587,6 +588,7 @@ fn fixes_detail<H: FixesHost>(this: &mut H, item: &FixItem, window: &mut Window,
             .cursor_pointer()
             .hover(|s| s.bg(theme.foreground.opacity(0.08)))
             .child(word)
+            .link_menu(url.as_str())
             .on_click(move |_, _, cx| cx.open_url(&url))
     };
     let mut page = column()
@@ -851,7 +853,7 @@ enum Act {
 /// Where it stands, as a pill (GTK's .fix-status): working in the accent, ready amber, merged or resolved green,
 /// rejected red, the rest faint.
 fn pill(status: &str, theme: &gpui_kit::Theme) -> AnyElement {
-    let amber: Hsla = gpui::rgb(0xc88800).into();
+    let amber = crate::settings_ui::accent_hsla(Some("yellow")).unwrap_or(theme.warning);
     let (bg, fg) = match status {
         fp::WORKING => (theme.primary.opacity(0.14), crate::theme::accent_text_of(theme)),
         fp::READY => (amber.opacity(0.16), amber),

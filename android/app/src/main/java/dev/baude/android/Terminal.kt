@@ -151,7 +151,7 @@ class TermView(ctx: Context, private val t: HostTerm) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = CodeFont.typeface }
     private var fgDefault = 0xff1f1f1f.toInt()
     private var bgDefault = 0xffffffff.toInt()
-    private var cursorColour = 0xff3584e4.toInt()
+    private var cursorColour = Tokens.Accent.blue.toArgb()
     private var cellW = 1f
     private var cellH = 1f
     private var ascent = 0f

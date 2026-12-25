@@ -25,7 +25,7 @@ use client_core::{
 };
 use futures::future::BoxFuture;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
+    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ListState, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
     Styled, StyledText, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
@@ -33,6 +33,7 @@ use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, input::InputState, p
 
 use split::Split;
 
+use crate::link_menu::LinkMenu as _;
 use super::widgets;
 use crate::{
     faces::{self, hex},
@@ -339,7 +340,7 @@ impl Look {
     fn new(skin: &Rc<Skin>, metrics: Metrics, width: f32, cx: &App) -> Self {
         let theme = cx.theme();
         let seen = |c| crate::theme::seen_on(c, theme.background, theme.foreground);
-        let token = |path, fallback| seen(crate::theme::token_or(path, hex(fallback), cx));
+        let token = |path, fallback| seen(crate::theme::token_or(path, fallback, cx));
         let chat = hex(lanes::chat());
         Self {
             theme: cx.theme().clone(),
@@ -350,8 +351,8 @@ impl Look {
             wide: width >= WIDE,
             roomy: width >= ROOMY,
             accent: seen(crate::theme::accent_text(cx)),
-            added: token("diff.added", "#26a269"),
-            removed: token("diff.removed", "#c01c28"),
+            added: token("diff.added", theme.success),
+            removed: token("diff.removed", theme.danger),
             // (lighter in dark, for its words)
             chat: seen(if theme.mode.is_dark() { crate::theme::accent_ink(chat, true) } else { chat }),
         }
@@ -445,10 +446,7 @@ impl Look {
             styles.push((span.clone(), style));
             links.extend(t.link.clone().map(|url| (span, url)));
         }
-        let (spans, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
-        InteractiveText::new(id, StyledText::new(said).with_highlights(styles))
-            .on_click(spans, move |n, _, cx| cx.open_url(&urls[n]))
-            .into_any_element()
+        crate::link_menu::words(id, StyledText::new(said).with_highlights(styles), links).into_any_element()
     }
 
     /// Lines added and removed, each in its colour.
@@ -697,7 +695,7 @@ fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Co
         let row = row().id(("git-person", n)).px(px(8.)).py(px(5.)).gap(px(8.)).rounded(px(6.)).child(face).child(w.name.clone());
         let hovered = look.hovered();
         row.when_some(w.profile(), |el, url| {
-            el.cursor_pointer().hover(move |el| el.bg(hovered)).tooltip(tip_of(url.clone())).on_click(move |_, _, cx| cx.open_url(&url))
+            el.cursor_pointer().hover(move |el| el.bg(hovered)).tooltip(tip_of(url.clone())).link_menu(url.as_str()).on_click(move |_, _, cx| cx.open_url(&url))
         })
     });
     let list = column().track_focus(&focus).p(px(5.)).rounded(px(10.)).bg(look.theme.popover).border_1().border_color(look.theme.border).shadow_lg().children(rows)

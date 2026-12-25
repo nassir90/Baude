@@ -5,7 +5,6 @@
 pub mod artifacts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod browser;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod code;
 /// A diff as rows with line numbers and colours: the Git page's.
 #[cfg(not(target_arch = "wasm32"))]

@@ -133,17 +133,17 @@ pub fn x(col: usize) -> f32 {
 /// A lane's colour (Adwaita's: git.lane-1..8), as #rrggbb.
 pub fn color(lane: usize) -> &'static str {
     const PATHS: [&str; 8] = ["git.lane-1", "git.lane-2", "git.lane-3", "git.lane-4", "git.lane-5", "git.lane-6", "git.lane-7", "git.lane-8"];
-    crate::prefs::token_hex(PATHS[lane % PATHS.len()]).unwrap_or("#3584e4")
+    crate::prefs::token_hex(PATHS[lane % PATHS.len()]).unwrap_or_default()
 }
 
 /// A commit this chat made: its dot's colour, and its chips' (git.chat).
 pub fn chat() -> &'static str {
-    crate::prefs::token_hex("git.chat").unwrap_or("#7f77dd")
+    crate::prefs::token_hex("git.chat").unwrap_or_default()
 }
 
 /// A tag's chip (git.tag).
 pub fn tag() -> &'static str {
-    crate::prefs::token_hex("git.tag").unwrap_or("#c88800")
+    crate::prefs::token_hex("git.tag").unwrap_or_default()
 }
 
 #[cfg(test)]

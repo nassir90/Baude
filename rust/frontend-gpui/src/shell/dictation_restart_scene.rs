@@ -41,6 +41,12 @@ enum How {
     Rebuilt,
     /// Quit; the script opens it again.
     Quit,
+    /// Quit, a library making something to take down at exit while the app's quitting, as a model still loading does:
+    /// ending the process as soon as it's taken down stands in for its crash (BaudeInternal#796).
+    QuitLate,
+    /// Ended by macOS (the Dock, a log out) while GPUI's at work on something, when it can't run its quit handlers; the
+    /// same stand-in, there from the start.
+    QuitHeld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
@@ -240,6 +246,25 @@ impl Shell {
             let _ = handle.update(cx, |_, window, cx| owner.update(cx, |s, cx| match asked.how {
                 How::Program(program) => s.restart_onto(Some(program), window, cx),
                 How::Quit => cx.quit(),
+                How::QuitLate => {
+                    cx.on_app_quit(|_, cx| {
+                        let soon = cx.background_executor().timer(Duration::from_millis(50));
+                        async move {
+                            soon.await;
+                            eprintln!("restart-scene: something to take down made while quitting");
+                            super::leaving::at_exit(taken_down);
+                        }
+                    })
+                    .detach();
+                    cx.quit();
+                }
+                #[cfg(target_os = "macos")]
+                How::QuitHeld => {
+                    super::leaving::at_exit(taken_down);
+                    eprintln!("restart-scene: ended by macOS while GPUI is at work");
+                    let main = objc2::MainThreadMarker::new().expect("the window's thread");
+                    objc2_app_kit::NSApplication::sharedApplication(main).terminate(None);
+                }
                 _ => s.restart_app(window, cx),
             }));
             // (still here: it didn't go)
@@ -308,6 +333,12 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// A library's statics taken down with its threads still at work.
+extern "C" fn taken_down() {
+    eprintln!("restart-scene: taken down");
+    std::process::abort()
 }
 
 fn scene_chat(chat: Option<&HostItem>) -> &str {

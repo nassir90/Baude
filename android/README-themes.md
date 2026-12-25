@@ -54,6 +54,9 @@ fonts/, skin/     the skin's fonts and pictures
 
 ## The scene
 
+It's drawn behind one screen at a time: with two panes (Open in Other Pane) there is none, and the screens are drawn in
+the theme's own colours. The phone's status icons are light or dark as the header's `ink` is over it.
+
 `scene.json` places glTF models and says how they're lit, seen and played with:
 
 | key | what |

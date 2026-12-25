@@ -12,7 +12,7 @@ if test -z "${CHAT_PICTURES_CASE:-}"; then
     exit
 fi
 case=$CHAT_PICTURES_CASE
-sandbox=$(cd /tmp && mktemp -d "$(pwd -P)/chat-pictures.XXXXXX")
+sandbox=$(mktemp -d /private/tmp/chat-pictures.XXXXXX)
 host=
 trap 'test -z "$host" || kill "$host" 2>/dev/null; wait 2>/dev/null; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data

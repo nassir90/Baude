@@ -4232,7 +4232,7 @@ A restart of the host process it's keeping till nothing blocks it: what asked fo
 | `by` | `head` \| `update` | yes | What asked for it: a head (Restart Daemon), or its own updater (a newer version). |
 | `to` | string |  | The commit it'll restart onto, when its updater asked. |
 | `paused` | boolean | yes | A head is showing what it waits for: it won't restart till that head's let go. |
-| `blockers` | array of RestartBlocker | yes | What it waits for, oldest session first. |
+| `blockers` | array of RestartBlocker | yes | What it waits for, oldest session first. One of a chat or terminal the access rules of the host don't let the one told see has its kind only, its name empty (as restart_status says it). |
 
 #### Running
 
@@ -4240,7 +4240,7 @@ A command a session's agent is running, as quit's busy and info's update list th
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes | The session's id. |
+| `session` | string | yes | The session's id. Empty in info's update where the access rules of the host don't let the one told see that chat, what it runs left out too. |
 | `what` | string |  | What it runs. |
 
 #### Sender

@@ -88,7 +88,7 @@ impl Render for Tooltip {
 
         div().child(
             // Wrap in a child, to ensure the left margin is applied to the tooltip
-            crate::above::above(h_flex()
+            crate::above::passing(h_flex()
                 .font_family(cx.theme().font_family.clone())
                 .m_3()
                 .bg(cx.theme().popover)

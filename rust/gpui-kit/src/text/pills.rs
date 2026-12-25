@@ -65,6 +65,8 @@ struct Move {
     /// Where its words start now, and what of them changed: each stretch (from its own start), and how long it is now.
     words: usize,
     cuts: Vec<(Range<usize>, usize)>,
+    /// It's a plain name, its words as they were: any of them is copied on its own.
+    plain: bool,
 }
 
 /// Where a text's places went as its pills were written into it.
@@ -104,13 +106,18 @@ impl Moves {
         self.at(old.start, false)..self.at(old.end, true)
     }
 
-    /// A range of the text it is, in the text it was: any of a pill is all of it, as it's copied.
+    /// A range of the text it is, in the text it was: any of a pill is all of it, as it's copied, a plain name
+    /// as much of it as that is.
     pub(super) fn back(&self, now: &Range<usize>) -> Range<usize> {
         let at = |new: usize, end: bool| {
             let (mut was, mut from) = (0, 0);
             for m in self.pills.iter().take_while(|m| m.now.start < new) {
                 if new < m.now.end {
-                    return if end { m.was.end } else { m.was.start };
+                    return match m.plain {
+                        true => m.was.start + new.saturating_sub(m.words).min(m.was.len()),
+                        false if end => m.was.end,
+                        false => m.was.start,
+                    };
                 }
                 (was, from) = (m.was.end, m.now.end);
             }
@@ -162,6 +169,7 @@ pub(super) fn place_pills(
         let words = out.len();
         // (what's shortened, and the spaces its words are kept together by)
         let mut cuts = pill.edits.clone();
+        cuts.retain(|(cut, _)| said.get(cut.clone()).is_some());
         if pill.patch.is_some() && said.chars().count() <= TOGETHER {
             let spaces = said.match_indices(' ').map(|(i, s)| (i..i + s.len(), SPACE.to_owned()));
             cuts.extend(spaces.filter(|(at, _)| !pill.edits.iter().any(|(cut, _)| cut.contains(&at.start))).collect::<Vec<_>>());
@@ -183,6 +191,7 @@ pub(super) fn place_pills(
             was: range.clone(),
             now: start..out.len(),
             words,
+            plain: pill.patch.is_none() && cuts.is_empty(),
             cuts: cuts.into_iter().map(|(cut, to)| (cut, to.len())).collect(),
         });
         placed.push(PlacedPill { range: start..out.len(), words, end, written: said.to_owned().into(), pill });
@@ -361,6 +370,25 @@ mod tests {
             assert_eq!(copied(&out, 2..placed[0].range.start + 2, &copies), "e https://example.org/12");
             assert_eq!(copied(&out, placed[1].range.start..out.len(), &copies), "https://example.org/12, done");
             assert_eq!(as_written(|| copied(&out, 0..out.len(), &copies)), text);
+        });
+    }
+
+    #[gpui::test]
+    fn part_of_a_plain_name_is_that_part(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let name = Pill::plain(Some("".into()), gpui::red(), "3".into(), "".into());
+            let (out, moves, placed) = place_pills("see abc now", vec![(4..7, name)], &TextStyle::default(), px(15.), window);
+            let words = placed[0].words();
+            assert_eq!(&out[words.clone()], "abc");
+            assert_eq!(moves.back(&(0..words.start + 1)), 0..5);
+            assert_eq!(moves.back(&(words.start + 1..out.len())), 5..11);
+            // (its logo and its count are none of its words)
+            assert_eq!(moves.back(&(0..words.start)), 0..4);
+            assert_eq!(moves.back(&(0..words.end + 1)), 0..7);
+            // (an edit past its words changes nothing)
+            let (out, ..) = place_pills("#12", vec![(0..3, pill(vec![(1..9, "x".into())]))], &TextStyle::default(), px(15.), window);
+            assert_eq!(out.trim_matches('\u{a0}'), "#12");
         });
     }
 

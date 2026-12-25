@@ -1,7 +1,6 @@
 //! Signal in the GPUI window: the side panel's Signal
-//! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
-//! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
-//! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
+//! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the names linked in
+//! replies (for the view that draws them: names), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
@@ -649,7 +648,12 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
     let theme = cx.theme();
     let all = found.iter().map(|link| {
         let said = match &text[link.start..link.end] {
-            span if link.code => span.trim_matches('`'),
+            // (as Markdown reads it: a space inside each of its ends isn't in it)
+            span if link.code => {
+                let code = span.trim_matches('`');
+                let inner = code.strip_prefix(' ').and_then(|code| code.strip_suffix(' '));
+                inner.filter(|code| !code.trim().is_empty()).unwrap_or(code)
+            }
             words => words,
         };
         let (colour, line, wavy) = match link.look {
@@ -703,7 +707,7 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
             }
         }
     };
-    Some(Names { all: all.collect(), told: Arc::new(told) })
+    Some(Names { text: text.to_owned().into(), all: all.collect(), told: Arc::new(told) })
 }
 
 /// The name pointed at in a reply (None: none now): its commit or file lit in the side panel.

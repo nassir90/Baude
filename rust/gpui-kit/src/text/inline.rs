@@ -74,12 +74,17 @@ pub(super) struct Inline {
     ends: bool,
 }
 
+thread_local! {
+    /// The link the pointer was last pressed on, and where.
+    static PRESSED: std::cell::RefCell<Option<(Point<Pixels>, SharedString)>> = const { std::cell::RefCell::new(None) };
+    /// The name pointed at (its address), as the app's been told, and the text it's in.
+    static POINTED: std::cell::RefCell<Option<(SharedString, std::sync::Weak<Mutex<InlineState>>)>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The inline text state, used RefCell to keep the selection state.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct InlineState {
     hovered_index: Option<usize>,
-    /// The name pointed at (its address), as the app's been told.
-    hovered_name: Option<SharedString>,
     /// The pill last pressed (where it is), until the pointer's off it: its tooltip isn't shown over what it opened.
     pressed_pill: Option<Range<usize>>,
     /// The text that actually rendering, matched with selection.
@@ -819,7 +824,7 @@ impl Element for Inline {
             });
         }
 
-        // (a name pointed at, and no longer)
+        // (a name pointed at, and no longer: that of a text since read again, by the next one that has names)
         if let Some(names) = self.names.clone().filter(|_| self.links.iter().any(|(_, link)| link.named)) {
             window.on_mouse_event({
                 let (hitbox, links, text_layout, state) = (hitbox.clone(), self.links.clone(), text_layout.clone(), self.state.clone());
@@ -829,7 +834,15 @@ impl Element for Inline {
                     }
                     let now = hitbox.is_hovered(window).then(|| Self::link_for_position(&text_layout, &links, event.position)).flatten();
                     let now = now.filter(|link| link.named).map(|link| link.url);
-                    let was = state.lock().map(|mut s| std::mem::replace(&mut s.hovered_name, now.clone())).unwrap_or_default();
+                    let here = Arc::downgrade(&state);
+                    let was = POINTED.with_borrow_mut(|pointed| {
+                        let ours = |(_, whose): &mut (_, std::sync::Weak<_>)| whose.ptr_eq(&here) || whose.strong_count() == 0;
+                        let was = pointed.take_if(ours).map(|(url, _)| url);
+                        if let Some(url) = &now {
+                            *pointed = Some((url.clone(), here.clone()));
+                        }
+                        was
+                    });
                     if was != now {
                         was.into_iter().for_each(|url| (names.told)(super::NameEvent::Left(&url), window, cx));
                         now.into_iter().for_each(|url| (names.told)(super::NameEvent::Entered(&url), window, cx));
@@ -838,13 +851,32 @@ impl Element for Inline {
             });
         }
 
+        // (the link pressed, which is the one a click opens: not one the pointer's only let go of over, nor one under
+        // something that's over the text)
+        if !self.links.is_empty() {
+            let (hitbox, links, text_layout) = (hitbox.clone(), self.links.clone(), text_layout.clone());
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, _| {
+                if !phase.capture() {
+                    return;
+                }
+                let link = hitbox.is_hovered(window).then(|| Self::link_for_position(&text_layout, &links, event.position)).flatten();
+                PRESSED.with_borrow_mut(|pressed| {
+                    // (each text hears of each press: another's link pressed is left)
+                    pressed.take_if(|(at, _)| *at != event.position);
+                    if let Some(link) = link {
+                        *pressed = Some((event.position, link.url));
+                    }
+                });
+            });
+        }
+
         // (a link right-clicked: the app's menu for it, if it has one (a file's))
         if !self.links.is_empty() {
             window.on_mouse_event({
                 let (links, names) = (self.links.clone(), self.names.clone());
-                let text_layout = text_layout.clone();
+                let (hitbox, text_layout) = (hitbox.clone(), text_layout.clone());
                 move |event: &gpui::MouseDownEvent, phase, window, cx| {
-                    if event.button != gpui::MouseButton::Right || !seen.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Right || !hitbox.is_hovered(window) || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
                     let Some(link) = Self::link_for_position(&text_layout, &links, event.position) else { return };
@@ -862,15 +894,16 @@ impl Element for Inline {
             // click to open link
             window.on_mouse_event({
                 let (links, names) = (self.links.clone(), self.names.clone());
-                let text_layout = text_layout.clone();
+                let (hitbox, text_layout) = (hitbox.clone(), text_layout.clone());
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !hitbox.is_hovered(window) || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
+                            .filter(|link| PRESSED.with_borrow(|pressed| pressed.as_ref().is_some_and(|(_, url)| *url == link.url)))
                     {
                         if (event.modifiers.platform || event.modifiers.control)
                             && text_layout.index_for_position(event.position).is_ok_and(|i| marked.iter().any(|r| r.contains(&i)))

@@ -169,16 +169,11 @@ impl InlineNode {
         self
     }
 
-    /// Whether it's a span of code.
-    fn is_code(&self) -> bool {
-        self.marks.iter().any(|(range, mark)| mark.code && *range == (0..self.text.len()))
-    }
-
     /// The view's names in it, where each is in its text: not in a link.
     fn names<'a>(&'a self, node_cx: &'a NodeContext) -> impl Iterator<Item = (Range<usize>, &'a super::Name)> {
         let found = node_cx.names.as_ref().zip(self.source.as_ref());
         let linked = |at: &Range<usize>| self.marks.iter().any(|(r, mark)| mark.link.is_some() && r.start < at.end && at.start < r.end);
-        found.into_iter().flat_map(|(names, from)| names.within(from, &self.text, self.is_code())).filter(move |(at, _)| !linked(at))
+        found.into_iter().flat_map(|(names, from)| names.within(from, &self.text)).filter(move |(at, _)| !linked(at))
     }
 }
 

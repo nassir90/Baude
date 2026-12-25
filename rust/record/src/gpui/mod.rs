@@ -4909,10 +4909,10 @@ impl Record {
         in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
-    /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
+    /// A link in a chat right-clicked: its items, and Copy where a passage is selected.
     fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::menu::PopupMenuItem;
-        let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
+        let mut items = frontend_gpui::link_menu::items(copied);
         if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
             items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
@@ -6007,6 +6007,8 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
     );
     let opened = me.clone();
     gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
+    let told = me.clone();
+    frontend_gpui::link_menu::set_failed(move |why, window, cx| drop(told.update(cx, |this, cx| this.toast(why, window, cx))));
     gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         in_window.window_handle().window_id() == window
             && me
@@ -6079,7 +6081,7 @@ fn picture_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>) {
                 && clicked.update(cx, |this, cx| this.open_large(url, Some(at), in_window, cx)).unwrap_or(false)
         },
     );
-    gpui_kit::text::set_picture_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
+    gpui_kit::text::set_picture_menu(move |url, link, at, in_window: &mut Window, cx: &mut App| {
         let (copied, failed) = (me.clone(), me.clone());
         let (viewed, src) = (me.clone(), url.to_owned());
         let view: frontend_gpui::picture_links::View = std::rc::Rc::new(move |window, cx| {
@@ -6087,6 +6089,7 @@ fn picture_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>) {
         });
         let items = frontend_gpui::picture_links::menu(
             url,
+            link,
             Some(view),
             move |window, cx| drop(copied.update(cx, |this, cx| this.toast(say("images.copied", &[]), window, cx))),
             move |why, window, cx| drop(failed.update(cx, |this, cx| this.toast(why, window, cx))),

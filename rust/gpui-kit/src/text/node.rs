@@ -896,7 +896,7 @@ impl Paragraph {
                                 }
                             })
                         })
-                        .when_some(link, |this, link| {
+                        .when_some(link.clone(), |this, link| {
                             let title = image.title();
                             this.cursor_pointer()
                                 .tooltip(move |window, cx| {
@@ -907,10 +907,15 @@ impl Paragraph {
                                     cx.open_url(&link.url);
                                 })
                         })
-                        .when(menu, |this| {
-                            let url = url.clone();
+                        // (a link's too where pictures have no menu of their own: as any other link's)
+                        .when(menu || link.is_some(), |this| {
+                            let (url, link) = (url.clone(), link.map(|l| l.url));
                             this.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
-                                if super::hooks::picture_menu(&url, event.position, window, cx) {
+                                let shown = match &link {
+                                    Some(link) if !menu => super::hooks::link_menu(link, event.position, window, cx),
+                                    link => super::hooks::picture_menu(&url, link.as_deref(), event.position, window, cx),
+                                };
+                                if shown {
                                     cx.stop_propagation();
                                 }
                             })
@@ -2061,7 +2066,7 @@ mod picture_tests {
         crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let heard = asked.clone();
-        crate::text::set_picture_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
+        crate::text::set_picture_menu(move |url, _, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wide.ppm");
         std::fs::write(&path, [b"P6 960 480 255\n".as_slice(), &[90; 960 * 480 * 3]].concat()).unwrap();

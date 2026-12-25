@@ -115,6 +115,10 @@ pub fn new_input_changed<T>(
             // (a table with a change in it is shown as it's written)
             .page_changes(move |input| ranges(&input.value()))
             .styled(styler)
+            .link_items(|at, text, _| match link_at(text, at) {
+                Some(LinkTo::Uri(url)) => web_items(url),
+                _ => Vec::new(),
+            })
             .default_value(shown)
     })
 }
@@ -334,6 +338,12 @@ pub fn link_at(text: &str, at: usize) -> Option<LinkTo> {
     let start = text[..at.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
     let line = text[start..].split('\n').next().unwrap_or("");
     page::links(line).into_iter().find(|(r, _)| r.contains(&(at - start))).map(|(_, to)| to)
+}
+
+/// A web address's or a mail address's menu items; none for a link to a page or a chat.
+fn web_items(url: String) -> Vec<gpui_kit::menu::PopupMenuItem> {
+    let copied = client_core::links::Copied::Link(url);
+    if copied.web().is_some() || copied.text().starts_with("mailto:") { crate::link_menu::items(copied) } else { Vec::new() }
 }
 
 /// A page's box drawn: its text at `size` in the window's font, no frame or padding of its own (the page is its

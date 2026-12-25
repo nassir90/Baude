@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn kept_still_it_jumps_to_its_next_place_and_a_press_is_still_shown() {
-        let click = |x| ev(&format!(r#"{{"kind":"click","x":{x},"y":10,"count":1}}"#));
+        let click = |x| ev(&format!(r#"{{"seq":1,"kind":"click","x":{x},"y":10,"count":1}}"#));
         for (still, halfway) in [(false, true), (true, false)] {
             let mut p = BotPointer { still, ..Default::default() };
             p.play_at(&click(0), 0.);

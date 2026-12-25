@@ -2,5 +2,6 @@
  "id": "C-588-list-item-blocks",
  "rows": [],
  "feature": "What's written in a list item is all drawn: code, tables, quotes, pictures, further paragraphs",
- "check": "Given a reply with a list (numbered or bulleted) whose items hold, under their first line, a code block, a table, a quote, a heading or a second paragraph, then each is drawn under the item's first line, in line with its words, in the order written, the next item clear of a box's foot; code has its colours and Copy as anywhere else. A list in the item, and what's written after it, are under the item, a little in. An item with one line, and a list of such items, look as they ever did, and a message of yours that ends in a list keeps its bubble as wide as its words."
+ "check": "Given a reply with a list (numbered or bulleted) whose items hold, under their first line, a code block, a table, a quote, a heading or a second paragraph, then each is drawn under the item's first line, in line with its words, in the order written, the next item clear of a box's foot, a nested list's last box too; code has its colours and Copy as anywhere else. A list in the item, which has its bullets or numbers under a to-do too, and what's written after it, are under the item, a little in. An item with one line, and a list of such items, look as they ever did, and a message of yours that ends in a list keeps its bubble as wide as its words.",
+ "gpui": "cargo test -p gpui-kit --lib everything_in_a_list_item"
 }

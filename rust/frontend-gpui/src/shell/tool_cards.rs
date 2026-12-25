@@ -225,7 +225,7 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         if index < list.item_count() {
             // Keep the clicked row in place as its contents grow. GPUI resumes
             // tail following when the reader scrolls back to the bottom.
-            if opening && this.aside != Some(super::Aside::Meta) {
+            if opening {
                 list.pause_following_tail();
             }
             // Reserve at most the old row height until the shorter row has

@@ -119,6 +119,9 @@ pub fn run(launch: Launch) -> ExitCode {
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
             let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
+            // (a scene that only measures quits when it's done)
+            #[cfg(feature = "snapshot")]
+            let measures = frontend_gpui::opening_probe::chat(&launch.scene).is_some();
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
@@ -152,6 +155,8 @@ pub fn run(launch: Launch) -> ExitCode {
                 );
                 match opened.await {
                     Ok(window) => {
+                        #[cfg(feature = "snapshot")]
+                        let snapshot = snapshot.filter(|_| !measures);
                         if let Some(path) = snapshot {
                             frontend_gpui::snapshot::once_settled(window.into(), path, "record", cx);
                         }
@@ -826,6 +831,18 @@ impl Record {
         let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:", "meta-behind:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(chat) = frontend_gpui::opening_probe::chat(&launch.scene) {
+            me.meta_open_scene(chat, true, window, cx);
+        }
+        // (meta-back:CHAT, or CHAT@UUID:ROWS: that conversation in Meta come back to, for a shot of it; read that many rows
+        // from that message of yours)
+        #[cfg(feature = "snapshot")]
+        if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-back:")) {
+            let (chat, at) = chat.split_once('@').map_or((chat, None), |(chat, at)| (chat, Some(at)));
+            me.meta_read_at_scene(at);
+            me.meta_open_scene(chat.to_owned(), false, window, cx);
         }
         // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
         #[cfg(feature = "snapshot")]

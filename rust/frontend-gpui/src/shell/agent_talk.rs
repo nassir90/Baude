@@ -15,11 +15,11 @@ use client_core::{
     side_panel::work::{self, AgentPage, Subagents},
     state::HostItem,
 };
-use frontend_gpui::chat_find::{ChatFind, Scroller};
+use frontend_gpui::{chat_find::{ChatFind, Scroller}, talk_list};
 use gpui::{Context, Entity, IntoElement, List, ListAlignment, ListState, Styled, Window, list, px};
 
 use super::{
-    Shell, md_links, showing, view::{self, Metrics, column, transcript_item}, wells,
+    Shell, md_links, showing, view::{Metrics, column, transcript_item},
 };
 
 /// Whose it is.
@@ -39,8 +39,6 @@ pub(super) struct AgentTalk {
     /// How many reads have failed since one came, and when to ask again.
     failed: u32,
     again: Option<Instant>,
-    /// When the page before what's held last failed to come.
-    older_failed: Option<Instant>,
     shown: Rc<Vec<Arc<ChatBlock>>>,
     keys: Rc<Vec<usize>>,
     pub list: ListState,
@@ -50,18 +48,15 @@ pub(super) struct AgentTalk {
 
 impl Default for AgentTalk {
     fn default() -> Self {
-        let list = ListState::new(0, ListAlignment::Top, px(800.));
-        list.set_follow_mode(gpui::FollowMode::Tail);
         Self {
             files: Subagents::default(),
             showing: None,
             fetching: false,
             failed: 0,
             again: None,
-            older_failed: None,
             shown: Rc::default(),
             keys: Rc::default(),
-            list,
+            list: talk_list::new_list(),
             unmeasured: false,
         }
     }
@@ -83,7 +78,6 @@ impl AgentTalk {
     fn hold(&mut self, network: &Network) {
         if self.showing.as_ref().map(|s| &s.chat) != self.files.item() {
             self.showing = self.files.item().map(|item| showing::Showing::new(item.clone(), network));
-            self.older_failed = None;
             (self.shown, self.keys) = Default::default();
             self.list.reset(0);
             self.list.set_follow_mode(gpui::FollowMode::Tail);
@@ -92,11 +86,10 @@ impl AgentTalk {
 
     /// The rows made what's drawn now, if that's changed.
     fn reshape(&mut self) {
-        let Some(rebuilt) = self.files.changed() else { return };
+        let Some(rebuilt) = self.files.reader().and_then(|reader| reader.changed()) else { return };
         let new = self.files.blocks().to_vec();
-        let reshape = || wells::reshape_rows(&self.list, &self.shown, &new);
-        if rebuilt { wells::keep_in_sight(&self.list, reshape) } else { reshape() }
-        self.keys = Rc::new(view::block_keys(&new));
+        talk_list::renew_rows(&self.list, &self.shown, &new, rebuilt);
+        self.keys = Rc::new(talk_list::block_keys(&new));
         self.shown = Rc::new(new);
         self.unmeasured = true;
     }
@@ -111,17 +104,12 @@ impl Shell {
         talk.reshape();
         let Some(reading) = reading else { return };
         let place = place.clone();
-        cx.spawn(async move |weak, cx| {
-            let read = cx.background_executor().spawn(async move { reading.run() }).await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(talk) = this.agent_talk(&place) {
-                    talk.files.come(read);
-                    this.agent_talk_take_in(&place, cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        talk_list::read_apart(reading, cx, move |this, read, cx| {
+            if let Some(talk) = this.agent_talk(&place) {
+                talk.files.come(read);
+                this.agent_talk_take_in(&place, cx);
+            }
+        });
     }
 
     fn agent_talk(&mut self, place: &Place) -> Option<&mut AgentTalk> {
@@ -189,32 +177,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// The page before what's held asked for, once per place; one that fails, again 5 s on.
+    /// The page before what's held asked for.
     fn agent_talk_older(&mut self, place: &Place, find: Option<&Entity<ChatFind>>, cx: &mut Context<Self>) {
         let network = self.network.clone();
-        let Some(talk) = self.agent_talk(place) else { return };
-        let client = talk.files.item().and_then(|item| network.client(&item.host));
-        let failed = client.is_none() || talk.older_failed.is_some_and(|at| at.elapsed() < Duration::from_secs(5));
-        let ask = client.filter(|_| !failed).and_then(|client| Some((client, talk.files.earlier()?)));
-        if let Some(find) = find.filter(|_| failed) {
-            find.update(cx, |find, cx| if find.wants_earlier() { find.not_read(cx) });
-        }
-        let Some((client, (item, before))) = ask else { return };
-        let (place, id) = (place.clone(), item.id.clone());
-        let task = self.runtime.spawn(async move { client.read_chat_before(&id, before).await });
-        cx.spawn(async move |weak, cx| {
-            let came = matches!(task.await, Ok(Ok(())));
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(talk) = this.agent_talk(&place).filter(|talk| talk.files.item() == Some(&item)) {
-                    talk.older_failed = (!came).then(Instant::now);
-                    if !came {
-                        talk.files.earlier_failed();
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let Some(earlier) = self.agent_talk(place).and_then(|talk| Some(talk.files.reader()?.earlier(&network))) else { return };
+        let place = place.clone();
+        talk_list::ask_earlier(earlier, find, &network, &self.runtime.handle().clone(), cx, move |this, item, came| {
+            if let Some(reader) = this.agent_talk(&place).and_then(|talk| talk.files.reader()) {
+                reader.earlier_came(item, came);
+            }
+        });
     }
 
     /// It drawn, as the chat's own transcript is; keys: where its blocks' keys (what's opened in them is kept by) are
@@ -225,11 +197,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> List {
         let Some(talk) = self.agent_talk(place) else { return list(ListState::new(0, ListAlignment::Top, px(0.)), |_, _, _| column().into_any_element()) };
-        let (shown, keys, rows, earlier) = (Rc::clone(&talk.shown), Rc::clone(&talk.keys), talk.list.clone(), talk.files.has_earlier());
+        let earlier = talk.files.reader().is_some_and(|reader| reader.has_earlier());
+        let (shown, keys, rows) = (Rc::clone(&talk.shown), Rc::clone(&talk.keys), talk.list.clone());
         // (its new rows' heights are known once they've been laid out)
         if std::mem::take(&mut talk.unmeasured) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
-        } else if earlier && !shown.is_empty() && (wells::near_top(&rows) || find.as_ref().is_some_and(|find| find.read(cx).wants_earlier())) {
+        } else if earlier && talk_list::wants_earlier(&rows, find.as_ref(), cx) {
             self.agent_talk_older(place, find.as_ref(), cx);
         }
         if let Some(find) = &find {

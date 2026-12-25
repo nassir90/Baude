@@ -104,7 +104,7 @@ pub(super) struct Voice {
     /// A call's live caption, as the box shows it while nothing's typed, and the words last put in it.
     caption: std::cell::OnceCell<(Entity<InputState>, std::cell::RefCell<String>)>,
     ask: Option<String>,
-    cursor: usize,
+    pub(super) cursor: usize,
     rebuilds: u64,
     waiting: bool,
 }
@@ -2042,6 +2042,8 @@ impl Shell {
         let pending = working
             || self.meta.starting
             || self.meta.resuming
+            // (what's in it already is no answer to what's said now)
+            || self.meta.talk.opening()
             || !self.meta.input.read(cx).value().is_empty();
         while let Some(call) = self.voice.call.as_mut() {
             match call.try_event(false, None) {

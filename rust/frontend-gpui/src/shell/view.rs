@@ -898,49 +898,6 @@ fn track(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     .inset_0()
 }
 
-/// What a chat block's Markdown views are kept by: its kind and its first words (a reply still coming keeps them as it
-/// grows), the same wherever in the list it's moved to.
-pub(super) fn block_key(block: &ChatBlock) -> usize {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::mem::discriminant(block).hash(&mut h);
-    match block {
-        // Sender headers often exceed the prefix used for streaming replies.
-        // Include the words so a later message cannot inherit Show more.
-        ChatBlock::User(t) if t.starts_with("<baude-sender") => t.hash(&mut h),
-        ChatBlock::User(t) | ChatBlock::StartPrompt { text: t, .. } | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
-            t.chars().take(80).collect::<String>().hash(&mut h)
-        }
-        ChatBlock::Tool(t) => t.id.hash(&mut h),
-        ChatBlock::Tools(run) => run.calls().next().map(|c| c.id.clone()).hash(&mut h),
-        ChatBlock::Fold { title, text } => (title, text.chars().take(80).collect::<String>()).hash(&mut h),
-        _ => {}
-    }
-    h.finish() as usize
-}
-
-/// Each block's key, one saying what another nearer the end says told apart by how many do, counted from the end (an
-/// older page in front doesn't move it).
-pub(super) fn block_keys(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<usize> {
-    let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    let mut keys = vec![0usize; blocks.len()];
-    for (i, block) in blocks.iter().enumerate().rev() {
-        let base = block_key(block);
-        let n = seen.entry(base).or_default();
-        keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        *n += 1;
-    }
-    keys
-}
-
-#[test]
-fn sender_expansion_distinguishes_messages_with_the_same_header() {
-    let header = format!("<baude-sender kind=\"chat\">{} </baude-sender>", "x".repeat(90));
-    let first = ChatBlock::User(format!("{header}\n\nFirst message"));
-    let next = ChatBlock::User(format!("{header}\n\nNext message"));
-    assert_ne!(block_key(&first), block_key(&next));
-}
-
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
 fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
     div().relative().child(trigger).children(menu.map(|menu| {

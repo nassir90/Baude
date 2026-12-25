@@ -126,13 +126,13 @@ fn a_chat_that_starts_or_messages_one_is_told_at_once_that_it_waits() {
     let lab = Lab::new();
     let asker = lab.started("hello");
     lab.disable(true);
-    let (said, took) = lab.tool(&asker, "start_session", json!({"prompt":"Oil the hinges","timeout_s":60}));
+    let (said, took) = lab.tool(&asker, "start_session", json!({"prompt":"Oil the hinges","title":"Hinges","timeout_s":60}));
     assert!(took < Duration::from_secs(20), "not waited on: {took:?}");
     let waiting = said["waiting"].as_str().unwrap_or_else(|| panic!("{said}"));
     assert!(waiting.contains("disabled") && waiting.contains("comes to you as a message"), "{waiting}");
     assert_eq!(said["notify"], true, "{said}");
     let sid = said["session"].as_str().unwrap().to_owned();
-    lab.waits(&sid, "Oil the hinges");
+    assert_eq!(lab.queue(&sid)[0]["text"], "Oil the hinges");
     // (messaged as it waits: behind it, and said so too)
     let (more, _) = lab.tool(&asker, "message_chat", json!({"session":sid,"text":"And the gate","wait":false,"notify":false}));
     assert!(more["waiting"].as_str().is_some_and(|w| !w.contains("comes to you")), "{more}");
@@ -144,7 +144,7 @@ fn a_chat_that_starts_or_messages_one_is_told_at_once_that_it_waits() {
     // (its answer sent the chat that asked, as a message from it)
     lab.soon("the answer", || {
         let heard = fs::read_to_string(lab.home.join("heard")).unwrap_or_default();
-        heard.lines().any(|line| line.contains("Oil the hinges") && line.contains("ok") && line.contains("from"))
+        heard.lines().any(|line| line.contains("chat “Hinges”") && line.contains("ok"))
     });
 }
 

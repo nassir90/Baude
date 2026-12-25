@@ -450,17 +450,18 @@ impl Shell {
     pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let mut drafts = restart::RestartDrafts::default();
         // (first: its last words are the draft's)
-        let dictation = self.keep_dictation(window, cx);
-        let mut windows = vec![restart::WindowState { dictation, ..self.restart_part(kept(window), &mut drafts, cx) }];
+        let mut dictations = vec![self.hold_dictation(window, cx)];
+        let mut windows = vec![restart::WindowState { dictation: dictations[0].kept.clone(), ..self.restart_part(kept(window), &mut drafts, cx) }];
         self.leave_draft(cx);
         let me = cx.entity_id();
         let others: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me).collect();
         for other in &others {
             let handle = other.read(cx).window;
-            let (place, dictation) = handle
-                .update(cx, |_, w, cx| (kept(w), other.update(cx, |s, cx| s.keep_dictation(w, cx))))
+            let (place, held) = handle
+                .update(cx, |_, w, cx| (kept(w), other.update(cx, |s, cx| s.hold_dictation(w, cx))))
                 .unwrap_or_default();
-            windows.push(restart::WindowState { dictation, ..other.read(cx).restart_part(place, &mut drafts, cx) });
+            windows.push(restart::WindowState { dictation: held.kept.clone(), ..other.read(cx).restart_part(place, &mut drafts, cx) });
+            dictations.push(held);
             other.update(cx, |s, cx| s.leave_draft(cx));
         }
         let state = drafts.finish(windows);
@@ -477,14 +478,11 @@ impl Shell {
             Err(error) => error,
         };
         // (still here: what was being dictated goes on)
-        let mut dictations = state.windows.into_iter().map(|w| w.dictation);
-        if let Some(kept) = dictations.next().flatten() {
-            self.resume_dictation(kept, window, cx);
-        }
-        for (other, kept) in others.iter().zip(dictations) {
-            let Some(kept) = kept else { continue };
+        let mut dictations = dictations.into_iter();
+        self.dictation_stays(dictations.next().unwrap_or_default(), window, cx);
+        for (other, held) in others.iter().zip(dictations) {
             let handle = other.read(cx).window;
-            let _ = handle.update(cx, |_, w, cx| other.update(cx, |s, cx| s.resume_dictation(kept, w, cx)));
+            let _ = handle.update(cx, |_, w, cx| other.update(cx, |s, cx| s.dictation_stays(held, w, cx)));
         }
         self.toast(error.to_string(), cx);
     }

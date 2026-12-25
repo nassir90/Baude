@@ -26,7 +26,7 @@ bins=$sandbox/bins
 mkdir -p "$bins"
 export BAUDE_SCENE_BIN=$bins
 status=0
-for case in ${CASES:-menu-on menu-off program-on rebuilt-on menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on}; do
+for case in ${CASES:-menu-on menu-off program-on rebuilt-on menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on failed-frame}; do
     how=${case%%-*} state=${case#*-}
     for n in $(seq "${RUNS:-1}"); do
         name=$case-$n

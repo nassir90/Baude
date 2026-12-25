@@ -520,12 +520,18 @@ impl Dictation {
         self.edited(current);
         self.asked = false;
         self.release();
+        // (the microphone's given nothing yet: there's nothing of it to wait for, as Dictation::leave has it)
+        self.cut |= !self.received.load(Ordering::Relaxed);
         let since = Instant::now();
         loop {
             match self.poll() {
                 Some(Ok(SpaceAction::Draft(text))) => return text,
                 Some(Err(_)) => return self.recovery_draft(),
                 _ => {}
+            }
+            // (every phrase begun is in: a recogniser still loading has nothing to add)
+            if self.cut && self.pending_phrases == 0 && self.preview.unsent().is_none() {
+                return self.recovery_draft();
             }
             let captioned = self.pending_phrases <= 1 && self.preview.unsent().is_some();
             if since.elapsed() >= if captioned { CAPTIONED } else { UNHEARD } {
@@ -2160,6 +2166,14 @@ fn a_restart_keeps_the_last_words_and_waits_no_longer_than_it_must() {
     let (text, took) = said(20_000, false);
     assert_eq!(text, "Milk. and a dozen");
     assert!(took < Duration::from_secs(4), "{took:?}");
+    // (nothing said, its recogniser still loading: not waited for)
+    let (mut d, words) = recording(Dictation::gesture("Milk."));
+    words.send(Event::Cut).unwrap();
+    d.cut = false;
+    let at = Instant::now();
+    assert_eq!(d.finish("Milk."), "Milk.");
+    assert!(at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
+    drop(words);
     // (a send asked for just then doesn't go: what it had stays in the box)
     let (mut d, _speaker) = Dictation::scripted("Milk.", Duration::ZERO);
     d.send();

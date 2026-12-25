@@ -42,8 +42,11 @@ class HostFile internal constructor(val hostId: String, val path: String, privat
     val whole: Boolean get() = done.isFile
 
     /** What of it is here while the rest's still to come, each stretch as shares (0 to 1) of its bytes: none, all of it. */
-    fun here(): List<Pair<Float, Float>> = synchronized(this) {
-        if (size <= 0 || done.isFile) return emptyList()
+    @Volatile var here: List<Pair<Float, Float>> = emptyList()
+        private set
+
+    /** here, worked out as a part's kept (its parts' lock held): read by what draws it without waiting for a write. */
+    private fun stretches(): List<Pair<Float, Float>> {
         val out = ArrayList<Pair<Float, Float>>()
         var from = have.nextSetBit(0)
         while (from >= 0) {
@@ -51,7 +54,7 @@ class HostFile internal constructor(val hostId: String, val path: String, privat
             out.add((from * PART.toLong()).toFloat() / size to minOf(1f, (to * PART.toLong()).toFloat() / size))
             from = have.nextSetBit(to)
         }
-        out
+        return out
     }
 
     /** Part n asked for, if it isn't here nor coming. */
@@ -82,7 +85,9 @@ class HostFile internal constructor(val hostId: String, val path: String, privat
             parts.parentFile?.mkdirs()
             RandomAccessFile(parts, "rw").use { it.seek(n.toLong() * PART); it.write(bytes) }
             have.set(n)
-            if (total > 0 && have.cardinality() >= count(total) && !done.isFile) parts.renameTo(done)
+            val whole = total > 0 && have.cardinality() >= count(total)
+            if (whole && !done.isFile) parts.renameTo(done)
+            here = if (whole || total <= 0) emptyList() else stretches()
         }
     }
 

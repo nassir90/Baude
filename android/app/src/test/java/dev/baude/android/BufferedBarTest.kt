@@ -85,16 +85,16 @@ class BufferedBarTest {
     @Test fun whatsHereIsInItsBar() {
         val file = HostFiles.of("h1", "/home/dev/garden/photos/film.mp4", "s1", "bar")
         val play = MediaPlay(file)
-        assertEquals(emptyList<Pair<Float, Float>>(), file.here())
+        assertEquals(emptyList<Pair<Float, Float>>(), file.here)
         read(file, 0) // (and the two after it)
-        till { file.here() == listOf(0f to 0.3f) }
+        till { file.here == listOf(0f to 0.3f) }
         play.at = 27_000
         drawn(play, "before")
         play.tick()
         assertEquals(listOf(0f to 0.3f), play.here)
         drawn(play, "after")
         read(file, 7) // (moved on: what's between isn't fetched)
-        till { file.here() == listOf(0f to 0.3f, 0.7f to 1f) }
+        till { file.here == listOf(0f to 0.3f, 0.7f to 1f) }
         play.tick()
         play.at = 128_000
         drawn(play, "after-seek")

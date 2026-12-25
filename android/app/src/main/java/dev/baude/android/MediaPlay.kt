@@ -124,15 +124,16 @@ class MediaPlay(private val file: HostFile) {
     /** Where it's got to, read (asked as its bar is drawn). */
     fun tick() {
         if (playing) player?.let { at = it.currentPosition }
-        here = file.here()
+        here = file.here
     }
 
     /** Ticked for as long as it's open: often as it plays, now and then while it's stopped (what was asked for comes). */
     suspend fun follow() {
-        while (open) {
+        do {
             tick()
             delay(if (playing) 100 else 300)
-        }
+        } while (playing || open && !file.whole)
+        tick()
     }
 
     private fun open() {
@@ -190,7 +191,7 @@ class MediaPlay(private val file: HostFile) {
 fun rememberPlay(file: HostFile): MediaPlay {
     val play = remember(file) { MediaPlay(file) }
     DisposableEffect(play) { onDispose { play.close() } }
-    LaunchedEffect(play, play.open) { play.follow() }
+    LaunchedEffect(play, play.open, play.playing) { if (play.open) play.follow() }
     return play
 }
 
@@ -316,6 +317,6 @@ object Sounds {
 fun soundOf(file: HostFile): MediaPlay {
     val play = remember(file) { Sounds.of(file) }
     DisposableEffect(play) { onDispose { Sounds.unseen(file) } }
-    LaunchedEffect(play, play.open) { play.follow() }
+    LaunchedEffect(play, play.open, play.playing) { if (play.open) play.follow() }
     return play
 }

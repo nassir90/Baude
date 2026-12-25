@@ -1202,6 +1202,9 @@ impl Shell {
                 let mut els = vec![poster(to, 1.)];
                 let video = shown.kind() == Kind::Video;
                 if slow && video && done == 0 {
+                    if shown.data.is_empty() {
+                        els.clear();
+                    }
                     els.push(waiting(at(to)));
                 } else if slow && total > 0 && shown.media.as_ref().is_some_and(|f| f.from.is_some()) {
                     els.push(note(say(if video { "linked_media.fetching_whole" } else { "linked_media.fetching" }, &[
@@ -1224,12 +1227,15 @@ impl Shell {
                     return Some((layer(vec![poster(to, 0.35), note(say("linked_media.not_played", &[("name", name.into())]))]), None));
                 }
                 let peaks = linked_media::peaks(shown.media.as_ref()?);
+                let waits = playing.read(cx).waits();
                 let body = match playing.read(cx).drawn() {
+                    // (no icon under the spinner)
+                    None if waits && shown.data.is_empty() => at(to),
                     Some(frame) => at(to).child(frame).when(why.is_some(), |el| el.child(div().absolute().inset_0().bg(gpui::black().opacity(0.65)))),
                     None => poster(to, if why.is_some() { 0.35 } else { 1. }),
                 };
                 let mut els = vec![body];
-                if playing.read(cx).waits() {
+                if waits {
                     els.push(waiting(at(to)));
                 }
                 // (stopped, its bar still under it: ▶ goes on from where it was)

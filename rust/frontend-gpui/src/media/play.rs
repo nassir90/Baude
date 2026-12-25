@@ -308,7 +308,8 @@ impl Playing {
                 if this.turn != turn {
                     return;
                 }
-                this.since = None;
+                // (one that plays may go on waiting: its clock's kept, till it's seen not to)
+                this.since = this.since.filter(|_| this.on);
                 let ready = opened.and_then(|(media, o)| match o {
                     Opened::Sound(s) => Ok(Box::new(sound::Sound::new(&media, s)) as Box<dyn Plays>),
                     Opened::Video(v) => Ok(Box::new(video::Video::new(&media, v)?) as Box<dyn Plays>),

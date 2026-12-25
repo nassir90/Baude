@@ -66,11 +66,11 @@ impl Shell {
             };
             let (began, had) = (Instant::now(), sent());
             let said = |what: &str, since: Instant, had: u64| {
-                eprintln!("stream: {what}: {} ms, {:.1} MB sent", since.elapsed().as_millis(), (sent() - had) as f64 / 1e6);
+                eprintln!("stream: {what}: {} ms, {:.1} MB sent", since.elapsed().as_millis(), sent().saturating_sub(had) as f64 / 1e6);
             };
             let _ = owner.update_in(cx, |s, window, cx| s.open_there(from, PathBuf::from(path), Vec::new(), window.window_handle(), cx));
             let mut shown = false;
-            let mut shot = false;
+            let (mut shot, mut later) = (false, false);
             loop {
                 wait(cx, 10).await;
                 let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -78,6 +78,10 @@ impl Shell {
                 if !shot && began.elapsed() > Duration::from_millis(900) && !shown {
                     shot = true;
                     shoot("1-opening", cx);
+                }
+                if !later && began.elapsed() > Duration::from_secs(4) && !shown {
+                    later = true;
+                    shoot("1-opening-later", cx);
                 }
                 if let Some((state, drawn, at, ..)) = now {
                     if drawn && !shown {
@@ -108,6 +112,7 @@ impl Shell {
             shoot("3-playing", cx);
             let Ok(Some((_, _, _, length, track))) = owner.update(cx, look) else { return };
             let (moved, had) = (Instant::now(), sent());
+            let mut again = false;
             let position = point(track.left() + px(f32::from(track.size.width) * 0.8), track.center().y);
             let button = MouseButton::Left;
             for event in [
@@ -127,7 +132,19 @@ impl Shell {
                 let Ok(Some((state, _, at, ..))) = owner.update(cx, look) else { return };
                 if state == "failed" {
                     said("stopped", moved, had);
-                    break;
+                    shoot("6-stopped", cx);
+                    // (the link back, ▶ pressed till it's reached: on from where it was)
+                    let cut = std::env::var("BAUDE_SCENE_SENT").unwrap_or_default() + ".cut";
+                    if !again && std::fs::remove_file(cut).is_ok() {
+                        again = true;
+                    }
+                    if !again || moved.elapsed() > MOST { break; }
+                    wait(cx, 1000).await;
+                    let _ = owner.update(cx, |s, cx| {
+                        if let Some(Stage::Playing(p)) = s.lightbox.as_ref().and_then(|l| l.stage.as_ref()) {
+                            p.clone().update(cx, |p, cx| p.play(cx));
+                        }
+                    });
                 }
                 if !shot && moved.elapsed() > Duration::from_millis(450) {
                     shot = true;

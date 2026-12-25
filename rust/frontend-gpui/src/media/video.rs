@@ -225,3 +225,52 @@ impl Plays for Video {
         self.now.clone().map(|now| gpui::img(now).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::media::tests::{far, film, untouched};
+
+    /// Stepped, as its player does, till ok.
+    fn till(video: &mut Video, what: &str, mut ok: impl FnMut(&Video) -> bool) {
+        let since = Instant::now();
+        while !ok(video) {
+            assert!(since.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(4));
+            video.step();
+        }
+    }
+
+    #[test]
+    fn a_far_film_is_played_as_it_comes_and_moved_along_without_what_is_between() {
+        let film = film();
+        let (asked, held) = (Arc::clone(&film.asked), Arc::clone(&film.held));
+        let (_runtime, stream) = far(film);
+        let size = stream.size();
+        let media = Media::There(stream);
+        let mut video = Video::new(&media, open(&media).unwrap()).unwrap();
+        assert_eq!(video.length().as_secs(), 10);
+        video.play();
+        assert!(video.waits());
+        till(&mut video, "plays", |v| !v.waits() && v.at() > Duration::from_millis(300) && v.now.is_some());
+        // (moved to where nothing is, and nothing comes: waiting there, not going on)
+        held.store(true, Ordering::Relaxed);
+        video.seek(Duration::from_millis(8000));
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(4));
+            video.step();
+        }
+        assert!(video.waits() && video.at() == Duration::from_millis(8000));
+        held.store(false, Ordering::Relaxed);
+        till(&mut video, "plays at 8 s", |v| !v.waits() && v.at() > Duration::from_millis(8200));
+        assert!(untouched(&asked.lock().unwrap(), size, 0.75), "{:?} of {size}", asked.lock().unwrap());
+        // (what's here: from its start for a while, not its middle, and where it is)
+        let here = video.loaded();
+        let holds = |ms| here.iter().any(|(from, to)| (*from..*to).contains(&Duration::from_millis(ms)));
+        assert!(holds(500) && !holds(6500) && holds(8500), "{here:?}");
+        video.pause();
+        assert!(!video.waits());
+    }
+}

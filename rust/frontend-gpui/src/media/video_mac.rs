@@ -90,6 +90,12 @@ impl Video {
         }
     }
 
+    /// Whether where it is, is here.
+    fn here(&self) -> bool {
+        let at = self.at();
+        self.loaded().iter().any(|(from, to)| *from <= at + Duration::from_millis(100) && at < *to)
+    }
+
     /// Whether what follows where it is, is here: enough of it to go on, or all there is.
     fn ready(&self) -> bool {
         let at = self.at();
@@ -183,7 +189,8 @@ impl Plays for Video {
             let next = self.frames.copyPixelBufferForItemTime_itemTimeForDisplay(at, std::ptr::null_mut());
             let any = next.is_some();
             if let Some(next) = next {
-                self.moved = false;
+                // (one of where it was can still come: not till where it was moved to is here)
+                self.moved = self.moved && !self.here();
                 self.now = Some(next.into());
             }
             any

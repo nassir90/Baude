@@ -5,7 +5,8 @@
 # how long the first frame, playing, and playing again at 80% took, what the link carried by then, and the most memory
 # the app had. No ssh, no agent, nothing of yours read; only the processes it starts are stopped.
 #
-#   rust/scenes/stream.sh VIDEO [RATE]     SHOTS=DIR: the window drawn there at each step; DARK=1; PLAYS=SECONDS
+#   rust/scenes/stream.sh VIDEO [RATE]     SHOTS=DIR: the window drawn there at each step; DARK=1; PLAYS=SECONDS;
+#   CUT=1: the link goes quiet once it plays, is back once that's said, and ▶ is pressed; OLD=1: Desk answers as a host too old to say where a part starts does
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
 # runtime-shaders), and python3. Make a video with ffmpeg; never one of a person's.
@@ -27,11 +28,13 @@ for h in studio desk; do mkdir -p "$box/$h"/{home,config,data,state,cache,claude
 mkdir "$box/desk/home/clips"
 ln "$video" "$box/desk/home/clips/" 2>/dev/null || cp "$video" "$box/desk/home/clips/"
 echo 192.0.2.1 >"$box/network"
+old=
+[ -n "${OLD:-}" ] && old=$'| perl -pe \'BEGIN { $| = 1 } s/,\\\\?"offset\\\\?":\\s*\\d+//\''
 cat >"$box/ssh" <<S
 #!/bin/sh
 while [ "\$1" != -- ]; do shift; done
 [ -S "$box/\$2/run/host.sock" ] || { echo "ssh: connect to host \$2 port 22: Connection refused" >&2; exit 255; }
-BAUDE_RUNTIME_DIR="$box/\$2/run" "$daemon" connect | "$python" "$here/throttle.py" "$rate" "$box/sent"
+BAUDE_RUNTIME_DIR="$box/\$2/run" "$daemon" connect $old | "$python" "$here/throttle.py" "$rate" "$box/sent"
 S
 chmod 700 "$box/ssh"
 as() {  # HOST NAME=VALUE… COMMAND…
@@ -67,8 +70,8 @@ while kill -0 "$ui" 2>/dev/null; do
     now=$(ps -o rss= -p "$ui" 2>/dev/null | tr -d ' ')
     [ -z "$first" ] && grep -q "link up" "$box/app.log" && first=$now
     [ "${now:-0}" -gt "$most" ] && most=$now
-    # (CUT=1: the link goes quiet for good once it's playing)
-    [ -n "${CUT:-}" ] && grep -q "playing:" "$box/app.log" && touch "$box/sent.cut"
+    # (CUT=1: the link goes quiet once it's playing, till the scene says it's back)
+    [ -n "${CUT:-}" ] && grep -q "playing:" "$box/app.log" && touch "$box/sent.cut" && CUT=
     grep -qE "stream done|stream: never|panicked" "$box/app.log" && break
     sleep 0.25
 done

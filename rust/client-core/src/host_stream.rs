@@ -425,3 +425,209 @@ impl Drop for Reader {
         state.left = self.at;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host's file made up, what's asked of it kept in order; its parts given as fast as they're asked for, or
+    /// (held) none but as many as are let through.
+    struct Made {
+        size: u64,
+        asked: Arc<Mutex<Vec<u64>>>,
+        let_go: Option<Arc<tokio::sync::Semaphore>>,
+        away: Arc<AtomicBool>,
+    }
+
+    fn byte(at: u64) -> u8 {
+        (at / 7 + at / PART) as u8
+    }
+
+    impl Made {
+        fn new(size: u64) -> Self {
+            Self { size, asked: Arc::default(), let_go: None, away: Arc::default() }
+        }
+    }
+
+    impl Source for Made {
+        fn part(&self, offset: u64, most: u64) -> Coming {
+            self.asked.lock().unwrap().push(offset / PART);
+            let (size, let_go, away) = (self.size, self.let_go.clone(), Arc::clone(&self.away));
+            Box::pin(async move {
+                if away.load(Ordering::Relaxed) {
+                    return Err(Trouble::Away);
+                }
+                if let Some(let_go) = let_go.filter(|_| offset > 0) {
+                    let_go.acquire().await.unwrap().forget();
+                }
+                Ok(Part { bytes: (offset..(offset + most).min(size)).map(byte).collect(), size })
+            })
+        }
+    }
+
+    async fn soon(mut ok: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never came");
+    }
+
+    fn read(reader: &mut Reader, at: u64, len: usize) -> io::Result<Vec<u8>> {
+        reader.seek(SeekFrom::Start(at))?;
+        let mut out = vec![0; len];
+        reader.read_exact(&mut out).map(|()| out)
+    }
+
+    fn told(at: u64, len: usize) -> Vec<u8> {
+        (at..at + len as u64).map(byte).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_starts_with_its_first_part_and_reads_ahead_only_so_far() {
+        let made = Made::new(500 * 1024 * 1024);
+        let asked = Arc::clone(&made.asked);
+        let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        assert_eq!(read(&mut reader, 10, 100).unwrap(), told(10, 100));
+        let window = AHEAD / PART + 1;
+        soon(|| stream.here() == [0..window * PART]).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(asked.lock().unwrap().len() as u64, window);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn moved_to_what_isnt_here_that_is_fetched_first_and_nothing_between() {
+        let mut made = Made::new(500 * 1024 * 1024);
+        let let_go = Arc::new(tokio::sync::Semaphore::new(0));
+        made.let_go = Some(Arc::clone(&let_go));
+        let asked = Arc::clone(&made.asked);
+        let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        soon(|| asked.lock().unwrap().len() == 1 + AT_ONCE).await;
+        let far = 400 * 1024 * 1024 + 5;
+        let moved = tokio::task::spawn_blocking(move || (read(&mut reader, far, 1000).unwrap(), reader));
+        soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
+        let_go.add_permits(2 * AT_ONCE);
+        assert_eq!(moved.await.unwrap().0, told(far, 1000));
+        // (those under way as it moved, then the one it's at)
+        assert_eq!(asked.lock().unwrap()[1 + AT_ONCE], far / PART);
+        assert!(asked.lock().unwrap().iter().all(|n| *n <= AT_ONCE as u64 || *n >= far / PART));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_index_at_the_end_costs_the_end_alone() {
+        let size = 300 * 1024 * 1024 + 77;
+        let made = Made::new(size);
+        let asked = Arc::clone(&made.asked);
+        let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        let end = tokio::task::spawn_blocking(move || {
+            let end = read(&mut reader, size - 600, 600).unwrap();
+            assert_eq!(reader.read(&mut [0; 9]).unwrap(), 0);
+            (end, reader)
+        });
+        assert_eq!(end.await.unwrap().0, told(size - 600, 600));
+        let window = AHEAD / PART + 1;
+        assert!(asked.lock().unwrap().iter().all(|n| *n <= window || *n >= (size - 600) / PART));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_is_far_behind_is_let_go_of_and_fetched_again() {
+        let size = 200 * 1024 * 1024;
+        let stream = Stream::open(Made::new(size), Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        let most = tokio::task::spawn_blocking({
+            let stream = stream.clone();
+            move || {
+                let mut most = 0;
+                for n in 0..size / PART {
+                    assert_eq!(read(&mut reader, n * PART, 10).unwrap(), told(n * PART, 10));
+                    most = most.max(stream.here().iter().map(|r| r.end - r.start).sum());
+                }
+                assert!(stream.here()[0].start > 0);
+                assert_eq!(read(&mut reader, 3, 10).unwrap(), told(3, 10));
+                most
+            }
+        });
+        assert!(most.await.unwrap() <= MOST);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_that_comes_back_goes_on_and_a_closed_ones_readers_stop() {
+        let made = Made::new(10 * PART);
+        let away = Arc::clone(&made.away);
+        let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        away.store(true, Ordering::Relaxed);
+        // (what was under way before it went, come)
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut reader = stream.reader();
+        let last = tokio::task::spawn_blocking(move || read(&mut reader, 9 * PART, 5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        away.store(false, Ordering::Relaxed);
+        assert_eq!(last.await.unwrap().unwrap(), told(9 * PART, 5));
+        assert_eq!((stream.failure(), stream.lost()), (None, None));
+
+        let mut made = Made::new(10 * PART);
+        made.let_go = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+        let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        let waits = tokio::task::spawn_blocking(move || read(&mut reader, 5 * PART, 5));
+        soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
+        drop(stream);
+        assert!(waits.await.unwrap().is_err());
+    }
+
+    /// A host that answers read_file: with where the part starts, as one that knows of ranges does, or (old) without.
+    #[cfg(unix)]
+    async fn asked_of(old: bool) -> Result<Vec<u8>, Trouble> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_util::codec::{Framed, LinesCodec};
+        let home = tempfile::tempdir().unwrap();
+        let at = home.path().join("host.sock");
+        let listener = tokio::net::UnixListener::bind(&at).unwrap();
+        tokio::spawn(async move {
+            let mut lines = Framed::new(listener.accept().await.unwrap().0, LinesCodec::new());
+            while let Some(Ok(line)) = lines.next().await {
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let mut answer = match asked["op"].as_str() {
+                    Some("hello") => serde_json::json!({"op": "hello", "server": {"id": "22222222-2222-4222-8222-222222222222"}}),
+                    Some("read_file") => {
+                        assert_eq!((&asked["path"], &asked["session"]), (&"/a/film.mp4".into(), &"chat".into()));
+                        let mut answer = serde_json::json!({"op": "file", "size": 5, "truncated": false, "data": "aGVsbG8="});
+                        if !old {
+                            answer["offset"] = asked["offset"].clone();
+                        }
+                        answer
+                    }
+                    _ => continue,
+                };
+                answer["req"] = asked["req"].clone();
+                lines.send(answer.to_string()).await.unwrap();
+            }
+        });
+        let link = crate::connection::Connection::connect(&crate::connection::Endpoint::Unix(at), &crate::connection::Identity::default()).await.unwrap();
+        let client = link.client.clone();
+        let source = OnHost { client: move || Some(client.clone()), session: "chat".into(), path: "/a/film.mp4".into() };
+        let stream = Stream::open(source, Path::new("/a/film.mp4"), "Desk").await?;
+        let mut out = Vec::new();
+        stream.reader().read_to_end(&mut out).unwrap();
+        Ok(out)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_too_old_for_ranges_is_said_to_be() {
+        assert_eq!(asked_of(false).await, Ok(b"hello".to_vec()));
+        assert_eq!(asked_of(true).await, Err(Trouble::Whole));
+    }
+
+    #[test]
+    fn a_host_that_is_gone_is_nothing_to_open() {
+        let source = OnHost { client: || None, session: String::new(), path: "/a/film.mp4".into() };
+        let opened = tokio::runtime::Runtime::new().unwrap().block_on(Stream::open(source, Path::new("/a/film.mp4"), "Desk"));
+        assert_eq!(opened.err(), Some(Trouble::Away));
+    }
+}

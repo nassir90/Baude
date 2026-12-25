@@ -702,14 +702,16 @@ fn yaml(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
     };
     if page.source == "secrets" || page.source == "helm" {
         let items = kd::kube_list(context, &page, None)?;
-        let item = items.into_iter().find(|o| Some(o.name()) == name && o.namespace() == namespace).unwrap_or_default();
+        let item = items.into_iter().find(|o| Some(o.name()) == name && o.namespace() == namespace);
         if page.source == "secrets" {
-            let secret: objects::Secret = item.read();
+            let secret: objects::Secret = item.map(|o| o.read()).unwrap_or_default();
             let text = kd::kube_secret_yaml(namespace, name.unwrap_or_default(), said(&secret.kind), &secret.keys);
             return Ok(reply(text, "secret.yaml", vec![]));
         }
+        // (a release gone since it was listed: nothing to say of it)
+        let release = item.and_then(|o| serde_json::to_string_pretty(o.raw()).ok());
         return Ok(reply(
-            serde_json::to_string_pretty(item.raw()).unwrap_or_default(),
+            release.unwrap_or_else(|| "{}".into()),
             "release.json",
             vec![],
         ));

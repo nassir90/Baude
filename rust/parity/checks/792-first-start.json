@@ -1,0 +1,8 @@
+{
+  "id": "792-first-start",
+  "rows": [],
+  "feature": "A restart onto a new version comes back as fast as any other, however busy the Mac is (BaudeInternal#792)",
+  "check": "Given a Mac with other newly built programs waiting for the system's check, and a newer version downloaded, when Update shows and is pressed, then the app is back within a second or two of closing: the new program file was checked before Update showed, with nothing of it run. The same for a checkout's own build restarted onto by itself, and for the daemon: a release is checked before it's given 10 s to run, so a slow check doesn't have it taken for a broken one, and the file that was tried is the one the daemon restarts onto.",
+  "gtk": "",
+  "gpui": "baude_children::checked; client_core::app_update::first_starts; Shell::watch_rebuilds; daemon_core::release::fetch, install::place; baude-children test a_program_checked_runs_nothing_and_leaves_no_process; rust/scenes/update-start.sh"
+}

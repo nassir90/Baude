@@ -11,6 +11,8 @@
 #   without       ☰ → Restart Baude → Restart without updating
 # and two of about 90 s, Auto update on and nobody at it:
 #   idle          it restarts onto 0.1.2 by itself      without-idle  not after Restart without updating
+# and, to compare how long the restart takes with works' (macOS checks a program file before its first start):
+#   unchecked     works, onto a file the system hasn't checked
 # OUT/CASE.log has each process as its window opened, and what the last had; OUT/CASE.png its window. Fails if a case
 # ends on the wrong version, its draft gone, or the baude command running one that didn't come up.
 if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
@@ -33,7 +35,7 @@ pids+=($!)
 for _ in $(seq 50); do curl -s "http://127.0.0.1:$port/feed.json" >/dev/null && break; sleep 0.1; done
 
 update_case() (
-    case=$1 apps=1 log=$out/$1.log does=update ends=1002 draft=1 follow=0
+    case=$1 apps=1 log=$out/$1.log does=update ends=1002 draft=1 follow=0 unchecked=false
     export BAUDE_APPS_DIR=$sandbox/$case/apps BAUDE_BINS=$sandbox/$case/bin
     old=$BAUDE_APPS_DIR/gpui/1001 new=$BAUDE_APPS_DIR/gpui/1002
     mkdir -p "$old" "$new"
@@ -46,6 +48,7 @@ update_case() (
         crash-late) echo 3000 >"$new/crash-after"; ends=1001 ;;
         two) echo 3000 >"$new/crash-after"; ends=1001 apps=2 ;;
         works) ;;
+        unchecked) unchecked=true ;;
         quit) echo 2000 >"$new/quit-after" ;;
         opened) does=nothing draft= ;;
         opened-crash) crash; does=nothing draft= ends=1001 ;;
@@ -57,7 +60,7 @@ update_case() (
     # (0.1.2 came while it was open, as after a restart: opened by hand it'd go onto it at once)
     case $case in opened*) ;; *) export BAUDE_RESTART_STATE=$sandbox/none ;; esac
     dark=false; [ -n "${DARK:-}" ] && dark=true
-    export BAUDE_SCENE_UPDATE="{\"do\":\"$does\",\"follow_s\":$follow,\"new_chat\":$([ -n "${CHAT:-}" ] && echo false || echo true),\"shot\":\"$out/$case.png\",\"dark\":$dark}"
+    export BAUDE_SCENE_UPDATE="{\"do\":\"$does\",\"follow_s\":$follow,\"unchecked\":$unchecked,\"new_chat\":$([ -n "${CHAT:-}" ] && echo false || echo true),\"shot\":\"$out/$case.png\",\"dark\":$dark}"
     chat=(); [ -n "${CHAT:-}" ] && chat=(--session "$(id login)")
     open_app() {
         BAUDE_UPDATE=1 BAUDE_APPS_FEED=http://127.0.0.1:$port/feed.json \

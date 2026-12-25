@@ -4,7 +4,7 @@
     "P494-1"
   ],
   "feature": "Restart Daemon's toast has Details and a close button, in Baude and in Record",
-  "check": "Given a terminal open on this machine, when Restart Daemon is asked for (Baude: ☰ → Restart Daemon), then a toast says \"Restarting the daemon once 1 thing is done\", with Details and a ✕ beside it, shown without hovering. When Details is clicked, then the toast goes and the restart dialog opens, listing the terminal. When the ✕ is clicked instead, then the toast goes at once and the restart still waits: ☰ → Mesh says so. Given neither is clicked, then the toast goes by itself after about ten seconds. The same in Record. A toast with nothing to open (a copied link, say) has the ✕ alone.",
+  "check": "Given a terminal open on this machine, when Restart Daemon is asked for (Baude: ☰ → Restart Daemon), then a toast says \"Restarting the daemon once 1 thing is done\", with Details and a ✕ beside it, shown without hovering. When Details is clicked, then the toast goes and the restart dialog opens, listing the terminal. When the ✕ is clicked instead, then the toast goes at once and the restart still waits: ☰ → Mesh says so. Given neither is clicked, then the toast goes by itself after about ten seconds. The same in Record. A toast with nothing to open (a copied link, say) has the ✕ alone. \"Daemon restart paused\", after See Thread in the restart dialog, has the same Details and ✕: Details opens the dialog again with the restart still paused, ✕ lets go of the pause.",
   "gtk": "",
   "gpui": "SCENES=restart-toast rust/scenes/scenes.sh DIR (POINTER_BAUDE, POINTER_RECORD press Details or ✕); fix-shots restart-toast/"
 }

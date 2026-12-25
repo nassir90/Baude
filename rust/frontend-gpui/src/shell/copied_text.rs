@@ -1,6 +1,6 @@
 //! What's copied of a block of the chat that isn't drawn (scrolled out of sight): the text its views would give the
 //! selection if it were on screen, in the order they'd be painted (chat_select.rs). Only what's open: a folded card has
-//! none. Markdown's as it was written.
+//! none. Markdown's as it was written, but a pull request's link as its tag's copied (link_pills).
 
 use std::collections::BTreeSet;
 
@@ -25,12 +25,14 @@ pub(super) fn the_ask_key(ask: &str) -> String {
 
 /// A block's text, each view's by itself: its text, and whether it's a line of the lines around it (a code box's, a
 /// diff's rows), as gpui-kit's shared_pieces has them.
-pub(super) fn of(block: &ChatBlock, disclosed: &BTreeSet<(String, bool)>, asks: &Asks) -> Vec<(String, bool)> {
-    let mut out = Said { pieces: Vec::new(), disclosed, asks };
+/// place: the chat's host and folder; cx: what's a tag, and how it's copied.
+pub(super) fn of(block: &ChatBlock, disclosed: &BTreeSet<(String, bool)>, asks: &Asks, place: &Option<(String, String)>, cx: &gpui::App) -> Vec<(String, bool)> {
+    let mut out = Said { pieces: Vec::new(), disclosed, asks, place, cx };
     match block {
         // (a message another chat sent: its words, not the tag its host put at their head)
         ChatBlock::User(text) => out.words(client_core::sender::said_by(text).map_or(text.as_str(), |(_, said)| said)),
-        ChatBlock::StartPrompt { text, .. } | ChatBlock::Reply(text) | ChatBlock::Thinking(text) => out.words(text),
+        ChatBlock::Reply(text) => out.named(text, frontend_gpui::signal_ui::named_pulls(text.trim())),
+        ChatBlock::StartPrompt { text, .. } | ChatBlock::Thinking(text) => out.words(text),
         ChatBlock::Compaction(compaction) if out.open(&compaction_key(compaction), false) => {
             out.words(compaction.summary.as_deref().unwrap_or(""));
         }
@@ -60,6 +62,8 @@ struct Said<'a> {
     pieces: Vec<(String, bool)>,
     disclosed: &'a BTreeSet<(String, bool)>,
     asks: &'a Asks,
+    place: &'a Option<(String, String)>,
+    cx: &'a gpui::App,
 }
 
 impl Said<'_> {
@@ -69,7 +73,12 @@ impl Said<'_> {
 
     /// Markdown.
     fn words(&mut self, text: &str) {
-        self.push(text.trim().to_owned(), false);
+        self.named(text, Vec::new());
+    }
+
+    /// Markdown Signal found pull requests named in.
+    fn named(&mut self, text: &str, pulls: Vec<(std::ops::Range<usize>, String)>) {
+        self.push(frontend_gpui::link_pills::copied(text.trim(), self.place.clone(), pulls, self.cx), false);
     }
 
     /// A code box's text.
@@ -159,10 +168,46 @@ impl Said<'_> {
 }
 
 #[cfg(feature = "snapshot")]
-pub(super) use scene::blocks as scene_blocks;
+pub(super) use scene::{TAGS_COPIED, blocks as scene_blocks, tags as scene_tags};
 
 #[cfg(feature = "snapshot")]
 mod scene {
+    /// What's copied of `tags`' tags: a link's address, a bare number its number; what isn't one as it's written.
+    pub const TAGS_COPIED: &[&str] = &[
+        "Is 12 in yet?",
+        "The hose is in 12 now, and #40 is about it.",
+        "Then https://github.com/acme/garden/pull/14 is a draft.",
+        "Then https://github.com/acme/garden/pull/9 is in.",
+        "And https://github.com/acme/garden/pull/15 needs a change.",
+        "Then https://github.com/acme/maps/pull/3 too.",
+        "9 first, 12 next.",
+        "Water https://github.com/acme/garden/pull/14/files first.",
+    ];
+
+    /// `copy-tags`'s chat (#2084's tags): each way a pull request's written, with words around it, a window or so apart.
+    pub fn tags() -> (Vec<Arc<ChatBlock>>, Vec<(String, bool)>) {
+        let user = |text: &str| Arc::new(ChatBlock::User(text.into()));
+        let said = |text: &str| Arc::new(ChatBlock::Reply(text.into()));
+        let page = "https://github.com/acme/garden/pull";
+        let kinds = [
+            "The hose is in #12 now, and #40 is about it.".to_owned(),
+            "Then PR #14 is a draft.".to_owned(),
+            format!("Then {page}/9 is in."),
+            format!("And [the hose]({page}/15) needs a change."),
+            "Then https://github.com/acme/maps/pull/3 too.".to_owned(),
+            "#9 first, #12 next.".to_owned(),
+            format!("Water {page}/14/files first."),
+            // (a tag with Signal on, as written without)
+            "After acme/garden#9 and acme/garden#15, water it.".to_owned(),
+        ];
+        let long = (1..=12).map(|n| format!("Row {n} has leeks.")).collect::<Vec<_>>().join("\n\n");
+        let mut blocks = Vec::new();
+        for kind in kinds.iter().cycle().take(16) {
+            blocks.extend([user("Is #12 in yet?"), said(kind), Arc::new(ChatBlock::Thinking(kind.clone())), said(&long)]);
+        }
+        (blocks, Vec::new())
+    }
+
     use client_core::history::{ChatBlock, CompactMeta, Compaction, InboxReply, ToolCall, ToolRun};
     use std::sync::Arc;
 

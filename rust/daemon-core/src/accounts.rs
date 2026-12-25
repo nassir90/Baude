@@ -1803,7 +1803,7 @@ fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> 
             account_kept(&mut server, program, profile);
             return Ok(());
         }
-        if program == "antigravity" && !s.meta.draft {
+        if program == "antigravity" && s.begun(&dir) {
             return Err(StoreError::Say("subscriptions.antigravity_switch_existing"));
         }
         if s.busy {

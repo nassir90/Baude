@@ -20,10 +20,11 @@ pub struct Target {
 }
 
 impl Target {
+    /// The server it's on: one that couldn't list its databases too, if it's named.
     pub fn server(&self, servers: &[DbServer], dbs: &std::collections::BTreeMap<String, Vec<String>>) -> Option<usize> {
         servers.iter().position(|s| {
             (self.container.is_empty() || self.container == s.container)
-                && (self.database.is_empty() || dbs.get(&s.container).is_some_and(|names| names.contains(&self.database)))
+                && (self.database.is_empty() || dbs.get(&s.container).map_or(!self.container.is_empty(), |names| names.contains(&self.database)))
         })
     }
 

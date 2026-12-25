@@ -85,6 +85,8 @@
 .closing { --panel-ease: cubic-bezier(0.55, 0.055, 0.675, 0.19); --panel-way: reverse; }
 :is(.opening, .closing) :is(.goes-up, .goes-down, .is-it, .page-head, .page-body) {
     animation: 260ms var(--panel-ease) var(--panel-way) both; pointer-events: none; }
+/* (its rows gone, their card would be left there empty) */
+:is(.opening, .closing) .panel-list .boxed-list { background: none; border-color: transparent; box-shadow: none; }
 :is(.opening, .closing) .goes-up { animation-name: panel-up; }
 :is(.opening, .closing) .goes-down { animation-name: panel-down; }
 :is(.opening, .closing) .is-it { animation-name: panel-away; }

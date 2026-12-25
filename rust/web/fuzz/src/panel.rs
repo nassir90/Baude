@@ -98,6 +98,8 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
     if !walk.sees("panel open", &format!("!!document.querySelector('.side-panel.open .side-panel-page') && {RESTED}")).await {
         return;
     }
+    // (on Subagents, one of an earlier look's still running)
+    walk.press("Processes", "document.querySelector('#panel-tab-processes')").await;
     walk.shot("panel-empty").await;
     walk.check("panel-empty").await;
     if !mobile {
@@ -107,6 +109,8 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
             walk.sees(what, &format!("!!document.querySelector('.side-panel.open') == {open} && {RESTED}")).await;
         }
     }
+
+    walk.press("Processes again", "document.querySelector('#panel-tab-processes')").await;
 
     // What it leaves running: a row each as they start, then how they ended.
     if let Err(error) = rig.ask(CHAT, "SHELLS").await {
@@ -217,7 +221,7 @@ async fn agents(walk: &mut Walk<'_>, rig: &rig::Rig) {
     }
     walk.press("Subagents", "document.querySelector('#panel-tab-agents')").await;
     let (login, token, notes) = (row("Trace the login redirect"), row("Find where the token is refreshed"), row("Read the deploy notes"));
-    if !walk.sees("subagents", &format!("!!({login}) && ({login}).nextElementSibling == ({token}) && !!({token}).querySelector('.tree-lines') && !!({notes})?.querySelector('.row-mark.done')")).await {
+    if !walk.sees("subagents", &format!("!!({login}) && !!({token}) && ({login}).nextElementSibling == ({token}) && !!({token}).querySelector('.tree-lines') && !!({notes})?.querySelector('.row-mark.done')")).await {
         return;
     }
     walk.shot("subagents").await;
@@ -228,12 +232,16 @@ async fn agents(walk: &mut Walk<'_>, rig: &rig::Rig) {
     let _ = chrome.wait_for("!!document.querySelector('.panel-stack.opening')", "the move").await;
     let _ = chrome.eval("document.querySelector('.panel-stack').getAnimations({subtree: true}).filter(a => a.animationName?.startsWith('panel-')).forEach(a => { a.pause(); a.currentTime = 90; })").await;
     walk.shot("subagent-moving").await;
-    let read = "document.querySelector('.agent-talk')?.textContent.includes('and say what you find') && document.querySelectorAll('.agent-talk .tool-card').length > 0 && !document.querySelector('.panel-stack.opening')";
+    let read = "document.querySelectorAll('.agent-talk .tool-card').length > 0 && !document.querySelector('.panel-stack.opening')";
     if walk.sees("a subagent's page", read).await {
         walk.sees("its numbers", "/tool use/.test(document.querySelector('.page-head .panel-sub')?.textContent)").await;
         walk.sees("its end in view", "Math.abs(document.querySelector('.agent-talk .chat-scroll').scrollTop) < 4").await;
         walk.shot("subagent-page").await;
         walk.check("subagent-page").await;
+        // Scrolled up, what came before is read, back to what it was asked.
+        let up = "(() => { const s = document.querySelector('.agent-talk .chat-scroll'); s.scrollTop = -s.scrollHeight; return s.textContent.includes('and say what you find'); })()";
+        walk.sees("its start", up).await;
+        walk.shot("subagent-start").await;
     }
     walk.press("back to the subagents", "document.querySelector('.page-back button')").await;
     walk.sees("the subagents again", "!document.querySelector('.panel-detail') && document.querySelectorAll('.panel-row').length >= 4").await;

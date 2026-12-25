@@ -79,7 +79,7 @@ pub(super) fn profile_menu(menu: PopupMenu, me: WeakEntity<EmissionView>, standa
         let blocked = blocks_tracking(&pid);
         let m = Rc::downgrade(&model);
         menu = menu.separator().item(
-            PopupMenuItem::new(format!("Prevent Cross-Site Tracking{}", if blocked { "  ✓" } else { "" })).on_click(
+            PopupMenuItem::new("Prevent Cross-Site Tracking").checked(blocked).on_click(
                 move |_, _, _| {
                     let Some(m) = m.upgrade() else { return };
                     let pid = m.profile_id.borrow().clone();

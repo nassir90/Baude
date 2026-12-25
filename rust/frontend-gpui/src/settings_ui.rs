@@ -215,11 +215,11 @@ fn spin_row<H: SettingsHost>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let (face, down, up) = kit::spin(id, value, look);
-    let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
+    let minus = kit::bare_icon_button(down, "adwaita/list-remove-symbolic.svg").on_click(cx.listener(move |this, _, _, cx| {
         this.save_settings(|s| key.step(s, false));
         cx.notify();
     }));
-    let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
+    let plus = kit::bare_icon_button(up, "adwaita/list-add-symbolic.svg").on_click(cx.listener(move |this, _, _, cx| {
         this.save_settings(|s| key.step(s, true));
         cx.notify();
     }));
@@ -257,12 +257,8 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let mut rows = vec![];
     let face_icon = picked
         .as_ref()
-        .and_then(|m| client_core::models::icon(&m.value, &m.label))
-        .map(|i| {
-            kit::icon(kit::icon_path(&i), 16.)
-                .text_color(look.fg)
-                .into_any_element()
-        });
+        .and_then(|m| model_palette::icon(&m.value, &m.label, 16.))
+        .map(|i| i.text_color(look.fg).into_any_element());
     let open = host.settings_drop().as_deref() == Some("meta-model");
     let face = kit::drop_face(
         "drop-meta-model",

@@ -305,13 +305,20 @@ pub fn spin(id: &str, value: f64, look: Look) -> (Div, ElementId, ElementId) {
     (face, down, up)
 }
 
-pub fn round_button(id: impl Into<ElementId>, glyph: &'static str) -> Button {
-    Button::new(id).label(glyph).small().ghost()
+/// A small flat button showing an icon (never a character in its place, drawn by whichever font has it), what's beside
+/// it saying what it does.
+pub fn bare_icon_button(id: impl Into<ElementId>, icon: &str) -> Button {
+    Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost()
 }
 
 /// A small flat button showing an icon, its tip what it does.
 pub fn icon_button(id: impl Into<ElementId>, icon: &str, tip: String) -> Button {
-    Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost().tooltip(tip)
+    bare_icon_button(id, icon).tooltip(tip)
+}
+
+/// A dialog's own close, at its header's end.
+pub fn close_button(id: impl Into<ElementId>) -> Button {
+    icon_button(id, "adwaita/window-close-symbolic.svg", client_core::copy::say("common.close", &[]))
 }
 
 /// A dialog's own button (its header's Cancel and Save, a form's answer, an action bar's): Adwaita's 34 tall, 12
@@ -611,9 +618,9 @@ pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>, close: B
         .child(close)
 }
 
-/// A toast's ✕, white on it in light and dark.
+/// A toast's close, white on it in light and dark.
 pub fn toast_close(id: impl Into<ElementId>) -> Button {
-    round_button(id, "✕").text_color(gpui::white()).tooltip(client_core::copy::say("common.close", &[]))
+    close_button(id).text_color(gpui::white())
 }
 
 /// A host's name in a faint rounded box.

@@ -285,12 +285,12 @@ impl Render for WindowView {
             .justify_center()
             .child(match &dress.title_font {
                 // (a theme's title font, over its scene: 1.5em, not bold)
-                Some(font) => div().text_color(head_ink).font_family(font.clone()).text_size(px(21.)).child("Multiplex"),
-                None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(theme.font_size).child("Multiplex"),
+                Some(font) => dress.over_scene("Multiplex").text_color(head_ink).font_family(font.clone()).text_size(px(21.)),
+                None => dress.over_scene("Multiplex").text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(theme.font_size),
             })
             .when(!host.is_empty(), |el| {
                 let sub = if dress.header_ink.is_some() { head_ink } else { theme.muted_foreground };
-                el.child(div().text_color(sub).text_size(px(12.)).child(host.clone()))
+                el.child(dress.over_scene(host.clone()).text_color(sub).text_size(px(12.)))
             });
         let bar = frontend_gpui::header::Header::new().start(new_tab).title(heading);
         let (strip, _) = term_pane::view(

@@ -30,6 +30,8 @@ use gpui_kit::{
 };
 
 use super::Shell;
+use super::view::FRAME;
+use baude_theme::stylesheet::Node;
 
 const FACE: f32 = 20.;
 const DOT: f32 = 12.;
@@ -253,6 +255,11 @@ enum PictureLabel {
     Gallery(String),
 }
 
+/// The Inbox's pane, its page and an ask's card in its list, as a theme package's CSS names them.
+const INBOX_PANE: Node = Node::new("box", &["baude-inside", "inbox-tabs"]);
+const INBOX_PAGE: Node = Node::new("box", &["inbox-page"]);
+const ASK_CARD: Node = Node::new("box", &["ask-card", "card"]);
+
 impl Shell {
     fn inbox_text_down(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let sel = &mut self.inbox_inputs.selection;
@@ -358,7 +365,14 @@ impl Shell {
         let bar = self.inbox_tab_bar(&inbox, cx);
         // (over a theme's scene, on a pane of its glass, as the chat is)
         let glass = self.skin.look.glass.filter(|_| self.skin.scened());
-        div().flex().flex_col().flex_1().min_h_0().w_full()
+        // (no scene's glass: its pane as the package's own CSS has it, .baude-inside.inbox-tabs with .inbox-page on it)
+        let css = [&[FRAME, INBOX_PANE][..], &[FRAME, INBOX_PANE, INBOX_PAGE]].map(|path| self.skin.css(path));
+        let pane = div().flex().flex_col().flex_1().min_h_0().w_full();
+        let pane = match glass {
+            Some(_) => pane,
+            None => css.iter().filter(|css| !css.is_empty()).fold(pane, |pane, css| self.skin.dress(pane, css)),
+        };
+        pane
             .when_some(glass, |el, glass| {
                 el.rounded(px(4.)).border_1().overflow_hidden()
                     .border_color(super::skin::hsla(glass.edge))
@@ -833,8 +847,20 @@ impl Shell {
         // reads on that paper)
         let by_bot = [&ask.ask.bot, &ask.ask.run].into_iter().any(|of| of.as_ref().is_some_and(Option::is_some)) && !ask.ask.session.is_empty();
         let key = if by_bot { &ask.ask.session } else { &ask.ask.id };
-        let Some(look) = (!full && !in_chat).then(|| self.skin.ask_look(key)).flatten() else {
-            return self.ask_rows(ask, full, in_chat, false, window, cx);
+        let listed = !full && !in_chat;
+        let Some(look) = listed.then(|| self.skin.ask_look(key)).flatten() else {
+            // (no cards of the skin's: the list's own card, as the package's CSS dresses it (.inbox-page .ask-card))
+            let css = self.skin.css(&[FRAME, INBOX_PANE, INBOX_PAGE, ASK_CARD]);
+            let picked = self.inbox_inputs.picked.contains(&ask.item());
+            if !listed || !css.has_background() {
+                return self.ask_rows(ask, full, in_chat, false, window, cx);
+            }
+            let ring = cx.theme().primary;
+            let rows = self.ask_rows(ask, full, in_chat, true, window, cx);
+            return self.skin.dress(super::view::column().p(px(14.)), &css)
+                .when(picked, |el| el.border_color(ring))
+                .child(rows)
+                .into_any_element();
         };
         let (skin, picked) = (self.skin.clone(), self.inbox_inputs.picked.contains(&ask.item()));
         let theme = worn::theme(cx.theme(), look.inks);
@@ -848,6 +874,7 @@ impl Shell {
     fn ask_rows(&mut self, ask: &AskRef, full: bool, in_chat: bool, on_paper: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title_font = on_paper.then(|| self.skin.font("title")).flatten();
+        let heading = self.skin.css(&[FRAME, INBOX_PANE, INBOX_PAGE, ASK_CARD, Node::new("label", &["heading"])]).color.filter(|_| on_paper);
         let id = ask.ask.id.clone();
         // (its elements' ids: the chat's copy of an ask apart from the list's, both on screen at once)
         let eid = if in_chat { format!("chat-{id}") } else { id.clone() };
@@ -884,6 +911,7 @@ impl Shell {
                     this.open_ask(opens.clone(), cx);
                 })))
                 .child(div().id(gpui::SharedString::from(format!("ask-title-{eid}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                    .when_some(heading.filter(|_| !ask.stopped()), |d, ink| d.text_color(super::skin::hsla(ink)))
                     // (on a theme's card, in its title font)
                     .when_some(title_font, |d, font| d.font_family(font).font_weight(FontWeight::NORMAL).text_size(theme.font_size * 1.3))
                     // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))

@@ -44,11 +44,31 @@ pub struct Dress {
     pub scene: Option<PathBuf>,
     pub title_font: Option<gpui::SharedString>,
     pub header_ink: Option<gpui::Hsla>,
+    /// What the header's words cast on the scene.
+    pub header_shadow: Option<gpui::Hsla>,
     /// The skin's glass, where there's a scene: the panes it frosts and how much of the view colour they keep.
     pub glass: Option<baude_theme::Glass>,
     /// The skin's own pictures for the address bar and the tabs, with a scene or without.
     pub address: Option<crate::art::Bar>,
     pub tabs: Option<crate::art::Tabs>,
+}
+
+impl Dress {
+    /// The header's words, the skin's shadow under them.
+    pub fn over_scene(&self, words: impl Into<gpui::SharedString>) -> gpui::Div {
+        shadowed(words.into(), self.header_shadow)
+    }
+}
+
+/// Words with a shadow under them, so they read on a pale sky (none: as they are). Cut with an … where there's no room.
+pub fn shadowed(words: gpui::SharedString, shadow: Option<gpui::Hsla>) -> gpui::Div {
+    use gpui::{ParentElement as _, Styled as _, div, px};
+    // (a blurred shadow isn't drawn of text: a few copies under it, fainter the farther)
+    const COPIES: [(f32, f32, f32); 5] = [(0., 1., 0.6), (-1., 1., 0.3), (1., 1., 0.3), (0., 2., 0.3), (0., 3., 0.15)];
+    let copies = shadow.into_iter().flat_map(|c| COPIES.map(|(x, y, a)| (x, y, c.opacity(a)))).map(|(x, y, c)| {
+        div().absolute().left(px(x)).top(px(y)).w_full().truncate().text_color(c).child(words.clone())
+    });
+    div().relative().min_w_0().children(copies).child(div().relative().truncate().child(words.clone()))
 }
 
 pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mut gpui::App) -> Dress {
@@ -75,6 +95,7 @@ pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mu
     Dress {
         title_font: scene.as_ref().and(artwork.font("title")).and_then(|f| f.families.first().cloned()).map(Into::into),
         header_ink: scene.as_ref().and(ink),
+        header_shadow: scene.as_ref().and(theme.look().header_shadow).map(crate::skin::hsla),
         glass: scene.as_ref().and(theme.look().glass),
         address: crate::art::address(theme),
         tabs: crate::art::tabs(theme),

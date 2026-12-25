@@ -3,12 +3,15 @@
 
 use std::sync::Arc;
 
-use baude_theme::{Color, Theme};
-use gpui::{Div, Hsla, InteractiveElement, ParentElement, RenderImage, Styled, StyledImage as _, div, img, prelude::FluentBuilder, px};
-use image::RgbaImage;
-use serde_json::Value;
+use baude_theme::{
+    stylesheet::{Place, Span},
+    Theme, ThreeSlice};
+use gpui::{Div, Hsla, InteractiveElement, ParentElement, RenderImage, Styled, div, prelude::FluentBuilder, px};
 
-use crate::scene::render_image;
+use crate::{
+    scene::render_image,
+    skin::{edged, placed},
+};
 
 /// A bar's picture, cut in three, and the ink of the words on it (none said: the window's).
 #[derive(Clone)]
@@ -28,54 +31,42 @@ pub struct Tabs {
 }
 
 impl Bar {
-    /// spec's picture art (its 2x if it has one), its middle, its words' ink; None without a picture, or with one that
-    /// can't be cut as it says.
-    fn of(theme: &Theme, spec: &Value, art: &str, middle: &str, ink: &str) -> Option<Self> {
-        let picture = |key: &str| {
-            let file = |key: &str| theme.artwork()?.asset(spec.get(key)?.as_str()?);
-            let bytes = file(&format!("{key}2x")).or_else(|| file(key))?;
-            image::load_from_memory(bytes).ok().map(|i| i.to_rgba8())
-        };
-        let whole = picture(art)?;
-        let height = spec.get("height")?.as_f64()? as f32;
-        let ends = match spec.get("slice") {
-            None => [0., 0.],
-            Some(slice) => {
-                let of = |i: usize| slice.get(i)?.as_f64().map(|v| v.max(0.) as f32);
-                [of(0)?, of(1)?]
-            }
-        };
-        if height <= 0. {
+    /// The picture (its 2x if it has one), its middle, its words' ink; None without a picture, or with one that can't be
+    /// cut as it says.
+    fn cut(art: &baude_theme::Image, ends: [u32; 2], height: u32) -> Option<Self> {
+        let read = |bytes: &[u8]| image::load_from_memory(bytes).ok().map(|i| i.to_rgba8());
+        let whole = read(art.art2x.unwrap_or(art.art))?;
+        if height == 0 {
             return None;
         }
+        let (height, ends) = (height as f32, ends.map(|e| e as f32));
         let scale = whole.height() as f32 / height;
         let [left, right] = ends.map(|e| (e * scale).round() as u32);
-        let across = whole.width().checked_sub(left + right)?;
-        let cut = |x: u32, wide: u32| {
-            (wide > 0).then(|| render_image(image::imageops::crop_imm(&whole, x, 0, wide, whole.height()).to_image()))
-        };
-        let middle = picture(middle).map(|m: RgbaImage| render_image(m)).or_else(|| cut(left, across));
-        Some(Self {
-            parts: [cut(0, left), middle, cut(left + across, right)],
-            ends,
-            height,
-            ink: spec.get(ink).and_then(Value::as_str).and_then(Color::from_skin).map(crate::skin::hsla),
-        })
+        let across = whole.width().checked_sub(left.checked_add(right)?)?;
+        let cut = |x: u32, wide: u32| (wide > 0).then(|| image::imageops::crop_imm(&whole, x, 0, wide, whole.height()).to_image());
+        // (stretched many times over: from a copy already wide, so its ends aren't blurred into the bar)
+        let middle = art.middle2x.or(art.middle).and_then(read).or_else(|| cut(left, across));
+        let middle = middle.map(|m| crate::skin::repeated(&m, true, false).unwrap_or(m));
+        let parts = [cut(0, left), middle, cut(left + across, right)].map(|p| p.map(|p| render_image(edged(&p))));
+        Some(Self { parts, ends, height, ink: art.ink.map(crate::skin::hsla) })
+    }
+
+    fn of(theme: &Theme, slice: &ThreeSlice, picked: bool) -> Option<Self> {
+        Self::cut(&slice.image(theme.artwork()?, picked)?, slice.slice, slice.height)
     }
 
     /// The picture, as a box's first child: filling it, whatever its width.
     pub fn picture(&self) -> Div {
         let [left, middle, right] = self.parts.clone();
-        let piece = |image: Option<Arc<RenderImage>>, place: Div| {
-            image.map(|i| place.absolute().top_0().bottom_0().overflow_hidden().child(img(i).size_full().object_fit(gpui::ObjectFit::Fill)))
-        };
-        let [l, r] = self.ends.map(px);
+        let [l, r] = self.ends;
+        let (start, all) = (Place::Start(0.), Span::Part { of: 1., less: 0. });
+        let piece = |image: Option<Arc<RenderImage>>, wide: Span, at: Place| image.map(|i| placed(i, (wide, all), (at, start), (0., 0.)));
         div()
             .absolute()
             .inset_0()
-            .children(piece(middle, div().left(l).right(r)))
-            .children(piece(left, div().left_0().w(l)))
-            .children(piece(right, div().right_0().w(r)))
+            .children(piece(middle, Span::Part { of: 1., less: l + r }, Place::Start(l)))
+            .children(piece(left, Span::Px(l), start))
+            .children(piece(right, Span::Px(r), Place::End(0.)))
     }
 }
 
@@ -102,17 +93,49 @@ pub fn tab<E: Styled + ParentElement + InteractiveElement + FluentBuilder>(tab: 
 
 /// The skin's art for the address bar.
 pub fn address(theme: &Theme) -> Option<Bar> {
-    Bar::of(theme, skin(theme, "address")?, "art", "middle", "ink")
+    Bar::of(theme, theme.artwork()?.skin.as_ref()?.address.as_ref()?, false)
 }
 
 /// The skin's art for tabs; one in front as the rest where it has none of its own.
 pub fn tabs(theme: &Theme) -> Option<Tabs> {
-    let spec = skin(theme, "tabs")?;
-    let rest = Bar::of(theme, spec, "art", "middle", "ink")?;
-    let picked = Bar::of(theme, spec, "selected", "selectedMiddle", "selectedInk").unwrap_or_else(|| rest.clone());
+    let slice = theme.artwork()?.skin.as_ref()?.tabs.as_ref()?;
+    let rest = Bar::of(theme, slice, false)?;
+    let picked = Bar::of(theme, slice, true).unwrap_or_else(|| rest.clone());
     Some(Tabs { rest, picked })
 }
 
-fn skin<'a>(theme: &'a Theme, key: &str) -> Option<&'a Value> {
-    theme.artwork()?.skin.as_ref()?.properties.get(key)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(wide: u32, tall: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(wide, tall, image::Rgba([1, 2, 3, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn widths(bar: &Bar) -> [Option<i32>; 3] {
+        // (its edge apart)
+        bar.parts.clone().map(|p| p.map(|i| i.size(0).width.0 - 2))
+    }
+
+    #[test]
+    fn a_bars_picture_is_cut_at_its_ends() {
+        let (one, two) = (png(18, 26), png(36, 52));
+        let art = baude_theme::Image { art: &one, art2x: None, middle: None, middle2x: None, ink: None };
+        let bar = Bar::cut(&art, [7, 7], 26).unwrap();
+        assert_eq!((widths(&bar), bar.ends, bar.height), ([Some(7), Some(256), Some(7)], [7., 7.], 26.));
+        // (its 2x: twice the pixels, drawn as wide)
+        let bar = Bar::cut(&baude_theme::Image { art2x: Some(&two), ..art }, [7, 7], 26).unwrap();
+        assert_eq!((widths(&bar), bar.ends), ([Some(14), Some(256), Some(14)], [7., 7.]));
+    }
+
+    #[test]
+    fn a_picture_that_cant_be_cut_as_said_is_none() {
+        let one = png(18, 26);
+        let art = |bytes| baude_theme::Image { art: bytes, art2x: None, middle: None, middle2x: None, ink: None };
+        assert!(Bar::cut(&art(&one), [12, 12], 26).is_none());
+        assert!(Bar::cut(&art(&one), [7, 7], 0).is_none());
+        assert!(Bar::cut(&art(b"not a picture"), [7, 7], 26).is_none());
+    }
 }

@@ -163,16 +163,9 @@ impl Skin {
         self.look.header_ink.map(hsla)
     }
 
-    /// Words that stand on the scene itself (the header's, a folder's name): the skin's shadow under them, so they
-    /// read on a pale sky. Cut with an … where there's no room.
+    /// Words that stand on the scene itself (the header's, a folder's name), the skin's shadow under them.
     pub fn over_scene(&self, words: gpui::SharedString) -> Div {
-        // (a blurred shadow isn't drawn of text: a few copies under it, fainter the farther)
-        const COPIES: [(f32, f32, f32); 5] = [(0., 1., 0.6), (-1., 1., 0.3), (1., 1., 0.3), (0., 2., 0.3), (0., 3., 0.15)];
-        let shadow = self.look.header_shadow.filter(|_| self.scened()).map(hsla);
-        let copies = shadow.into_iter().flat_map(|c| COPIES.map(|(x, y, a)| (x, y, c.opacity(a)))).map(|(x, y, c)| {
-            div().absolute().left(px(x)).top(px(y)).w_full().truncate().text_color(c).child(words.clone())
-        });
-        div().relative().min_w_0().children(copies).child(div().relative().truncate().child(words.clone()))
+        crate::scene::shadowed(words, self.look.header_shadow.filter(|_| self.scened()).map(hsla))
     }
 
     pub fn font(&self, role: &str) -> Option<gpui::SharedString> {
@@ -530,27 +523,7 @@ impl Skin {
         if let Some(image) = self.widened.borrow().get(&key) {
             return image.clone();
         }
-        let made = decode_rgba(&picture.bytes).and_then(|rgba| {
-            let (w, h) = rgba.dimensions();
-            // (only along an axis it's the same all along (a 3-slice's middle): a narrow gradient or bevel strip, which
-            // differs along it, is stretched as CSS says)
-            // (near enough the same: rendered art's few levels of noise don't count)
-            let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| a.0.iter().zip(b.0).all(|(p, q)| p.abs_diff(q) <= 12);
-            let wide = wide && (0..h).all(|y| (1..w).all(|x| near(rgba.get_pixel(x, y), rgba.get_pixel(0, y))));
-            let tall = tall && (0..w).all(|x| (1..h).all(|y| near(rgba.get_pixel(x, y), rgba.get_pixel(x, 0))));
-            if !wide && !tall {
-                return None;
-            }
-            let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
-            let (tw, th) = (times(w, wide), times(h, tall));
-            let mut out = RgbaImage::new(w * tw, h * th);
-            for ty in 0..th {
-                for tx in 0..tw {
-                    image::imageops::replace(&mut out, &rgba, i64::from(tx * w), i64::from(ty * h));
-                }
-            }
-            Some(render_image(edged(&out)))
-        });
+        let made = decode_rgba(&picture.bytes).and_then(|rgba| Some(render_image(edged(&repeated(&rgba, wide, tall)?))));
         self.widened.borrow_mut().insert(key, made.clone());
         made
     }
@@ -1146,10 +1119,33 @@ fn decode_edged(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 pub use crate::scene::render_image;
 
+/// A picture repeated till it's WIDEN_TO px along an axis it's the same all along; None if it's so along neither asked.
+pub(crate) fn repeated(rgba: &RgbaImage, wide: bool, tall: bool) -> Option<RgbaImage> {
+    let (w, h) = rgba.dimensions();
+    // (only along an axis it's the same all along (a 3-slice's middle): a narrow gradient or bevel strip, which
+    // differs along it, is stretched as CSS says)
+    // (near enough the same: rendered art's few levels of noise don't count)
+    let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| a.0.iter().zip(b.0).all(|(p, q)| p.abs_diff(q) <= 12);
+    let wide = wide && (0..h).all(|y| (1..w).all(|x| near(rgba.get_pixel(x, y), rgba.get_pixel(0, y))));
+    let tall = tall && (0..w).all(|x| (1..h).all(|y| near(rgba.get_pixel(x, y), rgba.get_pixel(x, 0))));
+    if !wide && !tall {
+        return None;
+    }
+    let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
+    let (tw, th) = (times(w, wide), times(h, tall));
+    let mut out = RgbaImage::new(w * tw, h * th);
+    for ty in 0..th {
+        for tx in 0..tw {
+            image::imageops::replace(&mut out, rgba, i64::from(tx * w), i64::from(ty * h));
+        }
+    }
+    Some(out)
+}
+
 /// A picture with each edge pixel once more around it. Drawn larger than it is, a picture's outermost pixels are mixed
 /// with whatever lies beside it in the texture (other pictures): thin lines where two pieces of a slab meet. Drawn with
 /// this edge outside its box (placed), what's mixed in is its own.
-fn edged(rgba: &RgbaImage) -> RgbaImage {
+pub(crate) fn edged(rgba: &RgbaImage) -> RgbaImage {
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
         return rgba.clone();
@@ -1160,7 +1156,7 @@ fn edged(rgba: &RgbaImage) -> RgbaImage {
 /// A picture layer (edged) sized and placed in its box as CSS's background-size and -position say (a part of the box
 /// less px: inset from both sides, as `calc(100% - 40px)` at `20px` is). The box placed holds the picture
 /// stretched over it (a picture on its own keeps its own size whatever its insets).
-fn placed(
+pub(crate) fn placed(
     image: Arc<RenderImage>,
     (sx, sy): (Span, Span),
     (px_, py): (Place, Place),

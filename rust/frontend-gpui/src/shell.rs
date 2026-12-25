@@ -1829,6 +1829,14 @@ impl Shell {
             })
             .detach();
         }
+        // (draft:TEXT: TEXT in the chat's box, not sent, the caret at its end)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("draft:")) {
+            let text = text.replace("\\n", "\n");
+            shell.composer.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+                input.set_cursor(text.len(), window, cx);
+            });
+        }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {
             let text = text.replace("\\n", "\n");

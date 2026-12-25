@@ -2,6 +2,7 @@
 members = [
     "voice",
     "accounts",
+    "children",
     "clears",
     "notesync",
     "nouns",
@@ -47,6 +48,7 @@ baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
 baude-toolnames = { path = "toolnames" }
 baude-nouns = { path = "nouns" }
+baude-children = { path = "children" }
 baude-clears = { path = "clears" }
 baude-plaintext = { path = "plaintext" }
 baude-units = { path = "units" }

@@ -1,0 +1,7 @@
+{
+  "id": "C-787-first-message-kept",
+  "rows": [],
+  "feature": "A new session's first message while its subscription is disabled or used up",
+  "check": "Given a subscription that's disabled in Settings, when you start a new session on it, write a message and send it, then the message is shown in the chat as queued, and the chat is in the left bar titled by what you wrote. Close the app, wait a minute and open it again: the chat and its queued message are still there. Enable the subscription: the message is sent, once. The same with a subscription that's used up until its limit resets: the message waits, and is sent once when it does.",
+  "gpui": "say:Order twelve batteries, on a host whose subscription is disabled"
+}

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use client_core::desktop::pick_filter;
 use leptos::{ev::MouseEvent, prelude::*};
 
-use crate::{overlay::Popover, widgets::{Avatar, Icon}};
+use crate::{overlay::{Hold, Popover, Section, over}, widgets::{Avatar, Icon}};
 
 /// What's drawn at an item's left: a host's icon, or a Bot's picture ((host, session, stamp) once it has one).
 #[derive(Clone, PartialEq)]
@@ -33,7 +33,14 @@ pub fn HostFilter(
     picked: Signal<BTreeSet<String>>,
     on_pick: impl Fn(BTreeSet<String>) + Clone + Send + Sync + 'static,
     words: Words,
+    /// An item's right-click (or a finger held on it): its menu.
+    #[prop(optional)]
+    menu: Option<Callback<String, Vec<Section>>>,
+    /// What's under the list; its items close the filter.
+    #[prop(optional)]
+    foot: Option<Callback<RwSignal<bool>, AnyView>>,
 ) -> impl IntoView {
+    let over = over();
     let open = RwSignal::new(false);
     let query = RwSignal::new(String::new());
     let label = {
@@ -117,6 +124,9 @@ pub fn HostFilter(
                             move |((key, name, face), rule)| {
                                 let on_pick = on_pick.clone();
                                 let k = key.clone();
+                                let (held, right, called) = (key.clone(), key.clone(), name.clone());
+                                let label = name.clone();
+                                let hold = Hold::new(move |x, y| if let Some(menu) = menu { over.menu_held(x, y, called.clone(), menu.run(held.clone())) });
                                 let lit = Signal::derive(move || picked.with(|p| p.contains(&k)));
                                 let pick = move |e: MouseEvent| {
                                     let mut picks = picked.get_untracked();
@@ -130,7 +140,16 @@ pub fn HostFilter(
                                 };
                                 view! {
                                     <li class:ruled=rule>
-                                        <button type="button" class="flat row-button" class:picked=lit aria-pressed=move || lit.get().to_string() on:click=pick>
+                                        <button type="button" class="flat row-button" class:picked=lit aria-pressed=move || lit.get().to_string()
+                                            on:pointerdown=move |e| hold.down(&e)
+                                            on:pointermove=move |e| hold.moved(&e)
+                                            on:pointerup=move |_| hold.up()
+                                            on:pointercancel=move |_| hold.up()
+                                            on:contextmenu=move |e| if let Some(menu) = menu {
+                                                e.prevent_default();
+                                                if !hold.took() { over.menu_at(&e, label.clone(), menu.run(right.clone())) }
+                                            }
+                                            on:click=move |e| if !hold.took() { pick(e) }>
                                             {face}
                                             <span class="row-title">{name}</span>
                                         </button>
@@ -141,6 +160,7 @@ pub fn HostFilter(
                     />
                 </ul>
                 <p class="dim-label filter-none" hidden=move || !items.with(Vec::is_empty)>{none.clone()}</p>
+                {foot.map(|foot| foot.run(open))}
             </Popover>
         </div>
     }

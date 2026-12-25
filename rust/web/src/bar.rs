@@ -263,7 +263,7 @@ impl Bar {
                 let group = view.with_untracked(|v| self.groups.with_untracked(|g| network.read(|app| desktop::new_chat_group(app, v, g))));
                 // (listed where it's put: its group picked in the filter too)
                 if view.with_untracked(|v| !v.sidebar_groups.is_empty() && !v.sidebar_groups.contains(&group)) {
-                    self.saved.change(|s| drop(s.sidebar_groups.get_or_insert_with(Default::default).insert(group.clone())));
+                    self.saved.change(|s| { s.sidebar_groups.get_or_insert_with(Default::default).insert(group.clone()); });
                 }
                 options.group = Some(group);
             }
@@ -479,7 +479,7 @@ impl Bar {
     /// A chat moved to its host's trash: where it went said if there was no trash there to take it; the open chat, if
     /// it was this one, left for a new one on its host in its folder, with what's written in its box.
     fn trash(&self, item: &HostItem) {
-        self.picks.update(|p| drop(p.clear()));
+        self.picks.update(|p| { p.clear(); });
         let (title, cwd) = self
             .shell
             .network
@@ -568,7 +568,7 @@ impl Bar {
         }
         if row_menu::can_nest(&dragged, target, parents) {
             dragged.iter().for_each(|item| self.nest(item, target.id.clone()));
-            self.picks.update(|p| drop(p.clear()));
+            self.picks.update(|p| { p.clear(); });
         }
     }
 
@@ -592,7 +592,7 @@ impl Bar {
         if !top.is_empty() {
             self.move_to_group(top.into_iter().map(|i| i.id).collect(), group);
         }
-        self.picks.update(|p| drop(p.clear()));
+        self.picks.update(|p| { p.clear(); });
     }
 
     /// A host deactivated or activated, on every page of this account's.

@@ -216,8 +216,10 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
 val LocalSkin = staticCompositionLocalOf<Skin?> { null }
 
 /** The skin that dresses a screen over the theme's scene (Home, the Inbox, a pane over them): one with a scene to be
- * over, and not plain (Skin.plain: a plain skin's app draws its own surfaces, opaque, in the theme's colours). */
-val sceneSkin: Skin? @Composable get() = LocalSkin.current?.takeIf { !it.plain && ThemeScene.active.value?.scene != null }
+ * over, and not plain (Skin.plain: a plain skin's app draws its own surfaces, opaque, in the theme's colours). With two
+ * panes there's none: they're cards on the frame (PaneFrame), which covers the scene. */
+val sceneSkin: Skin? @Composable get() = LocalSkin.current?.takeIf {
+    !it.plain && ThemeScene.active.value?.scene != null && Panes.second.value == null }
 
 /** Whether what's drawn is over a theme's scene (Home, the Inbox): bars see-through, surfaces in the skin's looks. */
 val LocalOverScene = androidx.compose.runtime.compositionLocalOf { false }

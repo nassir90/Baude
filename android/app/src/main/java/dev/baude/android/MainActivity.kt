@@ -92,8 +92,8 @@ class MainActivity : ComponentActivity() {
                 }
                 Box(Modifier.fillMaxSize()) {
                 VoiceHost() // (a voice call's page and its chat followed: the app's, whatever screen is up)
-                // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up, in either pane)
-                SideEffect { ThemeScene.shot.value = ThemeScene.shotOf(now) ?: Panes.second.value?.let(ThemeScene::shotOf) }
+                // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up, and not behind two panes, whose frame covers it)
+                SideEffect { ThemeScene.shot.value = if (Panes.second.value == null) ThemeScene.shotOf(now) else null }
                 SceneBackdrop()
                 Panes.main = { screen.value }
                 Panes.setMain = { screen.value = it }

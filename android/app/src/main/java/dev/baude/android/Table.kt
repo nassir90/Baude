@@ -71,8 +71,11 @@ fun MarkdownTable(rows: List<List<String>>, color: Color, under: Color) {
                                 val pic = shown[r][col]
                                 if (pic != null) Box(Modifier.width(w + 24.dp).padding(horizontal = 12.dp, vertical = 4.dp)) {
                                     pics!!.Cell(pic.first, pic.second)
-                                } else Text(text, style = if (head) bold else Type.body, color = color, inlineContent = RefIcons.inline,
-                                    modifier = Modifier.width(w + 24.dp).padding(horizontal = 12.dp, vertical = if (head) 5.dp else 4.dp))
+                                } else Found(text) { cell, spot, laid ->
+                                    Text(cell, style = if (head) bold else Type.body, color = color, inlineContent = RefIcons.inline,
+                                        modifier = Modifier.width(w + 24.dp).padding(horizontal = 12.dp, vertical = if (head) 5.dp else 4.dp).then(spot),
+                                        onTextLayout = laid)
+                                }
                             }
                         }
                         Box(Modifier.height(1.dp).width(total).background(if (head) c.rule else c.rule.copy(alpha = c.rule.alpha * 0.5f)))

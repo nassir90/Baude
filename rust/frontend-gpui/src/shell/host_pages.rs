@@ -15,7 +15,8 @@ impl HostPagesHost for Shell {
     }
 
     fn hp_open(&self) -> bool {
-        matches!(self.area.overlays.first(), Some(Overlay::Settings))
+        // (or a dialog of its Subscriptions open over a chat, from the chat's sign-in card)
+        matches!(self.area.overlays.first(), Some(Overlay::Settings)) || self.area.overlays.iter().any(|o| matches!(o, Overlay::SubDialog))
     }
 
     fn hp_mut(&mut self) -> &mut HostPages {

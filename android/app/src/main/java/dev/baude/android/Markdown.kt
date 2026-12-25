@@ -448,6 +448,27 @@ internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, fil
         }
     }
 
+private fun linesMarkup(text: String, place: ChatPlace?, pills: Boolean) =
+    text.split("\n").joinToString("\n") { inlineMarkup(it, place, pills) }
+
+/** What a markdown text is drawn as: the words of each paragraph, item, cell and code block, without their marks and
+ * their links' addresses, as Found is given them. */
+fun drawnWords(text: String, place: ChatPlace?): List<String> {
+    fun words(t: String, pills: Boolean = true) =
+        annotate(linesMarkup(t, place, pills), Color.Unspecified, {}, { _, _, _ -> }, {}, Color.Unspecified, Color.Unspecified).text
+    return cachedBlocks(text).flatMap { b ->
+        when (b) {
+            is Block.Para -> listOf(words(b.lines.joinToString("\n")))
+            is Block.Heading -> listOf(words(b.text))
+            is Block.Item -> listOf(words(b.text))
+            is Block.Quote -> listOf(words(b.text))
+            is Block.Code -> listOf(b.code)
+            is Block.Table -> b.rows.flatten().map { words(it, pills = false) }
+            Block.Rule, is Block.Image -> emptyList()
+        }
+    }
+}
+
 private val inlineCache = LruCache<List<Any?>, AnnotatedString>(1024)
     .also { c -> MemorySnap.hold("markdown.inline") { MemorySnap.Held(c.size().toLong()) } }
 
@@ -462,7 +483,7 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
     val signal = if (place?.sid != null) SignalNames.version.intValue * 1000 + SignalChats.version.intValue else 0
     return remember(text, place, known, signal, c.accent, pills) {
         val key = listOf(text, place, known, signal, c.accent, pills)
-        inlineCache.get(key) ?: annotate(text.split("\n").joinToString("\n") { inlineMarkup(it, place, pills) }, c.accent,
+        inlineCache.get(key) ?: annotate(linesMarkup(text, place, pills), c.accent,
             { url -> try { uri.openUri(url) } catch (_: Exception) {} },
             { path, line, dir -> place?.let { FileLinks.open(Wanted(it.hostId, path, line, dir, it.sid)) } },
             { name -> SignalLinks.tap(name) }, c.added.copy(alpha = 0.28f), c.removed.copy(alpha = 0.24f))
@@ -501,26 +522,31 @@ fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Colo
     }
 }
 
+/** A block's words: its inline markdown, its pills, and what's being found in it shaded. */
+@Composable
+private fun Words(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, modifier: Modifier = Modifier) =
+    Found(rememberInline(text, pills = true)) { shown, spot, laid -> PillText(shown, style, color, modifier.then(spot), onTextLayout = laid) }
+
 /** One of its blocks: on its own, so that one that's the same as it was isn't drawn again as the text grows. */
 @Composable
 private fun BlockView(b: Block, markerWidth: androidx.compose.ui.unit.Dp, color: Color, under: Color) {
     val c = LocalBaude.current
     when (b) {
-        is Block.Para -> PillText(rememberInline(remember(b) { b.lines.joinToString("\n") }, pills = true).found(), style = Type.body, color = color)
-        is Block.Heading -> PillText(rememberInline(b.text, pills = true).found(), color = color, style = Type.body.copy(
+        is Block.Para -> Words(remember(b) { b.lines.joinToString("\n") }, Type.body, color)
+        is Block.Heading -> Words(b.text, color = color, style = Type.body.copy(
             fontSize = Type.body.fontSize * when (b.level) { 1 -> Tokens.Markdown.h1.toFloat(); 2 -> Tokens.Markdown.h2.toFloat(); else -> 1f },
             fontWeight = FontWeight.Bold))
         is Block.Item -> Row(Modifier.padding(start = Tokens.Markdown.itemStart + Tokens.Markdown.indentStep * b.depth),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(b.marker, style = Type.body.copy(fontWeight = FontWeight.Bold), color = color,
                 textAlign = TextAlign.End, modifier = Modifier.widthIn(min = markerWidth).alpha(Tokens.Markdown.markerOpacity.toFloat()))
-            PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color, modifier = Modifier.weight(1f))
+            Words(b.text, Type.body, color, modifier = Modifier.weight(1f))
         }
         is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(Tokens.Markdown.quoteRule).fillMaxHeight()
                 .background(c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat())))
             Spacer(Modifier.width(Tokens.Markdown.quotePad - Tokens.Markdown.quoteRule))
-            PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color,
+            Words(b.text, Type.body, color,
                 modifier = Modifier.weight(1f).alpha(Tokens.Markdown.quoteOpacity.toFloat()))
         }
         Block.Rule -> Box(Modifier.padding(vertical = Tokens.Markdown.ruleGap).fillMaxWidth().height(1.dp).background(c.rule))

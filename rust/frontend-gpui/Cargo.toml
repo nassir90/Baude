@@ -21,6 +21,7 @@ runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 snapshot = ["client-core/meta-scenes", "gpui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
+baude-children.workspace = true
 raw-window-handle = { version = "0.6", optional = true }
 baude-voice = { path = "../voice", optional = true }
 alacritty_terminal = { version = "0.26", optional = true }

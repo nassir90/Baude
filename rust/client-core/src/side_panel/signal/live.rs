@@ -6,24 +6,27 @@
 
 use std::{
     collections::BTreeMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use baude_wire::types::{
-    Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesOp, DatabasesReply, DatabasesWhat,
-};
+use baude_wire::types::{Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesReply};
 use serde::Deserialize;
 // Signal schema-open `item` map decoded into RawCatalogueItem.
 use serde_json::Value;
 
 use super::{
-    Signal,
+    Job, Signal,
+    databases::{Database, Found, Scan},
     refs::{Ref, RefDb, RefPr},
 };
-use crate::connection::Client;
+use crate::connection::{Client, Error};
 
 /// How long what's running is kept before it's asked again.
 pub const TTL: Duration = Duration::from_secs(120);
+/// How long what's opened from a name waits for the databases, and a list of names before it shows those there are.
+pub const PICK: Duration = Duration::from_secs(10);
+const LISTED: Duration = Duration::from_secs(3);
 
 /// The host a Signal asks: its connection, and the runtime that drives it.
 #[derive(Clone)]
@@ -104,19 +107,52 @@ struct RawCatalogueEntry {
 
 #[derive(Default)]
 pub struct Live {
-    pub databases: Option<(Instant, Vec<Table>, Vec<(String, String, String)>)>,
+    pub databases: Arc<Scan>,
+    /// The names its host listed (their databases' tables aren't among them: Live::names).
     pub catalogue: Option<(Instant, BTreeMap<String, Entry>)>,
-    /// The catalogue kept isn't all of it yet: its host still looking, or its databases not read.
+    /// The catalogue kept isn't all of it yet: its host still looking.
     pub partial: bool,
     /// Its host answered: with none (not reached yet, as a chat opens), a list of names asks again.
     pub answered: bool,
 }
 
+impl Live {
+    /// The names known, the running databases' tables with them.
+    pub fn names(&self) -> BTreeMap<String, Entry> {
+        let mut names = self.catalogue.as_ref().map(|c| c.1.clone()).unwrap_or_default();
+        self.databases.found().tables().for_each(|t| add_table(&mut names, t));
+        names
+    }
+
+    /// One of them.
+    pub fn entry(&self, surface: &str) -> Option<Entry> {
+        let mut name: BTreeMap<_, _> = self.catalogue.iter().filter_map(|(_, c)| c.get_key_value(surface)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        self.databases.found().tables().filter(|t| t.name == surface).for_each(|t| add_table(&mut name, t));
+        name.remove(surface)
+    }
+}
+
+/// What the running databases have of a name no code defines.
+pub enum LiveName {
+    /// It's one of theirs; for good, or only as far as they could be read.
+    Is(Ref, bool),
+    /// None has it, and what couldn't be read, if anything.
+    Isnt(Option<String>),
+    /// They're still being read.
+    Coming,
+}
+
 impl Signal {
     /// The host this Signal's chats run on: what it asks about databases and the catalogue (the frontend sets it as a
-    /// chat opens).
+    /// chat opens). What another host said isn't this one's.
     pub fn set_host(&self, host: Option<Host>) {
-        *self.host.lock().unwrap() = host;
+        let old = std::mem::replace(&mut *self.host.lock().unwrap(), host.clone());
+        if old.zip(host).is_none_or(|(old, new)| old.client.same(&new.client)) {
+            return;
+        }
+        let left = std::mem::take(&mut *self.live.lock().unwrap());
+        self.update(|st| st.refs.retain(|_, r| r.data.catalogue != Some(true)));
+        left.databases.leave();
     }
 
     fn ask_wire<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(
@@ -124,264 +160,113 @@ impl Signal {
         request: &Q,
     ) -> Option<R> {
         let host = self.host.lock().unwrap().clone()?;
-        let client = host.client.clone();
-        // (on Signal's worker, never the main loop: the reply waited for, a while at most)
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                host.runtime.block_on(async move {
-                    tokio::time::timeout(Duration::from_secs(30), client.call::<Q, R>(request))
-                        .await
-                        .ok()?
-                        .ok()
-                })
-            })
-            .join()
-            .ok()
-            .flatten()
-        })
+        ask(&host, request, Duration::from_secs(30)).ok()
     }
 
-    /// The running databases' tables and their columns, and the databases with no table asked of them: (container,
-    /// engine, database). Asked again after TTL.
-    pub fn databases(&self) -> (Vec<Table>, Vec<(String, String, String)>) {
-        if let Some((at, tables, dbs)) = &self.live.lock().unwrap().databases
-            && at.elapsed() < TTL
-        {
-            return (tables.clone(), dbs.clone());
-        }
-        let mut tables = Vec::new();
-        let mut dbs = Vec::new();
-        let servers_req = Databases {
-            op: DatabasesOp::Value,
-            req: None,
-            trace: None,
-            what: Some(DatabasesWhat::Servers),
-            container: None,
-            database: None,
-            schema: None,
-            table: None,
-            sql: None,
-        };
-        if let Some(servers) = self
-            .ask_wire::<Databases, DatabasesReply>(&servers_req)
-            .filter(|r| r.error.is_none())
-        {
-            let engines: BTreeMap<String, String> = servers
-                .servers
-                .unwrap_or_default()
-                .into_iter()
-                .map(|s| (s.container, s.engine.unwrap_or_else(|| "postgres".into())))
-                .collect();
-            for (container, names) in servers.databases.unwrap_or_default() {
-                let engine = engines
-                    .get(&container)
-                    .cloned()
-                    .unwrap_or_else(|| "postgres".into());
-                for database in names {
-                    dbs.push((container.clone(), engine.clone(), database.clone()));
-                    let schema_req = Databases {
-                        op: DatabasesOp::Value,
-                        req: None,
-                        trace: None,
-                        what: Some(DatabasesWhat::Schema),
-                        container: Some(container.clone()),
-                        database: Some(database.clone()),
-                        schema: None,
-                        table: None,
-                        sql: None,
-                    };
-                    let Some(schema) = self
-                        .ask_wire::<Databases, DatabasesReply>(&schema_req)
-                        .filter(|r| r.error.is_none())
-                    else {
-                        continue;
-                    };
-                    for t in schema.tables.unwrap_or_default() {
-                        tables.push(Table {
-                            container: container.clone(),
-                            engine: engine.clone(),
-                            database: database.clone(),
-                            schema: t.schema,
-                            name: t.name,
-                            columns: t
-                                .columns
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|c| c.name)
-                                .collect(),
-                        });
-                    }
+    /// The running databases, read (again) if it's time to: what's known of them now.
+    pub fn databases(&self) -> Found {
+        self.read_databases().found()
+    }
+
+    /// Theirs once that's enough, or all's read: PICK at most.
+    pub fn databases_with(&self, enough: impl Fn(&Found) -> bool) -> Found {
+        self.read_databases().wait(PICK, enough)
+    }
+
+    fn read_databases(&self) -> Arc<Scan> {
+        let scan = self.live.lock().unwrap().databases.clone();
+        if let Some(host) = self.host.lock().unwrap().clone() {
+            // (the names drawn meanwhile that turn out to be tables: linked once they're all here)
+            let me = self.me.clone();
+            let ask = Arc::new(move |request: &Databases, most| ask::<_, DatabasesReply>(&host, request, most));
+            scan.start(ask, Instant::now(), move |changed| {
+                if let Some(me) = me.upgrade().filter(|_| changed) {
+                    me.post(Job::Tables);
                 }
-            }
+            });
         }
-        self.live.lock().unwrap().databases = Some((Instant::now(), tables.clone(), dbs.clone()));
-        (tables, dbs)
-    }
-
-    /// Where the running databases have a name written in a reply (db_named): a table or collection of that name (or
-    /// an entity's e_<name>, a relation's r_<name>), else a database of that name: [(table, if it's one)], or none.
-    pub fn db_named(&self, surface: &str) -> Vec<(Option<Table>, (String, String, String))> {
-        let (tables, dbs) = self.databases();
-        for name in [
-            surface.to_owned(),
-            format!("e_{surface}"),
-            format!("r_{surface}"),
-        ] {
-            let hits: Vec<_> = tables
-                .iter()
-                .filter(|t| t.name == name)
-                .map(|t| {
-                    (
-                        Some(t.clone()),
-                        (t.container.clone(), t.engine.clone(), t.database.clone()),
-                    )
-                })
-                .collect();
-            if !hits.is_empty() {
-                return hits;
-            }
-        }
-        dbs.into_iter()
-            .filter(|d| d.2 == surface)
-            .map(|d| (None, d))
-            .collect()
+        scan
     }
 
     /// The running database table a click on a table or column would open (db_locate): (table, the column if one's
-    /// asked for). Looked up now (the hover's prefetch fills it ahead).
+    /// asked for). Waits for the databases, as long as it takes to know (the hover's prefetch reads them ahead).
     pub fn locate_db(
         &self,
         table: Option<&str>,
         column: Option<&str>,
     ) -> Option<(Table, Option<String>)> {
-        let (tables, _) = self.databases();
-        if let Some(t) = table
-            && let Some(hit) = tables
-                .iter()
-                .find(|x| x.name == t || x.name == format!("e_{t}"))
-        {
-            return Some((hit.clone(), column.map(str::to_owned)));
-        }
-        let column = column?;
-        tables
-            .iter()
-            .find(|x| x.columns.iter().any(|c| c == column))
-            .map(|t| (t.clone(), Some(column.to_owned())))
+        let named = |t: &Table| table.is_some_and(|name| t.name == name || t.name.strip_prefix("e_") == Some(name));
+        let has = |t: &Table| column.is_some_and(|name| t.columns.iter().any(|c| c == name));
+        let found = self.databases_with(|found| found.tables().any(|t| named(t) || (table.is_none() && has(t))));
+        // (a column of a table that isn't here, only once it's known not to be)
+        let hit = found.tables().find(|t| named(t)).or_else(|| found.tables().find(|t| (table.is_none() || !found.coming) && has(t)))?;
+        Some((hit.clone(), column.map(str::to_owned)))
     }
 
     /// A table or column hovered: its running database looked for now, so a click opens it at once (db_prefetch).
-    pub fn prefetch_db(self: &std::sync::Arc<Self>) {
-        let me = self.clone();
-        std::thread::spawn(move || {
-            me.databases();
-        });
+    pub fn prefetch_db(&self) {
+        self.read_databases();
     }
 
-    /// A Ref for a name no code defines that a running database has (_live_db_name): its table or collection, or its
+    /// What the running databases have of a name no code defines (_live_db_name): its table or collection, or its
     /// database. Clicked, it opens the database's diagram.
-    pub fn live_db_name(&self, surface: &str) -> Option<Ref> {
-        let hits = self.db_named(surface);
-        let (table, (container, engine, database)) = hits.first()?.clone();
-        let engine = if engine == "arango" {
-            "ArangoDB"
-        } else {
-            "Postgres"
-        };
-        let more = if hits.len() > 1 {
-            crate::copy::say("lookup.and_more", &[("n", (hits.len() - 1).into())])
-        } else {
-            String::new()
-        };
-        let what = match &table {
-            Some(t) if engine == "ArangoDB" => crate::copy::say(
-                "lookup.collection_in",
-                &[
-                    ("table", t.name.clone().into()),
-                    ("database", database.clone().into()),
-                    ("engine", engine.into()),
-                    ("container", container.clone().into()),
-                ],
-            ),
-            Some(t) => crate::copy::say(
-                "lookup.table_in",
-                &[
-                    ("table", t.name.clone().into()),
-                    ("database", database.clone().into()),
-                    ("engine", engine.into()),
-                    ("container", container.clone().into()),
-                ],
-            ),
-            None => crate::copy::say(
-                "lookup.database_in",
-                &[
-                    ("database", database.clone().into()),
-                    ("engine", engine.into()),
-                    ("container", container.clone().into()),
-                ],
-            ),
-        } + &more;
-        let mut r = Ref::new(surface, "symbol", "resolved");
-        r.canonical = table.as_ref().map_or(database.clone(), |t| t.name.clone());
-        r.data.db = Some(RefDb {
-            table: table.as_ref().map(|t| t.name.clone()),
-            database,
-            container,
-            engine: engine.into(),
-        });
-        r.data.note = Some(what);
-        Some(r)
-    }
-
-    /// The catalogue of the folder (made by the host: Catalogue): its names and where each is known from,
-    /// and the running databases' tables. Asked again after TTL, or while its host is still looking.
-    pub fn catalogue(&self) -> BTreeMap<String, Entry> {
-        self.read_catalogue(false)
-    }
-
-    /// The rest of the catalogue after catalogue_soon, its host waited for while it's looking: whether it still is.
-    /// None: it didn't answer.
-    pub fn catalogue_rest(&self) -> Option<bool> {
-        self.read_catalogue(true);
-        let live = self.live.lock().unwrap();
-        live.answered.then_some(live.partial)
-    }
-
-    fn read_catalogue(&self, wait: bool) -> BTreeMap<String, Entry> {
-        if let live = self.live.lock().unwrap()
-            && !live.partial
-            && let Some((at, cat)) = &live.catalogue
-            && at.elapsed() < TTL
-        {
-            return cat.clone();
+    pub fn live_db_name(&self, surface: &str) -> LiveName {
+        let found = self.databases();
+        if found.coming {
+            return LiveName::Coming;
         }
+        let Some((r, sure)) = db_name(&found, surface) else {
+            let unread = found.unlisted.clone().or_else(|| {
+                let unread: Vec<_> = found.unread().map(|(db, why)| match db.name.as_str() {
+                    "" => format!("{}: {why}", db.container),
+                    name => format!("{name} ({}): {why}", db.container),
+                }).collect();
+                (!unread.is_empty()).then(|| unread.join(", "))
+            });
+            return LiveName::Isnt(unread.map(|unread| crate::copy::say("lookup.databases_unread", &[("unread", unread.into())])));
+        };
+        LiveName::Is(r, sure)
+    }
+
+    /// The catalogue of the folder (made by the host: Catalogue) read again: its names and where each is known from.
+    pub(super) fn read_catalogue(&self, wait: bool) {
         let reply = self.host_catalogue(wait);
-        let answered = reply.is_some();
-        let (mut cat, busy) = reply.unwrap_or_else(|| (self.catalogue_now(), false));
-        add_tables(&mut cat, &self.databases().0);
         let mut live = self.live.lock().unwrap();
-        live.catalogue = Some((Instant::now(), cat.clone()));
-        (live.partial, live.answered) = (busy, answered);
-        cat
+        live.answered = reply.is_some();
+        live.partial = reply.as_ref().is_some_and(|(_, busy)| *busy);
+        let names = reply.map(|(names, _)| names).or_else(|| Some(live.catalogue.take()?.1));
+        live.catalogue = Some((Instant::now(), names.unwrap_or_default()));
     }
 
-    /// The catalogue as its host has it now, without waiting for the databases (a list's names come sooner): whether
-    /// there's more to come (catalogue_rest reads it). None: its host didn't answer.
+    /// The rest of the catalogue after catalogue_soon, its host waited for while it's looking, and the databases for a
+    /// moment: whether there's more to come still. None: it didn't answer.
+    pub fn catalogue_rest(&self) -> Option<bool> {
+        if !self.has_catalogue() {
+            self.read_catalogue(true);
+        }
+        let coming = self.read_databases().wait(LISTED, |_| false).coming;
+        let live = self.live.lock().unwrap();
+        live.answered.then_some(live.partial || coming)
+    }
+
+    /// The catalogue as its host has it now (a list's names come sooner), the databases' tables read meanwhile: whether
+    /// there's more to come (catalogue_rest waits for it). None: its host didn't answer.
     pub fn catalogue_soon(&self) -> Option<bool> {
-        if let live = self.live.lock().unwrap()
-            && !live.partial
-            && live.answered
-            && live.catalogue.as_ref().is_some_and(|(at, _)| at.elapsed() < TTL)
-        {
-            return Some(false);
+        let databases = self.read_databases();
+        if self.has_catalogue() {
+            return Some(databases.found().coming);
         }
-        let (mut cat, _) = self.host_catalogue(false)?;
+        let (names, _) = self.host_catalogue(false)?;
         let mut live = self.live.lock().unwrap();
-        if let Some((_, tables, _)) = &live.databases {
-            add_tables(&mut cat, tables);
-        }
-        live.catalogue = Some((Instant::now(), cat));
+        live.catalogue = Some((Instant::now(), names));
         (live.partial, live.answered) = (true, true);
         Some(true)
+    }
+
+    /// All its host has, not long ago.
+    fn has_catalogue(&self) -> bool {
+        let live = self.live.lock().unwrap();
+        !live.partial && live.answered && live.catalogue.as_ref().is_some_and(|(at, _)| at.elapsed() < TTL)
     }
 
     /// The folder's names from its host, and whether it's still looking. None: no answer.
@@ -391,22 +276,15 @@ impl Signal {
         Some((catalogue_entries(reply), busy))
     }
 
-    /// The catalogue as it was last read (nothing asked: the main loop's).
+    /// The names known now (nothing asked: the main loop's).
     pub fn catalogue_now(&self) -> BTreeMap<String, Entry> {
-        self.live
-            .lock()
-            .unwrap()
-            .catalogue
-            .as_ref()
-            .map(|c| c.1.clone())
-            .unwrap_or_default()
+        self.live.lock().unwrap().names()
     }
 
     /// Where the catalogue knows a name from, when that's more than one kind of source (ref_known_text): "Known as:
     /// Branch · Database table (relay, postgres)".
     pub fn known_as(&self, surface: &str) -> Option<String> {
-        let cat = self.catalogue_now();
-        let entry = cat.get(surface)?;
+        let entry = self.live.lock().unwrap().entry(surface)?;
         let mut kinds: Vec<&str> = entry.sources.iter().map(|(w, _)| w.as_str()).collect();
         kinds.dedup();
         if kinds.len() < 2 {
@@ -430,10 +308,78 @@ impl Signal {
     }
 }
 
+/// Where the databases have a name written in a reply (db_named): a table or collection of that name (or an entity's
+/// e_<name>, a relation's r_<name>), else a database of that name. The first of them, and whether it's that for good.
+fn db_name(found: &Found, surface: &str) -> Option<(Ref, bool)> {
+    let named = |name: String| found.tables().filter(|t| t.name == name).collect::<Vec<_>>();
+    let mut tables = named(surface.to_owned());
+    for prefix in ["e_", "r_"] {
+        if tables.is_empty() {
+            tables = named(format!("{prefix}{surface}"));
+        }
+    }
+    let databases = || found.databases.iter().map(|(db, _)| db).filter(|db| db.name == surface);
+    let (Database { container, engine, name: database }, n) = match tables.first() {
+        Some(t) => (Database { container: t.container.clone(), engine: t.engine.clone(), name: t.database.clone() }, tables.len()),
+        None => (databases().next()?.clone(), databases().count()),
+    };
+    let table = tables.first().copied().cloned();
+    // (any that wasn't read may have the table; a database's name is in its server's list)
+    let sure = found.sure_of(&container, &database) && (table.as_ref().is_some_and(|t| t.name == surface) || found.unread().next().is_none());
+    let engine = if engine == "arango" {
+        "ArangoDB"
+    } else {
+        "Postgres"
+    };
+    let more = if n > 1 {
+        crate::copy::say("lookup.and_more", &[("n", (n - 1).into())])
+    } else {
+        String::new()
+    };
+    let what = match &table {
+        Some(t) if engine == "ArangoDB" => crate::copy::say(
+            "lookup.collection_in",
+            &[
+                ("table", t.name.clone().into()),
+                ("database", database.clone().into()),
+                ("engine", engine.into()),
+                ("container", container.clone().into()),
+            ],
+        ),
+        Some(t) => crate::copy::say(
+            "lookup.table_in",
+            &[
+                ("table", t.name.clone().into()),
+                ("database", database.clone().into()),
+                ("engine", engine.into()),
+                ("container", container.clone().into()),
+            ],
+        ),
+        None => crate::copy::say(
+            "lookup.database_in",
+            &[
+                ("database", database.clone().into()),
+                ("engine", engine.into()),
+                ("container", container.clone().into()),
+            ],
+        ),
+    } + &more;
+    let mut r = Ref::new(surface, "symbol", "resolved");
+    r.canonical = table.as_ref().map_or(database.clone(), |t| t.name.clone());
+    r.data.db = Some(RefDb {
+        table: table.as_ref().map(|t| t.name.clone()),
+        database,
+        container,
+        engine: engine.into(),
+    });
+    r.data.note = Some(what);
+    Some((r, sure))
+}
+
 /// A link for a name the catalogue has, made from what it says, nothing looked up (catalogue_ref): a running
 /// database's table, a file, a manifest's object, a running workload, a branch, a context; a pull request or issue
 /// from GitHub's list. Marked catalogue: once Signal runs, it's looked up as any name.
-pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
+pub fn catalogue_ref(surface: &str, entry: &Entry, table: Option<&Table>) -> Ref {
     if let Some(gh) = &entry.github {
         let mut r = Ref::new(surface, "pr", "resolved");
         r.data.catalogue = Some(true);
@@ -445,7 +391,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
         r.data.issue = gh.issue;
         return r;
     }
-    if entry.kind == "symbol" && let Some(t) = tables.iter().find(|t| t.name == surface) {
+    if entry.kind == "symbol" && let Some(t) = table {
         let mut r = Ref::new(surface, "symbol", "resolved");
         r.canonical = t.name.clone();
         r.data.catalogue = Some(true);
@@ -523,29 +469,33 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     r
 }
 
+/// A question put to the host: its answer, waited for that long at most (on Signal's threads, never the main loop).
+fn ask<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(host: &Host, request: &Q, most: Duration) -> Result<R, Error> {
+    let client = host.client.clone().answered_within(most);
+    std::thread::scope(|s| s.spawn(|| host.runtime.block_on(client.call::<Q, R>(request))).join()).unwrap_or(Err(Error::Closed))
+}
+
 /// What asks a host for a folder's names: those it has now, or (wait) once it has them all, or has waited a while.
 pub fn catalogue_request(folder: &str, wait: bool) -> Catalogue {
     Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.to_owned()), wait: wait.then_some(true) }
 }
 
-/// The running databases' tables among the names (a name also known as something else keeps that, and gains this).
-fn add_tables(cat: &mut BTreeMap<String, Entry>, tables: &[Table]) {
-    for t in tables {
-        let arango = t.engine == "arango";
-        let what = if arango { "Database collection" } else { "Database table" };
-        let where_ = format!("{}, {}", t.database, t.engine);
-        let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
-            kind: "symbol".into(),
-            icon: Some("db".into()),
-            summary: format!("{} ({})", t.database, t.container),
-            ..Entry::default()
-        });
-        if arango && entry.icon.as_deref() == Some("db") {
-            entry.icon = Some("arango".into());
-        }
-        if !entry.sources.iter().any(|(w, _)| w == what) {
-            entry.sources.push((what.into(), where_));
-        }
+/// A running database's table among the names (a name also known as something else keeps that, and gains this).
+fn add_table(cat: &mut BTreeMap<String, Entry>, t: &Table) {
+    let arango = t.engine == "arango";
+    let what = if arango { "Database collection" } else { "Database table" };
+    let where_ = format!("{}, {}", t.database, t.engine);
+    let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
+        kind: "symbol".into(),
+        icon: Some("db".into()),
+        summary: format!("{} ({})", t.database, t.container),
+        ..Entry::default()
+    });
+    if arango && entry.icon.as_deref() == Some("db") {
+        entry.icon = Some("arango".into());
+    }
+    if !entry.sources.iter().any(|(w, _)| w == what) {
+        entry.sources.push((what.into(), where_));
     }
 }
 
@@ -589,4 +539,86 @@ pub fn catalogue_listed(reply: CatalogueReply) -> Vec<Listed> {
 /// kind and where it's known from. Signal's catalogue, and Record's # list (the folder's issues and pull requests).
 pub fn catalogue_entries(reply: CatalogueReply) -> BTreeMap<String, Entry> {
     catalogue_listed(reply).into_iter().filter(|l| !l.saved).map(|l| (l.surface, l.entry)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::{State, databases::tests::Slow, glossary::{Glossary, place}}, *};
+
+    fn until(signal: &Signal, is: impl Fn(&State) -> bool) {
+        let mut changed = signal.changed.subscribe();
+        while !signal.with(&is) {
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(changed.changed()).unwrap();
+        }
+    }
+
+    fn look_up(signal: &Signal, name: &str) {
+        signal.post(Job::Resolve { names: vec![(name.into(), "symbol", false)], mention: None, touched: Vec::new(), keep: true });
+    }
+
+    #[test]
+    fn a_name_no_code_has_waits_for_the_databases_and_isnt_missing_till_theyre_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, false);
+        let host = Arc::new(Slow::default());
+        let scan = signal.live.lock().unwrap().databases.clone();
+        scan.start(host.ask(), Instant::now(), |_| ());
+        host.list(&["attic", "shop", "yard"]);
+        host.tables("shop", &["ledger_rows"]);
+        look_up(&signal, "ledger_rows");
+        look_up(&signal, "ledger_columns");
+        // (one that asks nothing of them, looked up after)
+        signal.post(Job::Resolve { names: vec![("no/such/file.rs".into(), "file", false)], mention: None, touched: Vec::new(), keep: true });
+        until(&signal, |st| st.refs.contains_key("no/such/file.rs"));
+        signal.with(|st| assert!(!st.refs.contains_key("ledger_rows") && !st.refs.contains_key("ledger_columns"), "neither found nor missing yet"));
+        host.tables("attic", &["boxes"]);
+        host.say("yard", Err(Error::Timeout));
+        until(&signal, |st| st.refs.contains_key("ledger_rows") && st.refs.contains_key("ledger_columns"));
+        signal.with(|st| {
+            assert_eq!(st.refs["ledger_rows"].data.db.as_ref().unwrap().database, "shop");
+            let missing = &st.refs["ledger_columns"];
+            assert_eq!(missing.status, "not_found");
+            assert!(missing.reason.contains("yard (pg): the host did not answer in time"), "{}", missing.reason);
+        });
+        assert!(Glossary::new(place(folder)).load("ledger_rows").is_some(), "yard is after shop: it's shop's whatever yard has");
+    }
+
+    #[test]
+    fn what_a_database_before_it_might_change_isnt_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let signal = Signal::for_folder(folder, false);
+        let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(), schema: "public".into(), name: "ledger_rows".into(), columns: Vec::new() };
+        signal.live.lock().unwrap().databases = Scan::of([("pg", "attic", Some(Err("no answer"))), ("pg", "shop", Some(Ok(vec![table])))]);
+        look_up(&signal, "ledger_rows");
+        until(&signal, |st| st.refs.get("ledger_rows").is_some_and(Ref::found));
+        look_up(&signal, "no_such_rows");
+        until(&signal, |st| st.refs.contains_key("no_such_rows"));
+        assert!(Glossary::new(place(folder)).load("ledger_rows").is_none());
+    }
+
+    #[test]
+    fn another_hosts_names_go_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = Signal::for_folder(dir.path().to_str().unwrap(), true);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let host = || Host { client: Client::to_nobody(), runtime: runtime.handle().clone() };
+        let (first, second) = (host(), host());
+        signal.set_host(Some(first.clone()));
+        let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(), schema: "public".into(), name: "orders".into(), columns: Vec::new() };
+        {
+            let mut live = signal.live.lock().unwrap();
+            live.databases = Scan::of([("pg", "shop", Some(Ok(vec![table.clone()])))]);
+            live.catalogue = Some((Instant::now(), [("main".into(), Entry { kind: "branch".into(), ..Entry::default() })].into()));
+        }
+        signal.update(|st| {
+            st.refs.insert("orders".into(), catalogue_ref("orders", &Entry { kind: "symbol".into(), ..Entry::default() }, Some(&table)));
+        });
+        signal.set_host(Some(first));
+        assert_eq!(signal.catalogue_now().keys().collect::<Vec<_>>(), ["main", "orders"]);
+        signal.set_host(Some(second));
+        assert!(signal.catalogue_now().is_empty());
+        signal.with(|st| assert!(st.refs.is_empty()));
+    }
 }

@@ -832,6 +832,17 @@ impl Client {
         Self { wait, ..self }
     }
 
+    /// One to a host that never answers.
+    #[cfg(test)]
+    pub(crate) fn to_nobody() -> Self {
+        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, wait: Duration::ZERO }
+    }
+
+    /// Whether it's the same connection.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pending, &other.pending)
+    }
+
     pub(crate) fn waits(&self) -> Duration {
         self.wait
     }

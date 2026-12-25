@@ -961,7 +961,7 @@ fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, plac
     let mut cluster_only = false;
     let live = signal.as_ref().and_then(|signal| {
         let state = signal.live.lock().unwrap();
-        let entry = state.catalogue.as_ref()?.1.get(surface)?;
+        let entry = &state.entry(surface)?;
         if entry.kind == "k8s" {
             let mut running = entry.sources.iter().filter(|(what, _)| what.ends_with(" running"));
             if let Some((_, at)) = running.next() {
@@ -983,8 +983,8 @@ fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, plac
                 }
             }
         }
-        let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
-        Some(super::live::catalogue_ref(surface, entry, tables))
+        let found = state.databases.found();
+        Some(super::live::catalogue_ref(surface, entry, found.tables().find(|t| t.name == surface)))
     });
     let saved = super::glossary::Glossary::new(place.clone()).load(surface).filter(|r| r.found());
     let selected = match live {
@@ -1039,13 +1039,19 @@ fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, plac
             if r.data.db.is_some() {
                 let reader = signal.get_or_insert_with(|| Signal::for_place(folder, place, true));
                 if let Some(host) = host { reader.set_host(Some(host)); }
-                let present = |server: &str, db: &str| (target.container.is_empty() || server == target.container)
-                    && (target.database.is_empty() || db == target.database);
-                let matches = |t: &super::live::Table| present(&t.container, &t.database)
-                    && target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str));
-                let (tables, dbs) = reader.databases();
-                if !tables.iter().any(matches) && !dbs.is_empty()
-                    && (target.table.is_some() || !dbs.iter().any(|(s, _, db)| present(s, db))) {
+                let present = |db: &super::databases::Database| (target.container.is_empty() || db.container == target.container)
+                    && (target.database.is_empty() || db.name == target.database);
+                let matches = |t: &&super::live::Table| target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str));
+                // (its own database is all it waits for)
+                let found = reader.databases_with(|found| {
+                    let mut these = found.databases.iter().filter(|(db, _)| present(db)).peekable();
+                    these.peek().is_some() && these.all(|(_, read)| read.is_some())
+                });
+                let tables: Vec<_> = found.tables_of(present).filter(matches).cloned().collect();
+                let here = found.databases.iter().find(|(db, _)| present(db));
+                // (one that couldn't be read is opened all the same: it says why)
+                if tables.is_empty() && !found.databases.is_empty()
+                    && here.is_none_or(|(_, read)| target.table.is_some() && matches!(read, Some(Ok(_)))) {
                     return Destination::Link(Click::Explain(r));
                 }
                 return table_choice(target, &tables);
@@ -1074,10 +1080,8 @@ fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, plac
                 }
             }
             if let Some(reader) = signal {
-                let state = reader.live.lock().unwrap();
-                if let Some((_, tables, _)) = &state.databases {
-                    return table_choice(target, tables);
-                }
+                let tables: Vec<_> = reader.databases().tables().cloned().collect();
+                return table_choice(target, &tables);
             }
             return Destination::Database(target);
         }
@@ -1350,7 +1354,7 @@ pub fn runs(markup: &str) -> Vec<Run> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::databases::Scan, *};
 
     #[test]
     fn glossary_destinations_follow_links_and_filter_running_objects() {
@@ -1463,8 +1467,7 @@ mod tests {
             container: "store".into(), ..Default::default() });
         Glossary::new(place(folder)).save(&r, true, None);
         let reader = Signal::for_folder(folder, true);
-        reader.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![],
-            vec![("store".into(), "postgres".into(), "shop".into())]));
+        reader.live.lock().unwrap().databases = Scan::of([("store", "shop", Some(Ok(vec![])))]);
         let (place, Destination::Link(Click::Explain(card))) = destination_on(folder, "alerts", None)
             else { panic!("expected a definition") };
         let (path, _, how) = super::super::locate(place.top.as_deref().unwrap(), &card.locations[0]);
@@ -1504,7 +1507,7 @@ mod tests {
         assert!(signal.halted());
         {
             let mut state = signal.live.lock().unwrap();
-            state.databases = Some((std::time::Instant::now(), vec![], vec![]));
+            state.databases = Scan::of([]);
         }
         assert!(matches!(destination(folder, "user"), Destination::Link(Click::Open { line: Some(1), .. })));
         std::fs::remove_file(dir.path().join("schema.sql")).unwrap();
@@ -1512,7 +1515,7 @@ mod tests {
             if r.locations[0].role == "table"));
         let table = Table { container: "graph".into(), engine: "arango".into(), database: "shop".into(),
             schema: "".into(), name: "e_user".into(), columns: vec![] };
-        signal.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![table], vec![]));
+        signal.live.lock().unwrap().databases = Scan::of([("graph", "shop", Some(Ok(vec![table])))]);
         assert!(matches!(destination(folder, "user"), Destination::Database(t)
             if t.container == "graph" && t.table.as_deref() == Some("e_user")));
     }
@@ -1566,7 +1569,7 @@ mod tests {
             state.catalogue = Some((now, [("studio".into(), context), ("orders".into(), Entry {
                 kind: "symbol".into(), ..Default::default()
             })].into()));
-            state.databases = Some((now, vec![table], Vec::new()));
+            state.databases = Scan::of([("pg", "shop", Some(Ok(vec![table])))]);
         }
         let rows = crate::ref_search::palette_names(folder, "local");
         assert!(rows.iter().any(|r| r.surface == "orders"));
@@ -1600,7 +1603,7 @@ mod tests {
         assert!(matches!(destination(folder, "orders"), Destination::Database(t)
             if t.container == "store" && t.database == "shop" && t.table.as_deref() == Some("orders")));
         let reader = Signal::for_folder(folder, true);
-        reader.live.lock().unwrap().databases = Some((std::time::Instant::now(), vec![], vec![("other".into(),"postgres".into(),"other".into())]));
+        reader.live.lock().unwrap().databases = Scan::of([("other", "other", Some(Ok(vec![])))]);
         let Destination::Link(Click::Explain(r)) = destination(folder, "orders") else { panic!("missing definition") };
         let card = card_of(&r, folder);
         assert_eq!(card.places.len(), 1);
@@ -1640,12 +1643,12 @@ impl Signal {
     pub(crate) fn palette_refs(&self) -> Vec<(Ref, super::live::Entry)> {
         use super::live::catalogue_ref;
         let state = self.live.lock().unwrap();
-        let Some((_, entries)) = &state.catalogue else { return Vec::new() };
-        let tables = state.databases.as_ref().map_or(&[][..], |(_, tables, _)| tables.as_slice());
-        let by_name: std::collections::BTreeMap<_, _> = tables.iter().rev().map(|t| (t.name.as_str(), t)).collect();
+        let (entries, found) = (state.names(), state.databases.found());
+        let mut by_name = std::collections::BTreeMap::new();
+        found.tables().for_each(|t| { by_name.entry(t.name.as_str()).or_insert(t); });
         entries.iter().filter_map(|(name, entry)| {
-            let table = by_name.get(name.as_str()).map_or(&[][..], |t| std::slice::from_ref(*t));
-            (!table.is_empty() || matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr"))
+            let table = by_name.get(name.as_str()).copied();
+            (table.is_some() || matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr"))
                 .then(|| (catalogue_ref(name, entry, table), entry.clone()))
         }).collect()
     }

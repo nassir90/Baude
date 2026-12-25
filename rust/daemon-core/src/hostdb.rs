@@ -451,8 +451,14 @@ fn databases_cached(server: &Server) -> R<Vec<String>> {
     Ok(dbs)
 }
 
+/// How long a server's asked: for its databases' names (three times at most, and within what Signal waits for the
+/// whole list), and for anything else.
+const LISTING_S: u64 = 8;
+const POSTGRES_S: u64 = 30;
+const ARANGO_S: u64 = 90;
+
 /// psql's answer (-At) to sql, run in the server's container as its own user, in a read-only transaction (pg_query).
-fn pg_query(server: &Server, database: &str, sql: &str) -> R<String> {
+fn pg_query(server: &Server, database: &str, sql: &str, wait: u64) -> R<String> {
     let user = server.user();
     let psql = [
         "psql",
@@ -482,7 +488,7 @@ fn pg_query(server: &Server, database: &str, sql: &str) -> R<String> {
         let out = procs::run(
             Command::new(&argv[0]).args(&argv[1..]),
             Some(b""),
-            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(wait)),
         )
         .map_err(|e| {
             wording::say(
@@ -507,11 +513,11 @@ fn pg_query(server: &Server, database: &str, sql: &str) -> R<String> {
         &server.container,
     ];
     args.extend(psql);
-    docker(&args, 30)
+    docker(&args, wait)
 }
 
 /// What a read-only JavaScript program prints (JSON, as T), run by arangosh in the server's container (arango_eval).
-fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str) -> R<T> {
+fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str, wait: u64) -> R<T> {
     let mut argv: Vec<String> = match server.exec.as_ref().filter(|e| !e.is_empty()) {
         Some(exec) => exec.clone(),
         None => vec![
@@ -532,7 +538,7 @@ fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str) -> R<T> {
     let out = procs::run(
         Command::new(&argv[0]).args(&argv[1..]),
         None,
-        Some(Duration::from_secs(90)),
+        Some(Duration::from_secs(wait)),
     )
     .map_err(|e| format!("arangosh: {}", ran_said(&e, &argv[0])))?;
     let stdout = crate::text::decode_text(&out.stdout)?;
@@ -558,18 +564,17 @@ fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str) -> R<T> {
 /// A server's databases (pg_databases): each of postgres, template1 and its user's tried in turn.
 fn databases(server: &Server) -> R<Vec<String>> {
     if server.arango() {
-        return arango_eval(server, "print(JSON.stringify(db._databases()));");
+        return arango_eval(server, "print(JSON.stringify(db._databases()));", LISTING_S);
     }
     let sql = "select datname from pg_database where not datistemplate and datallowconn order by 1";
+    let mut why = String::new();
     for db in ["postgres", "template1", server.user()] {
-        if let Ok(out) = pg_query(server, db, sql) {
-            return Ok(crate::text::words(&out)
-                .into_iter()
-                .map(str::to_owned)
-                .collect());
+        match pg_query(server, db, sql, LISTING_S) {
+            Ok(out) => return Ok(crate::text::words(&out).into_iter().map(str::to_owned).collect()),
+            Err(e) => why = e,
         }
     }
-    Ok(vec![])
+    Err(why)
 }
 
 fn server_of(container: &Option<String>) -> R<Server> {
@@ -602,9 +607,14 @@ fn servers_answer(reply: wire::DatabasesReply) -> wire::DatabasesReply {
                 version: Some(s.version.clone()),
             })
             .collect();
-        let mut dbs = BTreeMap::new();
-        for s in &servers {
-            dbs.insert(s.container.clone(), databases_cached(s)?);
+        // (all asked at once; one that can't say has no list, and is no reason for the others to have none)
+        let asked: Vec<_> = std::thread::scope(|scope| {
+            let each: Vec<_> = servers.iter().map(|s| scope.spawn(|| databases_cached(s))).collect();
+            each.into_iter().zip(&servers).map(|(list, s)| (s.container.clone(), list.join().unwrap_or_else(|_| Ok(vec![])))).collect()
+        });
+        let dbs: BTreeMap<_, _> = asked.iter().filter_map(|(name, list)| Some((name.clone(), list.clone().ok()?))).collect();
+        if dbs.is_empty() && let Some((_, Err(why))) = asked.into_iter().next() {
+            return Err(why);
         }
         Ok(wire::DatabasesReply {
             servers: Some(listed),
@@ -1001,9 +1011,9 @@ fn schema(server: &Server, database: &str) -> R<Arc<Schema>> {
             "var DATABASE = {};{ARANGO_SCHEMA_JS}",
             crate::text::json_str(&json!(database))
         );
-        arango_normalize(&arango_eval(server, &js)?)
+        arango_normalize(&arango_eval(server, &js, ARANGO_S)?)
     } else {
-        let out = pg_query(server, database, PG_SCHEMA_SQL)?;
+        let out = pg_query(server, database, PG_SCHEMA_SQL, POSTGRES_S)?;
         let raw: PgRaw = serde_json::from_str(if out.is_empty() { "{}" } else { &out })
             .map_err(|e| e.to_string())?;
         pg_normalize(&raw)
@@ -1055,7 +1065,7 @@ fn rows_of(
             crate::text::json_str(&json!(database)),
             crate::text::json_str(&json!(table))
         );
-        let rows: Vec<Loose<DbRow>> = arango_eval(server, &js)?;
+        let rows: Vec<Loose<DbRow>> = arango_eval(server, &js, ARANGO_S)?;
         let rows = rows
             .into_iter()
             .map(|r| {
@@ -1083,7 +1093,7 @@ fn rows_of(
         quote(schema),
         quote(table)
     );
-    let out = pg_query(server, database, &sql)?;
+    let out = pg_query(server, database, &sql, POSTGRES_S)?;
     Ok(mask(pg_rows(&out)?))
 }
 
@@ -1127,7 +1137,7 @@ fn select(server: &Server, database: &str, sql: &Option<String>, limit: i64) -> 
     let wrapped = format!(
         "select coalesce(json_agg(r), '[]') from (select * from (\n{sql}\n) q limit {limit}) r"
     );
-    let out = pg_query(server, database, &wrapped)?;
+    let out = pg_query(server, database, &wrapped, POSTGRES_S)?;
     Ok(mask(pg_rows(&out)?))
 }
 

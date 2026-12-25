@@ -124,7 +124,7 @@ pub fn edits(now: &str, next: &str) -> Vec<(Range<usize>, String)> {
 }
 
 /// The stretch of now that isn't in next, and what next has there.
-fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
+pub(crate) fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
     let head = now.chars().zip(next.chars()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum::<usize>();
     let tail = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b);
     let tail = tail.map(|(c, _)| c.len_utf8()).sum::<usize>();

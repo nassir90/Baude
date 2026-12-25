@@ -8,6 +8,8 @@ on:
     paths: &paths
       - android/**
       - schema/**
+      # (its two fonts are taken from there by name)
+      - fonts/**
       - .github/workflows/android-check.yml
   pull_request:
     paths: *paths

@@ -3,7 +3,7 @@
 //! their windows left out.
 
 #[cfg(target_os = "linux")]
-pub use graphics::{can_draw as graphics_can_draw, left_out as graphics_left_out};
+pub use graphics::{can_draw as graphics_can_draw, ours as graphics_ours};
 
 /// --size's WIDTHxHEIGHT, both more than nothing.
 pub fn window_size(text: &str) -> Result<(i32, i32), String> {
@@ -68,7 +68,6 @@ mod graphics {
         env, fs,
         ffi::OsString,
         path::{Path, PathBuf},
-        sync::OnceLock,
     };
 
     /// What Vulkan takes its drivers from in place of looking for them: their manifests, a colon between each. The
@@ -77,7 +76,8 @@ mod graphics {
     /// The Vulkan headers' version of Mesa 24.0, the first that's right: a manifest's api_version ends in it.
     const RIGHT: u32 = 274;
 
-    static LEFT_OUT: OnceLock<()> = OnceLock::new();
+    /// Set beside it (to 1): the choice is this one's, not a person's.
+    const OURS: &str = "BAUDE_GRAPHICS_DRIVERS";
 
     #[derive(serde::Deserialize)]
     struct Manifest {
@@ -100,21 +100,29 @@ mod graphics {
     /// The driver that can't draw a window left out, if it's here. For the start of a program that has windows, before
     /// any thread of its own is started.
     pub fn can_draw() {
+        // (one made before a restart, or by the program that started this one: made again, as the drivers are now)
+        for key in ours() {
+            // SAFETY: before any thread that reads them is started.
+            unsafe { env::remove_var(key) };
+        }
         let set = |key: &str| env::var_os(key).filter(|v| !v.is_empty());
         // (a Wayland window's pictures are right, and drivers someone has picked stay picked)
         if set("DISPLAY").is_none() || ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().chain(&DRIVERS).any(|key| set(key).is_some()) {
             return;
         }
-        if let Some(others) = others(&folders(set)) {
-            // SAFETY: before any thread is started.
-            unsafe { env::set_var(DRIVERS[0], others) };
-            let _ = LEFT_OUT.set(());
+        if let Some(others) = others(&folders(set), set("VK_ADD_DRIVER_FILES")) {
+            // SAFETY: as above.
+            unsafe {
+                env::set_var(DRIVERS[0], others);
+                env::set_var(OURS, "1");
+            }
         }
     }
 
-    /// What can_draw set, not for the programs run in a terminal: theirs is the system's own.
-    pub fn left_out() -> Option<&'static str> {
-        LEFT_OUT.get().map(|()| DRIVERS[0])
+    /// What can_draw set here, or in the program that started this one. Not for the programs run in a terminal, or a
+    /// host that runs them: their drivers are the system's own.
+    pub fn ours() -> &'static [&'static str] {
+        if env::var_os(OURS).is_some() { &[DRIVERS[0], OURS] } else { &[] }
     }
 
     /// Where Vulkan looks for manifests, in its order.
@@ -131,8 +139,9 @@ mod graphics {
             .collect()
     }
 
-    /// The manifests in folders but those of drivers that can't draw; None: there's none of those.
-    fn others(folders: &[PathBuf]) -> Option<OsString> {
+    /// The manifests in folders but those of drivers that can't draw; None: there's none of those. After any added to
+    /// them by name, which Vulkan reads no more once it's given a list.
+    fn others(folders: &[PathBuf], added: Option<OsString>) -> Option<OsString> {
         let all: Vec<PathBuf> = folders
             .iter()
             .flat_map(|folder| fs::read_dir(folder).into_iter().flatten().flatten())
@@ -144,6 +153,7 @@ mod graphics {
         if left_out.is_empty() {
             return None;
         }
+        kept.splice(..0, added.iter().flat_map(env::split_paths));
         if kept.is_empty() {
             // (nothing at all would be: look for them)
             kept.push("/dev/null".into());
@@ -167,25 +177,27 @@ mod graphics {
             let at = tempfile::tempdir().unwrap();
             let (system, card) = (at.path().join("share"), at.path().join("etc"));
             let folders = [card.clone(), at.path().join("none"), system.clone()];
-            assert_eq!(others(&folders), None);
+            assert_eq!(others(&folders, None), None);
             let radeon = manifest(&system, "radeon", "1.3.230");
-            assert_eq!(others(&folders), None);
+            assert_eq!(others(&folders, None), None);
             // (Debian 12's, Ubuntu 22.04's; then Mesa 24.0's and Debian 13's)
             for old in ["1.1.230", "1.1.255"] {
                 manifest(&system, "lvp", old);
-                assert_eq!(others(&folders), Some(radeon.clone().into_os_string()));
+                assert_eq!(others(&folders, None), Some(radeon.clone().into_os_string()));
             }
             let nvidia = manifest(&card, "nvidia", "1.3.242");
-            assert_eq!(others(&folders), Some(env::join_paths([&nvidia, &radeon]).unwrap()));
+            assert_eq!(others(&folders, None), Some(env::join_paths([&nvidia, &radeon]).unwrap()));
             for new in ["1.3.274", "1.4.305"] {
                 manifest(&system, "lvp", new);
-                assert_eq!(others(&folders), None);
+                assert_eq!(others(&folders, None), None);
             }
+            manifest(&system, "lvp", "1.1.230");
+            assert_eq!(others(&folders, Some("/a.json:/b.json".into())), Some(env::join_paths(["/a.json".as_ref(), "/b.json".as_ref(), nvidia.as_path(), &radeon]).unwrap()));
             // (alone: none's named, not no names)
             fs::remove_file(nvidia).unwrap();
             fs::remove_file(radeon).unwrap();
             manifest(&system, "lvp", "1.1.230");
-            assert_eq!(others(&folders), Some("/dev/null".into()));
+            assert_eq!(others(&folders, None), Some("/dev/null".into()));
         }
 
         #[test]

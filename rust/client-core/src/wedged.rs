@@ -133,7 +133,12 @@ mod unix {
         let bins = folders::set("BAUDE_BINS").unwrap_or_else(|| folders::home().join(".local/bin"));
         let _ = std::fs::create_dir_all(state());
         let log = OpenOptions::new().create(true).append(true).open(log()).map_err(|_| none_started())?;
-        Command::new(bins.join("baude-headless"))
+        let mut command = Command::new(bins.join("baude-headless"));
+        #[cfg(target_os = "linux")]
+        for key in crate::startup::graphics_ours() {
+            command.env_remove(key);
+        }
+        command
             .arg("serve")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

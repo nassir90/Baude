@@ -148,6 +148,9 @@ pub struct DepsHost {
 pub struct HostPages {
     pub visit: client_core::host_ask::SettingsVisit,
     pub page: Page,
+    /// Where the page shown is scrolled to, from its top again as another's picked (a scene's settings:PAGE:end scrolls
+    /// it to its end, for a shot of its last rows).
+    pub scroll: gpui::ScrollHandle,
     pub subs: Vec<HostSubs>,
     pub subs_listed: Option<Instant>,
     pub deps: Vec<DepsHost>,
@@ -251,6 +254,7 @@ impl Default for HostPages {
         Self {
             visit: Default::default(),
             page: Page::General,
+            scroll: Default::default(),
             subs: vec![],
             subs_listed: None,
             deps: vec![],
@@ -422,12 +426,14 @@ pub trait HostPagesOps: HostPagesHost {
             if across { kit::switcher_button(id, icon, page.title(), on, look) } else { kit::foot_switcher_button(id, icon, page.title(), on, look) }
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                     this.hp_mut().page = page;
+                    this.hp_mut().scroll = Default::default();
                     *this.settings_drop() = None;
                     this.page_shown(window, cx);
                     cx.notify();
                 }))
         }));
         let page = page.flex_1().min_h_0().overflow_y_scroll().px(px(PAGE_SIDE)).py(px(24.)).gap(px(24.));
+        let page = gpui_kit::in_sight::follows(page, &self.hp().scroll).flex_1().min_h_0();
         let (title, body) = if across {
             (switcher.into_any_element(), page.into_any_element())
         } else {
@@ -666,6 +672,15 @@ pub trait HostPagesOps: HostPagesHost {
                 cx.notify();
             },
         ));
+        let count = hosts.len();
+        let face = face.on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+            let Some(to) = kit::arrows(&ev.keystroke.key, at, count) else { return };
+            if let Some(SubDialog::AddKind { host }) = this.hp_mut().sub_dialog.as_mut() {
+                *host = to;
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }));
         let list = open.then(|| {
             let rows = hosts
                 .iter()
@@ -2557,7 +2572,7 @@ pub trait HostPagesOps: HostPagesHost {
                 let (k, now) = (*key, *on);
                 // (its change asked, the answer not in: greyed meanwhile, as GTK's)
                 let sensitive = &(*sensitive && self.hp_mut().telemetry_pending != Some(k));
-                let sw = kit::switch(SharedString::from(format!("tsw-{key}")), now, look).when(
+                let sw = kit::switch(SharedString::from(format!("tsw-{key}")), now, look).tab_stop(*sensitive).when(
                     *sensitive,
                     |s| {
                         s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {

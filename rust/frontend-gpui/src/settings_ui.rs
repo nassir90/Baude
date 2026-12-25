@@ -62,7 +62,7 @@ pub fn switch_row<H: SettingsHost>(
     look: Look,
     cx: &mut Context<H>,
 ) -> AnyElement {
-    let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).when(enabled, |s| {
+    let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).tab_stop(enabled).when(enabled, |s| {
         s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             this.save_settings(|s| key.set(s, !on));
             cx.notify();
@@ -146,6 +146,27 @@ pub fn drop_row_by<H: SettingsHost>(
         *this.settings_drop() = if open { None } else { Some(id.to_string()) };
         cx.notify();
     }}));
+    // (↑ and ↓ pick the one before or after, its list open or not, as Windows' and KDE's do; Escape puts the list away)
+    let (at, values) = (options.iter().position(|o| o.2).unwrap_or(0), options.iter().map(|o| o.3.clone()).collect::<Vec<_>>());
+    let (step, themed) = (save.clone(), id == "theme");
+    let face = face.when(choice, |face| {
+        face.on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+            let key = ev.keystroke.key.as_str();
+            if key == "escape" && open {
+                *this.settings_drop() = None;
+            } else if let Some(to) = kit::arrows(key, at, values.len()) {
+                let (step, value) = (step.clone(), values[to].clone());
+                this.save_settings(move |s| step(s, value));
+                if themed {
+                    crate::theme::preview(None, None, cx);
+                }
+            } else if !matches!(key, "up" | "down") {
+                return;
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }))
+    });
     let list = open.then(|| {
         let rows: Vec<AnyElement> = options
             .into_iter()

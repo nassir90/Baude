@@ -48,6 +48,7 @@ impl Shell {
         self.area.overlays.push(Overlay::Settings);
         self.begin_settings();
         self.area.pages.page = Page::of(page.unwrap_or_default());
+        self.area.pages.scroll = Default::default();
         self.area.pages.show_voice = false;
         self.page_shown(window, cx);
         self.tick_area(cx);
@@ -179,16 +180,16 @@ impl Shell {
             }
         }
         if self.scene_settings_end {
-            let end = self.area.settings_scroll.max_offset().y;
+            let end = self.area.pages.scroll.max_offset().y;
             if end > gpui::px(0.) {
-                self.area.settings_scroll.set_offset(gpui::point(gpui::px(0.), -end));
+                self.area.pages.scroll.set_offset(gpui::point(gpui::px(0.), -end));
             }
             window.request_animation_frame();
         }
         if let Some(at) = self.area.pages.voice_at.take() {
-            self.area.settings_scroll.scroll_to_top_of_item(at);
+            self.area.pages.scroll.scroll_to_top_of_item(at);
         }
-        let page = kit::column().id("settings-page").track_scroll(&self.area.settings_scroll).children(body);
+        let page = kit::column().id("settings-page").children(body);
         self.settings_frame("settings", close, page, look, window, cx)
     }
 

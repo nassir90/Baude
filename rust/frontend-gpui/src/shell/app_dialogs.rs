@@ -1264,7 +1264,7 @@ impl Shell {
                 };
                 self.open_settings(page.as_deref(), window, cx);
                 if end || at.is_some() {
-                    let scroll = self.area.settings_scroll.clone();
+                    let scroll = self.area.pages.scroll.clone();
                     let down = at.map(|(_, px)| px);
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(1500)).await;

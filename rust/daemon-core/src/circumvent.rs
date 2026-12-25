@@ -6,10 +6,11 @@
 //! follows: waits.rs).
 
 use baude_wire::{Outgoing, types as wire};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::access::Level;
 use crate::{
+    agentmsg::out::{Decision, Out},
     server::Server,
     wording::{say, say_with},
 };
@@ -51,8 +52,8 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
             let Some(ask) = source.asks.get(rid) else {
                 return Err(say("circumvent.no_permission", &[]));
             };
-            let tool = ask["request"]["tool_name"].as_str().unwrap_or("a tool").to_owned();
-            let mut input = serde_json::to_string_pretty(&ask["request"]["input"]).unwrap_or_default();
+            let tool = ask.asked.tool_name.clone().unwrap_or_else(|| "a tool".into());
+            let mut input = serde_json::to_string_pretty(&ask.input()).unwrap_or_default();
             if input.len() > INPUT_MOST {
                 let mut end = INPUT_MOST;
                 while !input.is_char_boundary(end) {
@@ -123,13 +124,11 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
         if let Some(rid) = &rid
             && let Some(ask) = source.asks.remove(rid)
         {
-            closed = ask["request"]["tool_name"] == "AskUserQuestion";
+            closed = ask.question();
             source.ask_due.remove(rid);
             if let Some(proc) = &source.process {
-                proc.send(crate::sessions::control(
-                    &ask["request_id"],
-                    json!({"behavior": "deny", "message": say_with("circumvent.denied", &[("program", program.into()), ("chat", chat.as_str().into())])}),
-                ));
+                let message = say_with("circumvent.denied", &[("program", program.into()), ("chat", chat.as_str().into())]);
+                proc.send(Out::decided(ask.id, Decision::Deny { message }).line());
             }
         }
         let _ = source.save(&dir);

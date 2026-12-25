@@ -25,7 +25,13 @@ sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
 pids=()
 cleanup() {
     for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
-    sleep 1
+    # (a host stops its agents as it goes: given up to 15 s on a busy computer, as killed first it'd leave them running)
+    for _ in $(seq 75); do
+        local left=
+        for pid in ${pids[@]+"${pids[@]}"}; do kill -0 "$pid" 2>/dev/null && left=1; done
+        [ -z "$left" ] && break
+        sleep 0.2
+    done
     for pid in ${pids[@]+"${pids[@]}"}; do kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
     rm -rf "$sandbox"
 }
@@ -67,6 +73,8 @@ if [ "$(uname)" = Linux ]; then
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
+# (SCENES=subagent-panes: its subagents at work till the shots are taken, the first with 2 MB done before)
+[ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600 FAKE_AGENT_DID=${FAKE_AGENT_DID:-460}
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
 # (SCENES=missing: the host as if it had no Docker, kubectl or git)
 [ "${SCENES:-}" = missing ] && export BAUDE_HIDE_DEPS=docker,kubectl,git
@@ -189,6 +197,16 @@ if [ "${SCENES:-}" = missing ]; then
     done
     exit 0
 fi
+if [ "${SCENES:-}" = restart-paused ]; then
+    # (a restart held by a chat at work (SENDNOW=1), its dialog open and See Thread pressed: the chat, its restart still
+    # paused; POINTER_BAUDE: what's pressed after, as the health light, beside the sidebar button)
+    size=1250x760
+    for mode in ${MODES:-light dark}; do
+        BAUDE_POINTER="left@${SEE:?SENDNOW=1 SEE=X:Y, where See Thread is} up wait=1500 ${POINTER_BAUDE:-}" shot restart-paused default "$mode" \
+            --session "$(id login)" --open waiting-for:restart --scene wait:6000
+    done
+    exit 0
+fi
 if [ "${SCENES:-}" = restart-toast ]; then
     # (Restart Daemon asked with a terminal open, which holds it: its toast, in Baude (☰ → Restart Daemon pressed) and
     # in Record. POINTER_BAUDE, POINTER_RECORD: something in it pressed after, as BAUDE_POINTER)
@@ -205,6 +223,24 @@ if [ "${SCENES:-}" = restart-toast ]; then
         app=$!
         limit "$app" "record-restart-toast $mode"
         wait "$app" 2>/dev/null && echo "drew record-restart-toast $mode" || echo "record-restart-toast $mode failed"
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = subagent-panes ]; then
+    # (four subagents running in another chat, "Tidy the login code", the third over at once: those running in a grid
+    # beside the open chat, as Meta lays them out; then the chat's own Subagents page, one open, its button in the header)
+    printf '%s' '{"folders": {"proj": "projects/sessions-proj"}, "chats": [{"key": "tidy", "folder": "proj", "title": "Tidy the login code", "prompts": ["Look into it with SUBAGENTS"]}], "answers": {}}' >"$sandbox/tidy.json"
+    tidy=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/tidy.json" | sed -E 's/.*"tidy":"([^"]+)".*/\1/')
+    pane() { printf '{"kind": "subagent", "subagent": "agent1_%s"%s}' "$1" "${2:-}"; }
+    over=', "chat": "Tidy the login code"'
+    grid='{"layout": {"column": [{"row": [{"pane": "chat"}, '$(pane 0)']}, {"row": ['$(pane 3)', '$(pane 2 "$over")']}]}}'
+    for mode in ${MODES:-light dark}; do
+        shot subagent-panes default "$mode" --session "$(id login)" --scene 'meta-tool:app_index:{"section": "subagents"}' \
+            --scene "meta-tool:set_layout:$grid" --scene "wait:${WAIT:-6000}"
+        shot subagent-page default "$mode" --session "$tidy" --page agents --scene open:agent1_0
+        # (its prompt looked for, the first thing in a transcript opened at its newest)
+        shot subagent-page-found default "$mode" --session "$tidy" --page agents --scene open:agent1_0 \
+            --scene "find:say what you find" --scene find-earlier --scene "wait:${WAIT:-6000}"
     done
     exit 0
 fi
@@ -227,6 +263,41 @@ if [ "${SCENES:-}" = panes ]; then
         --scene 'meta-tool:redo:{"action": "last"}' --scene 'meta-tool:set_layout:{"layout": {"row": [{"kind": "terminal"}]}}' \
         --scene 'meta-tool:undo:{"action": "last"}' --scene "meta-tool:layout:{}"
     wait "${drawing[@]}"
+    exit 0
+fi
+if [ "${SCENES:-}" = meta-themes ]; then
+    # (Meta's theme tools: a theme made and shown for a look, Settings left at Default; the look undone; the theme made
+    # again in other colours while it's shown, then that undone; one installed from a folder; and one shown whose making
+    # is undone. What each tool answered is in the log)
+    colours() {  # window words inside frame
+        printf '{"libadwaita": {"window_bg_color": {"$value": {"hex": "%s"}}, "window_fg_color": {"$value": {"hex": "%s"}}, "view_fg_color": {"$value": {"hex": "%s"}}, "view_bg_color": {"$value": {"hex": "%s"}}}, "baude": {"inside": {"$value": {"hex": "%s"}}, "frame": {"$value": {"hex": "%s"}}}}' "$1" "$2" "$2" "$3" "$3" "$4"
+    }
+    tokens() { printf '{"modifiers": {"theme": {"contexts": {"light": [%s], "dark": [%s]}}}}' "$1" "$2"; }
+    sepia=$(tokens "$(colours '#fdf6e3' '#3b3225' '#fffaf0' '#eee0c0')" "$(colours '#2b2418' '#eadfc8' '#332b1d' '#1f1a11')")
+    forest=$(tokens "$(colours '#e8f3e8' '#17301d' '#f6fbf6' '#cfe3cf')" "$(colours '#142018' '#d8ead9' '#1a2a1f' '#0e1811')")
+    make="meta-tool:create_theme:{\"name\": \"Sepia\", \"tokens\": $sepia, \"css\": \".user-bubble { border-radius: 2px; }\"}"
+    again="meta-tool:create_theme:{\"name\": \"Sepia\", \"tokens\": $forest}"
+    look='meta-tool:preview_theme:{"name": "Sepia"}' undo='meta-tool:undo:{"action": "last"}'
+    install="meta-tool:install_theme:{\"path\": \"$sandbox/themes/Forest\"}"
+    mkdir -p "$sandbox/themes/Forest" && printf '%s' "$forest" >"$sandbox/themes/Forest/tokens.json"
+    for mode in ${MODES:-light dark}; do
+        for scene in ${ONLY:-shown undone remade remade-undone installed gone older-undone looks-undone}; do
+            rm -rf "$XDG_DATA_HOME/baude/themes/Sepia" "$XDG_DATA_HOME/baude/themes/Forest"
+            case $scene in
+                shown) steps=("$make" "$look") ;;
+                undone) steps=("$make" "$look" "$undo") ;;
+                remade) steps=("$make" "$look" "$again") ;;
+                remade-undone) steps=("$make" "$look" "$again" "$undo") ;;
+                installed) steps=("$install" 'meta-tool:preview_theme:{"name": "Forest"}') ;;
+                # (the first making undone: the second stays; two looks undone, the first one first: Settings' again)
+                older-undone) steps=("$make" "$look" "$again" 'meta-tool:undo:{"action": "a1"}') ;;
+                looks-undone) steps=("$make" "$install" "$look" 'meta-tool:preview_theme:{"name": "Forest"}' 'meta-tool:undo:{"action": "a3"}' 'meta-tool:undo:{"action": "a4"}') ;;
+                gone) steps=("$make" "$look" 'meta-tool:undo:{"action": "a1"}' 'meta-tool:preview_theme:{"name": "Sepia"}') ;;
+            esac
+            args=(); for step in "${steps[@]}"; do args+=(--scene "$step"); done
+            shot "meta-theme-$scene" default "$mode" --session "$(id login)" --open meta "${args[@]}" --scene "wait:${WAIT:-4000}"
+        done
+    done
     exit 0
 fi
 if [ "${SCENES:-}" = meta ]; then

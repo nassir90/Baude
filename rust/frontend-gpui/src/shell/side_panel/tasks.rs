@@ -20,8 +20,9 @@ use client_core::{
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Task as GTask, Window,
-    anchored, deferred, div, point, prelude::FluentBuilder, px,
+    deferred, div, point, prelude::FluentBuilder, px,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
@@ -111,11 +112,11 @@ fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
         let token = ask.token;
         let task = shell.runtime.spawn(async move {
             let Some(client) = client else {
-                return core::TaskReply::Error("the server isn't there".into());
+                return core::TaskReply::Error(say("hosts.not_there", &[]));
             };
             tokio::time::timeout(Duration::from_secs(60), request.send(&client))
                 .await
-                .unwrap_or_else(|_| core::TaskReply::Error("the server didn't answer".into()))
+                .unwrap_or_else(|_| core::TaskReply::Error(say("hosts.no_answer", &[])))
         });
         cx.spawn(async move |this, cx| {
             let reply = task
@@ -1198,11 +1199,6 @@ fn run_page(
             if i > 0 {
                 card = card.child(sep(&theme));
             }
-            let color = match dot {
-                Dot::Working => theme.muted_foreground,
-                Dot::Waiting => theme.warning,
-                _ => theme.primary,
-            };
             let host = shell
                 .side
                 .tasks
@@ -1213,7 +1209,7 @@ fn run_page(
             card = card.child(
                 list_row(SharedString::from(format!("started:{id}")), true)
                     .cursor_pointer()
-                    .child(div().size(px(8.)).rounded_full().bg(color))
+                    .child(div().size(px(8.)).rounded_full().when_some(frontend_gpui::theme::dot_colour(dot, cx), |d, c| d.bg(c)))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground))
                     .on_click(cx.listener(move |shell, _, window, cx| {
@@ -1768,9 +1764,14 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                         .as_ref()
                         .is_some_and(|p| p.value == h.binding.value);
                     let h2 = h.clone();
+                    // (a model's, before its name)
+                    let mark = (form.var.kind == "model")
+                        .then(|| frontend_gpui::model_palette::icon(&h.binding.value, &h.shown(), 16.))
+                        .flatten();
                     card = card.child(
                         list_row(SharedString::from(format!("choice:{i}")), true)
                             .cursor_pointer()
+                            .children(mark.map(|m| m.text_color(theme.foreground)))
                             .child(div().flex_1().min_w_0().truncate().child(h.shown()))
                             .when(on, |el| {
                                 el.child(

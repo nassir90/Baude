@@ -453,7 +453,7 @@ impl Record {
                     .is_none_or(|t| *t != n.given)
             {
                 return self.toast(
-                    "What it changes isn't on the page as it was: nothing's changed",
+                    say("record.edit_moved_on", &[]),
                     window,
                     cx,
                 );
@@ -461,7 +461,7 @@ impl Record {
             let Some(nb) = self.notebook_mut() else { return };
             let Some(now) = record_meta::accepted_text(nb, edit) else {
                 return self.toast(
-                    "What it changes isn't on the page as it was: nothing's changed",
+                    say("record.edit_moved_on", &[]),
                     window,
                     cx,
                 );

@@ -4,6 +4,7 @@ import dev.baude.android.screenshots.Way
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,6 +37,8 @@ class ReconnectTest {
         @Volatile var gate: CountDownLatch? = null
         @Volatile var muted = 0 // (the channel that's gone dead)
         @Volatile var changes = false // (it takes a subscribe's changes)
+        @Volatile var traces = false // (its hello takes traces)
+        val traced = java.util.Collections.synchronizedList(ArrayList<String>()) // (as ops: those sent with a trace)
         @Volatile var subscribed: JSONObject? = null
         @Volatile private var current: Pair<Way, Way>? = null
 
@@ -61,10 +64,11 @@ class ReconnectTest {
                         if (op == "ping") return@forEachLine
                         if (op == "subscribe") subscribed = m
                         ops.add("$n:$op")
+                        if (m.has("trace")) traced.add("$n:$op")
                         if (muted == n) return@forEachLine
                         val r = when (op) {
                             "hello" -> JSONObject().put("op", "hello").put("server", JSONObject().put("id", "m-workshop").put("name", "workshop")
-                                .apply { if (changes) put("lists_changes", true) })
+                                .apply { if (changes) put("lists_changes", true); if (traces) put("traces", true) })
                             "subscribe" -> JSONObject().put("op", "sessions").put("sessions", org.json.JSONArray())
                             "attach" -> JSONObject().put("op", "attached").put("session", m.optString("session"))
                             else -> JSONObject().put("op", "error").put("error", "unsupported operation")
@@ -141,6 +145,7 @@ class ReconnectTest {
             started(host)
             until { host.subscribed != null }
             assertEquals(takes, host.subscribed!!.has("changes")) // (one from before would refuse a subscribe with it)
+            assertEquals(takes, host.subscribed!!.has("parts"))
             assertTrue(host.subscribed!!.getBoolean("archived"))
         }
     }
@@ -156,6 +161,27 @@ class ReconnectTest {
         until { got.get() != null }
         assertEquals("attached", got.get()!!.optString("op"))
         assertEquals(listOf("hello", "subscribe", "attach"), host.on(1))
+    }
+
+    /** Traced only by this link's own hello: not by the last one's, its host gone back to an older version since. */
+    @Test fun tracedOnlyOnceThisHelloTakesThem() {
+        val host = FakeHost().apply { traces = true }
+        val c = started(host)
+        until { c.state == "up" }
+        val first = attach(c)
+        until { first.get() != null }
+        assertTrue("1:attach" in host.traced)
+        assertFalse("1:hello" in host.traced)
+        host.traces = false
+        val gate = CountDownLatch(1)
+        host.gate = gate
+        host.kill()
+        until { host.opens == 2 }
+        val held = attach(c) // (made while the last hello's still what's known of it)
+        gate.countDown()
+        until { held.get() != null }
+        assertEquals(emptyList<String>(), host.traced.filter { it.startsWith("2:") })
+        assertEquals(1, host.on(2).count { it == "attach" })
     }
 
     @Test fun heldRefusedAfterHold() {

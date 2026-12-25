@@ -25,6 +25,10 @@
     "cant_read": "Can't update: the new version can't be read",
     "not_this_app": "Can't update: the new version isn't a build of this app",
     "other_key": "Can't update: the new version is signed with another key",
-    "status": "Updates"
+    "status": "Updates",
+    "apk_http": "the APK: HTTP {$code}",
+    "apk_other": "the APK isn't the one the feed says: {$got} of {$size} bytes, sha256 {$sum}",
+    "apk_refused": "the APK can't be installed: {$why}",
+    "apk_not_kept": "the APK not kept"
   }
 }

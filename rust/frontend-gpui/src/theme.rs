@@ -11,9 +11,95 @@ pub fn load(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, baude_
     match path {
         Some(path) if path.is_dir() => baude_theme::Theme::load_directory(path, version),
         Some(path) => baude_theme::Theme::load(path, version),
-        None => baude_theme::Theme::from_files("Default", None, None),
+        None => baude_theme::Theme::from_files(DEFAULT, None, None),
     }
 }
+
+/// load, for a theme picked to be drawn: one whose words can't be told from their background isn't.
+pub fn load_picked(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, String> {
+    let package = load(path).map_err(|e| e.to_string())?;
+    if package.legible() { Ok(package) } else { Err(client_core::copy::say("shared_settings.theme_faint", &[])) }
+}
+
+/// What's said of a theme that can't be drawn.
+pub fn refused(name: &str, why: &str) -> String {
+    client_core::copy::say("shared_settings.theme_refused", &[("name", name.into()), ("why", why.into())])
+}
+
+/// The theme an app starts in: the one at path; where that's Settings' and it can't be drawn, Default, and why said on
+/// stderr (a theme gone bad never keeps an app from starting).
+pub fn load_at_start(path: Option<&std::path::Path>, app: &str) -> Result<baude_theme::Theme, baude_theme::Error> {
+    or_default(path, client_core::themes::picked().as_deref(), app)
+}
+
+fn or_default(path: Option<&std::path::Path>, picked: Option<&std::path::Path>, app: &str) -> Result<baude_theme::Theme, baude_theme::Error> {
+    if path.is_none() || path != picked {
+        return load(path);
+    }
+    load_picked(path).or_else(|why| {
+        // (its folder's name: a package's file is in one)
+        let named = path.and_then(|p| if p.extension().is_some() { p.parent() } else { Some(p) }).and_then(|p| p.file_name());
+        eprintln!("{app}: {}", refused(&named.unwrap_or_default().to_string_lossy(), &why));
+        load(None)
+    })
+}
+
+/// What Meta does to the theme this app's windows draw: another shown for a look, its files written.
+#[derive(Clone, Default)]
+struct Shown {
+    /// The theme shown, and Settings' as it was put up: another picked since takes its place.
+    preview: Option<(String, Option<String>)>,
+    /// How often the files of the theme drawn have been written: drawn again each time.
+    written: u64,
+}
+
+impl Global for Shown {}
+
+/// The theme an app's windows draw, and how often its files have been written since it started.
+#[derive(Clone, Default, PartialEq)]
+pub struct Drawn {
+    pub name: Option<String>,
+    pub written: u64,
+}
+
+/// What's drawn now under Settings' theme `picked`: it, unless another's shown for a look.
+pub fn drawn(picked: Option<&str>, cx: &App) -> Drawn {
+    let shown = cx.try_global::<Shown>().cloned().unwrap_or_default();
+    let name = shown.preview.filter(|(_, over)| over.as_deref() == picked).map(|(name, _)| name);
+    Drawn { name: name.or_else(|| picked.map(str::to_owned)), written: shown.written }
+}
+
+/// The theme shown for a look in place of Settings'.
+pub fn previewed(picked: Option<&str>, cx: &App) -> Option<String> {
+    cx.try_global::<Shown>()?.preview.clone().filter(|(_, over)| over.as_deref() == picked).map(|(name, _)| name)
+}
+
+/// The theme of that name shown in every window in place of Settings' (picked); None: Settings' again.
+pub fn preview(name: Option<&str>, picked: Option<&str>, cx: &mut App) {
+    let shown = cx.default_global::<Shown>();
+    shown.preview = name.map(|name| (name.to_owned(), picked.map(str::to_owned)));
+}
+
+/// One shown for a look let go of once another theme's been picked in Settings since. now: Settings' as it's kept, asked
+/// only then (a window may not have heard of a pick made just before the look, and isn't to end it).
+pub fn preview_over(picked: Option<&str>, now: impl FnOnce() -> Option<String>, cx: &mut App) {
+    let over = cx.try_global::<Shown>().and_then(|s| s.preview.as_ref()).map(|(_, over)| over.clone());
+    if over.is_some_and(|over| over.as_deref() != picked && now() != over) {
+        preview(None, None, cx);
+    }
+}
+
+/// The files of the theme drawn were written: every window draws it again.
+pub fn written(cx: &mut App) {
+    cx.default_global::<Shown>().written += 1;
+}
+
+/// Told as either changes.
+pub fn follow_shown<T: 'static>(cx: &mut gpui::Context<T>, mut changed: impl FnMut(&mut T, &mut gpui::Context<T>) + 'static) {
+    cx.observe_global::<Shown>(move |this, cx| changed(this, cx)).detach();
+}
+/// The look without a theme's package.
+const DEFAULT: &str = "Default";
 
 /// A length the tokens give in px (gap.inside), whatever the theme's; 0 if it's none.
 pub fn px(path: &str) -> f32 {
@@ -128,6 +214,8 @@ fn apply_inner(
         light: package.palette(baude_theme::Mode::Light).colors.clone(),
         dark: package.palette(baude_theme::Mode::Dark).colors.clone(),
         tree: package.palette(baude_theme::Mode::Light).tokens.clone(),
+        terminal: terminal_colours(package),
+        name: package.name.clone().into(),
         asked: mode,
         shown: [ThemeMode::Light, ThemeMode::Dark].map(|asked| shown_mode(package, asked)),
     });
@@ -155,6 +243,7 @@ fn apply_inner(
         .and_then(|skin| skin.properties.get("scrollbars"))
         .and_then(|value| value.as_str())
         == Some("classic");
+    crate::working::take(package.look().working.clone(), cx);
     Theme::change(shown_mode(package, mode), window, cx);
     crate::accent::theme_loaded(cx);
     Ok(())
@@ -297,12 +386,45 @@ struct Tokens {
     /// The token tree, for the groups that are the same in light and dark (accent.*, git.*, signal.*, color.*: GTK's
     /// CSS names them by their hex), which the resolved colours leave out.
     tree: serde_json::Value,
+    /// A terminal's words and ground, light and dark, under a theme other than Default (terminal).
+    terminal: Option<[Ground; 2]>,
+    name: gpui::SharedString,
     /// The mode asked for, and the one drawn for each (light, dark): the same but for a theme light or dark in both.
     asked: ThemeMode,
     shown: [ThemeMode; 2],
 }
 
 impl Global for Tokens {}
+
+/// A terminal's words and what they're on, where the theme's CSS names either.
+type Ground = [Option<baude_theme::Color>; 2];
+
+/// Its CSS's terminal_fg_color and terminal_bg_color; None: Default, whose terminals have their own.
+fn terminal_colours(package: &baude_theme::Theme) -> Option<[Ground; 2]> {
+    use baude_theme::{Mode, stylesheet::Stylesheet};
+    (package.name != DEFAULT).then(|| {
+        [Mode::Light, Mode::Dark].map(|mode| {
+            // (a long stylesheet isn't read for colours it doesn't name)
+            if !package.gtk_stylesheet(mode).contains("terminal_") {
+                return [None, None];
+            }
+            let css = Stylesheet::of_theme(package, mode);
+            ["terminal_fg_color", "terminal_bg_color"].map(|name| css.color(name))
+        })
+    })
+}
+
+/// A terminal's words and ground under the theme drawn now: those its CSS names, else the window's. None: Default.
+pub fn terminal(cx: &App) -> Option<(Hsla, Hsla)> {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    let [fg, bg] = cx.try_global::<Tokens>()?.terminal?[usize::from(theme.mode.is_dark())];
+    Some((fg.map_or(theme.foreground, crate::skin::hsla), bg.map_or(theme.background, crate::skin::hsla)))
+}
+
+/// The theme drawn now, by its name; None: Default.
+pub fn shown_name(cx: &App) -> Option<gpui::SharedString> {
+    cx.try_global::<Tokens>().map(|t| t.name.clone()).filter(|n| n != DEFAULT)
+}
 
 /// A design token's colour by its path (`accent.blue`, `diff.removed-line`, `found.match`, `libadwaita.error_color`),
 /// for the mode drawn now (its alpha in it): as GTK's CSS has {path}. None: no such colour (or no theme applied yet).
@@ -337,9 +459,29 @@ fn fixed(tree: &serde_json::Value, path: &str) -> Option<Hsla> {
     Some(Rgba { r, g, b, a: alpha }.into())
 }
 
+/// A colour the same light and dark in every theme (base.tokens.json's own), where no theme's in hand.
+pub fn fixed_token(path: &str) -> Option<Hsla> {
+    let value = client_core::prefs::token(path)?.get("$value")?;
+    let alpha = value.get("alpha").and_then(client_core::prefs::TokenNode::as_f64).unwrap_or(1.) as f32;
+    Some(crate::faces::hex(value.get("hex")?.as_str()?).opacity(alpha))
+}
+
 /// token, or fallback where there's no such colour.
 pub fn token_or(path: &str, fallback: Hsla, cx: &App) -> Hsla {
     token(path, cx).unwrap_or(fallback)
+}
+
+/// A chat's dot, in every list of the desktop's (Sidebar: Status dot): the text's colour fainter as it works, the
+/// status tokens as it waits for you or is done; None: no dot.
+pub fn dot_colour(dot: client_core::desktop::Dot, cx: &App) -> Option<Hsla> {
+    use client_core::desktop::Dot;
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    match dot {
+        Dot::Working => Some(theme.foreground.opacity(0.55)),
+        Dot::Waiting => Some(token_or("status.waiting", theme.warning, cx)),
+        Dot::Done => Some(token_or("status.done", theme.primary, cx)),
+        Dot::Inactive => None,
+    }
 }
 
 /// A design token's number by its path (`markdown.quote-opacity`): a plain number's, or a dimension's px.
@@ -375,7 +517,7 @@ pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
 
 /// A colour that means something (added, removed, a pull request's state) as it reads on this ground: itself on the
 /// near-white and near-black ones it's picked for, moved toward the theme's ink on one between (IceWM's grey).
-pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
+pub fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
     use crate::accent::color;
     crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
 }
@@ -431,6 +573,75 @@ mod tests {
             assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
             assert_eq!(Theme::global(cx).background, dark);
         }).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_terminal_takes_the_themes_colours_but_not_defaults(cx: &mut gpui::TestAppContext) {
+        use super::{Theme, ThemeMode, apply, load, shown_name, terminal};
+
+        let paper = |css| baude_theme::Theme::from_files("Paper", Some(css), None).unwrap();
+        let plain = paper("@define-color window_bg_color #ffeedd;");
+        let named = paper("@define-color terminal_bg_color #102030;");
+        cx.update(|cx| {
+            gpui_kit::theme::init(cx);
+            apply(&load(None).unwrap(), ThemeMode::Light, None, cx).unwrap();
+            assert_eq!((terminal(cx), shown_name(cx)), (None, None));
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                apply(&plain, mode, None, cx).unwrap();
+                let theme = Theme::global(cx);
+                assert_eq!(terminal(cx), Some((theme.foreground, theme.background)));
+                assert_eq!(shown_name(cx).as_deref(), Some("Paper"));
+                // (the ground it names; its words still the window's)
+                apply(&named, mode, None, cx).unwrap();
+                let ground = crate::skin::hsla(baude_theme::Color([0x10, 0x20, 0x30, 0xff]));
+                assert_eq!(terminal(cx), Some((Theme::global(cx).foreground, ground)));
+            }
+        });
+    }
+
+    #[test]
+    fn a_theme_picked_that_cant_be_read_is_default_at_the_start() {
+        let root = tempfile::tempdir().unwrap();
+        let bad = root.path().join("bad.baudetheme");
+        std::fs::write(&bad, "not a package").unwrap();
+        assert_eq!(super::or_default(Some(&bad), Some(&bad), "test").unwrap().name, "Default");
+        // (one asked for on the command line isn't passed over)
+        assert!(super::or_default(Some(&bad), None, "test").is_err());
+        // (nor is one whose words are all but its background's colour drawn)
+        let faint = root.path().join("Faint");
+        std::fs::create_dir(&faint).unwrap();
+        let drawn = |words: &str, ground: &str| {
+            let colour = |hex: &str| serde_json::json!({"$value": {"hex": hex}});
+            // (the window's own ground isn't what the words are drawn on: frame and inside are)
+            let light = serde_json::json!({"libadwaita": {"window_fg_color": colour(words), "window_bg_color": colour("#808080")},
+                "baude": {"frame": colour(ground), "inside": colour(ground)}});
+            let tokens = serde_json::json!({"modifiers": {"theme": {"contexts": {"light": [light]}}}});
+            std::fs::write(faint.join("tokens.json"), tokens.to_string()).unwrap();
+            super::or_default(Some(&faint), Some(&faint), "test").unwrap().name
+        };
+        assert_eq!(drawn("#f0f0f0", "#fafafa"), "Default");
+        assert_eq!(drawn("#101010", "#202020"), "Default");
+        assert_eq!(drawn("#303030", "#fafafa"), "Faint");
+        assert_eq!(drawn("#808080", "#fafafa"), "Faint");
+    }
+
+    #[gpui::test]
+    fn a_theme_shown_for_a_look_goes_as_another_is_picked(cx: &mut gpui::TestAppContext) {
+        use super::{drawn, preview, previewed, written};
+        cx.update(|cx| {
+            assert_eq!(drawn(Some("XP"), cx).name.as_deref(), Some("XP"));
+            preview(Some("Sepia"), Some("XP"), cx);
+            assert_eq!(previewed(Some("XP"), cx).as_deref(), Some("Sepia"));
+            let before = drawn(Some("XP"), cx);
+            written(cx);
+            assert!(before.name.as_deref() == Some("Sepia") && drawn(Some("XP"), cx) != before);
+            assert_eq!((drawn(None, cx).name, previewed(None, cx)), (None, None));
+            // (another picked in Settings: the look's over, and doesn't come back with the first)
+            super::preview_over(None, || Some("XP".into()), cx);
+            assert!(previewed(Some("XP"), cx).is_some(), "a window that hasn't heard yet");
+            super::preview_over(None, || None, cx);
+            assert_eq!(drawn(Some("XP"), cx).name.as_deref(), Some("XP"));
+        });
     }
 
     #[test]

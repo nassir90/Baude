@@ -1,8 +1,8 @@
 //! Messages a chat's host keeps for it from another chat, sent it between its turns: a
 //! task's finished run told its Bot, and the answer of a chat it didn't wait on. Kept in its meta
 //! (reports) till it's taken, so a restart of the host sends them then; each sent once it's idle, with no permission
-//! and no ask of its tasks waiting on it and its subscription not disabled, one at a time, oldest first, as a message from its sender. One it can't
-//! take: tried again after AGAIN_S.
+//! and no ask of its tasks waiting on it and its subscription neither disabled nor used up, one at a time, oldest
+//! first, as a message from its sender. One it can't take: tried again after AGAIN_S.
 
 use baude_wire::types as wire;
 use serde_json::json;
@@ -108,6 +108,16 @@ fn give(server: &mut Server, sid: &str) {
     let Some(r) = s.meta.reports.iter().find(|r| r.access(server, s).is_ok()).cloned() else {
         return;
     };
+    // (its subscription out: kept till it's back, as its own queue is; the hour a refused one has begins again then)
+    if sessions::queue_paused(&dir, s) {
+        if r.retry.is_some()
+            && let Some(s) = server.sessions.get_mut(sid)
+        {
+            s.meta.reports.iter_mut().for_each(|x| x.retry = None);
+            let _ = s.save(&dir);
+        }
+        return;
+    }
     if stuck(&r, now()) {
         // (refused for an hour on end: let go of, the next one tried)
         let name = r.sender.as_ref().and_then(|s| s.name.clone()).unwrap_or_else(|| "someone".into());
@@ -124,8 +134,6 @@ fn give(server: &mut Server, sid: &str) {
         || s.busy
         || !s.asks.is_empty()
         || asking
-        // (its subscription disabled: kept till it's back, as its own queue is)
-        || sessions::subscription_off(&s.meta)
         || r.retry.unwrap_or(0.0) > now()
     {
         return;

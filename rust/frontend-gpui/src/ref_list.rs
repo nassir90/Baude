@@ -11,9 +11,10 @@ use client_core::{
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    UniformListScrollHandle, Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px, svg,
+    UniformListScrollHandle, Window, deferred, div, img, point, prelude::FluentBuilder, px, svg,
     uniform_list,
 };
+use gpui_kit::anchored;
 use gpui_kit::{
     ActiveTheme,
     input::{Enter, Escape, IndentInline, InputState, MoveDown, MovePageDown, MovePageUp, MoveUp},
@@ -331,18 +332,27 @@ pub fn keys<H: AtHost>(el: gpui::Stateful<gpui::Div>, input: &Entity<InputState>
         }))
 }
 
-/// The @ list over the box, its left on the @'s.
-pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>) -> Option<AnyElement> {
+/// Where the words a list's for are, from its mark at byte `at` to the caret: they may have gone onto another line.
+pub fn written(input: &InputState, at: usize) -> Option<gpui::Bounds<Pixels>> {
+    let mut words = input.bounds_for_offset(at)?;
+    if let Some(caret) = input.bounds_for_offset(input.cursor()) {
+        words.size.height = words.size.height.max(caret.bottom() - words.top());
+    }
+    Some(words)
+}
+
+/// The @ list by its line, its left on the @'s.
+pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, window: &Window, cx: &mut Context<H>) -> Option<AnyElement> {
     // (nothing of the name yet, with more to come: the foot and its dots, for a word and not a sentence)
     let coming = |l: &AtList| l.mark == '@' && this.names_loading() && l.typed.as_deref().is_some_and(|q| !q.trim().contains(' '));
     let l = this.at_list_ref().filter(|l| !l.shown.is_empty() || coming(l))?;
-    let spot = input.read(cx).bounds_for_offset(l.at)?;
+    let spot = written(input.read(cx), l.at)?;
     let input = input.clone();
     let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());
     let (shown, pick, live) = (l.shown.clone(), l.pick, l.live);
     let host = cx.entity().downgrade();
-    let height = (shown.len() as f32 * ROW_H).min(AT_HEIGHT);
-    let list = uniform_list("at-list", shown.len(), move |range, _, cx| {
+    let rows = shown.len();
+    let list = uniform_list("at-list", rows, move |range, _, cx| {
         range
             .map(|i| {
                 let (s, input) = (host.clone(), input.clone());
@@ -354,8 +364,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
             })
             .collect()
     })
-    .track_scroll(&l.scroll)
-    .h(px(height));
+    .track_scroll(&l.scroll);
     // (+'s: how many pages, or that none's named that yet (recordnotes'); the rest: matched out of all)
     let count = ref_search::list_foot(l.mark, l.matched, l.total);
     let moved = cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
@@ -369,7 +378,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
                 _ => {}
             }
         });
-    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, l.mark == '@' && this.names_loading(), |pop| pop.on_mouse_move(moved), cx))
+    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot, list, rows, count, l.mark == '@' && this.names_loading(), |pop| pop.on_mouse_move(moved), window, cx))
 }
 
 /// A name's card, the pointer over it in a page: its row as the lists draw it (logo, name,

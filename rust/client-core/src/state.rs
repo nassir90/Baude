@@ -43,6 +43,18 @@ pub struct AppState {
     pub settings: Settings,
     /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
     pub unanswered: std::collections::BTreeSet<String>,
+    /// Goes up with each change but those that are only of what's in a chat (DesktopUpdate::in_a_chat): while it's the
+    /// same, the hosts' lists of chats are, and what's made of them needn't be made again (BaudeInternal#582).
+    pub listings: u64,
+}
+
+/// A list of a host's chats on its way in parts (Sessions' more).
+#[derive(Default)]
+pub(crate) struct Listing {
+    /// The chats its parts have had.
+    told: BTreeSet<String>,
+    /// Those said to have changed or gone meanwhile: a part that's still to come has them as they were.
+    newer: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -53,6 +65,8 @@ pub struct HostState {
     pub chats: Vec<Session>,
     /// Its chats have come on the connection there's now: one missing from them isn't there.
     pub chats_listed: bool,
+    /// Its chats coming in parts: what's come so far.
+    pub(crate) listing: Option<Listing>,
     pub inbox: Vec<InboxAsk>,
     /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
     pub inbox_listed: bool,
@@ -133,6 +147,13 @@ pub enum DesktopUpdate {
     AppTool(AppToolEvent),
     /// Everyone at the host's chats now.
     Presence(Box<PresenceNow>),
+}
+
+impl DesktopUpdate {
+    /// Only what's in a chat: its messages, its tasks and queue. No list of chats says anything of it.
+    pub fn in_a_chat(&self) -> bool {
+        matches!(self, Self::Claude(_) | Self::Transcript(_) | Self::Tasks(_) | Self::TaskRun(_) | Self::QueueChanged(_) | Self::AppTool(_))
+    }
 }
 
 /// What a host relays of a chat's app tools (apptools.rs): a relay opened (mcp_open, its chat and server's name), a
@@ -348,6 +369,19 @@ impl HostState {
         Some(say("chat_notes.resumed_from", &[("reason", say(reason, &[]).into())]))
     }
 
+    /// Its chats as last said, but for those changed (some of them new) and those gone: newest first, as it says them.
+    fn listed_since(&self, changed: Option<Vec<Session>>, gone: Option<Vec<String>>) -> Vec<Session> {
+        let mut changed: BTreeMap<String, Session> =
+            changed.unwrap_or_default().into_iter().map(|chat| (chat.id.clone(), chat)).collect();
+        let gone: BTreeSet<String> = gone.unwrap_or_default().into_iter().collect();
+        let kept = self.chats.iter().filter(|chat| !gone.contains(&chat.id));
+        let mut chats: Vec<Session> = kept.map(|chat| changed.remove(&chat.id).unwrap_or_else(|| chat.clone())).collect();
+        chats.extend(changed.into_values());
+        let said = |chat: &Session| chat.said.as_ref().and_then(Option::as_ref).and_then(|at| at.as_f64()).unwrap_or(0.0);
+        chats.sort_by(|a, b| said(b).total_cmp(&said(a)));
+        chats
+    }
+
     /// Its connection lost: the chats open here with their agent running, looked at again as it's back.
     pub(crate) fn lose_running(&mut self) {
         let running = |c: &&Session| self.attached.contains_key(&c.id) && !matches!(c.state, None | Some(SessionState::Stopped));
@@ -363,7 +397,33 @@ impl HostState {
                 if let Some(info) = frame.server {
                     self.info = Some(info);
                 }
-                if let Some(mut chats) = frame.sessions {
+                let mut changed = (frame.changed, frame.gone);
+                let since = matches!(changed, (Some(_), _) | (_, Some(_)))
+                    && frame.sessions.is_none()
+                    && (self.chats_listed || self.listing.is_some() || frame.more.is_some());
+                let mut whole = None;
+                if frame.sessions.is_some() {
+                    self.listing = None;
+                } else if let Some(more) = frame.more {
+                    let mut listing = self.listing.take().unwrap_or_default();
+                    let part = changed.0.get_or_insert_default();
+                    listing.told.extend(part.iter().map(|chat| chat.id.clone()));
+                    part.retain(|chat| !listing.newer.contains(&chat.id));
+                    if more {
+                        self.listing = Some(listing);
+                    } else {
+                        whole = Some(listing);
+                    }
+                } else if let Some(listing) = &mut self.listing {
+                    listing.newer.extend(changed.0.iter().flatten().map(|chat| chat.id.clone()));
+                    listing.newer.extend(changed.1.iter().flatten().cloned());
+                }
+                if let Some(mut chats) = if since { Some(self.listed_since(changed.0, changed.1)) } else { frame.sessions } {
+                    // (all its parts come: one kept from before that's in none of them is gone)
+                    if let Some(Listing { told, newer }) = whole {
+                        chats.retain(|chat| told.contains(&chat.id) || newer.contains(&chat.id));
+                    }
+                    let listed = self.listing.is_none();
                     // (this machine's own host's chats listed only kept too: no head lists them from the disk now, the
                     // host does: plain_chats)
                     let _ = own_daemon;
@@ -383,6 +443,8 @@ impl HostState {
                         self.tasks.remove(*id);
                         self.turn_ended.remove(*id);
                     }
+                    // (and its subagents')
+                    self.transcripts.retain(|id, _| of_agent(id).is_none_or(|(chat, _)| current.contains(chat)));
                     self.task_runs.retain(|(session, _), _| {
                         !old.contains_key(session) || current.contains(session.as_str())
                     });
@@ -401,7 +463,7 @@ impl HostState {
                             self.gone.remove(&chat.id);
                         }
                     }
-                    for id in std::mem::take(&mut self.running_as_lost) {
+                    for id in if listed { std::mem::take(&mut self.running_as_lost) } else { Default::default() } {
                         if chats.iter().any(|c| c.id == id && c.state == Some(SessionState::Stopped)) {
                             self.gone.entry(id).or_insert(Gone::Lost);
                         }
@@ -411,7 +473,7 @@ impl HostState {
                     let was_stopped: BTreeSet<_> = self.chats.iter().filter(|c| stopped(c)).map(|c| c.id.clone()).collect();
                     self.gone.retain(|id, _| chats.iter().any(|c| &c.id == id && (stopped(c) || !was_stopped.contains(id))));
                     self.chats = chats;
-                    self.chats_listed = true;
+                    self.chats_listed = listed;
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
@@ -473,6 +535,14 @@ impl HostState {
                 self.accept_queue(&frame.session, frame.queue);
             }
             DesktopUpdate::Attached(mut frame) => {
+                // (ahead of the part of the list it's in: a Bot rotated since it was last listed has its old
+                // conversation let go of now, not what's read of the new one as that part comes)
+                if let Some(chat) = frame.session.as_ref().filter(|_| self.listing.is_some())
+                    && self.chats.iter().find(|kept| kept.id == chat.id).map(|kept| &kept.rotated) != Some(&chat.rotated)
+                {
+                    let changed = Sessions { changed: Some(vec![chat.clone()]), ..Default::default() };
+                    self.apply(DesktopUpdate::Sessions(Box::new(changed)), own_daemon)?;
+                }
                 if let Some(chat) = &frame.session {
                     let id = chat.id.clone();
                     self.chat_drafts
@@ -489,8 +559,12 @@ impl HostState {
             }
             DesktopUpdate::Transcript(frame) => {
                 let chunk = TranscriptChunk::try_from(&*frame)?;
+                let of = match &frame.agent {
+                    Some(file) => agent_transcript(&frame.session, file),
+                    None => frame.session,
+                };
                 self.transcripts
-                    .entry(frame.session)
+                    .entry(of)
                     .or_default()
                     .insert(chunk);
             }
@@ -556,7 +630,7 @@ pub enum LiveKind {
 
 /// A live message as it's held: its JSON text, shared, read when it's wanted. Held read (as a Value), a chat's took
 /// up to 4 times as much.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveMessage {
     pub kind: LiveKind,
     json: std::sync::Arc<str>,
@@ -594,6 +668,15 @@ impl LiveMessage {
         (self.kind == LiveKind::Said).then(|| self.read::<Said>())?.map(|said| said.uuid).filter(|id| !id.is_empty())
     }
 
+    /// Its JSON text, as it's kept across a restart (from_json).
+    pub(crate) fn json(&self) -> &str {
+        &self.json
+    }
+
+    pub(crate) fn from_json(text: &str) -> Option<Self> {
+        Some(Self::from(&serde_json::from_str::<Value>(text).ok()?))
+    }
+
     pub(crate) fn starts_new(&self) -> bool {
         #[derive(Deserialize)]
         struct Noted {
@@ -615,6 +698,17 @@ impl LiveMessage {
     }
 }
 
+/// What a subagent's transcript is held by among its host's chats' (HostState::transcripts): its chat's id and its
+/// file's name, which no chat's id is.
+pub fn agent_transcript(chat: &str, file: &str) -> String {
+    format!("{chat}/{file}")
+}
+
+/// The chat and the file of one held by that; None, a chat's own.
+pub fn of_agent(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+}
+
 #[derive(Clone, Default)]
 pub struct Transcript {
     /// Raw JSONL byte ranges, including earlier pages loaded out of order. Ranges never overlap.
@@ -627,6 +721,9 @@ pub struct Transcript {
     pub live: Vec<LiveMessage>,
     /// How many of live's first frames have had their spent deltas let go (settle).
     pub settled: usize,
+    /// It's been opened at its newest page, not read on from what was held: a page further back that adjoins nothing is
+    /// from before that, and let go of, but for the one that ends here (what's between passed over: opening).
+    pub at_newest: Option<u64>,
     /// Shared by snapshots until existing frames or persisted bytes are discarded.
     /// Appending and settling spent deltas preserve incremental readers' positions.
     pub revision: std::sync::Arc<()>,
@@ -697,6 +794,65 @@ mod settle_tests {
         assert!(transcript.live[0].read::<Value>().is_none());
         transcript.clear_live();
         assert!(transcript.live.is_empty() && transcript.settled == 0);
+    }
+
+    #[test]
+    fn a_listing_of_whats_changed_is_the_whole_one_as_it_would_be() {
+        let listed = |frame: Value| DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()));
+        let chat = |id: &str, said: u32, title: &str| serde_json::json!({"id": id, "said": said, "title": title});
+        let mut host = HostState::default();
+        // (before it's said them all, what's changed is nothing to go by)
+        host.apply(listed(serde_json::json!({"op": "sessions", "changed": [chat("x", 9, "X")]})), false).unwrap();
+        assert!(host.chats.is_empty() && !host.chats_listed);
+        host.apply(listed(serde_json::json!({"op": "sessions", "sessions": [chat("c", 3, "C"), chat("b", 2, "B"), chat("a", 1, "A")]})), false).unwrap();
+        host.transcripts.entry("b".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.transcripts.entry("c".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.apply(listed(serde_json::json!({"op": "sessions", "changed": [chat("a", 5, "A2"), chat("d", 4, "D")], "gone": ["c"]})), false).unwrap();
+        let now: Vec<_> = host.chats.iter().map(|c| (c.id.as_str(), c.title.as_ref().unwrap().as_deref().unwrap())).collect();
+        assert_eq!(now, [("a", "A2"), ("d", "D"), ("b", "B")]);
+        assert!(host.transcripts.contains_key("b") && !host.transcripts.contains_key("c"), "a chat gone takes its transcript");
+        // (what the host is, alone: its chats as they were)
+        host.apply(listed(serde_json::json!({"op": "sessions", "server": {"id": "h"}})), false).unwrap();
+        assert_eq!(host.chats.len(), 3);
+    }
+
+    #[test]
+    fn a_listing_in_parts_adds_to_whats_there_and_ends_with_only_what_it_had() {
+        let listed = |frame: Value| DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()));
+        let chat = |id: &str, said: u32, title: &str| serde_json::json!({"id": id, "said": said, "title": title});
+        let now = |host: &HostState| host.chats.iter().map(|c| format!("{} {}", c.id, c.title.clone().flatten().unwrap())).collect::<Vec<_>>();
+        let mut host = HostState::default();
+        host.apply(listed(serde_json::json!({"op": "sessions", "sessions": [chat("old", 9, "Old"), chat("a", 1, "A")]})), false).unwrap();
+        host.transcripts.entry("a".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.chats_listed = false; // (its connection lost, and back)
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": true, "changed": [chat("d", 8, "D"), chat("c", 7, "C")]})), false).unwrap();
+        assert_eq!(now(&host), ["old Old", "d D", "c C", "a A"], "what was there stays till they've all come");
+        assert!(!host.chats_listed);
+        // (said meanwhile, ahead of the part that has them as they were)
+        host.apply(listed(serde_json::json!({"op": "sessions", "changed": [chat("b", 10, "B2")], "gone": ["e"]})), false).unwrap();
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": true, "changed": [chat("b", 6, "B"), chat("e", 5, "E")]})), false).unwrap();
+        assert!(!host.chats_listed);
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": false, "changed": [chat("a", 1, "A")]})), false).unwrap();
+        assert_eq!(now(&host), ["b B2", "d D", "c C", "a A"]);
+        assert!(host.chats_listed && host.transcripts.contains_key("a"));
+    }
+
+    #[test]
+    fn a_bot_rotated_while_away_keeps_whats_read_of_its_new_conversation_as_its_list_comes() {
+        let listed = |frame: Value| DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()));
+        let bot = |rotated: u32| serde_json::json!({"id": "bot", "said": 1, "rotated": rotated});
+        let mut host = HostState::default();
+        host.apply(listed(serde_json::json!({"op": "sessions", "sessions": [bot(1)]})), false).unwrap();
+        host.transcripts.entry("bot".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.chats_listed = false; // (its connection lost, and back)
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": true, "changed": []})), false).unwrap();
+        let attached = serde_json::json!({"op": "attached", "session": bot(2)});
+        host.apply(DesktopUpdate::Attached(Box::new(serde_json::from_value(attached).unwrap())), false).unwrap();
+        assert!(host.transcripts.get("bot").is_none_or(|t| t.held().is_none()), "the old conversation's");
+        host.transcripts.entry("bot".into()).or_default().seed_bytes(0, 4, b"{ }\n".to_vec());
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": false, "changed": [bot(2)]})), false).unwrap();
+        assert_eq!(host.transcripts["bot"].held(), Some((0, 4)));
+        assert!(host.attached.contains_key("bot") && host.chats_listed);
     }
 
     #[test]
@@ -810,6 +966,41 @@ mod settle_tests {
         let another = row("z");
         transcript.seed_bytes(0, another.len() as u64, another.clone().into_bytes());
         assert_eq!(left(&transcript), ["c"]);
+    }
+
+    /// BaudeInternal#803: what's held starts part way through a long line (a big file an agent read), and its host's
+    /// answer to the page before goes on past that line's end, as it sends whole lines, 512 KB at a time.
+    #[test]
+    fn earlier_pages_come_on_through_a_line_longer_than_a_page() {
+        use crate::chat::{Newest, TRANSCRIPT_PAGE};
+        let row = |id: &str, long: usize| format!("{}\n", serde_json::json!({"type": "user", "uuid": id, "message": {"content": "r".repeat(long)}}));
+        let file = row("first", 10) + &row("long", 1_620_000) + &row("last", 60);
+        let (file, size) = (file.as_bytes(), file.len() as u64);
+        // (chat.rs read_page_before, of daemon-core state.rs read_lines: read a page at a time till there's a line's end,
+        // then sent up to the last; what's left of the page asked for from there)
+        let read = |t: &mut Transcript, mut from: u64, before: u64| {
+            while from < before {
+                let mut to = from;
+                while to < size && !file[from as usize..to as usize].contains(&b'\n') {
+                    to = (to + before - from).min(size);
+                }
+                let sent = file[from as usize..to as usize].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+                t.seed_bytes(from, size, file[from as usize..from as usize + sent].to_vec());
+                from += sent as u64;
+            }
+        };
+        let mut t = Transcript { at_newest: Some(0), ..Default::default() };
+        let Newest { from, rest } = Newest::of(size);
+        read(&mut t, from, size);
+        let first = t.held().unwrap().0;
+        read(&mut t, rest, first);
+        assert_eq!(t.held(), Some((rest, size)));
+        while let Some((first, _)) = t.held().filter(|(first, _)| *first > 0) {
+            read(&mut t, first.saturating_sub(TRANSCRIPT_PAGE), first);
+            assert!(t.held().unwrap().0 < first, "nothing earlier than {first} came");
+        }
+        assert_eq!(t.held(), Some((0, size)));
+        assert_eq!(t.chunks.values().flat_map(|c| c.bytes.iter().copied()).collect::<Vec<_>>(), file);
     }
 
     #[test]
@@ -1045,9 +1236,34 @@ impl Transcript {
         *self = Self { live: std::mem::take(&mut self.live), ..Self::default() };
     }
 
-    /// What's held of it, if anything: from the first byte of its first page to the end of its last.
+    /// What's held of it, if anything, up to its end: from where all of it is there to the end of its last page.
     pub fn held(&self) -> Option<(u64, u64)> {
-        Some((*self.chunks.keys().next()?, self.chunks.values().next_back()?.next))
+        let end = self.chunks.values().next_back()?.next;
+        Some((self.unbroken().0?.offset, end))
+    }
+
+    /// The bytes held from there on.
+    pub(crate) fn from(&self, from: u64) -> Vec<u8> {
+        self.chunks.values().filter(|c| c.next > from).flat_map(|c| &c.bytes[from.saturating_sub(c.offset) as usize..]).copied().collect()
+    }
+
+    /// What's not held yet just before that, an earlier page being there already: from, to.
+    pub fn hole(&self) -> Option<(u64, u64)> {
+        let (first, before) = self.unbroken();
+        Some((before?.next, first?.offset))
+    }
+
+    /// The first of the pages its end follows on from with none missing, and the page before the one that is.
+    fn unbroken(&self) -> (Option<&TranscriptChunk>, Option<&TranscriptChunk>) {
+        let mut pages = self.chunks.values().rev();
+        let mut first = pages.next();
+        for page in pages {
+            if first.is_some_and(|f| page.next < f.offset) {
+                return (first, Some(page));
+            }
+            first = Some(page);
+        }
+        (first, None)
     }
 
     /// Raw transcript bytes read directly from local disk, from offset, the file size long.
@@ -1063,7 +1279,22 @@ impl Transcript {
         });
     }
 
-    fn insert(&mut self, mut chunk: TranscriptChunk) {
+    pub(crate) fn insert(&mut self, mut chunk: TranscriptChunk) {
+        // (one past the end of what's held, what came between not read: a chat grown far since it was last looked at,
+        // opened at its newest. What's older is let go of, to be read again as it's scrolled up to: kept, it would
+        // read as if nothing came between)
+        let held = self.held().filter(|_| !chunk.bytes.is_empty());
+        if held.is_some_and(|(_, end)| chunk.offset > end) {
+            self.chunks.clear();
+            self.revision = Default::default();
+        } else if let (Some((first, _)), Some(passed)) = (held, self.at_newest)
+            && chunk.next < first
+            && chunk.next != passed
+            && !self.chunks.values().any(|old| old.offset <= chunk.next && old.next >= chunk.offset)
+        {
+            // (asked for before that, of what was held then: on its own here, it'd read as what the newest follows)
+            return;
+        }
         // A shorter file or conflicting bytes at the same offset invalidate the old history.
         if chunk.size < self.size
             || self.chunks.values().any(|old| {
@@ -1093,6 +1324,9 @@ impl Transcript {
             && !self.chunks.values().any(|old| old.next == chunk.offset)
             // (the newline ending the page doesn't count: a page before what's held ends where a line starts)
             && let Some(at) = chunk.bytes[..chunk.bytes.len().saturating_sub(1)].iter().position(|b| *b == b'\n')
+            // (nor a line what's held starts part way through, or right after: the page brings more of it, and goes on
+            // past its end, as its host sends whole lines. Dropped, nothing earlier ever came)
+            && self.chunks.range(chunk.offset + 1..=chunk.offset + at as u64 + 1).next().is_none()
         {
             chunk.offset += at as u64 + 1;
             chunk.bytes = Arc::from(&chunk.bytes[at + 1..]);
@@ -1234,7 +1468,7 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
 }
 
 /// A chat taken off the list while its host was away: when it was last updated, that it
-/// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
+/// was dead, when it was hidden. Back once its host is, or it's updated since.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HiddenChat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1571,8 +1805,9 @@ pub struct ViewState {
     /// The group each chat's been put in, by its id ("" for none), over the one it was started in (settings'
     /// chat_groups, as the window last read them).
     pub chat_groups: BTreeMap<String, String>,
-    /// Chats of hosts not there that were taken off the list (Delete): not listed while their host's away.
-    pub hidden_chats: BTreeSet<String>,
+    /// Chats of hosts not there that were taken off the list (Delete; settings' hidden_remote): not listed while
+    /// their host's away.
+    pub hidden_remote: BTreeMap<String, HiddenChat>,
     pub sidebar_hosts: BTreeSet<String>,
     pub sidebar_grouping: SidebarGrouping,
     pub inbox_hosts: BTreeSet<String>,

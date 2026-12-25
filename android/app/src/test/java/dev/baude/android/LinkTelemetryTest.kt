@@ -125,6 +125,14 @@ class LinkTelemetryTest {
     }
 
     /** A connection whose host answers hello and then its stream ends: an up row, then a down row saying so. */
+    @Test fun aHostYouHaveNotNamedIsCalledByItsOwnNameThenItsAddress() {
+        val conn = Connection(ctx, Place.Direct(Host(id = "h2", name = "", user = "u", address = "192.168.1.5")),
+            identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = {})
+        assertEquals("192.168.1.5", conn.named())
+        conn.info = Msg.Info(name = "studio")
+        assertEquals("studio", conn.named())
+    }
+
     @Test fun connectionDropTold() {
         LinkLog.take()
         val pipe = object : Pipe {

@@ -206,7 +206,7 @@ pub fn search<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Entity<In
 /// Keep long menus scrollable wherever a searchable host list is used.
 pub fn dropdown(id: &str, list: Div, look: crate::prefs_kit::Look, width: f32) -> gpui::Stateful<Div> {
     use gpui::IntoElement;
-    crate::prefs_kit::drop_list(vec![list.into_any_element()], look, width)
+    crate::prefs_kit::drop_panel(vec![list.into_any_element()], look, width)
         .id(SharedString::from(format!("host-options-{id}")))
         .max_h(px(420.)).overflow_y_scroll()
 }
@@ -217,7 +217,6 @@ pub fn picker(
     search: &Entity<InputState>,
     choices: impl Fn() -> (Vec<Item>, String) + 'static,
     pick: impl Fn(String, &mut Window, &mut App) + 'static,
-    toggle: impl Fn(bool, &mut App) + 'static,
     cx: &App,
 ) -> Popover {
     let field = search.clone();
@@ -231,7 +230,6 @@ pub fn picker(
             if *open {
                 reset.update(cx, |s, cx| s.set_value("", window, cx));
             }
-            toggle(*open, cx);
         })
         .content(move |_, _, cx| {
             let (items, selected) = choices();

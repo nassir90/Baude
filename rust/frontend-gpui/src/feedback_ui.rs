@@ -167,7 +167,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child("×")
+                        .child(kit::icon("adwaita/window-close-symbolic.svg", 12.).text_color(gpui::white()))
                         .cursor_pointer()
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
@@ -201,7 +201,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
         .on_click(cx.listener(|this: &mut H, _, _, cx| start_capture(this, cx)));
     // (the host's button in the corner: Baude's dictation; else Save)
     let action = this.feedback_note_action(&note, cx).unwrap_or_else(|| {
-        kit::round_button("feedback-corner-save", "↑")
+        kit::icon_button("feedback-corner-save", "lucide/arrow-up.svg", say("common.save", &[]))
             .on_click(cx.listener(|this: &mut H, _, _, cx| save(this, cx)))
             .into_any_element()
     });
@@ -287,7 +287,11 @@ pub fn save<H: FeedbackHost>(this: &mut H, cx: &mut Context<H>) {
     if !draft.can_save() {
         return;
     }
-    let context = this.feedback_context(draft.send_transcript, cx);
+    let mut context = this.feedback_context(draft.send_transcript, cx);
+    // (what's said of how it looks is of the theme it's under)
+    if let Some(theme) = crate::theme::shown_name(cx) {
+        context.insert(0, format!("- theme: {theme}"));
+    }
     let files = feedback::note_files(&draft, &context, accent(Look::of(cx)));
     let task = cx.background_executor().spawn(async move { (feedback::issues_repo(), feedback::save(files)) });
     cx.spawn(async move |weak, cx| {
@@ -403,7 +407,7 @@ pub fn take_capture<H: FeedbackHost>(this: &mut H, window: &mut Window, cx: &mut
                 this.feedback_show(Some(Shown::Marks), cx);
                 cx.notify();
             }
-            None => this.feedback_toast("Couldn't capture the window".into(), None, 4, cx),
+            None => this.feedback_toast(say("feedback.not_captured", &[]), None, 4, cx),
         });
     })
     .detach();

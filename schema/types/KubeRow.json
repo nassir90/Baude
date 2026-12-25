@@ -12,8 +12,26 @@
     },
     "keys": {
       "type": "array",
-      "items": {},
-      "description": "Each column's sort key: a number, a list of numbers or text."
+      "items": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Each column's sort key: a number, a list of numbers compared in turn, text, or null for nothing (last)."
     },
     "tones": {
       "type": "array",

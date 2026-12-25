@@ -108,14 +108,14 @@ pub(super) trait Act: 'static {
 
 pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>>) -> gpui::Div {
     let ink = theme.popover_foreground;
-    let button = |id: &'static str, tip: &'static str, color: gpui::Hsla, hover: gpui::Hsla| {
-        view::row().id(id).role(gpui::Role::Button).aria_label(tip)
+    let button = |id: &'static str, tip: String, color: gpui::Hsla, hover: gpui::Hsla| {
+        view::row().id(id).role(gpui::Role::Button).aria_label(tip.clone())
             .size(px(28.)).justify_center().rounded(px(7.))
-            .cursor_pointer().bg(color)
+            .cursor_pointer().bg(color).children(gpui_kit::scene::named(id))
             .hover(move |el| el.bg(hover))
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
     };
-    let pause = button("voice-pause", if look.paused { "Resume transcription" } else { "Pause transcription" },
+    let pause = button("voice-pause", if look.paused { say("voice.resume", &[]) } else { say("voice.pause", &[]) },
         theme.primary.opacity(0.1), theme.primary.opacity(0.2))
         .map(|el| if look.paused {
             el.child(prefs_kit::icon("adwaita/media-playback-start-symbolic.svg", 16.).text_color(theme.primary))
@@ -125,20 +125,20 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             })))
         })
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.pause(cx)));
-    let tip = if look.status.is_some() { "Dismiss" } else { "Cancel transcription" };
+    let tip = if look.status.is_some() { say("code_apart.dismiss", &[]) } else { say("voice.cancel", &[]) };
     let end = button("voice-cancel", tip, theme.danger.opacity(0.1), theme.danger.opacity(0.2))
         .child(prefs_kit::icon("adwaita/window-close-symbolic.svg", 16.).text_color(theme.danger))
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.end(cx)));
     let controls = view::row().w_full().gap(px(6.))
         .map(|row| match look.status {
             Some(status) => row.child(end).child(div().flex_1().child(match status {
-                Status::Short => "Sent without its last words.",
-                Status::NotSent => "Not sent. No words heard.",
+                Status::Short => say("voice.sent_short", &[]),
+                Status::NotSent => say("voice.not_sent", &[]),
             })),
             None => row.child(pause).child(end),
         })
         .when(look.can_send && look.status.is_none(), |row| {
-            let send = button("voice-send", "Send and keep dictating", theme.primary, theme.primary_hover)
+            let send = button("voice-send", say("voice.send_and_go_on", &[]), theme.primary, theme.primary_hover)
                 .child(prefs_kit::icon("baude/baude-return-symbolic.svg", 16.).text_color(theme.primary_foreground))
                 .when_some(acts.clone(), |el, a| el.on_click(move |ev, _, cx| {
                     // In the viewer, ↵ appears where the mic was. Ignore the second click of a double-click.
@@ -147,7 +147,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             row.child(div().flex_1()).child(send)
         });
     let switch = |id: &'static str| {
-        view::row().id(id).w_full().when(look.status.is_none(), |row| {
+        view::row().id(id).w_full().children(gpui_kit::scene::named(id)).when(look.status.is_none(), |row| {
             row.cursor_pointer().hover(|el| el.text_color(theme.primary))
                 .when_some(acts.clone(), |el, a| el.on_click(move |_, window, cx| a.choose(window, cx)))
         })
@@ -229,7 +229,7 @@ pub(super) fn open_sessions(
         display_id: display.map(|d| d.id()),
         titlebar: None,
         is_resizable: false,
-        focus: true,
+        focus: !client_core::dock::kept_off(),
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         ..Default::default()
     }, move |window, cx| {

@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -94,52 +95,16 @@ import java.util.Date
 import java.util.Locale
 
 /** A picture or silent looping video of an ask's, fetched (inbox_picture): its bitmap (still images, GIF fallback),
- * its raw bytes (animated GIFs, MP4 videos, and the large view), and its MIME type. */
+ * its raw bytes (animated GIFs, and the large view), its MIME type; a video's in file, not in memory (no bytes). */
 const val TALLEST = 0.5f
 
-class AskPicture(bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "") {
+class AskPicture(bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "", val file: java.io.File? = null) {
     /** (null: a video's, or one let go while it wasn't on screen: `Inbox.trim`) */
     var bitmap by mutableStateOf(bitmap)
     /** Its height over its width, as it was decoded: kept when its bitmap's let go. */
     val ratio: Float? = bitmap?.takeIf { it.width > 0 && it.height > 0 }?.let { it.height.toFloat() / it.width }
     val isVideo: Boolean get() = mime == "video/mp4"
     val isGif: Boolean get() = mime == "image/gif"
-    /** A video's (width, height) as it's shown, as its bytes say (mp4Size). */
-    val videoSize: Pair<Int, Int>? by lazy { if (isVideo) mp4Size(bytes) else null }
-}
-
-/** (width, height) an MP4's video is shown at: its first track with a size, tkhd's,
- * turned a quarter as its matrix has it (a phone's portrait clip); null if its bytes don't say. */
-internal fun mp4Size(b: ByteArray): Pair<Int, Int>? {
-    fun u32(i: Int) = ((b[i].toLong() and 0xFF) shl 24) or ((b[i + 1].toLong() and 0xFF) shl 16) or
-        ((b[i + 2].toLong() and 0xFF) shl 8) or (b[i + 3].toLong() and 0xFF)
-    fun boxes(start: Int, end: Int): List<Triple<String, Int, Int>> {
-        val out = ArrayList<Triple<String, Int, Int>>()
-        var i = start.toLong()
-        while (i + 8 <= end) {
-            var size = u32(i.toInt())
-            var head = 8
-            if (size == 1L) { size = (u32(i.toInt() + 8) shl 32) or u32(i.toInt() + 12); head = 16 }
-            else if (size == 0L) size = end - i
-            if (size < head) break
-            out.add(Triple(String(b, i.toInt() + 4, 4, Charsets.ISO_8859_1), (i + head).toInt(), minOf(i + size, end.toLong()).toInt()))
-            i += size
-        }
-        return out
-    }
-    try {
-        for ((moov, at, end) in boxes(0, b.size)) if (moov == "moov") for ((trak, ta, te) in boxes(at, end)) if (trak == "trak") {
-            for ((tkhd, ka, _) in boxes(ta, te)) if (tkhd == "tkhd") {
-                val m = ka + if (b[ka].toInt() == 1) 52 else 40 // (its matrix, past version 1's 64-bit times or 0's)
-                val turned = u32(m) == 0L && u32(m + 4) != 0L
-                val w = (u32(m + 36) shr 16).toInt()
-                val h = (u32(m + 40) shr 16).toInt()
-                if (w > 0 && h > 0) return if (turned) h to w else w to h
-            }
-        }
-    } catch (_: IndexOutOfBoundsException) {
-    }
-    return null
 }
 
 /** MIME type of fetched ask media from the reply header, falling back to magic bytes. */
@@ -152,7 +117,6 @@ internal fun askMediaMime(mime: String?, bytes: ByteArray): String {
  * 16:9 for MP4 or fallback): a portrait video's frame portrait, no bars beside it. */
 internal fun askMediaRatio(got: AskPicture?, meta: Msg.InboxPicture?, fallback: Float): Float {
     got?.ratio?.let { return it }
-    got?.videoSize?.let { (w, h) -> return h.toFloat() / w }
     meta?.width?.toFloat()?.takeIf { it > 0 }?.let { w ->
         meta.height?.toFloat()?.takeIf { it > 0 }?.let { h -> return h / w }
     }
@@ -451,24 +415,62 @@ object Inbox {
 
     fun fetch(host: String, id: String, version: Int, name: String) {
         val k = "${key(host, id)}/$version/$name"
-        if (k in pictures || k in fetching || failed[k] == true) return
+        // (a video whose file the phone has cleared away since is fetched again)
+        if (pictures[k]?.let { it.file?.isFile != false } == true || k in fetching || failed[k] == true) return
         fetching.add(k)
-        val again = { fetch(host, id, version, name) }
-        Mesh.ask(host, Msg.InboxPictureGet(ask = id, version = version, name = name).json()) { r ->
+        fetches.launch {
+            val got = try { fetched(host, id, version, name, k) } catch (_: java.io.IOException) { null } // (no room for it here)
             fetching.remove(k)
-            if (r.optString("op") != Op.INBOX_PICTURE_DATA) { fetchFailed(k, again); return@ask }
-            val reply = Msg.InboxPictureReply.from(r)
-            val bytes = try { Base64.getDecoder().decode(reply.data.orEmpty()) } catch (_: Exception) { null }
-            if (bytes == null || bytes.isEmpty()) { fetchFailed(k, again); return@ask }
-            val mime = askMediaMime(reply.mime, bytes)
-            if (mime == "video/mp4") {
-                keep(k, AskPicture(null, bytes, mime))
-            } else {
-                val bmp = decoded(bytes)
-                if (bmp == null) failed[k] = true else keep(k, AskPicture(bmp.asImageBitmap(), bytes, mime))
+            if (got != null) tries.remove(k)
+            when {
+                got == null -> fetchFailed(k) { fetch(host, id, version, name) }
+                got.isVideo -> keep(k, got)
+                else -> {
+                    val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { decoded(got.bytes) }
+                    if (bmp == null) failed[k] = true else keep(k, AskPicture(bmp.asImageBitmap(), got.bytes, got.mime))
+                }
             }
         }
     }
+
+    private val fetches = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
+    /** A picture as its host has it, a part at a time; a video's written to a file as it comes, whatever its size, and
+     * one cut short gone on with from there. Null if it couldn't be fetched. */
+    private suspend fun fetched(host: String, id: String, version: Int, name: String, k: String): AskPicture? {
+        val (file, part) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { clipFile(Mesh.app.cacheDir, k).let { it to java.io.File(it.path + ".part") } }
+        if (file.isFile) return AskPicture(null, ByteArray(0), "video/mp4", file)
+        val bytes = java.io.ByteArrayOutputStream()
+        var at = part.length()
+        while (true) {
+            val r = asked(host, Msg.InboxPictureGet(ask = id, version = version, name = name, offset = at, limit = PART).json())
+            if (r.optString("op") != Op.INBOX_PICTURE_DATA) return null
+            val reply = Msg.InboxPictureReply.from(r)
+            val data = unbase64(reply.data) ?: return null
+            val size = reply.size?.toLong()
+            // (an older host sends all of it, whatever's asked for)
+            if (size == null) { part.delete(); at = 0 }
+            if (data.isEmpty()) { part.delete(); return null } // (nothing past what's kept: begun again when next asked for)
+            val mime = if (at == 0L) askMediaMime(reply.mime, data) else reply.mime.orEmpty()
+            val done = size == null || at + data.size >= size
+            if (mime == "video/mp4") {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // (cleared away amid it, by a phone short of room: begun again)
+                    if (part.length() != at) { part.delete(); throw java.io.IOException("not all kept") }
+                    java.io.FileOutputStream(part, true).use { it.write(data) }
+                    if (done && !part.renameTo(file)) throw java.io.IOException("not kept")
+                }
+                if (done) return AskPicture(null, ByteArray(0), "video/mp4", file)
+            } else {
+                bytes.write(data)
+                if (done) return AskPicture(null, bytes.toByteArray(), mime)
+            }
+            at += data.size
+            tries.remove(k) // (it's coming: only a stretch with none of it is given up on)
+        }
+    }
+
+    private const val PART = 1L shl 20
 
     /** Is it a chat's own ask (its model's, raised with its chat's tools), not a task's run's? */
     fun chats(a: Msg.InboxAsk) = a.run.isNullOrBlank()
@@ -988,7 +990,7 @@ internal fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = f
         verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1,
             modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
-        if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+        if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded || skin != null) 0.75f else 0.4f).overScene(skin), contentAlignment = Alignment.Center) {
             Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                 if (folded) Wording.Common.expand else Wording.Common.collapse, tint = skin?.headerInk ?: c.fg, modifier = Modifier.size(16.dp.icon))
         }
@@ -1012,8 +1014,8 @@ internal fun AskCard(host: String, a: Msg.InboxAsk, picked: Boolean = false, pic
         .clip(RoundedCornerShape(Gap.cardRadius))
         .combinedClickable(onClick = { if (picking && pick != null) pick() else open() }, onLongClick = pick)) { Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FadedLine(askTitle(v), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-                if (stopped) c.dim else c.fg, c.inside, Modifier.weight(1f)) // (its taps the card's: open, or pick)
+            FadedLine(foundIn(androidx.compose.ui.text.AnnotatedString(askTitle(v))), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
+                if (stopped) c.dim else c.fg, Modifier.weight(1f)) // (its taps the card's: open, or pick)
             if (!stopped) { // (a stopped one's "Not answered" is on its from line: the phone's too narrow for it beside the title)
                 Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
                 StatusDot("", true)
@@ -1033,21 +1035,6 @@ fun underTitle(v: Msg.InboxVersion): String {
     val body = v.body.orEmpty()
     val m = Regex("^\\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\\s*").find(body) ?: return body
     return if (m.groupValues[1].trim() == askTitle(v).trim()) body.substring(m.range.last + 1) else body
-}
-
-/** A line of text on one line, fading out into under where it's cut. */
-@Composable
-private fun FadedLine(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, under: Color, modifier: Modifier) {
-    var cut by remember(text) { mutableStateOf(false) }
-    Text(foundIn(androidx.compose.ui.text.AnnotatedString(text)), style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
-        onTextLayout = { cut = it.hasVisualOverflow }, modifier = modifier.drawWithContent {
-            drawContent()
-            if (cut) {
-                val w = 28.dp.toPx().coerceAtMost(size.width)
-                drawRect(Brush.horizontalGradient(listOf(under.copy(alpha = 0f), under), startX = size.width - w, endX = size.width),
-                    topLeft = Offset(size.width - w, 0f), size = Size(w, size.height))
-            }
-        })
 }
 
 // ------------------------------------------------------------------------------------------------ an ask opened --
@@ -1107,7 +1094,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         val ctx = androidx.compose.ui.platform.LocalContext.current
                         val pick = androidx.activity.compose.rememberLauncherForActivityResult(
                             androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                            take(ctx, uris) { it?.let(files::add) } // (images and PDFs with what's written, as a chat's box: #468)
                         }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
                             incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
@@ -1181,7 +1168,7 @@ private fun askItems(key: String): List<ViewItem> {
     }
     if (k.substringAfterLast("/") !in named) named[k.substringAfterLast("/")] = k.substringAfterLast("/")
     return named.mapNotNull { (name, title) ->
-        Inbox.pictures["$version/$name"]?.let { ViewItem("ask:$version/$name", it.bytes, null, null, title, null, video = it.isVideo) }
+        Inbox.pictures["$version/$name"]?.let { ViewItem("ask:$version/$name", it.bytes, null, null, title, null, video = it.isVideo, file = it.file) }
     }
 }
 
@@ -1234,7 +1221,7 @@ private class VersionPictures(val host: String, val id: String, val version: Int
 @Composable
 private fun AskMedia(pic: AskPicture, alt: String, contentScale: ContentScale, modifier: Modifier) {
     if (pic.isVideo) {
-        AskVideo(pic.bytes, alt, modifier, crop = contentScale == ContentScale.Crop)
+        pic.file?.let { AskVideo(it, alt, modifier, crop = contentScale == ContentScale.Crop) }
         return
     }
     if (pic.isGif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -1276,11 +1263,8 @@ private fun AskMedia(pic: AskPicture, alt: String, contentScale: ContentScale, m
 /** Silent, autoplaying, looping MP4 clip on a TextureView so Compose clipping (rounded corners, Cut, scrolling) works;
  * fitted in its box, or filling it (crop); its first frame under it till it plays. */
 @Composable
-internal fun AskVideo(bytes: ByteArray, alt: String, modifier: Modifier, crop: Boolean = false) {
+internal fun AskVideo(file: java.io.File, alt: String, modifier: Modifier, crop: Boolean = false) {
     val ctx = LocalContext.current
-    val file = remember(bytes) {
-        try { mediaFile(ctx.cacheDir, bytes) } catch (_: Throwable) { null }
-    } ?: return
     val poster by androidx.compose.runtime.produceState<ImageBitmap?>(null, file) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
@@ -1702,7 +1686,7 @@ private fun PictureButton(host: String, id: String, version: Int, v: Msg.InboxVe
                     AskMedia(got, alt, ContentScale.Fit, Modifier.fillMaxSize())
                     Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
                         .padding(4.dp)) {
-                        Icon(Adwaita.SystemSearch, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Icon(Adwaita.SystemSearch, null, tint = Color.White, modifier = Modifier.size(14.dp.icon))
                     }
                 }
             }
@@ -1787,7 +1771,7 @@ private fun Proposal(host: String, id: String, p: Msg.InboxProposal, v: Msg.Inbo
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when (p.status) {
             "answering" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), color = c.fg.copy(alpha = 0.55f), strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(16.dp.icon), color = c.fg.copy(alpha = 0.55f), strokeWidth = 2.dp)
                 Text(Wording.Inbox.modelAnswering(model = name), style = Type.body, color = c.fg)
             }
             "ready" -> {
@@ -1851,7 +1835,7 @@ fun ReplyBar(chat: Chat) {
     }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp))
+        Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp.icon))
         Text(to.subject, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
             color = c.fg.copy(alpha = c.fg.alpha * 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         IconButton(Adwaita.WindowClose, Wording.Inbox.replyOff, tint = c.dim, side = 28.dp) { Replying.stop(chat) }
@@ -1876,12 +1860,12 @@ fun AskInChat(id: String) {
     Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
         .padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
+            FadedLine(foundIn(androidx.compose.ui.text.AnnotatedString(askTitle(v))), Type.bold, c.fg, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
             Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.Inbox.replyTip) { Replying.start(h, a) }
                 .padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) { // (answered in words from the chat's box, #499)
-                Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(16.dp))
+                Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp.icon))
                 Text(Wording.Inbox.reply, style = Type.caption, color = c.dim)
             }
         }

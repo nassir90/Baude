@@ -290,14 +290,16 @@ object PhoneTools {
         val r = if (p.conn.place is Place.Phone) ask(p.conn, req.put("as", s.id))
             else PhoneLink.request(p.id, PhoneHost.chatSender(s.id), req) ?: ask(p.conn, req)
         if (r.optString("op") == Op.ERROR) return "${p.name} didn't take it: ${Msg.Error.from(r).said.orEmpty()}" to true
+        // (as a host's own says it: what the bubble in this agent's chat reads, MessageReply)
+        val told = JSONObject().put("session", sid).put("host", p.id).put("host_name", p.name)
         if (!input.optBoolean("wait", true)) {
             if (input.optBoolean("notify", true)) Thread({ notify(s, p, sid, before) }, "notify-$sid").apply { isDaemon = true }.start()
-            return "Sent to ${p.name}" to false
+            return told.put("sent", true).toString() to false
         }
         val until = System.currentTimeMillis() + 1000L * input.optInt("timeout_s", WAIT_S).coerceIn(5, WAIT_MAX_S)
         return when (val got = answer(p, sid, before, until, false)) {
-            null -> "Sent; no answer yet after the wait (mcp__mesh__read_chat later)" to false
-            else -> got.take(RESULT_MAX) to false
+            null -> told.put("answer", JSONObject.NULL).put("still_working", true).toString() to false
+            else -> told.put("answer", got.take(RESULT_MAX)).toString() to false
         }
     }
 

@@ -14,13 +14,15 @@ pub fn hex(c: &str) -> Hsla {
 /// its rim darker inward and its middle as it is: a blur all round, one from the top edge, and a hairline ring just
 /// inside the edge. inside rounds itself: GPUI's clip is square.
 pub fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
-    let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| gpui::BoxShadow {
-        color: gpui::black().opacity(alpha),
-        offset: gpui::point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
+    let size = |name: &str| px(client_core::prefs::token_px(&format!("picture-shade.{name}")) as f32);
+    let shadow = |color: &str, y: gpui::Pixels, blur: gpui::Pixels, spread: gpui::Pixels| gpui::BoxShadow {
+        color: crate::theme::fixed_token(&format!("picture-shade.{color}")).unwrap_or(gpui::transparent_black()),
+        offset: gpui::point(px(0.), y),
+        blur_radius: blur,
+        spread_radius: spread,
         inset: true,
     };
+    let none = px(0.);
     div()
         .relative()
         .size(px(size_px))
@@ -33,7 +35,11 @@ pub fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
                 .absolute()
                 .inset_0()
                 .rounded_full()
-                .shadow(vec![shadow(0., 4., 0., 0.2), shadow(1., 2., 0., 0.28), shadow(0., 0., 1., 0.11)]),
+                .shadow(vec![
+                    shadow("blur-color", none, size("blur"), none),
+                    shadow("top-color", size("top-y"), size("top-blur"), none),
+                    shadow("ring-color", none, none, size("ring")),
+                ]),
         )
         .into_any_element()
 }
@@ -57,7 +63,7 @@ fn lettered(name: &str, ground: gpui::Background, ink: Hsla, size_px: f32) -> An
             .text_size(px(size_px * 0.42))
             .font_weight(FontWeight::BOLD)
             .text_color(ink)
-            .child(text::initials(name)),
+            .child(client_core::desktop::initials(name)),
         size_px,
     )
 }

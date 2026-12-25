@@ -93,6 +93,8 @@ the wire's words (`none`, `baude_read`, `host_read`, `baude_write`, `host_write`
 - **An ask's `answer`** has `operator`, the id of the person who answered; `by` stays a Bot's name.
 - **Files sent with messages** are in `attachments/<chat id>` in the state folder or, for a chat whose agent is contained,
   in the folder beside it with the same name and `-files` after it: that agent may read nothing of the state folder.
+- **Pictures an agent shows by their file** (asks, a task's output) are copied by the host, so the host keeps to what the
+  agent's sandbox would: none from the private folders, by a link or otherwise, but a Bot's own docs.
 - **`senders/<id>.json`**: as before, by message uuid; `kind` may be `operator`, with `operator` its id.
 - **`access.json`**: `{"grants": [{who, level, by, at}]}`. One without `grants` is an older host's: its rules are made into
   grants (`none` too, where they left a machine nothing) and it's kept as `access-before-operators.json`. One that's there

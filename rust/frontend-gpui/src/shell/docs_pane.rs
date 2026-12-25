@@ -31,8 +31,9 @@ use client_core::{
 use gpui::{
     AnyElement, App, AppContext, Context, DragMoveEvent, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    anchored, deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
+    deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
@@ -295,10 +296,7 @@ impl DocsPane {
         let now = Instant::now();
         let from = self.pages_drawn(now);
         self.pages_open = on;
-        self.slide = Some(Slide::new(
-            from as f64,
-            if on { self.pages_width as f64 } else { 0. },
-        ));
+        self.slide = Slide::if_moving(from as f64, if on { self.pages_width as f64 } else { 0. }, cx.reduce_motion());
         cx.notify();
     }
 
@@ -346,7 +344,7 @@ impl DocsPane {
             let token = ask.token;
             let task = self.runtime.spawn(async move {
                 let Some(client) = client else {
-                    return Err("the server isn't there".into());
+                    return Err(say("hosts.not_there", &[]));
                 };
                 request.send(&client).await
             });
@@ -565,7 +563,7 @@ impl DocsPane {
             }
             LinkTo::Uri(uri) if uri.contains("://") => cx.open_url(&uri),
             LinkTo::Uri(name) | LinkTo::Ref(name) | LinkTo::Page(name) => {
-                self.toast = Some((format!("@{name}: not found"), Instant::now()));
+                self.toast = Some((say("window.not_found", &[("name", name.to_string().into())]), Instant::now()));
             }
         }
         cx.notify();

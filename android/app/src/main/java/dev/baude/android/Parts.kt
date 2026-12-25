@@ -1,5 +1,23 @@
 package dev.baude.android
 
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextDirection
+import android.text.TextDirectionHeuristics
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -118,22 +136,46 @@ private fun gaussTail(x: Float): Float {
     return if (x >= 0) (1f - erf) / 2 else (1f + erf) / 2
 }
 
-private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .status-dot.done)
-private val WAITING = androidx.compose.ui.graphics.Color(0xFFE5A50A) // (.status-dot.waiting: GPUI's, light and dark)
+/** How far in from the cut a line's fade begins (the desktop's CUT_FADE). */
+private val CUT_FADE = 28.dp
+
+/** Text on one line, never "…": too long for its place, it's cut and fades out there, whatever's behind it showing
+ * through (the desktop's fade_text); right-to-left text from the right, cut and faded at its left. */
+@Composable
+internal fun FadedLine(text: AnnotatedString, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    val rtl = remember(text) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(text, 0, text.length) }
+    val line = remember(text) { AnnotatedString(text.text.replace('\n', ' '), text.spanStyles, text.paragraphStyles) }
+    var wide by remember { mutableIntStateOf(0) }
+    Box(modifier.clipToBounds()
+        .graphicsLayer { if (wide > size.width) compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            if (wide > size.width) {
+                val w = CUT_FADE.toPx().coerceAtMost(size.width / 3)
+                val (from, to) = if (rtl) w to 0f else size.width - w to size.width
+                drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = from, endX = to),
+                    topLeft = Offset(minOf(from, to), 0f), size = Size(w, size.height), blendMode = BlendMode.DstIn)
+            }
+        }) {
+        Text(line, style = style.copy(textDirection = if (rtl) TextDirection.Rtl else TextDirection.Ltr), color = color, maxLines = 1, softWrap = false, onTextLayout = { wide = it.size.width },
+            modifier = Modifier.fillMaxWidth()
+                .wrapContentWidth(if (rtl) AbsoluteAlignment.Right else AbsoluteAlignment.Left, unbounded = true))
+    }
+}
 
 /** A chat's state, as Baude's StatusDot: working (grey, pulsing), waiting (asking: yellow), done (blue: where it's
- * said, a run's Started); nothing between turns. */
+ * said, a run's Started); nothing between turns. muted: still, in the muted ink (its subscription's disabled). */
 @Composable
-fun StatusDot(state: String, asking: Boolean) {
+fun StatusDot(state: String, asking: Boolean, muted: Boolean = false) {
     val c = LocalBaude.current
     val colour = when {
-        asking -> WAITING
+        asking || state == "waiting" -> Tokens.Status.waiting
         state == "working" -> c.fg.copy(alpha = 0.55f)
-        state == "done" -> DONE
+        state == "done" -> Tokens.Status.done
         else -> return
-    }
+    }.let { if (muted) c.dim else it }
     val pulse by rememberInfiniteTransition(label = "dot").animateFloat(
-        1f, if (state == "working" && !asking) 0.35f else 1f,
+        1f, if (state == "working" && !asking && !muted) 0.35f else 1f,
         infiniteRepeatable(tween(Tokens.Motion.pulseMs), RepeatMode.Reverse), label = "pulse",
     )
     Box(Modifier.size(Gap.dot).alpha(pulse).clip(CircleShape).background(colour))
@@ -160,19 +202,20 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
     val c = LocalBaude.current
     val over = LocalOverScene.current // (over a theme's scene: see-through, its title the skin's, white)
     val skin = LocalSkin.current
+    val shade = Modifier.overScene(skin.takeIf { over }) // (its buttons with the title's shadow)
     val bar = Modifier.fillMaxWidth().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp)
     val titleStyle = if (over) Type.title.skinned(skin, 1.5f).overScene(skin) else Type.title
     if (lead == null && !left) { // (in the middle of the bar, as Adw.HeaderBar's; an end too wide for that: pushed
                                  // aside, between the two ends)
         androidx.compose.ui.layout.Layout({
-            Row(verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
+            Row(shade, verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
             Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(title, style = titleStyle, color = if (over) titleStyle.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, style = Type.caption, color = c.dim, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) { if (end != null) end() }
+            Row(shade, verticalAlignment = Alignment.CenterVertically) { if (end != null) end() }
         }, bar) { (s, m, e), k ->
             val loose = k.copy(minWidth = 0, minHeight = 0)
             val sp = s.measure(loose)
@@ -188,7 +231,7 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
         return
     }
     Row(bar, verticalAlignment = Alignment.CenterVertically) {
-        if (start != null) start()
+        if (start != null) Row(shade, verticalAlignment = Alignment.CenterVertically) { start() }
         Row(Modifier.weight(1f).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (lead == null && !left) Arrangement.Center else Arrangement.Start) {
             if (lead != null) {
@@ -201,7 +244,7 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
                     overflow = TextOverflow.Ellipsis)
             }
         }
-        if (end != null) end()
+        if (end != null) Row(shade, verticalAlignment = Alignment.CenterVertically) { end() }
     }
 }
 
@@ -359,6 +402,15 @@ fun Modifier.treeStem(x: Dp, color: Color, under: DrawScope.() -> Float): Modifi
     val top = under() + 1.dp.toPx()
     if (top < size.height) drawRect(color, Offset(x.toPx(), top), Size(1.dp.toPx(), size.height - top))
 }
+
+/** For a row that scrolls sideways over pages a swipe turns: what's left of a swipe that has scrolled it to its end goes
+ * no further, so reaching for its last button doesn't turn the page. (One with all of it in view leaves swipes alone.) */
+fun Modifier.keepsSwipes(row: ScrollState): Modifier = nestedScroll(object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        if (row.maxValue > 0) Offset(available.x, 0f) else Offset.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        if (row.maxValue > 0) Velocity(available.x, 0f) else Velocity.Zero
+})
 
 /** A sheet over the screen (the Meta shell's, Open in Other Pane's): rounded at the top, on the dialogs' ground with a
  * shadow and an edge, so it stands off the page under it. */

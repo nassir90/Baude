@@ -2,7 +2,11 @@ package dev.baude.android.screenshots
 
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsNode
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
@@ -38,4 +42,24 @@ fun freshCompose() {
  * frames, a menu opening, runs out instead of asking for them at one moment forever). */
 fun settle() {
     repeat(40) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
+}
+
+/** What Compose has drawn in v, as a test reads it. */
+fun roots(v: View): List<RootForTest> = when (v) {
+    is RootForTest -> listOf(v)
+    is ViewGroup -> (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
+    else -> emptyList()
+}
+
+/** Everything on a screen drawn in v: each part on its own, or (merged) a button and its words as one. */
+fun parts(v: View, merged: Boolean = false): List<SemanticsNode> {
+    fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
+    return roots(v).flatMap { walk(it.semanticsOwner.run { if (merged) rootSemanticsNode else unmergedRootSemanticsNode }) }
+}
+
+/** What's changed in v composed and laid out: a list composes its items only as it's laid out. */
+fun drawn(v: View) {
+    settle()
+    roots(v).forEach { it.measureAndLayoutForTest() }
+    settle()
 }

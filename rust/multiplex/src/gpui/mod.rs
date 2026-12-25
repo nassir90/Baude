@@ -29,18 +29,18 @@ use crate::Launch;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
-    let package = match gpui_theme::load(launch.theme.as_deref()) {
+    let package = match gpui_theme::load_at_start(launch.theme.as_deref(), "multiplex") {
         Ok(package) => package,
         Err(error) => {
             eprintln!("multiplex: the theme: {error}");
             return ExitCode::FAILURE;
         }
     };
-    term::set_themed(launch.theme.is_some());
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+    frontend_gpui::app_window::application().with_assets(Assets).run(move |cx: &mut App| {
         // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
         client_core::app_list::show_logo("multiplex");
         gpui_kit::init(cx);
+        gpui_kit::motion::follow(cx);
         frontend_gpui::picture::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> =
             client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
@@ -134,6 +134,8 @@ impl Multiplex {
         }
         self.opening = true;
         let size_asked = self.launch.size;
+        let snapshot = self.launch.snapshot.clone();
+        let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
         let app = cx.entity();
         let scene = self.dress.scene.clone();
         cx.spawn(async move |this, cx| {
@@ -141,7 +143,7 @@ impl Multiplex {
             let view_app = app.clone();
             let window = cx
                 .open_window(
-                    frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)),
+                    gpui::WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         window.set_window_title("Multiplex");
                         let view = cx.new(|_| WindowView { app: view_app.clone() });
@@ -169,7 +171,12 @@ impl Multiplex {
                 cx.notify();
             })
             .ok()?;
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            match snapshot {
+                Some(path) => frontend_gpui::snapshot::once_settled(window.into(), path, "multiplex", cx),
+                None => {
+                    let _ = cx.update(|cx| frontend_gpui::app_window::among_ours(window, cx));
+                }
+            }
             Some(())
         })
         .detach();
@@ -178,7 +185,7 @@ impl Multiplex {
 
     /// The theme's scene behind the window, its frames as they come.
     fn start_backdrop(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
+        let (backdrop, mut frames) = frontend_gpui::scene::start(path);
         self.backdrop = Some(backdrop);
         cx.spawn(async move |this, cx| {
             use futures_util::StreamExt;
@@ -212,7 +219,7 @@ impl Multiplex {
         let run = Run::Local { argv: argv.unwrap_or_default(), cwd };
         let term = self.pane.update(cx, |p, cx| p.add(run, title, cx));
         if let Some(window) = window.filter(|_| show) {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            frontend_gpui::app_window::among_ours(window, cx);
         }
         cx.notify();
         term
@@ -235,9 +242,10 @@ impl Render for WindowView {
         let viewport = window.viewport_size();
         let gap = gpui_theme::px("gap.inside");
         let bar_h = 34.;
-        self.app.update(cx, |app, _| {
+        self.app.update(cx, |app, cx| {
             if let Some(b) = app.backdrop.as_mut() {
                 b.show(frontend_gpui::scene::View {
+                    still: cx.reduce_motion(),
                     size: (f32::from(viewport.width).max(1.) as u32, f32::from(viewport.height).max(1.) as u32),
                     shot: baude_scene::Shot::Chat,
                     stage: Some(baude_scene::Rect {
@@ -276,12 +284,12 @@ impl Render for WindowView {
             .justify_center()
             .child(match &dress.title_font {
                 // (a theme's title font, over its scene: 1.5em, not bold)
-                Some(font) => div().text_color(head_ink).font_family(font.clone()).text_size(px(21.)).child("Multiplex"),
-                None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(theme.font_size).child("Multiplex"),
+                Some(font) => dress.over_scene("Multiplex").text_color(head_ink).font_family(font.clone()).text_size(px(21.)),
+                None => dress.over_scene("Multiplex").text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(theme.font_size),
             })
             .when(!host.is_empty(), |el| {
                 let sub = if dress.header_ink.is_some() { head_ink } else { theme.muted_foreground };
-                el.child(div().text_color(sub).text_size(px(12.)).child(host.clone()))
+                el.child(dress.over_scene(host.clone()).text_color(sub).text_size(px(12.)))
             });
         let bar = frontend_gpui::header::Header::new().start(new_tab).title(heading);
         let (strip, _) = term_pane::view(
@@ -290,6 +298,7 @@ impl Render for WindowView {
                 ink,
                 font: dress.title_font.clone(),
                 size: if dress.title_font.is_some() { px(16.25) } else { theme.font_size },
+                art: dress.tabs.clone(),
             },
             cx,
         );

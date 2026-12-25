@@ -19,9 +19,10 @@ use client_core::{
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    StatefulInteractiveElement, Styled, Window, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_kit::anchored;
 use gpui_kit::text::{Name, NameEvent, Names, Pill};
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
@@ -41,7 +42,7 @@ use crate::{
 /// The window a chat's Signal is drawn in (Baude's, Record's reader): its chat (the one shown, its folder, its history
 /// as the reader reads it), the hosts it reaches, its Git and Files pages, where a name's link goes, and a name's
 /// menu.
-pub trait SignalHost: Sized + 'static {
+pub trait SignalHost: crate::resources::ResourcesHost {
     /// The Signal page's state (its filter, the card shown, the toast).
     fn signal_state(&mut self) -> &mut State;
     /// The chat shown, and its folder (the chat's own, else the window's).
@@ -75,14 +76,6 @@ pub trait SignalHost: Sized + 'static {
     fn signal_relink(&mut self) {}
     /// A file at its line, in the code viewer.
     fn signal_open_code(&mut self, path: &str, line: Option<i64>, cx: &mut Context<Self>);
-    /// A name run in a local cluster, or a table, shown in the window's own view; false: it has none (the name's popover
-    /// instead).
-    fn signal_open_kubernetes(&mut self, _context: &str, _ns: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
-        false
-    }
-    fn signal_open_database(&mut self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
-        false
-    }
     /// A name's page on the web opened.
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App);
     /// A name in a reply right-clicked: its menu (what it copies) shown at a point of the window.
@@ -178,9 +171,6 @@ pub fn forget(shell: gpui::EntityId) {
     WINS.with_borrow_mut(|w| {
         w.remove(&Some(shell));
     });
-    OPEN_KUBE.with_borrow_mut(|k| {
-        k.remove(&shell);
-    });
 }
 
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> R {
@@ -205,32 +195,40 @@ pub struct State {
     picks: client_core::ref_search::Picks,
     looking: Option<String>,
     tables: Option<(Option<String>, Vec<client_core::db_view::Target>)>,
+    /// What a link clicked is shown in, opened as the window's next drawn.
+    view: Option<View>,
     search: Option<Entity<InputState>>,
     card: Option<String>,
     scened: BTreeSet<String>,
     toast: Option<(String, bool, std::time::Instant)>,
 }
 
+/// The window's own view of a name run in a local cluster, or of a table.
+enum View {
+    Cluster(crate::resources::kube::KubeScene),
+    Diagram(client_core::db_view::Target),
+}
+
+/// The view a link clicked asked for, opened: as the window's drawn (it needs the window).
+pub fn show_view<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) {
+    if let Some(view) = shell.signal_state().view.take() {
+        use crate::resources::{databases::DatabasesOps, kube::KubeOps};
+        let here = shell.res_local();
+        match view {
+            // (a card's clusters are this machine's, a chat's tables its host's)
+            View::Cluster(scene) => shell.open_kube(here, Some(scene), window, cx),
+            View::Diagram(target) => {
+                let host = shell.signal_chat().map(|chat| chat.host).or(here);
+                shell.open_diagram(host, false, Some(target), window, cx);
+            }
+        }
+    }
+}
+
 /// The window's Signal as the chat shown says (apply_chat_signal): something happens only when the chat or its
 /// folder changed.
 pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     enter(cx.entity_id());
-    let me = cx.entity_id();
-    if OPEN_KUBE.with(|f| !f.borrow().contains_key(&me)) {
-        let weak = cx.entity().downgrade();
-        OPEN_KUBE.with(|f| {
-            f.borrow_mut().insert(me, Box::new(move |r: core::resolve::Running, cx: &mut App| {
-                let _ = weak.update(cx, |this, cx| {
-                    if this.signal_open_kubernetes(
-                        &r.context,
-                        Some(&r.namespace),
-                        Some(&r.kind),
-                        Some(&r.name),
-                    ) { cx.notify(); }
-                });
-            }))
-        });
-    }
     // (the chat in order, your messages and its calls too, for the reader to read and the tool cards' calls)
     let blocks = shell.signal_history_len();
     if let Some(signal) = current()
@@ -396,13 +394,8 @@ pub fn set_signal<H: SignalHost>(
         None => Signal::for_folder(&cwd, !on),
     });
     // (what it asks the chat's host: the running databases, the name catalogue)
-    if let (Some(s), Some(chat)) = (&signal, &chat)
-        && let Some(client) = shell.signal_client(&chat.host)
-    {
-        s.set_host(Some(core::live::Host {
-            client,
-            runtime: shell.signal_runtime(),
-        }));
+    if let (Some(s), Some(_)) = (&signal, &chat) {
+        connect(shell, s);
         with(|w| w.blocks_seen = usize::MAX);
     }
     let mut stopped = Vec::new();
@@ -503,23 +496,26 @@ fn watch<H: SignalHost>(signal: &Arc<Signal>, cx: &mut Context<H>) {
 // ---------------------------------------------------------------------------------------------- the header --
 
 /// The header's Signal button: lit while Signal runs for the chat, its tooltip what it's doing, a click its popover
-/// of this chat's two switches (signal_menu).
-pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Context<H>) -> AnyElement {
+/// of this chat's two switches (signal_menu). shadow: under its icon, over a scene; size: the header's buttons'.
+pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, shadow: Option<gpui::Hsla>, size: f32, cx: &mut Context<H>) -> AnyElement {
     let theme = cx.theme().clone();
     let (on, links, signal, open) = with(|w| (w.on, w.links, w.signal.clone(), w.menu));
     let (tip, css) = core::button_state(signal.as_deref(), on, links);
     // Signal sits directly on the title bar, outside the raised button faces.
     let running = css.contains(&"ref-on");
+    let links_shown = !running && css.contains(&"ref-links");
     let ink = if running {
         header_ink.unwrap_or(theme.primary)
-    } else if css.contains(&"ref-links") {
-        header_ink.map_or_else(|| theme.primary.opacity(0.5), |ink| ink.opacity(0.85))
+    } else if links_shown {
+        header_ink.unwrap_or(theme.primary.opacity(0.5))
     } else {
         header_ink.unwrap_or(theme.foreground)
     };
     let button = flat("signal-button")
+        .size(px(size))
+        .px_0()
         .tooltip(tip)
-        .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
+        .child(crate::scene::shadowed_icon("adwaita/insert-link-symbolic.svg", ink, shadow))
         .opens_on_press(open, cx.listener(|_, _, _, cx| {
             with(|w| {
                 let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
@@ -555,7 +551,6 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
         };
         let body = column()
             .id("signal-menu")
-            .occlude()
             .picks_on_release()
             .w(px(310.))
             .gap(px(10.))
@@ -603,9 +598,17 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
     div()
         .relative()
         .child(button)
-        // Keep the running state distinct when the header supplies a single ink.
-        .when(running && header_ink.is_some(), |el| {
-            el.child(div().absolute().bottom(px(2.)).left(px(8.)).right(px(8.)).h(px(2.)).bg(ink))
+        // Keep the states distinct when the header supplies a single ink: a line under it running, a dot with only its
+        // links shown.
+        .when(header_ink.is_some(), |el| {
+            let mark = div().absolute().bottom(px(2.)).bg(ink);
+            if running {
+                el.child(mark.left(px(8.)).right(px(8.)).h(px(2.)))
+            } else if links_shown {
+                el.child(mark.left(gpui::relative(0.5)).ml(px(-2.)).size(px(4.)).rounded(px(2.)))
+            } else {
+                el
+            }
         })
         .children(menu)
         .into_any_element()
@@ -665,13 +668,14 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
         return None;
     }
     let theme = cx.theme();
+    let token = |path| crate::theme::token_or(path, theme.muted_foreground, cx);
     let all = found.iter().map(|link| {
         let said = said(text, link);
         let (colour, line, wavy) = match link.look {
             Look::Found | Look::Several(_) => (theme.link, Some(theme.link), false),
             Look::Pending => (theme.link.opacity(0.55), None, false),
-            Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into()), false),
-            Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into()), true),
+            Look::NotFound => (token("signal.not-found"), Some(token("signal.not-found-underline")), false),
+            Look::Stale => (token("signal.stale"), Some(token("signal.stale")), true),
         };
         let look = gpui::HighlightStyle {
             color: Some(colour),
@@ -721,6 +725,14 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
     Some(Names { text: text.to_owned().into(), all: all.collect(), told: Arc::new(told) })
 }
 
+/// Signal asks the chat's host by the connection there is to it now (another, once it's been lost and made again).
+fn connect<H: SignalHost>(shell: &mut H, signal: &Signal) {
+    if let Some(chat) = shell.signal_chat() {
+        let client = shell.signal_client(&chat.host);
+        signal.set_host(Some(core::live::Host { key: chat.host, client, runtime: shell.signal_runtime() }));
+    }
+}
+
 /// The name pointed at in a reply (None: none now): its commit or file lit in the side panel.
 fn point_at<H: SignalHost>(shell: &gpui::WeakEntity<H>, name: Option<String>, cx: &mut App) {
     if with(|w| w.hovered == name) {
@@ -731,6 +743,7 @@ fn point_at<H: SignalHost>(shell: &gpui::WeakEntity<H>, name: Option<String>, cx
     if let (Some(name), Some(signal)) = (&name, current())
         && page::db_target(&signal, name, with(|w| w.message.clone()).as_deref()).is_some()
     {
+        let _ = shell.update(cx, |this, _| connect(this, &signal));
         signal.prefetch_db();
     }
     let lit = name.and_then(|name| current().and_then(|signal| page::hover(&signal, &name)));
@@ -823,6 +836,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     let target = page::db_target(&signal, surface, message.as_deref());
+    connect(shell, &signal);
     let name = surface.to_owned();
     let id = begin_lookup(shell, surface, cx);
     cx.spawn(async move |weak, cx| {
@@ -836,16 +850,11 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
         let _ = weak.update(cx, |this, cx| {
             if !this.signal_state().picks.finish(id) { return; }
             this.signal_state().looking = None;
-            let opened = found.is_some_and(|(t, c)| {
-                this.signal_open_database(
-                    &t.container,
-                    &t.database,
-                    &t.schema,
-                    Some(&t.name),
-                    c.as_deref(),
-                )
-            });
-            if !opened {
+            if let Some((t, column)) = found {
+                this.signal_state().view = Some(View::Diagram(client_core::db_view::Target {
+                    container: t.container, database: t.database, schema: t.schema, table: Some(t.name), column,
+                }));
+            } else {
                 with(|w| {
                     w.pop = Some(Pop {
                         surface: name.clone(),
@@ -918,8 +927,8 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     let (chat, selection) = (shell.signal_chat(), shell.signal_selection());
     let surface = item.surface.clone();
     let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
-    let connection = host.as_deref().and_then(|h| shell.signal_client(h))
-        .map(|client| core::live::Host { client, runtime: shell.signal_runtime() });
+    let connection = host.as_deref().and_then(|h| Some((h, shell.signal_client(h)?)))
+        .map(|(h, client)| core::live::Host { key: h.to_owned(), client: Some(client), runtime: shell.signal_runtime() });
     let id = begin_lookup(shell, &surface, cx);
     let lookup = cx.background_executor().spawn(async move {
         let pick = page::destination_on(&folder, &surface, connection);
@@ -980,14 +989,6 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 }
 
 // ------------------------------------------------------------------------------------------------ popovers --
-
-impl State {
-    pub fn over_browser(&self) -> bool {
-        self.tables.is_some() || self.looking.is_some()
-            || self.toast.as_ref().is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(4))
-            || with(|w| w.pop.is_some())
-    }
-}
 
 /// Dismiss only the topmost of the two popovers drawn by overlay.
 pub fn dismiss_popover<H: SignalHost>(shell: &mut H) -> bool {
@@ -1057,7 +1058,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(
+                    .child(gpui_kit::above::passing(
                         row()
                             .gap(px(12.))
                             .px(px(16.))
@@ -1067,6 +1068,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                             .border_1()
                             .border_color(theme.border)
                             .shadow_md()
+                            .occlude()
                             .child(text)
                             .when(show, |el| {
                                 el.child(
@@ -1080,7 +1082,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                                         })),
                                 )
                             }),
-                    )
+                    ))
                     .into_any_element(),
             );
             if looking.is_some() { return out; }
@@ -1161,11 +1163,12 @@ fn names_popover_of<H: SignalHost>(
             icon_btn(
                 "pop-kube",
                 "links/k8s.svg",
-                "Open this cluster in the Kubernetes view".into(),
+                say("signal.open_cluster", &[]),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 with(|w| w.pop = None);
-                this.signal_open_kubernetes(&context, None, None, None);
+                let scene = crate::resources::kube::KubeScene::target(Some(context.clone()), None, None);
+                this.signal_state().view = Some(View::Cluster(scene));
                 cx.notify();
             })),
         );
@@ -1177,7 +1180,7 @@ fn names_popover_of<H: SignalHost>(
                 icon_btn(
                     "pop-db",
                     "links/db.svg",
-                    "Show it in its database's schema diagram".into(),
+                    say("signal.show_in_schema", &[]),
                 )
                 .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     with(|w| w.pop = None);
@@ -1228,7 +1231,7 @@ fn names_popover_of<H: SignalHost>(
         body = body.child(
             div()
                 .text_color(if card.stale {
-                    gpui::rgb(0xc27b00).into()
+                    crate::theme::token_or("signal.stale", theme.muted_foreground, cx)
                 } else {
                     theme.muted_foreground
                 })
@@ -1266,7 +1269,7 @@ fn names_popover_of<H: SignalHost>(
         body = body.child(table);
     }
     let found = running(&card.run_names, cx);
-    if let Some(rows) = running_view(found, &theme, 15.) {
+    if let Some(rows) = running_view(found, &theme, 15., cx) {
         body = body.child(rows);
     }
     Some(
@@ -1302,10 +1305,11 @@ fn running<H: SignalHost>(names: &[String], cx: &mut Context<H>) -> Vec<core::re
 }
 
 /// Its Running heading and rows (kube_running_rows).
-fn running_view(
+fn running_view<H: SignalHost>(
     found: Vec<core::resolve::Running>,
     theme: &Theme,
     body: f32,
+    cx: &mut Context<H>,
 ) -> Option<AnyElement> {
     if found.is_empty() {
         return None;
@@ -1333,20 +1337,18 @@ fn running_view(
                 .child(div().flex_1().min_w_0().truncate().child(r.text()))
                 .cursor_pointer()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(move |_, window, cx| {
-                    let _ = window;
-                    let r = r.clone();
-                    let active = ACTIVE.with(std::cell::Cell::get);
-                    let _ = OPEN_KUBE.with(|f| active.and_then(|a| f.borrow().get(&a).map(|f| f(r, cx))));
-                }),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // (this window's, whichever was drawn since it was pressed)
+                    enter(cx.entity_id());
+                    with(|w| w.pop = None);
+                    let workload = (client_core::kube_view::resource_of(&r.kind), r.name.clone());
+                    let scene = crate::resources::kube::KubeScene::target(Some(r.context.clone()), Some(r.namespace.clone()), Some(workload));
+                    this.signal_state().view = Some(View::Cluster(scene));
+                    cx.notify();
+                })),
         );
     }
     Some(col.into_any_element())
-}
-
-thread_local! {
-    /// The Kubernetes view's hook as running rows call it (they're drawn where no shell's at hand).
-    static OPEN_KUBE: RefCell<std::collections::HashMap<gpui::EntityId, Box<dyn Fn(core::resolve::Running, &mut App)>>> = RefCell::default();
 }
 
 /// A link logo's asset path (schema/icons/links).
@@ -1379,7 +1381,7 @@ fn open_saved_location<H: SignalHost>(shell: &mut H, root: String, loc: core::Lo
 fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<H>) {
     if as_it_was {
         shell.signal_state().toast = Some((
-            "That version of the file wasn't kept".into(),
+            say("signal.version_not_kept", &[]),
             false,
             std::time::Instant::now(),
         ));
@@ -1401,7 +1403,7 @@ fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_w
         }
         None => {
             shell.signal_state().toast = Some((
-                "The code there changed and this couldn't be found again".into(),
+                say("signal.not_found_again", &[]),
                 false,
                 std::time::Instant::now(),
             ))
@@ -1442,12 +1444,16 @@ fn lookup_popover<H: SignalHost>(
                 ),
         );
     if let Some((label, opens)) = state.action {
+        // (a pull request's or an issue's page: opened in either browser)
+        let page = current().filter(|_| opens).map(|sig| page::copied(&sig, &s, None));
+        let page = page.as_ref().and_then(|p| p.web()).map(str::to_owned);
         body = body.child(
             row().justify_end().child(
                 Button::new("lookup-action")
                     .primary()
                     .small()
                     .label(label)
+                    .when_some(page, crate::link_menu::LinkMenu::link_menu)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if opens {
                             let at = with(|w| {
@@ -2054,8 +2060,8 @@ fn card_view<H: SignalHost>(
                 let s = surface.to_owned();
                 line = line.child(
                     flat(SharedString::from(format!("was:{i}")))
-                        .label("As it was")
-                        .tooltip("Open the version that was read when it was looked up")
+                        .label(say("signal.as_it_was", &[]))
+                        .tooltip(say("signal.as_it_was_tip", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             open_place(this, &s, index, true, cx);
                             cx.notify();
@@ -2075,7 +2081,7 @@ fn card_view<H: SignalHost>(
         }
     }
     let found = running(&card.run_names, cx);
-    if let Some(rows) = running_view(found, theme, metrics.body) {
+    if let Some(rows) = running_view(found, theme, metrics.body, cx) {
         body = body.child(rows);
     }
     let s = surface.to_owned();

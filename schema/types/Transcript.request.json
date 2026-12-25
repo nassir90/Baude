@@ -19,13 +19,21 @@
       "type": "string",
       "description": "The session's id."
     },
+    "agent": {
+      "type": "string",
+      "description": "One of its subagents' transcripts instead of its own (a SubagentFile's name: agent-….jsonl). Sent only to a host whose hello says it takes it (Info's agent_pages)."
+    },
     "offset": {
       "type": "integer",
-      "description": "From here."
+      "description": "From here. Negative: that much of its end (sent only to a host with Info's agent_pages)."
     },
     "limit": {
       "type": "integer",
       "description": "This much at most."
+    },
+    "exact": {
+      "type": "boolean",
+      "description": "Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.)"
     }
   },
   "required": ["op", "session"],

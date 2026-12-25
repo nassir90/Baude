@@ -15,11 +15,52 @@ const SETTLE_S: u64 = 6;
 /// macOS refuses. (On Linux scenes.sh gives a run a screen and a session bus of its own.)
 pub fn to(path: String) -> Result<PathBuf, String> {
     client_core::links::keep_in();
+    // (its pointer is the scene's, not the machine's)
+    gpui_kit::scene::begin();
+    stay_awake();
     #[cfg(target_os = "macos")]
     if !keep_in() {
         return Err("--snapshot: macOS wouldn't keep this run from opening links in other apps, so it wasn't started (it may be in another program's sandbox)".into());
     }
+    // (till it quits: its window's never on the screen, so macOS would have it all but stop half a minute on, a long
+    // scene's clicks with it)
+    #[cfg(all(target_os = "macos", feature = "snapshot"))]
+    std::mem::forget(crate::emission::Awake::new("its window is being drawn to a file"));
     Ok(path.into())
+}
+
+/// The app kept from being slowed as one nobody's looking at, for as long as it runs: its window's never shown, and some
+/// 30 seconds on macOS all but stops such an app (App Nap), a scene's own waits with it.
+pub fn stay_awake() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        std::mem::forget(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("Measuring")));
+    }
+}
+
+static UNDONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A scene under way till it's dropped: Baude's shot, which ends the run, waits for it, whatever its wait:MS, so what
+/// it finds wrong late is said.
+pub struct Undone(());
+
+impl Undone {
+    pub fn new() -> Self {
+        UNDONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(())
+    }
+
+    pub fn any() -> bool {
+        UNDONE.load(std::sync::atomic::Ordering::Relaxed) > 0
+    }
+}
+
+impl Drop for Undone {
+    fn drop(&mut self) {
+        UNDONE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -72,10 +113,10 @@ pub fn hidden(shot: bool) -> bool {
     shot && cfg!(target_os = "macos") && std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
 }
 
-/// Whether window is the one in front. A shot's always counts as it (BAUDE_SNAPSHOT_RENDER=1): off the screen, or on one
-/// with no window manager (scenes.sh's Xvfb), nothing ever brings it there.
+/// Whether window is the one in front. A shot's always counts as it (--snapshot, BAUDE_SNAPSHOT_RENDER=1): off the screen, on one
+/// with no window manager (scenes.sh's Xvfb), or behind the app somebody's using, nothing ever brings it there.
 pub fn in_front(window: &gpui::Window) -> bool {
-    window.is_window_active() || std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
+    window.is_window_active() || client_core::links::kept_in().is_some() || std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
 }
 
 /// window's frame saved to path once it's settled (app: whose, for what's said if it can't be), then the app quit.
@@ -103,7 +144,9 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 
 /// BAUDE_POINTER: the mouse and keys used just before the shot, each step drawn: "left@X:Y" or "right@X:Y" (the button
 /// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
-/// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
+/// "wheel=300" (scrolled up by that many pixels where it is, as a touchpad does; -300: down), "clicks=3" (the same by that
+/// many clicks of a wheel),
+/// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by), "with=cmd" or "with=shift" (held through the steps after it; "with=": none). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
@@ -112,13 +155,17 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
     }
     let (mut at, mut held) = (point(px(0.), px(0.)), None);
-    let modifiers = Modifiers::default();
+    let mut modifiers = Modifiers::default();
     // (all of it: what's animating asks for its next frame, which none comes for in a window drawn by hand)
     let drawn = |_: gpui::AnyView, window: &mut gpui::Window, cx: &mut gpui::App| {
         window.refresh();
         window.draw(cx).clear(cx);
     };
     for step in steps.split_whitespace() {
+        if let Some(held) = step.strip_prefix("with=") {
+            modifiers = Modifiers { platform: held.contains("cmd"), shift: held.contains("shift"), ..Default::default() };
+            continue;
+        }
         let events = if let Some((button, to)) = step.split_once('@') {
             let button = if button == "right" { MouseButton::Right } else { MouseButton::Left };
             (at, held) = (place(to).unwrap_or(at), Some(button));
@@ -129,8 +176,14 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let button = held.take().unwrap_or(MouseButton::Left);
             vec![PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 })]
         } else if let Some(key) = step.strip_prefix("key=") {
-            self::key(window, key, cx);
-            vec![]
+            // (let go of too: a button's pressed by Enter as it comes up)
+            vec![PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: self::key(window, key, cx) })]
+        } else if let Some(by) = step.strip_prefix("wheel=").and_then(|by| by.parse().ok()) {
+            let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(by)));
+            vec![PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() })]
+        } else if let Some(by) = step.strip_prefix("clicks=").and_then(|by| by.parse().ok()) {
+            let delta = gpui::ScrollDelta::Lines(point(0., by));
+            vec![PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() })]
         } else if let Some(words) = step.strip_prefix("type=") {
             typed(window, &words.replace('+', " "), cx);
             vec![]
@@ -154,14 +207,15 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     }
 }
 
-/// A key pressed, as BAUDE_POINTER names it ("cmd-shift-z").
-pub(crate) fn key(window: AnyWindowHandle, key: &str, cx: &mut AsyncApp) {
+/// A key pressed, as BAUDE_POINTER names it ("cmd-shift-z"), and which it was.
+pub(crate) fn key(window: AnyWindowHandle, key: &str, cx: &mut AsyncApp) -> gpui::Keystroke {
     use gpui::{Keystroke, Modifiers};
     let (platform, key) = key.strip_prefix("cmd-").map_or((false, key), |key| (true, key));
     let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
     let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
     let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..Default::default() } };
-    let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
+    let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key.clone(), cx));
+    key
 }
 
 /// Words written, a key for each letter.

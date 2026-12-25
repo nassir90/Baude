@@ -741,10 +741,11 @@ private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, set: (Ms
             enabled = state.on == true) { set(Msg.TelemetrySet(lineProfiling = it)) } },
     ) + state.profiling.orEmpty().filter { it.app in PROFILED && !it.error.isNullOrEmpty() }.map { p ->
         { ActionRow(p.error.orEmpty(), null, prefix = logo(p.app)) } }, "") { it() }
+    // (a build that says no lines has whole functions: told apart by name, not by the file and line they lack)
     val lines = HashMap<Triple<String, String, Long>, Triple<Msg.TelemetryLine, Long, Double>>()
     profiles?.let { Msg.TelemetryReadReply.from(it).profiles }.orEmpty().filter { it.app in PROFILED }.forEach { p ->
         for (x in p.lines.orEmpty()) {
-            val k = Triple(p.app.orEmpty(), x.file.orEmpty(), x.line?.toLong() ?: 0)
+            val k = Triple(p.app.orEmpty(), x.file.orEmpty().ifEmpty { x.function.orEmpty() }, x.line?.toLong() ?: 0)
             val got = lines[k]
             lines[k] = Triple(x, (got?.second ?: 0) + (x.hits?.toLong() ?: 0), (got?.third ?: 0.0) + (x.seconds?.toDouble() ?: 0.0))
         }
@@ -758,7 +759,8 @@ private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, set: (Ms
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             logo(k.first)()
             Column(Modifier.weight(1f)) {
-                Text("${x.file.orEmpty().substringAfterLast('/')}:${x.line}  ${x.code ?: x.function.orEmpty()}", style = Type.mono,
+                val place = if (x.file.isNullOrEmpty()) "" else "${x.file.substringAfterLast('/')}:${x.line}  "
+                Text(place + (x.code ?: x.function.orEmpty()), style = Type.mono,
                     color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(Wording.Time.seconds(seconds = String.format(Locale.ROOT, "%.3f", seconds)), style = Type.body,

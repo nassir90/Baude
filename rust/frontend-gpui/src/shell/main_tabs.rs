@@ -104,9 +104,9 @@ impl Shell {
         }
     }
 
-    /// Whether a dialog or a sheet is over the window (the tabs' keys are its then).
+    /// Whether a dialog, a sheet or a question is over the window (the tabs' keys are its then).
     pub(super) fn dialog_up(&self, window: &mut Window, cx: &mut gpui::App) -> bool {
-        gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx)
+        frontend_gpui::emission::window_overlay(window, cx)
     }
 
     /// What's in front kept in the history (unless it's what was last, or it's being gone back or forward to): forward

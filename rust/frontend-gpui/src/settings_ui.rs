@@ -12,8 +12,9 @@ use client_core::{
 };
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::OpensOnPress as _;
 
 use crate::{model_palette, prefs_kit::{self as kit, Look}};
@@ -136,6 +137,8 @@ pub fn drop_row_by<H: SettingsHost>(
         choice,
         look,
     )
+    .relative()
+    .children(gpui_kit::scene::named(format!("drop-{id}")))
     .opens_on_press(open, cx.listener({
         let id = id.clone();
         move |this, _, _, cx| {
@@ -148,7 +151,8 @@ pub fn drop_row_by<H: SettingsHost>(
             .into_iter()
             .enumerate()
             .map(|(i, (label, prefix, on, value))| {
-                let save = save.clone();
+                let (save, themes) = (save.clone(), id == "theme");
+                let name = format!("opt-{id}-{label}");
                 kit::option_row(
                     SharedString::from(format!("opt-{id}-{i}")),
                     label,
@@ -156,11 +160,17 @@ pub fn drop_row_by<H: SettingsHost>(
                     on,
                     look,
                 )
+                .relative()
+                .children(gpui_kit::scene::named(name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     *this.settings_drop() = None;
                     let value = value.clone();
                     let save = save.clone();
                     this.save_settings(move |s| save(s, value));
+                    if themes {
+                        // (one Meta shows for a look gone, the same one as before picked too)
+                        crate::theme::preview(None, None, cx);
+                    }
                     cx.notify();
                 }))
                 .into_any_element()
@@ -168,11 +178,7 @@ pub fn drop_row_by<H: SettingsHost>(
             .collect();
         deferred(
             anchored().snap_to_window_with_margin(px(8.)).child(
-                div()
-                    .id(SharedString::from(format!("list-{id}")))
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(kit::drop_list(rows, look, 240.)),
+                kit::drop_list(SharedString::from(format!("list-{id}")), rows, look, 240.),
             ),
         )
         .with_priority(2)
@@ -215,11 +221,11 @@ fn spin_row<H: SettingsHost>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let (face, down, up) = kit::spin(id, value, look);
-    let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
+    let minus = kit::icon_button(down, "adwaita/list-remove-symbolic.svg", say("phone_settings.smaller", &[])).on_click(cx.listener(move |this, _, _, cx| {
         this.save_settings(|s| key.step(s, false));
         cx.notify();
     }));
-    let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
+    let plus = kit::icon_button(up, "adwaita/list-add-symbolic.svg", say("phone_settings.larger", &[])).on_click(cx.listener(move |this, _, _, cx| {
         this.save_settings(|s| key.step(s, true));
         cx.notify();
     }));
@@ -257,12 +263,8 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let mut rows = vec![];
     let face_icon = picked
         .as_ref()
-        .and_then(|m| client_core::models::icon(&m.value, &m.label))
-        .map(|i| {
-            kit::icon(kit::icon_path(&i), 16.)
-                .text_color(look.fg)
-                .into_any_element()
-        });
+        .and_then(|m| model_palette::icon(&m.value, &m.label, 16.))
+        .map(|i| i.text_color(look.fg).into_any_element());
     let open = host.settings_drop().as_deref() == Some("meta-model");
     let face = kit::drop_face(
         "drop-meta-model",
@@ -305,7 +307,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
                 let _ = host.update(cx, |this, cx| model_list_closed(this, window, cx));
             }
         });
-        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body.into_any_element()], look, 300.)))
+        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_panel(vec![body.into_any_element()], look, 300.)))
             .with_priority(2)
     });
     rows.push(
@@ -452,7 +454,7 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
     let picked = s.accent().map(str::to_owned);
     let system = crate::accent::system_primary(cx);
     let mut accents = vec![(
-        "System".to_owned(),
+        say("shared_settings.system", &[]),
         Some(dot(system)),
         picked.is_none(),
         None,
@@ -623,14 +625,14 @@ pub fn running_code_font() -> String {
 pub fn launcher_toggled(on: bool, accent: Option<&str>) -> String {
     if on {
         match app_list::install_all(accent) {
-            Ok(paths) => format!("added to {}: {}", app_list::place(), paths.first().map(|p| p.display().to_string()).unwrap_or_default()),
-            Err(e) => format!("launcher: {e}"),
+            Ok(paths) => say("install.launcher_added", &[("place", app_list::place().to_string().into()), ("path", paths.first().map(|p| p.display().to_string()).unwrap_or_default().into())]),
+            Err(e) => say("install.launcher_failed", &[("why", e.to_string().into())]),
         }
     } else {
         match app_list::uninstall_all() {
-            Ok(gone) if !gone.is_empty() => format!("removed from {}", app_list::place()),
-            Ok(_) => "launcher was not installed".into(),
-            Err(e) => format!("launcher: {e}"),
+            Ok(gone) if !gone.is_empty() => say("install.launcher_removed", &[("place", app_list::place().to_string().into())]),
+            Ok(_) => say("install.launcher_not_installed", &[]),
+            Err(e) => say("install.launcher_failed", &[("why", e.to_string().into())]),
         }
     }
 }

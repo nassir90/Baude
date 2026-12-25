@@ -29,8 +29,9 @@ use client_core::{
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, InteractiveText,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
+    Window, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme,
@@ -1901,7 +1902,6 @@ fn row_button(id: SharedString, path: &'static str, tip: String, on: bool, theme
 pub fn popup(content: impl IntoElement, theme: &gpui_kit::Theme, width: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id("res-popup")
-        .occlude()
         .w(px(width))
         .max_h(px(420.))
         .overflow_y_scroll()

@@ -1,5 +1,6 @@
 //! One SSH dynamic forward per browser profile. No changes to the OS proxy,
 //! no TLS termination and no daemon listener. Dropping the owner closes SSH.
+use crate::copy::say;
 use crate::{hosts::File, network::default_home};
 use std::{
     io::Read,
@@ -7,6 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::Duration,
 };
+/// No exit node: the key it is asked for by, in nodes() and exit_node (its name is the copy's this_device).
 pub const LOCAL: &str = "This device";
 
 pub fn nodes() -> Vec<(String, String)> {
@@ -30,7 +32,7 @@ pub fn nodes() -> Vec<(String, String)> {
     list.sort();
     list.dedup();
     list.sort_by_key(|(_, name)| name.to_lowercase());
-    list.insert(0, (LOCAL.into(), LOCAL.into()));
+    list.insert(0, (LOCAL.into(), say("emission.this_device", &[])));
     list
 }
 
@@ -53,7 +55,7 @@ impl Route {
             return Ok(None);
         }
         if !nodes().iter().any(|(key, _)| key == &name) {
-            return Err("This SSH host is no longer active".into());
+            return Err(say("emission.route_gone", &[]));
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -98,7 +100,7 @@ impl Route {
             let _ = send.send(out.read_exact(&mut b).is_ok() && b == [b'R']);
         });
         if recv.recv_timeout(Duration::from_secs(15)) != Ok(true) {
-            return Err(format!("Could not open the SSH route to {}", route.name));
+            return Err(say("emission.route_unopened", &[("name", route.name.to_string().into())]));
         }
         Ok(Some(route))
     }
@@ -131,11 +133,11 @@ impl Routing {
     }
     pub fn title(&self, profile: &str) -> String {
         if self.pending {
-            format!("{profile} · Connecting…")
+            say("emission.route_connecting", &[("profile", profile.to_string().into())])
         } else if self.disconnected {
-            format!("{profile} · {} offline", self.label())
+            say("emission.route_offline", &[("profile", profile.to_string().into()), ("node", self.label().to_string().into())])
         } else if self.active.is_some() {
-            format!("{profile} · {}", self.label())
+            say("emission.route_through", &[("profile", profile.to_string().into()), ("node", self.label().to_string().into())])
         } else {
             profile.into()
         }
@@ -166,13 +168,13 @@ pub fn set_proxy(profile: &str, port: Option<u16>) -> Result<(), String> {
         fn nw_proxy_config_create_socksv5(endpoint: *mut NSObject) -> *mut NSObject;
     }
     if !objc2::available!(macos = 14.0) {
-        return Err("Browser routing requires macOS 14 or newer".into());
+        return Err(say("emission.route_macos", &[]));
     }
-    let id = NSUUID::from_string(&NSString::from_str(profile)).ok_or("Invalid profile")?;
+    let id = NSUUID::from_string(&NSString::from_str(profile)).ok_or_else(|| say("emission.route_profile", &[]))?;
     let store = unsafe {
         WKWebsiteDataStore::dataStoreForIdentifier(
             &id,
-            MainThreadMarker::new().ok_or("Not on the UI thread")?,
+            MainThreadMarker::new().ok_or_else(|| say("emission.route_thread", &[]))?,
         )
     };
     let proxies: Retained<NSArray<NSObject>> = if let Some(port) = port {
@@ -183,13 +185,13 @@ pub fn set_proxy(profile: &str, port: Option<u16>) -> Result<(), String> {
                 port.as_ptr(),
             ))
         }
-        .ok_or("Invalid proxy endpoint")?;
+        .ok_or_else(|| say("emission.route_endpoint", &[]))?;
         let config = unsafe {
             Retained::from_raw(nw_proxy_config_create_socksv5(
                 Retained::as_ptr(&endpoint).cast_mut(),
             ))
         }
-        .ok_or("Cannot create proxy")?;
+        .ok_or_else(|| say("emission.route_proxy", &[]))?;
         NSArray::arrayWithObject(&config)
     } else {
         NSArray::new()
@@ -216,12 +218,12 @@ impl Bridge {
             return Ok(());
         }
         if self.ports.len() >= 16 || port == 0 || port == proxy {
-            return Err("Cannot forward this port. Reconnect to release previous ports.".into());
+            return Err(say("emission.route_ports", &[]));
         }
         let mut listeners = vec![];
         for host in ["127.0.0.1", "::1"] {
             let l = TcpListener::bind((host, port))
-                .map_err(|_| format!("Local port {port} is unavailable. Navigation blocked."))?;
+                .map_err(|_| say("emission.route_port_taken", &[("port", port.to_string().into())]))?;
             l.set_nonblocking(true).map_err(|e| e.to_string())?;
             listeners.push(l);
         }
@@ -278,7 +280,7 @@ impl Routing {
             return Ok(());
         };
         if self.disconnected {
-            return Err("SSH route disconnected. Choose a network to reconnect.".into());
+            return Err(say("emission.route_lost", &[]));
         }
         let Ok(url) = url::Url::parse(address) else {
             return Ok(());
@@ -326,22 +328,23 @@ mod tests {
         use std::{io::Write, net::TcpStream};
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
         let socks = proxy.local_addr().unwrap().port();
-        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = occupied.local_addr().unwrap().port();
         let mut bridge = Bridge::default();
-        assert!(bridge.listen(socks, port).is_err());
-        drop(occupied);
-        // A program another test starts at this moment holds a copy of the closed socket until it has started.
-        let freed = std::time::Instant::now() + Duration::from_secs(2);
-        while bridge.listen(socks, port).is_err() && std::time::Instant::now() < freed {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // (let go of, a port is anyone's: another test may have it before the bridge does)
+        let port = (0..20)
+            .find_map(|_| {
+                let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = occupied.local_addr().unwrap().port();
+                assert!(bridge.listen(socks, port).is_err());
+                drop(occupied);
+                bridge.listen(socks, port).ok().map(|()| port)
+            })
+            .expect("a port let go of listened on");
         bridge.listen(socks, port).unwrap();
+        // (long: a busy machine's threads can wait seconds for their turn)
+        let patience = Some(Duration::from_secs(60));
         let fake = std::thread::spawn(move || {
             let (mut client, _) = proxy.accept().unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
+            client.set_read_timeout(patience).unwrap();
             let mut hello = [0; 3];
             client.read_exact(&mut hello).unwrap();
             assert_eq!(hello, [5, 1, 0]);
@@ -372,9 +375,7 @@ mod tests {
             client.write_all(b"ok").unwrap();
         });
         let mut browser = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        browser
-            .set_read_timeout(Some(Duration::from_secs(4)))
-            .unwrap();
+        browser.set_read_timeout(patience).unwrap();
         browser.write_all(b"GET /callback").unwrap();
         let mut reply = [0; 2];
         browser.read_exact(&mut reply).unwrap();

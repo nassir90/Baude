@@ -287,11 +287,17 @@ pub trait DatabasesOps: ResCore {
     fn db_pick_server(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(server) = d.servers.get(i) else { return };
-        let names = d.dbs.get(&server.container).cloned().unwrap_or_default();
+        let container = server.container.clone();
+        let listed = d.dbs.get(&container).cloned();
+        let names = listed.clone().unwrap_or_default();
         d.server = Some(i);
-        let db = d.database.clone().filter(|n| names.contains(n)).or_else(|| db_view::first_database(&names));
-        if let Some(db) = db {
+        // (one with no list: the database a link names is tried all the same)
+        let named = d.database.clone().filter(|n| names.contains(n) || (listed.is_none() && d.target.as_ref().is_some_and(|t| t.database == *n)));
+        if let Some(db) = named.or_else(|| db_view::first_database(&names)) {
             self.db_load(&db, cx);
+        } else if listed.is_none() {
+            let why = say("lookup.database_no_list", &[]);
+            self.db_say(format!("{container}: {why}"), cx);
         }
     }
 
@@ -705,10 +711,10 @@ pub trait DatabasesOps: ResCore {
             card: tok("schema.card", gpui::hsla(0.67, 0.03, 0.17, 1.)),
             head: tok("schema.head", fg.opacity(0.05)),
             border: tok("schema.border", fg.opacity(0.14)),
-            pk: tok("schema.pk", gpui::rgb(0xe6a60a).into()),
-            fk: tok("schema.fk", gpui::rgb(0x33a666).into()),
+            pk: tok("schema.pk", theme.warning),
+            fk: tok("schema.fk", theme.success),
             accent: theme.primary,
-            find: gpui::rgb(0xf5d42e).into(),
+            find: tok("find.match", theme.warning),
             dark: theme.mode.is_dark(),
         };
         let mini = self.db_mini(cx);
@@ -896,9 +902,11 @@ pub trait DatabasesOps: ResCore {
                 .child(div().id("db-rows-scroll").flex_1().min_h_0().overflow_scroll().when(d.rows_loading, |el| el.opacity(0.5)).child(grid))
         });
         let find = d.find.clone();
+        let focus = d.focus.clone();
         Some(
             div()
                 .id("databases-view")
+                .track_focus(&focus)
                 .absolute()
                 .inset_0()
                 .flex()

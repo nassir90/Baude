@@ -363,7 +363,7 @@ pub(crate) fn every<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d:
 }
 
 /// What's given as T, or T's default if it isn't one (a field of a document another version or person wrote).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Lenient<T>(pub T);
 
 impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
@@ -372,10 +372,37 @@ impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
     }
 }
 
+/// A T, from a JSON object only (serde would fill a struct from an array's items too).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Object<T>(pub T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match any(d)? {
+            v @ Value::Object(_) => T::deserialize(v).map(Self).map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom("not an object")),
+        }
+    }
+}
+
 /// A list another program gave, each of its items that's a T (the rest left out; not a list: none).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(bound = "T: DeserializeOwned")]
 pub(crate) struct Each<T>(#[serde(deserialize_with = "each")] pub Vec<T>);
+
+impl<T> std::ops::Deref for Lenient<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::Deref for Each<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
 
 /// Bytes of JSON another program wrote, read as T (through a JSON value first, so numbers read as T's own: an
 /// untagged enum's included).

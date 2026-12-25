@@ -285,6 +285,7 @@ impl Remote {
         self.by_mesh = false;
         self.state.link = LinkState::Disconnected(reason);
         self.state.chats_listed = false;
+        self.state.listing = None;
         self.state.lose_running();
         self.state.people.clear();
         self.state.attached.clear();
@@ -993,6 +994,7 @@ impl HostBook {
                     lists_changes: None,
                     takes_once: None,
                     takes_files: None,
+                    agent_pages: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,

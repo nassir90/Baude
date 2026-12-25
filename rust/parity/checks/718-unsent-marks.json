@@ -1,0 +1,10 @@
+{
+ "id": "718-unsent-marks",
+ "rows": [
+  "B-105"
+ ],
+ "feature": "What a host hasn't taken of its notebooks is always marked or said, and none of it is forgotten",
+ "check": "Given changes to another host's notebooks that weren't taken, when the app's started again, then each notebook or page the host refused has a muted warning sign, whose tip and screen reader label say what it's about and why; anything refused with no row to mark is said once; and if anything only waits to be sent, that's said too, even if another notebook has a sign. If signs say it all, nothing's said. Given a notebook deleted here that its host keeps, then it's listed again with a sign saying so, also after a restart, till its row is picked or it's deleted again; it isn't deleted by itself later. A page somebody else adds to it on the host meanwhile stays, even one named as a page of yours that was never taken. Given a page of 100 KB whose change the host merged but whose reply was lost, and six more sends that failed after it, when the change is taken back here, then it's taken back on the host too, and what somebody else wrote there stays. Given many long pages that fail to send again and again, then what's kept of their earlier versions is at most 4 MB a host.",
+ "gpui": "RECORD_ACT=unsent:MODE (marked, waiting, deleted); rust/record/tests/unsent.sh BIN",
+ "tests": "a_long_pages_merged_write_is_known_however_many_were_sent_since whats_kept_of_failed_sends_is_bounded history_reads_both_old_forms_and_caps_unique_revisions a_notebook_its_host_wont_delete_is_back_with_a_mark a_page_made_on_a_host_that_kept_a_notebook_stays a_deletion_an_older_build_left_is_said_by_name the_launch_notice_says_what_no_mark_does a_mark_shows_only_where_the_notebook_has_a_row a_warning_mark_says_its_tip"
+}

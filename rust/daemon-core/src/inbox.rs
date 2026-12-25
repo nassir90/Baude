@@ -25,8 +25,10 @@ use tokio::sync::Notify;
 
 use crate::access::Level;
 use crate::{
+    agentmsg::{input::{ToAgent, Wanted}, out::{Decision, Out, RpcId}},
     agent_access::{self, Writer},
     forms,
+    pictures::{self, Copied},
     server::{Host, Server, denied},
     state::{now, number, truthy},
     wording::{say, say_with},
@@ -36,10 +38,9 @@ const BODY_MAX: usize = 200_000;
 const TITLE_MAX: usize = 200;
 const BUTTONS_MAX: usize = 30;
 const LABEL_MAX: usize = 200;
-const PICTURES_MAX: usize = 24;
+pub(crate) const PICTURES_MAX: usize = 24;
 const ATTACHMENTS_MOST: usize = 10;
 const ATTACHMENT_MAX: usize = 10_000_000;
-const VIDEO_MAX: usize = 20_000_000;
 const FRESH: Duration = Duration::from_secs(120);
 const VERSIONS_MAX: usize = 50;
 const TEXT_MAX: usize = 20_000;
@@ -722,6 +723,11 @@ impl Inbox {
         }
     }
 
+    /// Whether an answered ask of the chat sid is still to be told it.
+    pub(crate) fn owes(&self, sid: &str) -> bool {
+        self.pending.get(sid).is_some_and(|asks| !asks.is_empty())
+    }
+
     pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Vec<(&Writer, Level)> {
         let mut held = BTreeMap::new();
         for id in self.pending.get(session.session_id()).into_iter().flatten() {
@@ -773,38 +779,32 @@ impl Inbox {
         Ok(sha)
     }
 
-    fn picture_kept(&mut self, p: &wire::InboxPictureData) -> Result<KeptPicture> {
+    /// A picture given, kept as keep keeps bytes.
+    fn picture_kept(&mut self, p: &wire::InboxPictureData, copied: Option<&Copied>) -> Result<KeptPicture> {
         if !valid_name(&p.name) {
             return Err(say_with("inbox.bad_name", &[("name", (&p.name).into())]));
         }
-        let name = p.name.clone();
-        let bad = || say_with("inbox.bad_picture", &[("name", (&name).into())]);
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(&p.data)
-            .map_err(|_| bad())?;
-        let mime = crate::imagehead::mime_of(&data).ok_or_else(bad)?;
-        let limit = if mime == "video/mp4" {
-            VIDEO_MAX
-        } else {
-            baude_wire::constants::IMAGE_BYTES_MAX as usize
-        };
-        if data.len() > limit {
-            return Err(say_with("inbox.too_big", &[("name", name.into()), ("max", limit.into())]));
+        let given = pictures::Given::of(p, copied)?;
+        let about = given.about();
+        let sha = about.sha[..16].to_owned();
+        self.fresh.insert(sha.clone(), Instant::now());
+        let path = self.folder.join("pictures").join(&sha);
+        if !path.exists() {
+            let _ = crate::platform::mkdir_mode(&self.folder.join("pictures"), true, 0o700);
+            given.put(&path).map_err(|e| e.to_string())?;
         }
-        let size = crate::imagehead::size_of(&data, mime);
-        let sha = self.keep(&data)?;
         Ok(KeptPicture {
-            name,
-            mime: mime.to_owned(),
-            size: data.len() as u64,
-            width: size.map(|(w, _)| w as u64),
-            height: size.map(|(_, h)| h as u64),
+            name: p.name.clone(),
+            mime: about.mime.to_owned(),
+            size: about.size,
+            width: about.shape.map(|(w, _)| w as u64),
+            height: about.shape.map(|(_, h)| h as u64),
             sha,
         })
     }
 
     /// An ask's version from what a request gives, each left out taken from last (the version before).
-    fn version(&mut self, given: Given, last: Option<&KeptVersion>, by: Option<String>) -> Result<KeptVersion> {
+    fn version(&mut self, given: Given, copied: Option<&Copied>, last: Option<&KeptVersion>, by: Option<String>) -> Result<KeptVersion> {
         let empty = KeptVersion::default();
         let last_v = last.unwrap_or(&empty);
         let body = given.body.unwrap_or_else(|| last_v.body.clone());
@@ -821,7 +821,7 @@ impl Inbox {
                 // (one name given twice: the last one, in name order as they're kept)
                 let mut by_name = BTreeMap::new();
                 for p in &given {
-                    let kept = self.picture_kept(p)?;
+                    let kept = self.picture_kept(p, copied)?;
                     by_name.insert(kept.name.clone(), kept);
                 }
                 by_name.into_values().collect()
@@ -968,7 +968,7 @@ fn has_task(server: &Server, conn: u64) -> bool {
 }
 
 /// A connection come through the mesh, not a chat's own tools judged as its starter.
-fn tunneled(server: &Server, conn: u64) -> bool {
+pub(crate) fn tunneled(server: &Server, conn: u64) -> bool {
     server
         .connections
         .get(&conn)
@@ -1276,7 +1276,7 @@ pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
 }
 
 /// A task's script's ask: raised for its run's Bot.
-fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(String, i64)> {
+fn run_raise(server: &mut Server, conn: u64, r: &wire::InboxRaise, run: &Run) -> Result<(String, i64)> {
     let (sid, task, name) = crate::tasks::run_held(server, run.run, run.token)
         .ok_or_else(|| say("host_errors.no_run", &[]))?;
     let masked = match crate::tasks::ask_mask(server, &sid, run.run) {
@@ -1295,7 +1295,7 @@ fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(St
         }
         None => r.clone(),
     };
-    let version = server.inbox.version(Given::raised(&masked), None, None)?;
+    let version = server.inbox.version(Given::raised(&masked), server.copied.get(&conn), None, None)?;
     let aid = new_ask_id();
     let said = title_of(&version);
     let ask = KeptAsk {
@@ -1391,9 +1391,9 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, ru
 
 fn raise(server: &mut Server, conn: u64, r: &wire::InboxRaise) -> Result<(String, i64)> {
     if let Some(run) = r.run.as_deref() {
-        return run_raise(server, r, &Run { run, token: r.token.as_deref() });
+        return run_raise(server, conn, r, &Run { run, token: r.token.as_deref() });
     }
-    let version = server.inbox.version(Given::raised(r), None, None)?;
+    let version = server.inbox.version(Given::raised(r), server.copied.get(&conn), None, None)?;
     let sid = own(server, conn, r.session.as_deref())?;
     let aid = new_ask_id();
     let ask = KeptAsk {
@@ -1477,18 +1477,17 @@ fn answer_question(
         return Err(say("inbox.not_waiting", &[]));
     };
     // (the agent's own AskUserQuestion input, any JSON it sent: answered with its answers in it)
-    let inp = held["request"]["input"].clone();
+    let inp = held.input();
     let decision = if let Some(answers) = answers {
         let mut updated = if inp.is_object() { inp } else { json!({}) };
         updated["answers"] = json!(answers);
-        json!({"behavior": "allow", "updatedInput": updated})
+        Decision::Allow { updated_input: updated }
     } else if let Some(said) = said.filter(|t| !t.is_empty()) {
-        json!({"behavior": "deny", "message": format!("The user didn't pick from your questions; they wrote instead:\n\n{said}")})
+        Decision::Deny { message: format!("The user didn't pick from your questions; they wrote instead:\n\n{said}") }
     } else {
-        json!({"behavior": "deny", "message": "The user chose not to answer. Carry on without their answers, or ask in your reply."})
+        Decision::Deny { message: "The user chose not to answer. Carry on without their answers, or ask in your reply.".into() }
     };
-    process.send(json!({"type": "control_response",
-                        "response": {"subtype": "success", "request_id": rid, "response": decision}}));
+    process.send(Out::decided(Some(RpcId::Text(rid.to_owned())), decision).line());
     session.asks.remove(rid);
     session.ask_due.remove(rid);
     server.dirty = true;
@@ -1636,7 +1635,7 @@ fn revise(server: &mut Server, conn: u64, r: &wire::InboxRevise) -> Result<(Stri
     if ask.status != Status::Waiting && !reopens {
         return Err(say("inbox.not_waiting", &[]));
     }
-    let version = server.inbox.version(given, ask.last(), by)?;
+    let version = server.inbox.version(given, server.copied.get(&conn), ask.last(), by)?;
     let a = mut_ask(server, &aid);
     a.versions.push(version);
     if a.versions.len() > VERSIONS_MAX {
@@ -1981,7 +1980,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
         }
         _ => return Err(format!("no Bot {sid} here").into()),
     };
-    writer_for(server, conn, sid)?;
+    let writer = writer_for(server, conn, sid)?;
     let message = sent_text(server, &ask, note, false);
     let sender = if ask.is_chats() {
         let kind = if ask.bot.is_some() { wire::SenderKind::Bot } else { wire::SenderKind::Chat };
@@ -1997,12 +1996,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
             ..server.sender(wire::SenderKind::Host, say_with("tasks.sender", &[("name", (&ask.task_name).into())]))
         }
     };
-    crate::sessions::take_input(
-        server,
-        sid,
-        json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(), "message": {"role": "user", "content": message}}),
-        Some(sender),
-    )?;
+    crate::sessions::take_or_wait(server, sid, uuid::Uuid::new_v4().to_string(), &message, Some(sender), writer)?;
     let a = mut_ask(server, aid);
     a.sent_to = Some(sid.to_owned());
     a.sent_to_name = Some(name);
@@ -2145,6 +2139,15 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
     }
     // Re-check all contributors using current rules, even after restart.
     ask.authorized(server, specific)?;
+    // (its subscription out: kept till it's back, as its own queue is; pressed, it goes while it's only used up, whose
+    // reset may not be known, as a queued message sent now does)
+    let chat = &server.sessions[&sid];
+    if force && crate::sessions::subscription_off(&chat.meta) {
+        return Err(say("held_send.while_disabled", &[]).into());
+    }
+    if !force && crate::sessions::queue_paused(&server.dir, chat) {
+        return Ok(false);
+    }
     if busy {
         if !force {
             return Ok(false);
@@ -2153,8 +2156,8 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
             mut_ask(server, aid).tell = true;
             mut_ask(server, aid).urgent = true;
             if let Some(process) = server.sessions.get(&sid).and_then(|s| s.process.as_ref()) {
-                process.send(json!({"type": "control_request", "request_id": format!("inbox_{}", uuid::Uuid::new_v4()),
-                                    "request": {"subtype": "interrupt"}}));
+                let request_id = format!("inbox_{}", uuid::Uuid::new_v4());
+                process.send(ToAgent::ControlRequest { request_id, request: Wanted::Interrupt }.line());
             }
             return Ok(false);
         }
@@ -2301,7 +2304,7 @@ pub(crate) fn question(server: &mut Server, session: &crate::state::Session, rid
     let Some(given) = question_version(inp) else {
         return;
     };
-    let version = match server.inbox.version(given, None, None) {
+    let version = match server.inbox.version(given, None, None, None) {
         Ok(v) => v,
         Err(issue) => {
             eprintln!("{}: its questions not put in the Inbox: {issue}", session.session_id());
@@ -2464,7 +2467,7 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
     }
 }
 
-fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<Outgoing> {
+fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<()> {
     let aid = find(server, conn, &p.ask, None, false)?;
     let ask = server.inbox.get(&aid).unwrap();
     let n = p.version.as_i64().filter(|n| (1..=ask.versions.len() as i64).contains(n));
@@ -2474,14 +2477,26 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
     let Some(picture) = ask.versions[n as usize - 1].pictures.iter().find(|x| x.name == p.name) else {
         return Err(format!("no picture {}", p.name));
     };
-    let data = fs::read(server.inbox.folder.join("pictures").join(&picture.sha)).map_err(|e| e.to_string())?;
-    Ok(wire::InboxPictureReply {
-        req,
-        mime: picture.mime.clone(),
-        data: base64::engine::general_purpose::STANDARD.encode(data),
-        ..Default::default()
-    }
-    .into())
+    // (read off the lock: a video's part, or a picture, from a disk)
+    let (path, name, mime) = (server.inbox.folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
+    let count = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
+    let (offset, limit) = (count(&p.offset).unwrap_or(0), count(&p.limit));
+    let tx = server.connections[&conn].tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let answer = match pictures::part(&path, &name, offset, limit) {
+            Ok((data, size)) => wire::InboxPictureReply {
+                req,
+                mime,
+                data: base64::engine::general_purpose::STANDARD.encode(data),
+                size: Some((size as i64).into()),
+                ..Default::default()
+            }
+            .into(),
+            Err(why) => error_req(req, why),
+        };
+        crate::server::send_on(&tx, answer);
+    });
+    Ok(())
 }
 
 /// A chat's model waiting on its ask (inbox_wait with its session): answered as it isn't waiting, or the time's up,
@@ -2668,7 +2683,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
             done(server, got)
         }
         Request::InboxPictureGet(p) => match picture_op(server, conn, p, req.clone()) {
-            Ok(answer) => answer,
+            Ok(()) => return None,
             Err(issue) => error_req(req, issue),
         },
         _ => return None,

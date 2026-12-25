@@ -21,8 +21,10 @@ use client_core::{
 };
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::anchored;
+use crate::link_menu::LinkMenu as _;
 use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
 
@@ -36,6 +38,8 @@ use crate::{
 /// Settings' dialog's width where the window has it, and its pages' sides.
 const SETTINGS_W: f32 = 820.;
 const PAGE_SIDE: f32 = 32.;
+/// How wide an account's form is: a sign-in's box, its hint whole, with Continue and Cancel beside it.
+const FORM_W: f32 = 500.;
 
 /// Settings' pages, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +113,13 @@ pub enum FormKind {
     SignInAgain,
 }
 
+impl FormKind {
+    /// An account signed in to again: by a new token for one with a token, else by its provider's sign-in.
+    fn again(account: &Account) -> Self {
+        if account.kind == AccountKind::Token { Self::Token } else { Self::SignInAgain }
+    }
+}
+
 pub struct DepsHost {
     pub host: HostChoice,
     pub reply: Option<Result<DepsReply, String>>,
@@ -135,6 +146,8 @@ pub struct HostPages {
     /// A Telemetry switch's change asked, its answer not in yet: its row greyed meanwhile (GTK's).
     pub telemetry_pending: Option<&'static str>,
     pub telemetry_host: Option<HostChoice>,
+    /// The file of freezes as it was when it was last read; None: not yet.
+    freezes_seen: Option<client_core::freezes::Seen>,
     /// Telemetry's expanders opened or closed from how they start.
     pub expanded: BTreeSet<String>,
     /// Access's, Operator's and Usage's, and a chat's Share dialog (crate::operators_ui).
@@ -166,8 +179,12 @@ pub struct AccountForm {
     pub busy: bool,
     pub card: Option<SignInCard>,
     pub sign_in: Option<Arc<tokio::sync::Mutex<SignIn>>>,
+    /// What's pasted from the sign-in's page: a code (Claude's), the address it ended on (Codex's).
     pub code: Entity<InputState>,
+    pub _code_typed: gpui::Subscription,
     pub account: Option<Account>,
+    /// The chat it was opened for, from its sign-in card: told once it's signed in to.
+    pub chat: Option<String>,
 }
 
 impl AccountForm {
@@ -207,6 +224,7 @@ impl Default for HostPages {
             telemetry: Telemetry::new(),
             telemetry_pending: None,
             telemetry_host: None,
+            freezes_seen: None,
             expanded: BTreeSet::new(),
             operators: Default::default(),
             sub_dialog: None,
@@ -425,9 +443,14 @@ pub trait HostPagesOps: HostPagesHost {
     }
 
     /// ⌘↩ on a Subscriptions dialog: its main button (an account form's submit, OpenRouter's Add).
-    fn sub_press_main(&mut self, cx: &mut Context<Self>) {
-        match self.hp().sub_dialog {
-            Some(SubDialog::Account(_)) => self.form_submit(cx),
+    /// While a sign-in goes on, that's its box's Continue where it has one, never another sign-in in its place.
+    fn sub_press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.hp().sub_dialog {
+            Some(SubDialog::Account(f)) => match &f.card {
+                Some(card) if card.code_box || card.address_box => self.sign_in_paste(window, cx),
+                Some(card) if card.cancel => {}
+                _ => self.form_submit(window, cx),
+            },
             Some(SubDialog::OpenRouter(_)) => self.openrouter_submit(cx),
             _ => {}
         }
@@ -521,7 +544,7 @@ pub trait HostPagesOps: HostPagesHost {
                     .into_any_element()
                 })
                 .collect();
-            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 220.)))
+            gpui::deferred(gpui_kit::anchored().child(kit::drop_list("list-add-host", rows, look, 220.)))
                 .with_priority(3)
         });
         let mut rows = vec![
@@ -785,13 +808,39 @@ pub trait HostPagesOps: HostPagesHost {
         }
     }
 
-    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    /// A chat's account signed in to again, from the chat (chat, on the host at remote): its Sign In Again or Replace
+    /// Token form, over the chat.
+    fn chat_account_form(&mut self, remote: &str, chat: &str, account: Account, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.hosts_here().into_iter().find(|h| h.remote == remote) else { return };
+        // (its own opening: nothing a dialog before it asked for is taken as its answer)
+        self.hp_mut().visit = Default::default();
+        // (one left as Settings was closed over it isn't up any more)
+        self.hp_mut().sub_dialog = None;
+        let kind = FormKind::again(&account);
+        self.account_form_for(&host, kind, "claude", Some(account), Some(chat.to_owned()), window, cx);
+    }
+
     fn account_form(
         &mut self,
         host: &HostChoice,
         kind: FormKind,
         provider: &str,
+        account: Option<Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.account_form_for(host, kind, provider, account, None, window, cx);
+    }
+
+    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    #[allow(clippy::too_many_arguments)]
+    fn account_form_for(
+        &mut self,
+        host: &HostChoice,
+        kind: FormKind,
+        provider: &str,
         account: Option<client_core::wire::types::Account>,
+        chat: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -822,7 +871,14 @@ pub trait HostPagesOps: HostPagesHost {
         };
         let text = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(true));
         let folder = input(&words.folder_hint, "", window, cx);
-        let code = input(&say("sign_in.code_hint", &[]), "", window, cx);
+        // (what the sign-in's page gives: Claude's a code, Codex's the address it ended on)
+        let hint = if provider == "codex" { "subscriptions.address_hint" } else { "sign_in.code_hint" };
+        let code = input(&say(hint, &[]), "", window, cx);
+        let code_typed = cx.subscribe_in(&code, window, |this, _, event: &gpui_kit::input::InputEvent, window, cx| match event {
+            gpui_kit::input::InputEvent::PressEnter { .. } => this.sign_in_paste(window, cx),
+            gpui_kit::input::InputEvent::Change => cx.notify(),
+            _ => {}
+        });
         // (the first box focused as it opens: the name, or the token where there's no name)
         match kind {
             FormKind::Add => name.update(cx, |s, cx| s.focus(window, cx)),
@@ -851,12 +907,14 @@ pub trait HostPagesOps: HostPagesHost {
             card: None,
             sign_in: None,
             code,
+            _code_typed: code_typed,
             account: account.clone(),
+            chat,
         }), cx);
         if kind == FormKind::SignInAgain
             && let Some(account) = account
         {
-            self.start_sign_in(subs::sign_in_again_msg(&account), cx);
+            self.start_sign_in(subs::sign_in_again_msg(&account), window, cx);
         }
         cx.notify();
     }
@@ -901,13 +959,13 @@ pub trait HostPagesOps: HostPagesHost {
                 say("sign_in.sign_in", &[]),
             ),
         };
-        let mut extra = kit::column().gap(px(8.)).w(px(360.));
+        let mut extra = kit::column().gap(px(8.)).w(px(FORM_W - 50.)).max_w_full();
         if form.kind == FormKind::Rename {
             // (Enter renames, as a GTK entry activating its dialog's default: BaudeInternal#692)
             extra = extra.child(
                 div()
-                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
-                        this.form_submit(cx);
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
+                        this.form_submit(window, cx);
                         cx.stop_propagation();
                     }))
                     .child(Input::new(&form.name).tab_index(1)),
@@ -982,7 +1040,7 @@ pub trait HostPagesOps: HostPagesHost {
                 kit::dialog_suggested("form-submit", button)
                     .tab_index(3)
                     .disabled(busy)
-                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.form_submit(cx))),
+                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.form_submit(window, cx))),
             );
         }
         let responses = vec![
@@ -997,7 +1055,7 @@ pub trait HostPagesOps: HostPagesHost {
             None,
             Some(extra.into_any_element()),
             responses,
-            420.,
+            FORM_W,
             look,
         )
         .into_any_element()
@@ -1047,31 +1105,38 @@ pub trait HostPagesOps: HostPagesHost {
                         .text_color(look.accent)
                         .cursor_pointer()
                         .child(label.clone())
+                        .link_menu(u.as_str())
                         .on_click(move |_, _, cx| cx.open_url(&u)),
                 );
             }
             col = col.child(line.child(after.clone()));
         }
-        if card.code_box {
-            let c = code.clone();
+        let paste = card.code_box || card.address_box;
+        // (Cancel beside Continue while there's something to paste, else among the buttons under the card's words)
+        let mut cancel = card.cancel.then(|| {
+            kit::dialog_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(|this, _, window, cx| {
+                if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
+                    f.sign_in = None;
+                    f.card = None;
+                    // (nothing typed for this one left in the next one's box)
+                    let code = f.code.clone();
+                    code.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                cx.notify();
+            }))
+        });
+        if paste {
+            let ready = !code.read(cx).value().trim().is_empty() && !(card.address_box && card.checking);
             col = col.child(
                 kit::row()
                     .gap(px(6.))
-                    .child(div().flex_1().child(Input::new(code)))
+                    .child(div().flex_1().min_w_0().child(Input::new(code)))
                     .child(
-                        kit::dialog_suggested("code-go", say("common.continue", &[])).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                let text = c.read(cx).value().trim().to_owned();
-                                c.update(cx, |s, cx| s.set_value("", window, cx));
-                                this.sign_in_code(text, cx);
-                                if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut()
-                                    && let Some(card) = f.card.as_mut()
-                                {
-                                    card.code_sent();
-                                }
-                            }),
-                        ),
-                    ),
+                        kit::dialog_suggested("code-go", say("common.continue", &[]))
+                            .disabled(!ready)
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_paste(window, cx))),
+                    )
+                    .children(cancel.take()),
             );
         }
         if let Some(device) = &card.device_code {
@@ -1099,48 +1164,37 @@ pub trait HostPagesOps: HostPagesHost {
         if let Some(note) = &card.note {
             col = col.child(div().opacity(0.6).child(note.clone()));
         }
-        let mut buttons = kit::row().gap(px(6.));
+        let mut buttons = vec![];
         if card.again {
-            buttons = buttons.child(
+            buttons.push(
                 kit::dialog_suggested("signin-again", say("common.try_again", &[])).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.form_submit(cx)
+                    cx.listener(|this, _, window, cx| {
+                        this.form_submit(window, cx)
                     }),
                 ),
             );
         }
         if card.codex && card.device {
-            buttons = buttons.child(
+            buttons.push(
                 kit::dialog_button("signin-device", say("subscriptions.device_instead", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(SubDialog::Account(f)) = this.hp().sub_dialog.as_ref() {
                             let name = f.name.read(cx).value().to_string();
                             let mut msg = subs::add_msg(&f.provider, Source::Login, &name, "");
                             if let Some(a) = &f.account {
                                 msg = subs::sign_in_again_msg(a);
                             }
-                            this.start_sign_in(subs::as_device(msg), cx);
+                            this.start_sign_in(subs::as_device(msg), window, cx);
                         }
                     })),
             );
         }
-        if card.cancel {
-            buttons = buttons.child(
-                kit::dialog_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
-                            f.sign_in = None;
-                            f.card = None;
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        col.child(buttons).into_any_element()
+        buttons.extend(cancel);
+        // (no empty row under the box's, where it has every button)
+        col.when(!buttons.is_empty(), |c| c.child(kit::row().gap(px(6.)).children(buttons))).into_any_element()
     }
 
-    fn form_submit(&mut self, cx: &mut Context<Self>) {
+    fn form_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SubDialog::Account(form)) = &self.hp().sub_dialog else {
             return;
         };
@@ -1157,6 +1211,7 @@ pub trait HostPagesOps: HostPagesHost {
             form.account.clone(),
             form.host.clone(),
         );
+        let chat = form.chat.clone();
         let id = account
             .as_ref()
             .map(|a| a.id.clone())
@@ -1164,17 +1219,17 @@ pub trait HostPagesOps: HostPagesHost {
         let msg = match kind {
             FormKind::Add if name.is_empty() => return,
             FormKind::Add if source == Source::Login => {
-                self.start_sign_in(subs::add_msg(&provider, source, &name, ""), cx);
+                self.start_sign_in(subs::add_msg(&provider, source, &name, ""), window, cx);
                 return;
             }
             FormKind::Add if text.is_empty() => return,
             FormKind::Add => subs::add_msg(&provider, source, &name, &text),
             FormKind::Rename if name.is_empty() => return,
             FormKind::Rename => subs::rename_msg(&id, &name),
-            FormKind::Token => subs::token_msg(&id, &text),
+            FormKind::Token => client_core::wire::types::Accounts { session: chat, ..subs::token_msg(&id, &text) },
             FormKind::SignInAgain => {
                 if let Some(a) = account {
-                    self.start_sign_in(subs::sign_in_again_msg(&a), cx);
+                    self.start_sign_in(subs::sign_in_again_msg(&a), window, cx);
                 }
                 return;
             }
@@ -1211,7 +1266,7 @@ pub trait HostPagesOps: HostPagesHost {
     }
 
     /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
-    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, cx: &mut Context<Self>) {
+    fn start_sign_in(&mut self, mut msg: client_core::wire::types::Accounts, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SubDialog::Account(form)) = self.hp_mut().sub_dialog.as_mut() else {
             return;
         };
@@ -1233,10 +1288,13 @@ pub trait HostPagesOps: HostPagesHost {
         } else {
             SignInCard::code(signing)
         };
+        msg.session = form.chat.clone();
         let attempt = card.attempt();
         form.card = Some(card);
         form.sign_in = None;
-        let host = form.host.clone();
+        let (host, code, here) = (form.host.clone(), form.code.clone(), form.host.local());
+        // (nothing of an earlier sign-in's left in this one's box)
+        code.update(cx, |s, cx| s.set_value("", window, cx));
         let Some(address) = self.res_network().read(|app| {
             app.hosts
                 .remotes
@@ -1246,9 +1304,9 @@ pub trait HostPagesOps: HostPagesHost {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
+        let task = self.res_runtime().spawn(SignIn::start(address, msg, here, tx));
         let visit = self.hp().visit.clone();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let started = task.await;
             let ok = weak
                 .update(cx, |this, cx| {
@@ -1286,7 +1344,7 @@ pub trait HostPagesOps: HostPagesHost {
             }
             while let Some(event) = rx.recv().await {
                 let done = weak
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, window, cx| {
                         if !this.accepts_settings(&visit) { return true; }
                         let hk = host.key.clone();
                         let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
@@ -1299,10 +1357,21 @@ pub trait HostPagesOps: HostPagesHost {
                         let mut close = false;
                         let mut reply_taken = None;
                         match event {
-                            SignInEvent::Line(line) => card.heard(&line),
+                            SignInEvent::Line(line) => {
+                                let asked = card.code_box;
+                                card.heard(&line);
+                                // (its box there now: typed into at once)
+                                if card.code_box && !asked {
+                                    code.update(cx, |s, cx| s.focus(window, cx));
+                                }
+                            }
                             SignInEvent::Login(login) => card.login(&login),
+                            SignInEvent::PortTaken => card.port_taken(),
                             SignInEvent::Page(m) => {
-                                card.pasted(&m);
+                                // (Codex took it: not to be sent again)
+                                if card.pasted(&m) {
+                                    code.update(cx, |s, cx| s.set_value("", window, cx));
+                                }
                             }
                             SignInEvent::End(reply) => {
                                 close = card.ended(reply.as_ref().map_err(String::as_str));
@@ -1333,14 +1402,22 @@ pub trait HostPagesOps: HostPagesHost {
         cx.notify();
     }
 
-    fn sign_in_code(&mut self, code: String, cx: &mut Context<Self>) {
-        let Some(SubDialog::Account(f)) = &self.hp().sub_dialog else {
+    /// Continue (or Enter) at the sign-in's box: the code, or Codex's address, passed to the sign-in on the host.
+    fn sign_in_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SubDialog::Account(f)) = self.hp_mut().sub_dialog.as_mut() else { return };
+        let (Some(sign_in), Some(card), code) = (f.sign_in.clone(), f.card.as_mut(), f.code.clone()) else { return };
+        let text = code.read(cx).value().trim().to_owned();
+        if text.is_empty() || !(card.code_box || card.address_box) || card.address_box && card.checking {
             return;
-        };
-        let Some(s) = f.sign_in.clone() else { return };
-        let _ = self
-            .res_runtime()
-            .spawn(async move { s.lock().await.code(&code).await });
+        }
+        if card.address_box {
+            card.address_sent();
+            self.res_runtime().spawn(async move { sign_in.lock().await.callback(&text).await });
+        } else {
+            card.code_sent();
+            self.res_runtime().spawn(async move { sign_in.lock().await.code(&text).await });
+            code.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         cx.notify();
     }
 
@@ -1739,7 +1816,7 @@ pub trait HostPagesOps: HostPagesHost {
                     anchored()
                         .anchor(gpui::Anchor::TopRight)
                         .snap_to_window_with_margin(px(8.))
-                        .child(kit::drop_list(rows, look, 250.)),
+                        .child(kit::drop_list("list-card-actions", rows, look, 250.)),
                 )
                 .with_priority(2),
             )
@@ -1799,15 +1876,7 @@ pub trait HostPagesOps: HostPagesHost {
                 cx,
             ),
             CardAction::SignInAgain => {
-                let kind = if card
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.kind == AccountKind::Token)
-                {
-                    FormKind::Token
-                } else {
-                    FormKind::SignInAgain
-                };
+                let kind = card.account.as_ref().map_or(FormKind::SignInAgain, FormKind::again);
                 self.account_form(
                     &host,
                     kind,
@@ -2093,10 +2162,35 @@ pub trait HostPagesOps: HostPagesHost {
                     .unwrap_or_default()
             });
             self.hp_mut().telemetry_host = Some(host);
+            self.hp_mut().freezes_seen = None;
             for msg in tp::Telemetry::first_reads() {
                 self.telemetry_read(msg, cx);
             }
         }
+        self.freezes_read(cx);
+    }
+
+    /// Baude's freezes on this machine, on its page (no other's are known here), if there's been one since last read.
+    fn freezes_read(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.hp().telemetry_host.clone() else { return };
+        let here = self.res_network().read(|app| app.hosts.remotes.get(&host.remote).is_some_and(|r| r.mine()));
+        let Some(path) = client_core::freezes::path("baude").filter(|_| here && cfg!(target_os = "macos")) else { return };
+        let was = self.hp().freezes_seen;
+        let task = self.res_runtime().spawn_blocking(move || {
+            let seen = client_core::freezes::seen(&path);
+            (Some(seen) != was).then(|| (seen, client_core::freezes::read(&path)))
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok(Some((seen, freezes))) = task.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                if this.hp().telemetry_host.as_ref() == Some(&host) {
+                    this.hp_mut().freezes_seen = Some(seen);
+                    this.hp_mut().telemetry.took_freezes(&freezes);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn telemetry_tick(&mut self, cx: &mut Context<Self>) {
@@ -2104,6 +2198,7 @@ pub trait HostPagesOps: HostPagesHost {
         for msg in reads {
             self.telemetry_read(msg, cx);
         }
+        self.freezes_read(cx);
     }
 
     /// A Telemetry switch turned: its row greyed till this change (not any other read) is answered, or fails.
@@ -2484,6 +2579,7 @@ pub fn dep_row<T: HostPagesHost>(
                 .text_color(look.accent)
                 .cursor_pointer()
                 .child(say("deps.install_page", &[]))
+                .link_menu(link.as_str())
                 .on_click(move |_, _, cx| cx.open_url(&link))
                 .into_any_element(),
         ],

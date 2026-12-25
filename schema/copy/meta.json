@@ -41,6 +41,11 @@
     "pin": "Pin",
     "unpin": "Unpin",
     "pin_tip": "Right-click: Pin",
-    "unpin_tip": "Right-click: Unpin"
+    "unpin_tip": "Right-click: Unpin",
+    "session_ended": "Meta's session on {$host} ended: your next message starts it again",
+    "reply_missed": "Meta's reply came while the phone was away: it isn't shown here",
+    "not_started_on": "Couldn't start Meta on {$host}: {$why}",
+    "not_sent": "Couldn't send: {$why}",
+    "group_body": "A list of chats of its own, picked in ⋮ → Groups."
   }
 }

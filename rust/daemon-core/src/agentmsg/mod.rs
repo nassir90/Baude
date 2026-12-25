@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::given::{self, Scalar};
+use out::RpcId;
 
 /// A message of the agent's, as the host reads it.
 #[derive(Debug, Default, Deserialize)]
@@ -69,9 +70,6 @@ pub(crate) struct Said {
     /// A control_response's: the request it answers, how it went, and what it gave.
     #[serde(deserialize_with = "given::object")]
     pub response: Option<ControlResponse>,
-    /// A control_request's: what it asks (its request_id is said back as it came, so it's read from the line).
-    #[serde(deserialize_with = "given::object")]
-    pub request: Option<ControlRequest>,
     // (an adapter's notes for the host)
     #[serde(deserialize_with = "given::number")]
     pub reset: Option<f64>,
@@ -101,8 +99,9 @@ pub(crate) struct HeadSaid {
     pub role: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub text: Option<String>,
-    /// A control request's number (a string or a number, said back as it came).
-    pub request_id: Value,
+    /// A control request's number, said back as it came.
+    #[serde(deserialize_with = "given::lenient")]
+    pub request_id: Option<RpcId>,
     #[serde(deserialize_with = "given::object")]
     pub request: HeadRequest,
     #[serde(deserialize_with = "given::object")]
@@ -169,8 +168,9 @@ pub(crate) struct FlagSettings {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct HeadResponse {
-    /// The ask it answers (a string or a number, as the agent gave it).
-    pub request_id: Value,
+    /// The ask it answers, as the agent numbered it.
+    #[serde(deserialize_with = "given::lenient")]
+    pub request_id: Option<RpcId>,
     #[serde(deserialize_with = "given::object")]
     pub response: Behavior,
 }
@@ -206,7 +206,7 @@ impl ControlResponse {
 }
 
 /// A control_request's request: what the agent asks of the host (a tool's use, mostly).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct ControlRequest {
     #[serde(deserialize_with = "given::string")]
@@ -216,6 +216,57 @@ pub(crate) struct ControlRequest {
     /// The tool's input (the tool's own, any JSON: passed on as it is; Some(None): given as null).
     #[serde(deserialize_with = "given::present")]
     pub input: Option<Option<Value>>,
+    /// The call it's for.
+    #[serde(deserialize_with = "given::string")]
+    pub tool_use_id: Option<String>,
+}
+
+/// A permission a chat's agent waits on.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Held {
+    /// As the agent asked it (its own line, any JSON): the apps are sent it whole.
+    pub line: Value,
+    /// Its number, said back as it came.
+    pub id: Option<RpcId>,
+    pub asked: ControlRequest,
+}
+
+impl Held {
+    // (line: the agent's own, any JSON)
+    pub(crate) fn of(line: Value) -> Self {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Read {
+            #[serde(deserialize_with = "given::lenient")]
+            request_id: Option<RpcId>,
+            #[serde(deserialize_with = "given::object")]
+            request: ControlRequest,
+        }
+        let given::Object(Read { request_id, request }) = given::read_as(&line).unwrap_or_default();
+        Self { line, id: request_id, asked: request }
+    }
+
+    /// Whether it's the agent's questions to the user, not a tool's use.
+    pub(crate) fn question(&self) -> bool {
+        self.asked.tool_name.as_deref() == Some("AskUserQuestion")
+    }
+
+    /// The tool's input as it was asked with, null if it wasn't given one.
+    // (the tool's own, any JSON)
+    pub(crate) fn input(&self) -> Value {
+        self.asked.input.clone().flatten().unwrap_or_default()
+    }
+}
+
+impl ControlRequest {
+    /// Allowed, to run as it was asked.
+    pub(crate) fn allowed(&self) -> out::Decision {
+        let updated_input = match &self.input {
+            None => Value::Object(Default::default()),
+            Some(given) => given.clone().unwrap_or_default(),
+        };
+        out::Decision::Allow { updated_input }
+    }
 }
 
 impl Said {
@@ -314,6 +365,9 @@ pub(crate) struct Block {
     pub text: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub tool_use_id: Option<String>,
+    /// A result's: its call failed.
+    #[serde(deserialize_with = "given::flag")]
+    pub is_error: Option<bool>,
     /// A result's content, as its text: its parts' texts, a line each.
     #[serde(deserialize_with = "result_text")]
     pub content: String,
@@ -365,19 +419,69 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// What the host itself writes, to an agent and in a chat, as they read it.
+    #[test]
+    fn the_hosts_own_lines_are_as_agents_and_apps_read_them() {
+        use input::{ToAgent, Wanted};
+        use out::{Answer, Applied, Decision, Out, System};
+        let held = Held::of(serde_json::from_str(r#"{"type":"control_request","request_id":7,"request":{"subtype":"can_use_tool",
+            "tool_name":"Bash","tool_use_id":"t1","input":{"n":1.50}}}"#).unwrap());
+        assert_eq!((held.id.clone(), held.asked.tool_use_id.as_deref(), held.question()), (Some(RpcId::Num(7)), Some("t1"), false));
+        assert_eq!(
+            Out::decided(held.id.clone(), held.asked.allowed()).line().to_string(),
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":7,"response":{"behavior":"allow","updatedInput":{"n":1.50}}}}"#
+        );
+        // (an input not given is {}, one given as null stays so)
+        let allowed = |request: Value| json!(Held::of(json!({"request_id": "r", "request": request})).asked.allowed())["updatedInput"].clone();
+        assert_eq!((allowed(json!({})), allowed(json!({"input": null}))), (json!({}), Value::Null));
+        assert!(Held::of(json!({"request": {"tool_name": "AskUserQuestion"}})).question());
+        // (any number is an id, and is said back as it came)
+        for id in ["1.5", "7.0", "18446744073709551616", "340282366920938463463374607431768211456"] {
+            let held = Held::of(serde_json::from_str(&format!(r#"{{"request_id":{id}}}"#)).unwrap());
+            assert_eq!(held.id.as_ref().map(RpcId::key).as_deref(), Some(id));
+            assert_eq!(json!(held.id).to_string(), id);
+        }
+        assert!(Held::of(json!([1])).id.is_none() && Held::of(Value::Null).input().is_null());
+        let id = || Some(RpcId::Text("r".into()));
+        let done = |response: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r", "response": response}});
+        let applied = Applied { model: None, effort: Some("low".into()), fast_mode: Some(false) };
+        for (own, want) in [
+            (Out::decided(id(), Decision::Deny { message: "no".into() }), done(json!({"behavior": "deny", "message": "no"}))),
+            (Out::answer(id(), Answer::Empty {}), done(json!({}))),
+            (Out::answer(id(), Answer::Given(json!({"x": 1}))), done(json!({"x": 1}))),
+            (Out::answer(id(), Answer::Running { running: false }), done(json!({"running": false}))),
+            (Out::answer(id(), Answer::NoContext { show_without_limit: true }), done(json!({"showWithoutLimit": true}))),
+            (Out::answer(id(), Answer::Settings { applied }), done(json!({"applied": {"model": null, "effort": "low", "fastMode": false}}))),
+            (Out::refused(None, "why".into()), json!({"type": "control_response", "response": {"subtype": "error", "request_id": null, "error": "why"}})),
+            (Out::Stderr { subtype: None, text: "t".into() }, json!({"type": "_stderr", "text": "t"})),
+            (Out::Stderr { subtype: Some("mode_cancelled"), text: "t".into() }, json!({"type": "_stderr", "subtype": "mode_cancelled", "text": "t"})),
+            (Out::Said { uuid: "u".into(), message: json!({"role": "user"}) }, json!({"type": "_said", "uuid": "u", "message": {"role": "user"}})),
+            (Out::TasksEnded { task_ids: vec!["a".into()] }, json!({"type": "_tasks_ended", "task_ids": ["a"]})),
+            (Out::Interrupted { subtype: "interrupted", is_error: false }, json!({"type": "result", "subtype": "interrupted", "is_error": false})),
+            (Out::System(System::Informational { content: "c".into() }), json!({"type": "system", "subtype": "informational", "content": "c"})),
+        ] {
+            assert_eq!(own.line(), want);
+        }
+        let asks = |request| ToAgent::ControlRequest { request_id: "k".into(), request }.line();
+        let asked = |request: Value| json!({"type": "control_request", "request_id": "k", "request": request});
+        assert_eq!(asks(Wanted::GetContextUsage), asked(json!({"subtype": "get_context_usage"})));
+        assert_eq!(asks(Wanted::Interrupt), asked(json!({"subtype": "interrupt"})));
+        assert_eq!(asks(Wanted::RenameSession { title: "T".into() }), asked(json!({"subtype": "rename_session", "title": "T"})));
+        assert_eq!(ToAgent::user("u".into(), "hi").line(), json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "hi"}}));
+    }
+
     #[test]
     fn control_messages_are_read_only_from_objects() {
         // (a response or request given as an array, or a whole line that is one, says nothing)
         let said = Said::of(&json!({"type": "control_response", "response": ["baude_1", "success", {}]}));
         assert!(said.response.is_none());
-        let said = Said::of(&json!({"type": "control_request", "request": ["can_use_tool", "Bash", {}]}));
-        assert!(said.request.is_none());
+        assert!(Held::of(json!({"type": "control_request", "request": ["can_use_tool", "Bash", {}]})).asked.subtype.is_none());
         assert!(Said::of(&json!(["control_response", "x"])).kind.is_none());
         // (an input given as null is kept as null, one not given as none)
-        let said = Said::of(&json!({"type": "control_request", "request": {"subtype": "can_use_tool", "input": null}}));
-        assert_eq!(said.request.unwrap().input, Some(None));
-        let said = Said::of(&json!({"type": "control_request", "request": {"subtype": "can_use_tool"}}));
-        assert_eq!(said.request.unwrap().input, None);
+        let held = Held::of(json!({"type": "control_request", "request": {"subtype": "can_use_tool", "input": null}}));
+        assert_eq!(held.asked.input, Some(None));
+        let held = Held::of(json!({"type": "control_request", "request": {"subtype": "can_use_tool"}}));
+        assert_eq!(held.asked.input, None);
         let said = Said::of(&json!({"type": "control_response", "response": {"request_id": 5, "subtype": "success"}}));
         let response = said.response.unwrap();
         assert!(response.succeeded() && response.request_id.is_none());
@@ -387,7 +491,7 @@ mod tests {
     fn what_heads_send_on_reads_as_they_wrote_it() {
         let said = HeadSaid::of(&json!({"type": "control_request", "request_id": 7,
             "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": null, "fastMode": true}}}));
-        assert_eq!(said.request_id, json!(7));
+        assert_eq!(said.request_id, Some(RpcId::Num(7)));
         assert_eq!(said.request.settings.effort_level, Some(None));
         assert_eq!(said.request.settings.fast_mode, Some(Some(true)));
         let said = HeadSaid::of(&json!({"type": "control_request", "request": {"subtype": "set_model", "model": ""}}));
@@ -396,7 +500,7 @@ mod tests {
         let said = HeadSaid::of(&json!({"type": "control_response",
             "response": {"request_id": "r1", "response": {"behavior": "allow", "updatedInput": null}}}));
         assert_eq!(said.response.response.updated_input, Some(None));
-        assert_eq!(said.response.request_id, json!("r1"));
+        assert_eq!(said.response.request_id, Some(RpcId::Text("r1".into())));
         let said = HeadSaid::of(&json!({"type": "control_response", "response": {"response": {"behavior": "allow"}}}));
         assert_eq!(said.response.response.updated_input, None);
         let said = HeadSaid::of(&json!({"type": "user", "uuid": "u1", "message": {"content": [{"type": "text", "text": "hi"}]}}));

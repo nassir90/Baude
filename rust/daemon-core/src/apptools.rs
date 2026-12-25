@@ -6,14 +6,15 @@
 //! of with the chat (end).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use baude_wire::types as wire;
-use serde_json::{Value, json};
+use baude_wire::{Integer, Message, Request, types as wire};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde_json::Value;
 
-use crate::server::Server;
+use crate::{agentmsg::out::RpcId, server::Server, state::encode};
 
 /// Every relay's number, none the same as another's (agentproxy.rs's are its own: these start far from them).
 static NUMBERS: AtomicU64 = AtomicU64::new(1 << 40);
@@ -33,8 +34,8 @@ struct AppTools {
     conn: Option<u64>,
     /// Its relays: number -> the relay's connection.
     relays: BTreeMap<u64, u64>,
-    /// Calls carried to the head and not answered yet: (relay number, the call's id as JSON) -> its id.
-    asked: BTreeMap<(u64, String), Value>,
+    /// Calls carried to the head and not answered yet: (relay number, the call's id).
+    asked: HashSet<(u64, RpcId)>,
 }
 
 /// Every chat's app tools here, and what's whose.
@@ -48,6 +49,38 @@ pub(crate) struct Apps {
     relays: BTreeMap<u64, (String, u64)>,
     /// A relay's number -> the tool server's name it's for (said again as its head attaches again).
     relay_names: BTreeMap<u64, String>,
+}
+
+/// A JSON-RPC line, as far as it's read here: whether it's a call, and which.
+#[derive(Default, Deserialize)]
+struct Rpc {
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    id: Option<RpcId>,
+    method: Option<IgnoredAny>,
+}
+
+impl Rpc {
+    fn of(line: &str) -> Self {
+        crate::given::parse(line.as_bytes()).unwrap_or_default()
+    }
+}
+
+/// A call answered as failed.
+#[derive(Serialize)]
+struct Failed<'a> {
+    jsonrpc: &'static str,
+    id: &'a RpcId,
+    error: Failure,
+}
+
+#[derive(Serialize)]
+struct Failure {
+    code: i64,
+    message: &'static str,
+}
+
+fn number(n: u64) -> Option<Integer> {
+    Some((n as i64).into())
 }
 
 fn token() -> String {
@@ -71,7 +104,7 @@ pub(crate) fn begin(server: &mut Server, conn: u64, session: &str, names: &[Stri
             token: token(),
             conn: Some(conn),
             relays: BTreeMap::new(),
-            asked: BTreeMap::new(),
+            asked: HashSet::new(),
         },
     );
 }
@@ -107,9 +140,9 @@ pub(crate) fn servers(server: &Server, session: &str, socket: &str) -> Vec<(Stri
         .collect()
 }
 
-fn send(server: &Server, conn: u64, msg: Value) {
+fn send(server: &Server, conn: u64, msg: impl Message) {
     if let Some(c) = server.connections.get(&conn) {
-        let _ = c.tx.send(msg);
+        let _ = c.tx.send(encode(msg));
     }
 }
 
@@ -122,7 +155,7 @@ pub(crate) fn bind(server: &mut Server, conn: u64, session: &str) {
     let numbers: Vec<u64> = tools.relays.keys().copied().collect();
     for n in numbers {
         if let Some(name) = server.setup.apps.relay_names.get(&n).cloned() {
-            send(server, conn, json!({"op": "mcp_open", "session": session, "conn": n, "name": name}));
+            send(server, conn, wire::McpOpen { session: Some(session.clone()), conn: number(n), name: Some(name), ..Default::default() });
         }
     }
 }
@@ -141,18 +174,19 @@ pub(crate) fn relay(server: &mut Server, conn: u64, asked: &wire::McpRelay) -> O
     server.setup.apps.relays.insert(conn, (id, n));
     server.setup.apps.relay_names.insert(n, name.clone());
     if let Some(to) = to {
-        send(server, to, json!({"op": "mcp_open", "session": session, "conn": n, "name": name}));
+        send(server, to, wire::McpOpen { session: Some(session.clone()), conn: number(n), name: Some(name), ..Default::default() });
     }
     Some(n)
 }
 
 /// A call's answer of failed, to its relay (its id as asked).
-fn fail(server: &Server, relay: u64, id: &Value) {
-    send(
-        server,
-        relay,
-        json!({"op": "mcp_line", "line": json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": AWAY}}).to_string()}),
-    );
+fn fail(server: &Server, relay: u64, id: &RpcId) {
+    let failed = Failed { jsonrpc: "2.0", id, error: Failure { code: -32000, message: AWAY } };
+    send(server, relay, line_of(serde_json::to_string(&failed).unwrap_or_default()));
+}
+
+fn line_of(line: String) -> wire::McpLine {
+    wire::McpLine { line: Some(line), ..Default::default() }
 }
 
 /// mcp_line from a relay's connection (claude's side): to the head, or, the head away, a call answered as failed at
@@ -160,15 +194,15 @@ fn fail(server: &Server, relay: u64, id: &Value) {
 pub(crate) fn relay_line(server: &mut Server, conn: u64, asked: &wire::McpLine) -> Option<()> {
     let (id, n) = server.setup.apps.relays.get(&conn).cloned()?;
     let line = asked.line.clone()?;
-    let msg: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-    let call = msg.get("id").filter(|_| msg.get("method").is_some()).cloned();
+    let said = Rpc::of(&line);
+    let call = said.id.filter(|_| said.method.is_some());
     let tools = server.setup.apps.tools.get_mut(&id)?;
     match (tools.conn, call) {
         (Some(to), call) => {
             if let Some(cid) = call {
-                tools.asked.insert((n, cid.to_string()), cid);
+                tools.asked.insert((n, cid));
             }
-            send(server, to, json!({"op": "mcp", "conn": n, "line": line}));
+            send(server, to, wire::Mcp { conn: number(n), line: Some(line), ..Default::default() });
         }
         (None, Some(cid)) => fail(server, conn, &cid),
         (None, None) => {}
@@ -184,8 +218,14 @@ pub(crate) fn owns(server: &Server, conn: u64, n: Option<u64>) -> bool {
 
 /// From the head: mcp {conn, line} (an answer, or a call of its own) or mcp_close {conn}. A late answer, to a call
 /// answered as failed while it was away, is told back to it (mcp_late) rather than given to claude.
+/// (msg: one of the wire's, as its connection has it, read by its op)
 pub(crate) fn take(server: &mut Server, head: u64, msg: &Value) {
-    let Some(n) = msg["conn"].as_u64() else { return };
+    let (conn, line) = match Request::decode(msg) {
+        Ok(Request::Mcp(said)) => (said.conn, Some(said.line)),
+        Ok(Request::McpClose(gone)) => (gone.conn, None),
+        _ => return,
+    };
+    let Some(n) = conn.and_then(|c| u64::try_from(c.as_i64()?).ok()) else { return };
     let Some((id, relay)) = server
         .setup
         .apps
@@ -195,32 +235,30 @@ pub(crate) fn take(server: &mut Server, head: u64, msg: &Value) {
     else {
         return;
     };
-    match msg["op"].as_str() {
-        Some("mcp") => {
-            let Some(line) = msg["line"].as_str() else { return };
-            let parsed = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+    match line {
+        Some(line) => {
+            let Some(line) = line else { return };
+            let parsed = Rpc::of(&line);
             // (an answer: to a call carried to it, or late, to one answered as failed while it was away; a call or a
             // notification of its own goes on to claude as it is)
-            let answer = parsed.get("method").is_none();
-            let rid = parsed.get("id").cloned().filter(|v| !v.is_null() && answer);
+            let rid = parsed.id.filter(|_| parsed.method.is_none());
             let tools = server.setup.apps.tools.get_mut(&id).unwrap();
-            let late = rid.is_some_and(|rid| tools.asked.remove(&(n, rid.to_string())).is_none());
+            let late = rid.is_some_and(|rid| !tools.asked.remove(&(n, rid)));
             if late {
-                send(server, head, json!({"op": "mcp_late", "conn": n, "line": line}));
+                send(server, head, wire::McpLate { conn: number(n), line: Some(line), ..Default::default() });
                 return;
             }
-            send(server, relay, json!({"op": "mcp_line", "line": line}));
+            send(server, relay, line_of(line));
         }
-        Some("mcp_close") => {
+        None => {
             if let Some(tools) = server.setup.apps.tools.get_mut(&id) {
                 tools.relays.remove(&n);
-                tools.asked.retain(|(r, _), _| *r != n);
+                tools.asked.retain(|(r, _)| *r != n);
             }
             server.setup.apps.relays.remove(&relay);
             server.setup.apps.relay_names.remove(&n);
             server.connections.remove(&relay);
         }
-        _ => {}
     }
 }
 
@@ -231,16 +269,16 @@ pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
         server.setup.apps.relay_names.remove(&n);
         if let Some(tools) = server.setup.apps.tools.get_mut(&id) {
             tools.relays.remove(&n);
-            tools.asked.retain(|(r, _), _| *r != n);
+            tools.asked.retain(|(r, _)| *r != n);
             if let Some(to) = tools.conn {
-                send(server, to, json!({"op": "mcp_close", "conn": n}));
+                send(server, to, wire::McpClose { conn: number(n), ..Default::default() });
             }
         }
     }
     let mut failed = Vec::new();
     for tools in server.setup.apps.tools.values_mut().filter(|t| t.conn == Some(conn)) {
         tools.conn = None;
-        for ((n, _), cid) in std::mem::take(&mut tools.asked) {
+        for (n, cid) in std::mem::take(&mut tools.asked) {
             if let Some(relay) = tools.relays.get(&n) {
                 failed.push((*relay, cid));
             }
@@ -257,7 +295,7 @@ pub(crate) fn end(server: &mut Server, session: &str) {
     let Some(tools) = server.setup.apps.tools.remove(&id) else { return };
     for (n, relay) in tools.relays {
         if let Some(to) = tools.conn {
-            send(server, to, json!({"op": "mcp_close", "conn": n}));
+            send(server, to, wire::McpClose { conn: number(n), ..Default::default() });
         }
         server.setup.apps.relays.remove(&relay);
         server.setup.apps.relay_names.remove(&n);

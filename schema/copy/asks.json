@@ -18,6 +18,7 @@
     "has_question_for_you": "{$name} has a question for you",
     "allow_tool": "Allow: {$tool}?",
     "always_allow": "Always allow {$tool}",
-    "not_always_allowed": "{$tool} isn't always allowed: {$why}"
+    "not_always_allowed": "{$tool} isn't always allowed: {$why}",
+    "not_answered": "Couldn't answer: {$why}"
   }
 }

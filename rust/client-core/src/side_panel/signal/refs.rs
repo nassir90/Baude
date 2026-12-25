@@ -361,7 +361,7 @@ impl Ref {
         let d = &self.data;
         match self.status.as_str() {
             "pending" => return say("lookup.looking_it_up", &[]),
-            "not_found" => return format!("Not found: {}", self.reason),
+            "not_found" => return format!("{} {}", say("signal.not_found_mark", &[]), self.reason),
             "stale" => {
                 let t = say("lookup.stale", &[]);
                 let mut c = t.chars();
@@ -369,7 +369,7 @@ impl Ref {
                     .next()
                     .map(|f| f.to_lowercase().to_string())
                     .unwrap_or_default();
-                return format!("Stale: {first}{}", c.as_str());
+                return say("signal.stale_mark", &[("why", format!("{first}{}", c.as_str()).into())]);
             }
             _ => {}
         }

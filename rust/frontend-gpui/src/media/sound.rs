@@ -104,7 +104,8 @@ struct Speakers {
 /// The speakers opened, or the ones open already. Slow, and it can hang in the system's own sound code (ALSA's PipeWire
 /// device has): waited for only so long, and never on the window's thread.
 fn speakers() -> Result<Arc<Speakers>, String> {
-    const MOST: Duration = Duration::from_secs(4);
+    // (a scripted run's, with nobody waiting on it, may be on a machine that's busy with others)
+    let most = Duration::from_secs(if super::silent() { 12 } else { 4 });
     static OUT: Mutex<Weak<Speakers>> = Mutex::new(Weak::new());
     let mut out = OUT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(open) = out.upgrade() {
@@ -127,7 +128,7 @@ fn speakers() -> Result<Arc<Speakers>, String> {
             }
         })
         .map_err(|e| e.to_string())?;
-    let mixer = said.recv_timeout(MOST).map_err(|_| "the speakers didn't open".to_owned())??;
+    let mixer = said.recv_timeout(most).map_err(|_| client_core::copy::say("media.no_speakers", &[]))??;
     let made = Arc::new(Speakers { mixer, _open: open });
     *out = Arc::downgrade(&made);
     Ok(made)

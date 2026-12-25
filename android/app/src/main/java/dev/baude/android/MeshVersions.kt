@@ -198,15 +198,19 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
         val own = Mesh.conn(conn)?.info?.name?.ifBlank { null } ?: Mesh.members[m.id]?.first?.name?.ifBlank { null }
             ?: Mesh.hosts.firstOrNull { it.id == conn }?.address ?: m.name
         var name by remember(conn) { mutableStateOf(Mesh.hosts.firstOrNull { it.id == conn }?.name ?: HostStore.alias(Mesh.app, m.id).orEmpty()) }
+        fun go() {
+            Mesh.rename(conn, name)
+            renaming = null
+        }
         AlertDialog(onDismissRequest = { renaming = null }, containerColor = c.dialog,
             title = { Text(Wording.MeshVersions.renameHeading(host = m.name)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(Wording.MeshVersions.renameBody(name = own), style = Type.body, color = c.dim)
-                    Field(name, { name = it }, own)
+                    NameField(name, { name = it }, own, ::go)
                 }
             },
-            confirmButton = { Button(Wording.Common.rename, suggested = true) { Mesh.rename(conn, name); renaming = null } },
+            confirmButton = { Button(Wording.Common.rename, suggested = true) { go() } },
             dismissButton = { Button(Wording.Common.cancel) { renaming = null } })
     }
     removing?.let { m ->

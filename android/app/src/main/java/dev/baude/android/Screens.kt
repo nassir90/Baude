@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,6 +82,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
@@ -94,8 +96,6 @@ import kotlinx.coroutines.flow.first
 
 // ------------------------------------------------------------------------------------------------------ a chat --
 
-private const val AHEAD = 12 // (rows: what's before a chat's first line is asked for with this many left above, a page of it more or less)
-private const val KEYED_FAR = 100 // (rows: how far a LazyColumn looks for the row that was first in view, by its key)
 
 /** A chat's page: what it and you have said, what it did, and a box to write in (files too: pictures and PDFs as
  * Baude sends them, text files in the message). stop: the button that ends a turn while it runs and nothing's
@@ -117,7 +117,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val readOnly = Settings.isReadOnly(sid) || isArchived(at, sid) || // (archived: till it's unarchived)
         session?.elsewhere == true || // (Claude Desktop's, Desktop writing it now: till it's done, ChatBanner says so)
         !chat.chrome.writes.value && !asks // (its host lets this phone only read it)
-    var text by androidx.compose.runtime.saveable.rememberSaveable(at, sid) { mutableStateOf("") }
+    // (the chat's own, whatever host or session it's on now: one moved to another host keeps what's written, #815)
+    var text by chat.box
     val files = chat.files
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         take(ctx, chat, uris)
@@ -127,12 +128,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         text = back + (if (text.isBlank()) "" else "\n\n" + text)
         chat.edit.value = null
     }
-    LaunchedEffect(text) { chat.typed = text }
     LaunchedEffect(text, chat.queued.size, files.size) { // (the draft kept on disk as it changes)
         kotlinx.coroutines.delay(400)
         Queue.save(chat)
     }
-    LaunchedEffect(chat, chat.draft.value) { // (shared from another app: after what's written)
+    LaunchedEffect(chat, chat.draft.value, chat.boxText.value) { // (shared from another app: after what's written)
+        if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft goes in first)
         val shared = chat.draft.value ?: return@LaunchedEffect
         val now = if (chat.draftRestoring) shared // (what was kept here: the whole box, not added to what's in it, #415)
             else if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
@@ -141,8 +142,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         text = now
         chat.draft.value = null
     }
-    LaunchedEffect(chat, text) { // (its host's draft: dirty as it's written, saved a moment after typing stops, at
-        chat.typed = text          // once as the box empties)
+    LaunchedEffect(chat, text) { // (its host's draft: dirty as it's written, saved a moment after typing stops, at once
+        // as the box empties)
         val markdown = toMarkdown(text)
         if (chat.sender != null || chat.reverting != null) return@LaunchedEffect
         if (text.isBlank()) Presences.stopped(at, sid)
@@ -150,10 +151,19 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft not in the box yet: what's there isn't it)
         chat.sync.typed(markdown) // (every box's rules: HostDraft)
     }
-    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.flushDraft(chat); Presences.stopped(at, sid) } } // (left: saved now)
+    androidx.compose.runtime.DisposableEffect(chat) {
+        onDispose { // (left: saved now; Meta's is this phone's alone, and its chat's never let go of)
+            Mesh.flushDraft(chat)
+            Presences.stopped(at, sid)
+            if (chat.sender != null) Queue.save(chat)
+        }
+    }
     var revealed by remember(chat) { mutableStateOf<String?>(null) } // (the message whose revert button's shown)
     val placeKey = if (chat.sender == null) "${chat.hostId}/${chat.sid}" else null // (a host's chat's place is kept)
-    val left = remember(chat) { placeKey?.let { ChatPlaces.left(it) } } // (where it was left; none: at its end)
+    val left = remember(chat) { // (where it was left; none: at its end. This page in another's place, its pages put beside
+        chat.keepPlace?.invoke() // it: the other goes only once this is made, and says where it is now)
+        placeKey?.let { ChatPlaces.left(it) }
+    }
     // (at its end from the first: begun at its top, the first messages are drawn too, and thrown away. An index past the
     // last is the last, and it's kept till there are lines)
     val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState(if (left == null) PAST_LAST else 0) }
@@ -163,10 +173,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     var restored by remember(chat) { mutableStateOf(left == null) } // (the kept place put back, or no longer wanted)
     var settled by remember(chat) { mutableStateOf(false) } // (read to its end a moment ago: new things glide in)
     var touched by remember(chat) { mutableStateOf(false) } // (moved by the reader: a drag, or its fling)
+    val spots = remember(chat) { FindSpots() }
     val reader = remember(chat) { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
         override fun onPreScroll(available: androidx.compose.ui.geometry.Offset,
                                  source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-            if (list.isScrollInProgress) { // (the list's own, not a code block's scrolling inside it)
+            if (list.isScrollInProgress && !spots.bringing) { // (the list's own, not a code block's scrolling inside it)
                 touched = true
                 revealed = null
             }
@@ -176,7 +187,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     var reverting by chat::reverting
     val canRevert = own?.can?.invoke() ?: (takes(at, "control") && chat.sender == null && can == ShareLevel.WRITE && Levels.owns(at, session))
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text)) }
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text,
+        androidx.compose.ui.text.TextRange(text.length))) }
     if (field.text != text) { // (put in from outside: its bullets made as typed ones are)
         field = makeBullets(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length)))
         if (field.text != text) text = field.text
@@ -188,7 +200,6 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         field = makeBullets(androidx.compose.ui.text.input.TextFieldValue(put,
             androidx.compose.ui.text.TextRange(at(was.selection.start), at(was.selection.end)), null))
         text = field.text
-        chat.typed = field.text
         chat.putText = toMarkdown(field.text)
         chat.boxText.value = null
     }
@@ -274,7 +285,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             repeat(2) { androidx.compose.runtime.withFrameNanos { } } // (its last lines in the list)
             val n = list.layoutInfo.totalItemsCount
             if (restored || n == 0) return
-            list.scrollToItem((n - at.fromEnd).coerceIn(0, n - 1), at.offset)
+            val row = (n - at.fromEnd).coerceIn(0, n - 1)
+            // (drawn wider or narrower than it was, its pages put beside it or the phone turned: as far into it as then)
+            if (at.size > 0) list.scrollToItem(row)
+            val tall = list.rowAt(row)?.size?.takeIf { at.size > 0 } ?: 1
+            list.scrollToItem(row, (at.offset.toLong() * tall / maxOf(at.size, 1)).toInt())
             follow = false
             restored = true
         }
@@ -309,7 +324,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         }
     }
     androidx.compose.runtime.DisposableEffect(chat) {
-        onDispose { if (placed && restored && placeKey != null) ChatPlaces.keep(placeKey, list, follow) }
+        val keep = { if (placed && restored && placeKey != null) ChatPlaces.keep(placeKey, list, follow) }
+        chat.keepPlace = keep
+        onDispose {
+            if (chat.keepPlace === keep || chat.keepPlace == null) keep() // (else another page has it now: its place is that one's)
+            if (chat.keepPlace === keep) chat.keepPlace = null
+        }
     }
     LaunchedEffect(chat.jump.value) { // (Made by this chat: the call it names, its group opened)
         val id = chat.jump.value ?: return@LaunchedEffect
@@ -320,24 +340,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         follow = false
         list.animateScrollToItem(found.first + earlierRows(chat))
     }
-    LaunchedEffect(chat) { // (scrolled up near its first lines, its host up: what's before them read and put above, readEarlier)
-        androidx.compose.runtime.snapshotFlow {
-            Mesh.tick.value
-            val up = Mesh.conn(chat.hostId)?.state == "up"
-            if (chat.loaded.value && placed && chat.earlier.value && up && list.firstVisibleItemIndex - earlierRows(chat) < AHEAD) chat.lines.size else -1
-        }.collect { if (it >= 0) Mesh.readEarlier(chat) }
-    }
-    androidx.compose.runtime.DisposableEffect(chat) { // (what's read before put above: what's on screen stays there)
-        chat.prepended = prepended@{ n, had -> // (the first line in view where it was, under the spinner or not: earlierRows)
-            val top = if (had) 1 else 0
-            // (the list keeps it there by its key, a fling going on, where it's not moved far; asked to, a fling's cut short.
-            // Its very first line's key may go: a call that's now in a run begun above it)
-            if (list.firstVisibleItemIndex > top && n < KEYED_FAR) return@prepended
-            val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= top }
-            if (first != null && (n > 0 || top != earlierRows(chat))) list.requestScrollToItem(first.index - top + earlierRows(chat) + n, -first.offset)
-        }
-        onDispose { chat.prepended = null }
-    }
+    ReadsEarlier(chat, list, placed)
     Mesh.tick.value
     val density = androidx.compose.ui.platform.LocalDensity.current
     androidx.compose.runtime.DisposableEffect(chat) { onDispose { Sounds.leave() } }
@@ -345,19 +348,41 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val findKey = Find.key(chat)
     val finding = Find.open[findKey] == true && chat.sender == null
     val findQuery = if (finding) Find.query[findKey].orEmpty() else ""
-    var findBarHeight by remember { mutableStateOf(0.dp) } // (what the bar covers at the top: the match scrolled below it)
-    val matches = remember(findQuery, chat.lines.size) { findMatches(chat, findQuery) }
+    var findBarHeight by remember { mutableStateOf(0.dp) } // (what the bar covers at the top: the chat begins below it)
+    val chatPlace = LocalChatPlace.current
+    val matches = remember(findQuery, chat.lines.size, chat.senders.size, chatPlace) { findMatches(chat, findQuery, chatPlace) }
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val findAt = (Find.at[findKey] ?: 0).coerceIn(0, maxOf(0, matches.size - 1))
-    LaunchedEffect(findQuery, findAt, matches.size) { // (stepped to: scrolled into view)
-        matches.getOrNull(findAt)?.let { follow = false; list.animateScrollToItem(itemIndex(chat, it.lineIndex) + earlierRows(chat), -with(density) { findBarHeight.toPx().toInt() }) }
+    LaunchedEffect(findQuery, findAt, matches.size) { // (stepped to: its message in view, then the match itself in it)
+        spots.current = null
+        val match = matches.getOrNull(findAt) ?: return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { placed }.first { it } // (put back where it was left first, if it was)
+        restored = true
+        follow = false
+        repeat(3) { // (cut off by a scroll that's not the reader's, what's before it put above: again)
+            try {
+                val at = chat.lines.indexOfFirst { it === match.line }
+                if (at < 0) return@LaunchedEffect
+                val row = itemIndex(chat, at) + earlierRows(chat)
+                if (list.layoutInfo.visibleItemsInfo.none { it.index == row }) list.animateScrollToItem(row)
+                if (spots.mark(match.nth, rtl)) spots.bring(list, with(density) { findBarHeight.toPx() }) else list.animateScrollToItem(row)
+                return@LaunchedEffect
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
+            if (touched) {
+                spots.mark(match.nth, rtl)
+                return@LaunchedEffect
+            }
+        }
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalImageOpener provides openImage,
         LocalImageItem provides { key: String -> Viewer.item(chat, key) }, LocalFind provides findQuery,
-        LocalFindCurrent provides matches.getOrNull(findAt)?.line) {
+        LocalFindCurrent provides matches.getOrNull(findAt)?.line, LocalFindSpots provides spots) {
     Column(Modifier.fillMaxSize().inside(c)) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x; spots.view = it }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        Conversation(chat, name, session, working, list, side, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
+        Conversation(chat, name, session, working, list, side, if (finding) findBarHeight else 0.dp, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
             follow = { follow = it }, revealed = revealed, reveal = { revealed = it }, revert = if (!canRevert) null else { line ->
                 revealed = null
                 if (chat.reverting?.asked != true) {
@@ -445,7 +470,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         ) {
             if (files.isNotEmpty()) Row(Modifier.padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 6.dp)
                 .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 for (f in files.toList()) Attached(f, { files.remove(f); BigFiles.gone(listOf(f)) }) { openImage("picked:${System.identityHashCode(f)}") }
             }
             val line = with(LocalDensity.current) { Tokens.Font.bodyLine.toDp() }
@@ -459,14 +484,14 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             // (its subscription out, disabled or exhausted: what's sent waits in its queue, sent once it's back by its
             // host, under the fuel banner, BaudeInternal#424)
             val paused = chat.sender == null && (exhausted(chat) || subscriptionOff(chat))
-            val ready = (!chat.busy.value || chat.sender == null && chat.filing) && chat.preparing.value == 0 && !gone && !chat.chrome.missing.value &&
+            val ready = (!chat.busy.value || chat.sender == null && chat.filing) && chat.taking.isEmpty() && !gone && !chat.chrome.missing.value &&
                 reverting?.asked != true
             val sendable = ready || asks || (chat.sender == null && isLocal(text)) ||
                 Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)
             val reply = Replying.of(chat)
             val ordinary = host && reply == null && reverting == null
             val voice = rememberVoiceInput(reply ?: reverting ?: chat, chat, name, follows = ordinary,
-                text = { text }, write = { text = it; chat.typed = it }, restoreFocus = { keyboardBack() }) send@{ now ->
+                text = { text }, write = { text = it }, restoreFocus = { keyboardBack() }) send@{ now ->
                 if (text.isBlank() && files.isEmpty()) {
                     if (now && ordinary) chat.queued.lastOrNull()?.let { Queue.sendNow(chat, it) }
                     return@send
@@ -493,7 +518,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     }
                 }
             }
-            val dictation = voice.active
+            val dictation = voice.active?.takeIf { it.listening }
             fun key(e: androidx.compose.ui.input.key.KeyEvent): Boolean { // (the lists' keys, the box's, then Ctrl+Enter sends)
                 if (voice.sendShortcut(e.nativeKeyEvent)) return true
                 if (e.type != KeyEventType.KeyDown) return false
@@ -543,38 +568,49 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     scroll.scrollTo(0)
                 } else if (text.isEmpty()) followTail = false
             }
+            val call = Voice.call?.takeIf { it.chat === chat }
+            var spill by remember { mutableIntStateOf(0) }
+            // (two places, whatever voice is doing: the microphone is on the right while it's on, as the desktop's, and
+            // what there is to send or stop takes the ＋'s place, there being no Enter to send with; a box with no ＋ has the
+            // one, its microphone stopped before it's sent)
             @Composable fun actions() {
-                Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (attach && !asks) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
+                val empty = text.isBlank() && files.isEmpty()
+                val stopping = busy && stop != null && empty && !asks
+                val own = LocalSkin.current?.send
+                val sendInk = if (stopping) c.destructive else own?.ink ?: c.fg
+                val sendFill = if (stopping) c.destructive.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f)
+                BoxButtons(if (attach && !asks) 2 else 1, { spill = it }) {
+                    if (attach && !asks && (dictation != null || (call != null && (stopping || !empty))))
+                        BoxButton(if (stopping) Adwaita.MediaPlaybackStop else Adwaita.Return,
+                            if (stopping) Wording.Composer.stop else Wording.Common.send, sendInk, sendFill,
+                            enabled = stopping || (sendable && !empty),
+                            hold = if (stopping) null else Wording.HeldSend.sendNow to { voice.submit(true) }) {
+                            if (stopping) stop() else voice.submit()
+                        }
+                    else if (attach && !asks) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
                         pick.launch(arrayOf("*/*"))
                     }
-                    val empty = text.isBlank() && files.isEmpty()
-                    val stopping = busy && stop != null && empty && !asks
-                    val mic = ordinary && empty && !stopping && !asks
-                    val calling = Voice.call?.chat === chat
-                    val own = LocalSkin.current?.send
-                    val ink = when {
-                        stopping -> c.destructive
-                        mic -> if (calling) c.accent else c.dim
-                        else -> own?.ink ?: c.fg
-                    }
-                    HoldSend(voice, enabled = stopping || mic || (sendable && !empty),
+                    if (dictation != null) return@BoxButtons DictatingMic(dictation)
+                    val mic = call != null || (ordinary && empty && !stopping && !asks)
+                    val ink = if (!mic) sendInk else if (call?.receiving == true) c.accent else c.dim
+                    // (sent, its last words still to come: not again)
+                    HoldSend(voice, enabled = voice.active?.sending != true && (stopping || mic || (sendable && !empty)),
                         pressed = { typing = boxFocused }, tint = ink, canCall = ordinary,
-                        fill = if (stopping || mic) ink.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f),
+                        fill = if (mic) ink.copy(alpha = 0.14f) else sendFill,
                         label = when {
+                            mic -> if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip
                             stopping -> Wording.Composer.stop
-                            mic -> if (calling) Wording.Voice.stopTip else Wording.Voice.startTip
                             else -> Wording.Common.send
                         },
                         icon = when {
-                            stopping -> Adwaita.MediaPlaybackStop
                             mic -> Adwaita.AudioInputMicrophone
+                            stopping -> Adwaita.MediaPlaybackStop
                             else -> Adwaita.Return
                         }) {
                         when {
+                            mic && call != null -> Voice.stop()
+                            mic -> if (voice.active == null && !Dictating.justOver()) voice.request(Hold.Call)
                             stopping -> stop()
-                            mic && calling -> Voice.stop()
-                            mic -> voice.request(Hold.Call)
                             else -> voice.submit()
                         }
                     }
@@ -583,7 +619,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
-                    .padding(vertical = pad)) {
+                    .under({ spill }, line).padding(vertical = pad)) {
+                    if (call != null && text.isEmpty()) CallCaption(call)
                     Column(Modifier.verticalScroll(scroll, reverseScrolling = followTail)) {
                         BasicTextField(field, { v -> // (made over as the desktop's box is: bullets, lists, wraps; a soft keyboard's Enter taken by a list)
                             val names = slash?.matches?.map { it.optString("name") }.orEmpty()
@@ -620,11 +657,10 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                 })
                     }
                 }
-                if (dictation == null) actions()
+                Box(Modifier.padding(bottom = lift)) { actions() }
             }
-            if (dictation != null) Box(Modifier.align(Alignment.End)) { actions() }
         }
-        VoiceStatus(chat)
+        if (readOnly) Voice.call?.takeIf { it.chat === chat }?.let { CallRow(it) } // (no box to be in)
         foot?.invoke()
     }
     }
@@ -638,25 +674,21 @@ internal var conversationsDrawn = 0
 
 /** A chat's conversation: its lines, what's being said, what's asked and what's queued. On its own, so that a key pressed
  * in the box, which the page is composed again for, isn't a reason to compose this. revert: a message of yours taken
- * back, if it can be; revealed: the one whose button for it is shown. */
+ * back, if it can be; revealed: the one whose button for it is shown; top: what a bar covers of it. */
 @Composable
 private fun Conversation(chat: Chat, name: String, session: Msg.Session?, working: Boolean, list: androidx.compose.foundation.lazy.LazyListState,
-                         side: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
+                         side: androidx.compose.ui.unit.Dp, top: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
                          reveal: (String?) -> Unit, revert: ((Line) -> Unit)?) {
     androidx.compose.runtime.SideEffect { conversationsDrawn++ }
     val density = LocalDensity.current
     LazyColumn(modifier.fillMaxSize().selectionAutoScroll(list, follow).onSizeChanged {
         CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
     }, state = list,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(Gap.chatH + side, Gap.chatV + top, Gap.chatH + side, Gap.chatV),
         verticalArrangement = Arrangement.spacedBy(Gap.messageGap)) {
         val taken = chat.reverting?.let { r -> chat.lines.indexOfFirst { it.kind == "you" && it.uuid == r.uuid }.takeIf { it >= 0 } }
         val shown = if (taken != null) chat.lines.take(taken) else chat.lines
-        if (earlierRows(chat) > 0) item(key = "earlier") { // (what's before its lines, read as it's scrolled up to)
-            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(16.dp), contentAlignment = Alignment.Center) {
-                if (chat.readingEarlier) Spinner() // (only while it's asked for, or asked again soon)
-            }
-        }
+        if (earlierRows(chat) > 0) item(key = "earlier") { EarlierRow(chat) }
         val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
         drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
             answer = { AskButtons(chat, it, askName) }, view = { chat.showAgent.value = it.id },
@@ -716,22 +748,35 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
 
 /** Files picked (or shared from another app) attached to the chat's message: read, and pictures made small, off the
  * main thread; why one can't be, said. */
-fun take(ctx: Context, chat: Chat, uris: List<Uri>) = take(ctx, chat.files, uris, chat.preparing)
+fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
+    if (uris.isEmpty()) return // (a picker closed with nothing picked)
+    val going = Taking(chat, uris.size)
+    chat.taking.add(going)
+    take(ctx, uris) { picked ->
+        if (picked != null) going.chat.files.add(picked)
+        if (--going.left == 0) going.chat.taking.remove(going)
+    }
+}
 
-/** take's, into any box's files (an Inbox reply's too, BaudeInternal#468): preparing counts those still being read. */
-fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: androidx.compose.runtime.MutableState<Int>? = null) {
+/** Files being read for a chat's message: how many still are, and the chat they go to (another, its box carried there
+ * meanwhile: Mesh.carryBox). */
+class Taking(var chat: Chat, left: Int) {
+    var left by mutableStateOf(left)
+}
+
+/** Files read for any box (an Inbox reply's too, BaudeInternal#468), each given to put as it's in: null, one that
+ * couldn't be. */
+fun take(ctx: Context, uris: List<Uri>, put: (Picked?) -> Unit) {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
-    preparing?.let { it.value += uris.size }
     kotlin.concurrent.thread(name = "pick", isDaemon = true) { // (read, and pictures made small, off the main thread)
         for (uri in uris) {
             val (picked, why) = try {
                 read(ctx, uri)
             } catch (e: Throwable) { // (too big to hold, say: said, not a crash)
-                null to "That file couldn't be read"
+                null to Wording.Attachments.fileUnread
             }
             main.post {
-                preparing?.let { it.value -= 1 }
-                if (picked != null) files.add(picked)
+                put(picked)
                 if (why != null) toast(why, ctx = ctx)
             }
         }
@@ -911,11 +956,14 @@ private fun senderName(kind: String?, name0: String?, hostName: String?): String
     return if (where.isNotBlank() && kind.orEmpty() != "host") Wording.Senders.on(who = who, where = where) else who
 }
 
+/** The row at index as it's drawn, if it is. */
+private fun androidx.compose.foundation.lazy.LazyListState.rowAt(index: Int) = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+
 /** Where each host's chat was left, as Baude keeps it (WindowView.PLACES): by its host and session, measured from its
- * end (items after the one at the top, and how far into that one), for opening it there again; one left at its end
+ * end (items after the one at the top, how far into that one, and how tall it was), for opening it there again; one left at its end
  * isn't kept (opened at its end, as one never opened is). The 500 last left. */
 object ChatPlaces {
-    class Left(val fromEnd: Int, val offset: Int)
+    class Left(val fromEnd: Int, val offset: Int, val size: Int)
 
     private var places: LinkedHashMap<String, Left>? = null
 
@@ -925,7 +973,7 @@ object ChatPlaces {
     private fun all(): LinkedHashMap<String, Left> = places ?: LinkedHashMap<String, Left>().also { m ->
         runCatching {
             val a = org.json.JSONArray(prefs().getString("places", null) ?: "[]")
-            for (i in 0 until a.length()) a.getJSONArray(i).let { m[it.getString(0)] = Left(it.getInt(1), it.getInt(2)) }
+            for (i in 0 until a.length()) a.getJSONArray(i).let { m[it.getString(0)] = Left(it.getInt(1), it.getInt(2), it.optInt(3)) }
         }
         places = m
     }
@@ -937,12 +985,13 @@ object ChatPlaces {
         places.remove(key)
         val n = list.layoutInfo.totalItemsCount
         if (!atEnd && list.canScrollForward && n > 0) {
-            places[key] = Left(n - list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+            places[key] = Left(n - list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
+                list.rowAt(list.firstVisibleItemIndex)?.size ?: 0)
             while (places.size > 500) places.remove(places.keys.first())
         }
         runCatching {
             val a = org.json.JSONArray()
-            for ((k, v) in places) a.put(org.json.JSONArray().put(k).put(v.fromEnd).put(v.offset))
+            for ((k, v) in places) a.put(org.json.JSONArray().put(k).put(v.fromEnd).put(v.offset).put(v.size))
             prefs().edit().putString("places", a.toString()).apply()
         }
     }
@@ -975,7 +1024,7 @@ fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx
         }
             .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(Wording.ChatTurns.end, style = Type.caption, color = c.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp), tint = c.fg)
+            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp.icon), tint = c.fg)
         }
     }
 }
@@ -1000,6 +1049,9 @@ suspend fun toEnd(list: androidx.compose.foundation.lazy.LazyListState, glide: B
  * store says is another's. */
 val SAID_BY = Regex("""\A<baude-sender(?: [a-z_]+="[^"<>]*")*>[^<]*</baude-sender>(?:\n\n|\n|\z)""")
 
+/** What a line says as it's shown: another's message (from) without that line, or as its store says to show it. */
+fun shownOf(line: Line, from: Msg.StoredSender?) = if (from == null) line.text else SAID_BY.replace(from.shown ?: line.text, "").trim()
+
 /** A line of the chat: from (a message of yours) who it's from instead, if its host's sender store says it's
  * another's: where yours are, grey, as Baude draws it, with "from <who>" small at its top (a link to that chat, if it
  * names one: a task's, to its run on its Bot's Tasks page), and what the store says is shown of it in place of its
@@ -1019,7 +1071,7 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
             from.name.takeIf { !from.session.isNullOrBlank() && from.kind == "bot" }, // (a Bot's only: #568 #570)
             head = { FromLine(from, waits) }) {
             SelectionContainer {
-                val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
+                val shown = shownOf(line, from)
                 val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
                 if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
                 else Prose(shown, under = c.raised.compositeOver(c.inside))
@@ -1057,6 +1109,7 @@ fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Com
                 body: @Composable () -> Unit) {
     val c = LocalBaude.current
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) } // (kept as it scrolls away)
+    val whole = open || steppedTo() // (a match in it may be past the cut)
     var tall by remember { mutableStateOf(false) }
     val cut = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.roundToPx() }
     LaunchedEffect(face?.pictureKey) { face?.let { Mesh.picture(it) } }
@@ -1072,11 +1125,11 @@ fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Com
             Box(Modifier.clipToBounds().layout { m, cons ->
                 val p = m.measure(cons.copy(maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
                 if ((p.height > cut) != tall) tall = p.height > cut
-                val h = if (!open && p.height > cut) cut else p.height
+                val h = if (!whole && p.height > cut) cut else p.height
                 layout(p.width, h) { p.place(0, 0) }
             }) { body() }
-            if (tall) Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.bold, color = c.fg,
-                modifier = Modifier.padding(top = 6.dp).clickable { open = !open })
+            if (tall) Text(if (whole) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.bold, color = c.fg,
+                modifier = Modifier.padding(top = 6.dp).clickable { open = !whole })
         }
     }
 }
@@ -1139,8 +1192,10 @@ private fun SaidLine(line: Line, revert: RevertOffer? = null, unacked: Boolean =
         "metacall" -> MetaCallLine(line.text)
         "action" -> MetaAction(line.text)
         "login" -> Logins.all[line.text]?.let { LoginCard(it) }
-        "note", "error" -> Text(line.text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth())  // (.sysnote: 0.85em, faded)
+        "note", "error" -> Found(remember(line.text) { AnnotatedString(line.text) }) { shown, spot, laid -> // (.sysnote: 0.85em, faded)
+            Text(shown, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, onTextLayout = laid,
+                modifier = Modifier.fillMaxWidth().then(spot))
+        }
         "gitnote" -> GitNote(line.text)
         else -> SelectionContainer { androidx.compose.runtime.CompositionLocalProvider(LocalShowsLinked provides true) { Prose(line.text) } }
     }
@@ -1162,7 +1217,9 @@ private fun GitNote(json: String) {
             GitPages.focus(SignalLinks.hostId, SignalLinks.sid, branch, null, folder)
         }) { append(Wording.Signal.showInGit) }
     }
-    Text(text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    Found(text) { shown, spot, laid ->
+        Text(shown, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().then(spot), onTextLayout = laid)
+    }
 }
 
 /** What was picked, as it's sent (a picture as Baude makes one: prepare), or why it can't be read. A picture or a PDF the
@@ -1214,7 +1271,7 @@ private fun atMost(input: java.io.InputStream, most: Int): ByteArray? {
 }
 
 /** Why a file isn't attached: it's gone, or not as it was. */
-internal fun unreadable(name: String) = "$name couldn't be read"
+internal fun unreadable(name: String) = Wording.Attachments.unreadNamed(name = name)
 
 /** A picture as Baude sends one (prepare_image): a type the API takes, at most MAX_EDGE across and MAX_BYTES big
  * (5 MB once base64'd), made smaller where it isn't. One that was a PNG (a screenshot, its text sharp) or has

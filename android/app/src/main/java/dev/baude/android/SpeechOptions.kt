@@ -40,7 +40,7 @@ internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: 
     val codexLogo = modelLogo("codex/gpt", "GPT")
     val codex = calls && chat != null && Voice.codex(chat) && realtime
     // (this phone's own voices, as Android has them, read once the picker's up)
-    var engineName by remember { mutableStateOf("Android text to speech") }
+    var engineName by remember { mutableStateOf(Wording.Speech.androidOutput) }
     var voices by remember { mutableStateOf<List<String>?>(null) }
     if (calls && !codex) DisposableEffect(context) {
         var alive = true
@@ -62,56 +62,56 @@ internal fun androidx.compose.foundation.layout.ColumnScope.SpeechOptions(chat: 
     val account = if (codex) codexVoices(through) else null
     val rows = buildList {
         fun inputs(group: String) {
-            if (local) add(SpeechRow(group, Adwaita.Phone, "On-device speech", offline) {
+            if (local) add(SpeechRow(group, Adwaita.Phone, Wording.Speech.onDevice, offline) {
                 offline = true; settings.edit().putBoolean("offline", true).apply()
             })
-            add(SpeechRow(group, Adwaita.AudioInputMicrophone, "System speech service", !offline) {
+            add(SpeechRow(group, Adwaita.AudioInputMicrophone, Wording.Speech.systemService, !offline) {
                 offline = false; settings.edit().putBoolean("offline", false).apply()
             })
         }
         if (!calls || chat == null) {
-            inputs("Dictation")
+            inputs(Wording.Speech.dictation)
             return@buildList
         }
         // Provider: the chat's host (Codex through it), each other host with Codex, this phone (its own speech)
         if (Voice.codex(chat)) {
-            add(SpeechRow("Provider", codexLogo, "Chat host · " + Mesh.label(chat.hostId), codex && host == null) {
+            add(SpeechRow(Wording.MetaSettings.provider, codexLogo, Wording.Speech.chatHost(host = Mesh.label(chat.hostId)), codex && host == null) {
                 realtime = true; host = null
                 settings.edit().putBoolean("realtime", true).apply(); Voice.setHost(context, null)
             })
             for ((id, _, up) in Mesh.known()) if (up && id != chat.hostId && id != "phone")
-                add(SpeechRow("Provider", codexLogo, Mesh.label(id), codex && host == id) {
+                add(SpeechRow(Wording.MetaSettings.provider, codexLogo, Mesh.label(id), codex && host == id) {
                     realtime = true; host = id
                     settings.edit().putBoolean("realtime", true).apply(); Voice.setHost(context, id)
                 })
         }
-        add(SpeechRow("Provider", Adwaita.Phone, "This phone", !codex) {
+        add(SpeechRow(Wording.MetaSettings.provider, Adwaita.Phone, Wording.ThisPhone.title, !codex) {
             realtime = false; settings.edit().putBoolean("realtime", false).apply()
         })
         if (codex) {
-            add(SpeechRow("Output Model", codexLogo, "Codex Realtime", true))
-            add(SpeechRow("Input Model", codexLogo, "Codex Realtime", true))
-            inputs("Dictation")
+            add(SpeechRow(Wording.Speech.outputModel, codexLogo, "Codex Realtime", true))
+            add(SpeechRow(Wording.Speech.inputModel, codexLogo, "Codex Realtime", true))
+            inputs(Wording.Speech.dictation)
             when {
-                account == null || account.busy -> add(SpeechRow("Voice · Codex account", codexLogo, "Loading voices…", false))
-                account.problem != null -> add(SpeechRow("Voice · Codex account", codexLogo, account.problem, false, account.retry))
+                account == null || account.busy -> add(SpeechRow(Wording.Speech.codexVoice, codexLogo, Wording.Speech.loadingVoices, false))
+                account.problem != null -> add(SpeechRow(Wording.Speech.codexVoice, codexLogo, account.problem, false, account.retry))
                 else -> for ((id, name) in account.voices)
-                    add(SpeechRow("Voice · Codex account", Adwaita.AudioInputMicrophone, name, id == account.selected) { account.choose(id) })
+                    add(SpeechRow(Wording.Speech.codexVoice, Adwaita.AudioInputMicrophone, name, id == account.selected) { account.choose(id) })
             }
         } else {
-            add(SpeechRow("Output Model", Adwaita.AudioXGeneric, engineName, true))
-            inputs("Input Model")
-            add(SpeechRow("Voice", Adwaita.AudioInputMicrophone, "System default", picked == null) {
+            add(SpeechRow(Wording.Speech.outputModel, Adwaita.AudioXGeneric, engineName, true))
+            inputs(Wording.Speech.inputModel)
+            add(SpeechRow(Wording.Deps.voice, Adwaita.AudioInputMicrophone, Wording.Speech.systemDefault, picked == null) {
                 picked = null; settings.edit().remove("voice").apply(); dismiss()
             })
-            if (voices == null) add(SpeechRow("Voice", Adwaita.AudioInputMicrophone, "Loading voices…", false))
-            for (name in voices.orEmpty()) add(SpeechRow("Voice", Adwaita.AudioInputMicrophone, name, picked == name) {
+            if (voices == null) add(SpeechRow(Wording.Deps.voice, Adwaita.AudioInputMicrophone, Wording.Speech.loadingVoices, false))
+            for (name in voices.orEmpty()) add(SpeechRow(Wording.Deps.voice, Adwaita.AudioInputMicrophone, name, picked == name) {
                 picked = name; settings.edit().putString("voice", name).apply(); dismiss()
             })
         }
     }
     Column(Modifier.width(290.dp).padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (calls && chat != null && Voice.call?.chat === chat) Text("Applies to the next call", style = Type.caption, color = c.dim,
+        if (calls && chat != null && Voice.call?.chat === chat) Text(Wording.Speech.nextCall, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
         SearchField(query, { query = it }, Wording.ModelPicker.search, Modifier.fillMaxWidth())
         val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -148,7 +148,7 @@ private fun codexVoices(host: String): CodexVoices {
         Mesh.ask(host, Msg.VoiceSettings(voice = voice).json()) { reply ->
             busy = false
             if (reply.optString("op") == Op.VOICE_CHOICES) choices = Msg.VoiceChoices.from(reply)
-            else problem = Msg.Error.from(reply).said ?: "Update Baude on the Codex host"
+            else problem = Msg.Error.from(reply).said ?: Wording.Speech.updateCodexHost
         }
     }
     LaunchedEffect(host) { load() }

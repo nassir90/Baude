@@ -4,7 +4,7 @@
 //! has it (ChatLogin, from its attach's answer and login_state), the same for every head, and what this head's own
 //! sign-in has said meanwhile.
 
-use baude_wire::types::{ChatLogin, ChatLoginState, Login, LoginCode, LoginEnd, LoginSaid, Where};
+use baude_wire::types::{Account, AccountKind, AccountProvider, ChatLogin, ChatLoginState, Login, LoginCode, LoginEnd, LoginSaid, Where};
 
 use crate::{
     copy::say,
@@ -15,6 +15,26 @@ use crate::{
 /// The chat's sign-in as its host has it (a turn failed for want of it, one going on, done, failed), if any.
 pub fn login_of(app: &AppState, item: &HostItem) -> Option<ChatLogin> {
     app.hosts.remotes.get(&item.host)?.attached.get(&item.id)?.login.clone().flatten()
+}
+
+/// The subscription a chat's on, as its host lists it: its program, and the account's id (None: the CLI's own sign-in).
+/// A sign-in, and its card, is one subscription's: not shown once the chat's moved to another.
+pub fn subscription_of(app: &AppState, item: &HostItem) -> Option<(&'static str, Option<String>)> {
+    let chat = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
+    Some((crate::models::program(chat.model.as_ref().and_then(Option::as_deref).unwrap_or_default()), chat.account.clone().flatten().map(|a| a.id)))
+}
+
+/// The Claude account a chat's on, where that's one signed in to in place of the CLI's own sign-in: by its folder, or by a
+/// token.
+pub fn account_of(app: &AppState, item: &HostItem) -> Option<Account> {
+    let chat = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
+    chat.account.clone().flatten().filter(|a| a.provider == AccountProvider::Claude && matches!(a.kind, AccountKind::Token | AccountKind::Folder))
+}
+
+/// Whether a chat whose sign-in was begun on one subscription (on) is on another now. Not listed, as its host's link is
+/// down, or as it began: nothing to go by.
+pub fn moved(on: &Option<(&'static str, Option<String>)>, now: &Option<(&'static str, Option<String>)>) -> bool {
+    on.is_some() && now.is_some() && on != now
 }
 
 /// The host reports the first sentence of the sign-in error, capped at
@@ -116,8 +136,9 @@ impl ChatSignIn {
 }
 
 /// The card for a chat's sign-in as its host has it (no sign-in of this head's going on): None when there's nothing to
-/// say. host: the other machine's name, None for this one's. Its Sign in shown for needed and failed.
-pub fn card_of(login: &ChatLogin, host: Option<&str>) -> SignInCard {
+/// say. host: the other machine's name, None for this one's. account: the one the chat's on, if it isn't the CLI's own
+/// sign-in: the card names it, as the phone's does. Its Sign in shown for needed and failed.
+pub fn card_of(login: &ChatLogin, host: Option<&str>, account: Option<&Account>) -> SignInCard {
     let mut card = SignInCard::default();
     let on = |key: &str, here: &str| match host {
         Some(h) => say(key, &[("host", h.into())]),
@@ -125,7 +146,13 @@ pub fn card_of(login: &ChatLogin, host: Option<&str>) -> SignInCard {
     };
     match login.state {
         ChatLoginState::Needed => {
-            card.title = if login.expired == Some(true) {
+            card.title = if let Some(account) = account {
+                let heading = match account.kind {
+                    AccountKind::Token => "subscriptions.replace_heading",
+                    _ => "subscriptions.sign_in_heading",
+                };
+                say(heading, &[("name", account.name.as_str().into())])
+            } else if login.expired == Some(true) {
                 on("sign_in.expired_on", "sign_in.expired")
             } else {
                 on("sign_in.not_signed_in_on", "sign_in.not_signed_in")
@@ -139,9 +166,11 @@ pub fn card_of(login: &ChatLogin, host: Option<&str>) -> SignInCard {
             card.dim = true;
         }
         ChatLoginState::SignedIn => {
-            card.title = say("sign_in.signed_in", &[]);
+            // (a token isn't tried till the next message: it's said to be replaced, no more)
+            let token = account.is_some_and(|a| a.kind == AccountKind::Token);
+            card.title = say(if token { "subscriptions.token_saved" } else { "sign_in.signed_in" }, &[]);
             let who = login.who.clone().flatten().map(|w| say("sign_in.as_who", &[("who", w.as_str().into())]));
-            card.body = Some((who.unwrap_or_default(), None, String::new()));
+            card.body = who.map(|w| (w, None, String::new()));
             card.done = true;
         }
         ChatLoginState::Failed => {
@@ -174,6 +203,25 @@ mod tests {
     }
 
     #[test]
+    fn an_accounts_card_names_it() {
+        let account = |kind: &str| -> Account {
+            serde_json::from_value(serde_json::json!({"id":"a","name":"Work","provider":"claude","kind":kind})).unwrap()
+        };
+        let title = |state, kind| card_of(&login(state), Some("Studio"), Some(&account(kind))).title;
+        assert_eq!(title(ChatLoginState::Needed, "token"), say("subscriptions.replace_heading", &[("name", "Work".into())]));
+        assert_eq!(title(ChatLoginState::Needed, "folder"), say("subscriptions.sign_in_heading", &[("name", "Work".into())]));
+        assert_eq!(title(ChatLoginState::SignedIn, "token"), say("subscriptions.token_saved", &[]));
+        assert_eq!(title(ChatLoginState::SignedIn, "folder"), say("sign_in.signed_in", &[]));
+    }
+
+    #[test]
+    fn a_chat_not_listed_isnt_moved() {
+        let (cli, work) = (Some(("claude", None)), Some(("claude", Some("work".to_owned()))));
+        assert!(moved(&cli, &work) && moved(&work, &cli) && moved(&cli, &Some(("codex", None))));
+        assert!(!moved(&work, &work) && !moved(&cli, &None) && !moved(&None, &work));
+    }
+
+    #[test]
     fn only_a_matching_trailing_login_error_is_replaced() {
         use crate::history::ChatBlock;
         let error = ChatBlock::ApiError("OAuth token has expired. Please sign in again.".into());
@@ -187,17 +235,17 @@ mod tests {
 
     #[test]
     fn what_the_card_says_for_each_state() {
-        let needed = card_of(&login(ChatLoginState::Needed), Some("naza-cache"));
+        let needed = card_of(&login(ChatLoginState::Needed), Some("naza-cache"), None);
         assert!(needed.title.contains("naza-cache") && needed.again);
         let mut expired = login(ChatLoginState::Needed);
         expired.expired = Some(true);
-        let expired = card_of(&expired, Some("Studio"));
+        let expired = card_of(&expired, Some("Studio"), None);
         assert!(expired.title.contains("Studio") && expired.again && !expired.done);
-        let starting = card_of(&login(ChatLoginState::SigningIn), None);
+        let starting = card_of(&login(ChatLoginState::SigningIn), None, None);
         assert!(!starting.again && !starting.done);
-        let failed = card_of(&login(ChatLoginState::Failed), None);
+        let failed = card_of(&login(ChatLoginState::Failed), None, None);
         assert!(failed.again && !failed.done);
-        let done = card_of(&login(ChatLoginState::SignedIn), None);
+        let done = card_of(&login(ChatLoginState::SignedIn), None, None);
         assert!(done.done && done.body.unwrap().0.contains("naza@example.com"));
     }
 }

@@ -17,10 +17,12 @@ use std::{any::TypeId, rc::Rc};
 actions!(root, [Tab, TabPrev]);
 
 const CONTEXT: &str = "Root";
+/// Where Tab walks the window: not in a terminal, whose program it's for (completion, in a shell).
+const WALKED: &str = "Root && !Terminal";
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("tab", Tab, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", TabPrev, Some(CONTEXT)),
+        KeyBinding::new("tab", Tab, Some(WALKED)),
+        KeyBinding::new("shift-tab", TabPrev, Some(WALKED)),
     ]);
 }
 
@@ -266,6 +268,8 @@ impl Root {
     /// Create a new Root view.
     pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::spare_surfaces::drop_when_hidden(window, cx);
+        crate::scene::keeps_pointer(window, cx);
+        crate::motion::watch(window, cx);
         Self {
             previous_focus_handle: None,
             active_sheet: None,
@@ -425,6 +429,7 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::above::begin(window);
         window.set_rem_size(cx.theme().font_size);
 
         let images = cx.try_global::<GivenImages>().map(|given| Provided((given.0)()));
@@ -441,7 +446,55 @@ impl Render for Root {
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
                 .child(crate::press::ends_presses())
+                .children(crate::scene::hears_pointer())
                 .child(self.view.clone()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{FocusHandle, TestAppContext, div, px, size};
+    use std::cell::Cell;
+
+    /// A terminal, and something else Tab stops at.
+    struct Panes {
+        terminal: FocusHandle,
+        other: FocusHandle,
+        heard: Rc<Cell<u32>>,
+    }
+
+    impl Render for Panes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heard = self.heard.clone();
+            div()
+                .size_full()
+                .child(div().key_context("Terminal").track_focus(&self.terminal).on_key_down(move |_, _, _| heard.set(heard.get() + 1)).size(px(50.)))
+                .child(div().track_focus(&self.other).size(px(50.)))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_is_a_terminals_own_and_walks_the_window_elsewhere(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let heard = Rc::new(Cell::new(0));
+        let mut stops = None;
+        let window = cx.open_window(size(px(200.), px(200.)), |window, cx| {
+            let view = cx.new(|cx| Panes { terminal: cx.focus_handle().tab_stop(true), other: cx.focus_handle().tab_stop(true), heard: heard.clone() });
+            stops = Some((view.read(cx).terminal.clone(), view.read(cx).other.clone()));
+            Root::new(view, window, cx)
+        });
+        let (terminal, other) = stops.unwrap();
+        let mut press = |from: &FocusHandle, key| {
+            cx.update_window(window.into(), |_, window, cx| window.focus(from, cx)).unwrap();
+            cx.simulate_keystrokes(window.into(), key);
+            cx.update_window(window.into(), |_, window, _| terminal.is_focused(window)).unwrap()
+        };
+        for (key, times) in [("tab", 1), ("shift-tab", 2)] {
+            assert!(press(&terminal, key), "{key}: still in the terminal");
+            assert_eq!(heard.get(), times, "{key}: heard there");
+        }
+        assert!(press(&other, "tab"), "from elsewhere, on to the terminal");
     }
 }

@@ -129,6 +129,16 @@ pub trait Env {
     fn stopped(&self) -> bool {
         false
     }
+    /// The theme shown for a look in place of Settings' (preview_theme); None: Settings' is.
+    fn previewed(&self) -> Option<String> {
+        None
+    }
+    /// An installed theme drawn in this app's windows, Settings left as it is (None: Settings' again), or why it can't be.
+    fn preview_theme(&self, _name: Option<&str>) -> Result<(), String> {
+        Err("This frontend can't show a theme".into())
+    }
+    /// A theme's files written, or taken away: drawn again where it's the one shown.
+    fn theme_written(&self, _name: &str) {}
     /// Something going on in the background: Meta's told how it went (meta_models::over) with a later message.
     fn watch(&self, _job: crate::meta_models::Job) {}
 }
@@ -417,6 +427,20 @@ fn find_chat(app: &AppState, named: &str) -> Result<HostItem, String> {
     }
 }
 
+/// Every subagent running in a chat the app knows, oldest first: its chat, its host's name, that chat's listing, and it.
+fn running_subagents(app: &AppState) -> Vec<(HostItem, String, &wire::Session, &wire::Subagent)> {
+    let mut out: Vec<_> = all_chats(app)
+        .into_iter()
+        .flat_map(|(key, host, c)| {
+            let item = HostItem { host: key, id: c.id.clone() };
+            c.running_subagents.iter().flatten().map(move |a| (item.clone(), host.clone(), c, a))
+        })
+        .collect();
+    let since = |a: &wire::Subagent| a.since.as_ref().and_then(serde_json::Number::as_f64).unwrap_or(0.);
+    out.sort_by(|a, b| since(a.3).total_cmp(&since(b.3)));
+    out
+}
+
 /// A part of the index: its rows, a line each.
 fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String>> {
     Some(match part {
@@ -446,6 +470,21 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
                 })
                 .collect()
         }
+        "subagents" => running_subagents(app)
+            .into_iter()
+            .map(|(item, host, chat, agent)| {
+                let what = agent.what.clone().filter(|w| !w.is_empty()).unwrap_or_else(|| say("side_panel.subagent", &[]));
+                let mut line = format!("{} {}", agent.id, Value::from(what));
+                if let Some(kind) = &agent.kind {
+                    line += &format!(" · {kind}");
+                }
+                line += &format!(" · chat {} {}", short(&item.id), Value::from(crate::desktop::chat_title(chat)));
+                if let Some(parent) = &agent.parent {
+                    line += &format!(" · started by {parent}");
+                }
+                line + &format!(" · {host}")
+            })
+            .collect(),
         "groups" => crate::desktop::filter_groups(app, settings).into_iter().collect(),
         "hosts" => app.hosts.remotes.iter().map(|(key, r)| r.label().unwrap_or(key).to_owned()).collect(),
         "forms" => crate::meta_forms::FORMS.iter().map(|(name, what)| format!("{name}: {what}")).collect(),
@@ -454,7 +493,7 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
     })
 }
 
-const PARTS: [&str; 6] = ["settings", "chats", "groups", "hosts", "forms", "buttons"];
+const PARTS: [&str; 7] = ["settings", "chats", "subagents", "groups", "hosts", "forms", "buttons"];
 
 /// The buttons show offers (button:<action>): what each does.
 const BUTTONS: [(&str, &str); 2] = [
@@ -634,12 +673,16 @@ enum Change {
     Layout { before: LayoutSpec, after: LayoutSpec },
     /// A model named among MLX's, or a model server added.
     Model(crate::meta_models::Added),
+    /// A theme made, or its files replaced.
+    Theme(crate::meta_themes::Saved),
+    /// The theme shown for a look (None: Settings').
+    Preview { before: Option<String>, after: Option<String> },
 }
 
 impl Change {
     /// Kept and undone on its call's own card; the rest are the changes bar's.
     fn on_card(&self) -> bool {
-        matches!(self, Change::Setting { .. } | Change::Model(_))
+        matches!(self, Change::Setting { .. } | Change::Model(_) | Change::Theme(_) | Change::Preview { .. })
     }
 }
 
@@ -780,6 +823,31 @@ impl Journal {
         Some(change)
     }
 
+    /// change, as undoing (or redoing) action leaves things with the others done and undone as they are: a theme's files
+    /// as the last save of it standing left them, else as they were before the first; a look back to the one before
+    /// it only while that one's standing.
+    fn settled(&self, action: &Action, mut change: Change, undo: bool) -> Change {
+        let actions = self.actions.borrow();
+        let stands = |a: &Action| if a.id == action.id { !undo } else { !a.undone };
+        match &mut change {
+            Change::Theme(saved) => {
+                let saves: Vec<_> = actions.iter().filter_map(|a| match &a.change {
+                    Change::Theme(s) if s.same(saved) => Some((stands(a), s)),
+                    _ => None,
+                }).collect();
+                saved.settle(&saves);
+            }
+            Change::Preview { before, .. } => {
+                let shown = |a: &&Action| matches!(&a.change, Change::Preview { after, .. } if after == before);
+                if !actions.iter().take_while(|a| a.id != action.id).any(|a| shown(&a) && stands(a)) {
+                    *before = None;
+                }
+            }
+            _ => {}
+        }
+        change
+    }
+
     /// Those actions kept: out of the changes bar.
     pub fn keep(&self, ids: &[String]) {
         for a in self.actions.borrow_mut().iter_mut().filter(|a| ids.contains(&a.id)) {
@@ -790,6 +858,16 @@ impl Journal {
     /// A model or a server Meta added: its action's id.
     pub(crate) fn added_model(&self, call: Option<String>, label: String, added: crate::meta_models::Added) -> String {
         self.record(call, label, Change::Model(added))
+    }
+
+    /// A theme Meta saved: its action's id.
+    pub(crate) fn saved_theme(&self, call: Option<String>, label: String, saved: crate::meta_themes::Saved) -> String {
+        self.record(call, label, Change::Theme(saved))
+    }
+
+    /// A theme Meta showed: its action's id.
+    pub(crate) fn showed_theme(&self, call: Option<String>, label: String, before: Option<String>, after: Option<String>) -> String {
+        self.record(call, label, Change::Preview { before, after })
     }
 
     fn record(&self, call: Option<String>, label: String, change: Change) -> String {
@@ -826,6 +904,20 @@ fn one_sidebar_decision_per_turn_independent_of_settings_and_repeated_calls() {
     journal.keep(&ids());
     assert!(ids().is_empty());
     assert!(!journal.batch("setting")[0].kept);
+}
+
+#[test]
+fn an_undone_look_isnt_gone_back_to() {
+    let journal = Journal::default();
+    let look = |before: Option<&str>, after: &str| journal.showed_theme(None, String::new(), before.map(Into::into), Some(after.into()));
+    (look(None, "X"), look(Some("X"), "Y"));
+    let back = || {
+        let second = journal.actions()[1].clone();
+        match journal.settled(&second, second.change.clone(), true) { Change::Preview { before, .. } => before, _ => unreachable!() }
+    };
+    assert_eq!(back().as_deref(), Some("X"));
+    journal.actions.borrow_mut()[0].undone = true;
+    assert_eq!(back(), None);
 }
 
 /// A tool's arguments, as Meta gave them (the tool's own fields; anything missing its default).
@@ -869,8 +961,24 @@ fn laid_out(network: &Network, layout: Value) -> Result<LayoutSpec, String> {
     };
     let mut spec: LayoutSpec = serde_json::from_value(layout).map_err(|e| e.to_string())?;
     spec.each(&mut |pane| {
-        if let (None, Some(chat)) = (pane.pane, &mut pane.chat) {
-            *chat = network.read(|app| find_chat(app, chat))?.id;
+        // (a subagent running is found by its own id: which chat it's in needn't be said)
+        if let (None, None, Some(agent)) = (pane.pane, &pane.chat, &pane.subagent) {
+            let found = network.read(|app| running_subagents(app).into_iter().find(|(.., a)| a.id == *agent).map(|(item, ..)| item));
+            let found = found.ok_or_else(|| format!("No subagent {agent} is running (app_index subagents lists them): say its chat too for one that's over."))?;
+            (pane.chat, pane.host) = (Some(found.id), Some(found.host));
+        } else if let (None, Some(chat)) = (pane.pane, &mut pane.chat) {
+            let found = network.read(|app| find_chat(app, chat));
+            match pane.host {
+                // (its host's said, which has that chat if the window finds it there)
+                Some(_) if pane.subagent.is_some() && found.is_err() => {}
+                _ => {
+                    let found = found?;
+                    *chat = found.id;
+                    if pane.subagent.is_some() && pane.host.is_none() {
+                        pane.host = Some(found.host);
+                    }
+                }
+            }
         }
         Ok::<_, String>(())
     })?;
@@ -900,6 +1008,12 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
     if crate::meta_models::TOOLS.contains(&tool) {
         return match serde_json::from_value(args) {
             Ok(a) => crate::meta_models::call(journal, env, network, key, tool, a).await,
+            Err(e) => error(e.to_string()),
+        };
+    }
+    if crate::meta_themes::TOOLS.contains(&tool) {
+        return match serde_json::from_value(args) {
+            Ok(a) => crate::meta_themes::call(journal, env, network, settings, key, tool, a).await,
             Err(e) => error(e.to_string()),
         };
     }
@@ -987,6 +1101,10 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let before = (def.get)(settings);
             if let Err(e) = env.update_settings(&mut |s| (def.set)(s, &value)) {
                 return error(e);
+            }
+            // (a theme picked: no longer another shown for a look)
+            if def.name == "theme" && env.previewed().is_some() {
+                let _ = env.preview_theme(None);
             }
             let label = say(
                 "meta_actions.setting_changed",
@@ -1124,7 +1242,8 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             }
             let mut said = Vec::new();
             for x in picked.iter().rev() {
-                if let Some(change) = journal.reversible(x)
+                let change = journal.reversible(x).map(|change| journal.settled(x, change, undo));
+                if let Some(change) = change
                     && let Err(e) = apply(env, network, &change, undo).await
                 {
                     return error(if undo {
@@ -1307,6 +1426,12 @@ async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) ->
         Change::Rename { chat, before, after } => rename(network, chat, if undo { before } else { after }).await,
         Change::Archive { chats, archived } => archive(network, chats, if undo { !archived } else { *archived }).await,
         Change::Model(added) => crate::meta_models::put_back(network, added, undo).await,
+        Change::Theme(saved) => crate::meta_themes::put_back(env, network, saved).await,
+        // (another shown since, or one picked in Settings: nothing of this one's to undo)
+        Change::Preview { after, .. } if undo && env.previewed() != *after => Ok(()),
+        // (the one before it gone since: Settings')
+        Change::Preview { before, .. } if undo => env.preview_theme(before.as_deref()).or_else(|_| env.preview_theme(None)),
+        Change::Preview { after, .. } => env.preview_theme(after.as_deref()),
         Change::Layout { before, after } => env.set_layout(if undo { before } else { after }).map(|_| ()),
     }
 }
@@ -1344,6 +1469,28 @@ mod tests {
         for want in ["frame", "layout", "set_layout", "app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
             assert!(names.iter().any(|n| n == want), "{want}");
         }
+    }
+
+    /// BaudeInternal#760: the subagents running in every chat are listed, oldest first, each with the chat it's in.
+    #[test]
+    fn subagents_running_in_every_chat_are_listed() {
+        use crate::hosts::{FoundBy, Remote};
+        let mut app = AppState::default();
+        for (host, chats) in [
+            ("work", json!([{"id": "chat-one", "title": "Login bug", "running_subagents": [
+                {"id": "toolu_2", "what": "Read the tests", "kind": "Explore", "since": 20, "parent": "toolu_1"},
+                {"id": "toolu_1", "what": "Trace the redirect", "since": 10}]}])),
+            ("home", json!([{"id": "chat-two", "title": "Pears", "running_subagents": [{"id": "toolu_3", "what": "", "since": 15}]}, {"id": "idle", "title": "Idle"}])),
+        ] {
+            let mut remote = Remote::new(0, host.into(), wire::Where::default(), FoundBy::Local);
+            remote.chats = serde_json::from_value(chats).unwrap();
+            app.hosts.remotes.insert(host.into(), remote);
+        }
+        let rows = section(&Settings::default(), &app, "subagents").unwrap();
+        assert_eq!(rows.iter().map(|r| r.split(' ').next().unwrap()).collect::<Vec<_>>(), ["toolu_1", "toolu_3", "toolu_2"]);
+        assert!(rows[2].contains("\"Read the tests\" · Explore · chat chat-one \"Login bug\" · started by toolu_1"), "{}", rows[2]);
+        let running = running_subagents(&app);
+        assert_eq!((running[1].0.host.as_str(), running[1].0.id.as_str()), ("home", "chat-two"));
     }
 
     #[test]
@@ -1605,6 +1752,11 @@ impl PendingPrompt {
         self.saw_work = false;
         self.begun = Some(std::time::Instant::now());
         self.sequence
+    }
+
+    /// So many more replies held of the conversation, from before what was: none of them this one's answer.
+    pub fn earlier(&mut self, replies: usize) {
+        self.replies += replies;
     }
 
     pub fn failed(&mut self, sequence: u64) {

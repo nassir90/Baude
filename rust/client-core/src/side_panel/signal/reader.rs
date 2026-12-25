@@ -5,6 +5,7 @@
 //! checked (the reply writes the name; a linked path exists) and kept per reply; links follow them. Its spending is
 //! capped.
 
+use crate::copy::say;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::{
@@ -314,7 +315,7 @@ impl ReaderState {
     /// What its row says under its name (reader_line_text): the part it's on, else the last thing it did or said.
     pub fn line(&self) -> String {
         if let (true, Some((_, a, b))) = (self.busy(), self.part) {
-            return format!("Reading replies {a} to {b}");
+            return say("signal.reading_replies", &[("a", a.to_string().into()), ("b", b.to_string().into())]);
         }
         for e in self.chat.iter().rev() {
             match &e.content {
@@ -972,15 +973,10 @@ impl Signal {
             r.part = Some((k, a, b));
             r.started = now();
             let total = r.replies.len();
-            r.said(EntryContent::Part(format!(
-                "Part {k} · replies {a} to {b} of {total}"
-            )));
+            r.said(EntryContent::Part(say("signal.reading_part_of", &[("k", k.to_string().into()), ("a", a.to_string().into()), ("b", b.to_string().into()), ("total", total.to_string().into())])));
             (k, a, b, text, r.model.clone())
         };
-        self.say_activity(Some(format!(
-            "{}: reading part {k} (replies {a} to {b})…",
-            crate::models::unlisted_name(&model)
-        )));
+        self.say_activity(Some(say("signal.reading_part", &[("model", (crate::models::unlisted_name(&model)).to_string().into()), ("k", k.to_string().into()), ("a", a.to_string().into()), ("b", b.to_string().into())])));
         let mut session = self.session.lock().unwrap();
         if session.is_none() {
             *session = self.spawn_reader(&model);
@@ -1006,7 +1002,7 @@ impl Signal {
                 st.reader.part = None;
                 st.reader.stopped = true;
                 st.reader.said(EntryContent::Refused(
-                    "The reader couldn't start: Claude Code isn't here to run".into(),
+                    say("signal.reader_not_started", &[]),
                 ));
             });
             self.say_activity(None);
@@ -1181,7 +1177,7 @@ impl Signal {
                             crate::models::unlisted_name(&st.reader.model),
                             st.reader.part.map_or(0, |p| p.0),
                         );
-                        st.activity = Some(format!("{model}, part {k}: {call}"));
+                        st.activity = Some(say("signal.reading_call", &[("model", model.to_string().into()), ("k", k.to_string().into()), ("call", call.to_string().into())]));
                     }
                     st.reader.said(EntryContent::Assistant(blocks));
                 });
@@ -1254,11 +1250,7 @@ impl Signal {
                         r.given = b;
                         let took = now() - r.started;
                         let cost = r.cost;
-                        r.said(EntryContent::Done(format!(
-                            "Part {k} read in {took:.0} s ({}; {} so far)",
-                            money(delta),
-                            money(cost)
-                        )));
+                        r.said(EntryContent::Done(say("signal.part_read", &[("k", k.into()), ("s", format!("{took:.0}").into()), ("cost", money(delta).into()), ("total", money(cost).into())])));
                     }
                     st.activity = None;
                     !st.halted

@@ -1,5 +1,6 @@
 //! Native frame windows keep each pane alive independently of chat selection.
 #[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
     Shell,
@@ -74,7 +75,7 @@ impl Resources {
         self.version += 1;
         self.page = page;
         let version = self.version;
-        self.lines = vec!["Loading…".into()];
+        self.lines = vec![say("frames.loading", &[])];
         let query = self.runtime.spawn(client_core::frame::resources(
             self.client.clone(),
             self.docker,
@@ -110,7 +111,7 @@ impl Resources {
                             )
                         }
                         if lines.len() == 1 {
-                            lines.push("No resources".into())
+                            lines.push(say("frames.no_resources", &[]))
                         }
                         lines
                     }
@@ -144,20 +145,11 @@ impl Frame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let shell = self.owner.upgrade().ok_or("Baude window closed")?;
+        let shell = self.owner.upgrade().ok_or_else(|| say("frames.window_closed", &[]))?;
         match kind {
             "browser" => {
                 let index = self.panes.len();
-                let browser = EmissionView::hosted(
-                    format!(
-                        "Frame {} · {}",
-                        window.window_handle().window_id().as_u64(),
-                        index + 1
-                    ),
-                    None,
-                    window,
-                    cx,
-                )?;
+                let browser = EmissionView::pane(window, cx)?;
                 cx.subscribe(&browser, move |this, _, _: &Selected, cx| {
                     this.active = index;
                     this.interacted = true;
@@ -205,7 +197,7 @@ impl Frame {
                 })?;
                 self.panes.push(Pane::Chat(n))
             }
-            _ => return Err("Use a separate window for this view".into()),
+            _ => return Err(say("frames.own_window", &[])),
         }
         let n = self.panes.len() as f32;
         for fraction in &mut self.shares {
@@ -261,7 +253,7 @@ impl Render for Frame {
                             .id("split-browser")
                             .px(px(8.))
                             .cursor_pointer()
-                            .child("+ Terminal")
+                            .child(say("frames.add_terminal", &[]))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 let _ = this.add("terminal", w, cx);
                             })),
@@ -271,12 +263,12 @@ impl Render for Frame {
                 let terminal = t.clone();
                 bar = bar
                     .child(div().flex_1())
-                    .child(format!("Terminal {}", self.active + 1))
+                    .child(say("frames.terminal_n", &[("n", (self.active + 1).to_string().into())]))
                     .child(
                         div()
                             .id("new-terminal-tab")
                             .cursor_pointer()
-                            .child("+ Tab")
+                            .child(say("frames.add_tab", &[]))
                             .on_click(move |_, _, cx| terminal.update(cx, |v, cx| v.tab(None, cx))),
                     );
             }
@@ -349,7 +341,7 @@ impl Render for Frame {
                     .flex_col()
                     .children({
                         b.read(cx).visible(true);
-                        EmissionView::frame_page(b, false, window, cx)
+                        EmissionView::frame_page(b, window, cx)
                     })
                     .into_any_element(),
                 Pane::Terminal(t) => t.clone().into_any_element(),
@@ -497,10 +489,10 @@ impl Render for Frame {
                     ),
             )
             .children(drawer)
-            .children(viewer)
+            .children(viewer.map(gpui_kit::above::above))
             .children(menu)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
-            .children(viewer_over)
+            .children(viewer_over.map(gpui_kit::above::above))
     }
 }
 impl Shell {
@@ -518,12 +510,12 @@ impl Shell {
             }
             "quad" => return self.toggle_quad(None, window, cx),
             "browser" | "docker" | "kubernetes" | "terminal" => {}
-            _ => return Err("Unknown frame view".into()),
+            _ => return Err(say("frames.unknown_view", &[])),
         }
         let host = host
             .or_else(|| self.host_for_new())
             .or_else(|| self.frame.local.clone())
-            .ok_or("Choose a host first")?;
+            .ok_or_else(|| say("frames.choose_host", &[]))?;
         let owner = cx.entity().downgrade();
         let preview_meta = self
             .side
@@ -614,8 +606,16 @@ impl Shell {
         Ok(())
     }
     /// ⌘P's kinds: what a new pane shows.
-    const PANE_KINDS: [(&'static str, &'static str); 5] =
-        [("chat", "Chat"), ("terminal", "Terminal"), ("browser", "Browser"), ("kubernetes", "Kubernetes"), ("docker", "Docker")];
+    fn pane_kinds() -> [(&'static str, String); 5] {
+        let named = |kind: &'static str, key: &str| (kind, say(key, &[]));
+        [
+            named("chat", "chats.chat"),
+            named("terminal", "multiplex.terminal_menu"),
+            named("browser", "bot_browser.title"),
+            ("kubernetes", "Kubernetes".to_owned()),
+            ("docker", "Docker".to_owned()),
+        ]
+    }
 
     /// A key in ⌘P's picker: ↑ ↓ through the kinds, Enter the one picked, its first letter that one, Esc away.
     pub(super) fn pane_picker_key(&mut self, key: &str, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -624,7 +624,7 @@ impl Shell {
             return false;
         }
         let Some(at) = self.pane_picker else { return false };
-        let n = Self::PANE_KINDS.len();
+        let n = Self::pane_kinds().len();
         match key {
             "up" => self.pane_picker = Some((at + n - 1) % n),
             "down" => self.pane_picker = Some((at + 1) % n),
@@ -634,7 +634,7 @@ impl Shell {
                 self.focus_box = true;
             }
             letter if letter.chars().count() == 1 => {
-                let Some(i) = Self::PANE_KINDS.iter().position(|(_, t)| t.to_lowercase().starts_with(letter)) else { return true };
+                let Some(i) = Self::pane_kinds().iter().position(|(_, t)| t.to_lowercase().starts_with(letter)) else { return true };
                 self.pane_pick(i, window, cx);
             }
             _ => return false,
@@ -647,7 +647,7 @@ impl Shell {
     /// window, in a frame of their own).
     fn pane_pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.pane_picker = None;
-        let (kind, _) = Self::PANE_KINDS[i];
+        let (kind, _) = Self::pane_kinds()[i];
         // (the box given the cursor again, as the picker goes; not where the new pane has it)
         self.focus_box = !matches!(kind, "terminal" | "browser");
         let done = match kind {
@@ -671,7 +671,7 @@ impl Shell {
         let at = self.pane_picker.unwrap_or(0);
         let theme = cx.theme().clone();
         let mut menu = column().p(px(6.)).gap(px(2.)).w(px(220.)).rounded_lg().bg(theme.popover).shadow_lg();
-        for (i, (_, title)) in Self::PANE_KINDS.iter().enumerate() {
+        for (i, (_, title)) in Self::pane_kinds().iter().enumerate() {
             menu = menu.child(
                 div()
                     .id(("pane-kind", i))
@@ -681,13 +681,14 @@ impl Shell {
                     .cursor_pointer()
                     .when(i == at, |el| el.bg(theme.foreground.opacity(0.1)))
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(*title)
+                    .child(title.clone())
                     .on_click(cx.listener(move |this, _, window, cx| this.pane_pick(i, window, cx))),
             );
         }
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
@@ -706,17 +707,17 @@ impl Shell {
             .w(px(250.))
             .rounded_lg()
             .bg(cx.theme().popover)
-            .child("New Frame");
+            .child(say("frames.new_frame", &[]));
         for (kind, title) in [
-            ("chat", "Baude"),
-            ("quad", "Toggle chat, browser and two terminals"),
+            ("chat", "Baude".to_owned()),
+            ("quad", say("frames.quad", &[])),
             // (another chat beside this one, in a pane of its own: the window's own chat to start with, its title
             // picking another)
-            ("split-chat", "Chat"),
-            ("terminal", "Multiplex"),
-            ("browser", "Emission"),
-            ("kubernetes", "Kubernetes"),
-            ("docker", "Docker"),
+            ("split-chat", say("chats.chat", &[])),
+            ("terminal", "Multiplex".to_owned()),
+            ("browser", "Emission".to_owned()),
+            ("kubernetes", "Kubernetes".to_owned()),
+            ("docker", "Docker".to_owned()),
         ] {
             let color = cx.theme().primary.opacity(0.13);
             menu = menu.child(
@@ -743,6 +744,7 @@ impl Shell {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
@@ -876,6 +878,7 @@ pub(super) struct Quad {
     tree: Node,
     browsers: BTreeMap<u32, Browser>,
     terminals: BTreeMap<u32, (Entity<TermView>, gpui::Subscription)>,
+    pub(super) agents: BTreeMap<u32, super::agent_pane::AgentPane>,
     /// The gap the pointer's over.
     hovered: Option<Grip>,
     /// The panes' room as last drawn (its width and height), and its top left in the window (an Alt drag's place in it).
@@ -909,6 +912,11 @@ impl Restoring {
         Restoring { spec, since: std::time::Instant::now(), placed: None }
     }
 
+    /// Whether those that could come at once have, and the keys are where they were.
+    pub fn begun(&self) -> bool {
+        self.placed.is_some()
+    }
+
     /// Its layout with only the window's own chat and those not back yet that ready allows.
     fn late(&self, ready: &impl Fn(&PaneSpec) -> bool) -> Option<LayoutSpec> {
         self.spec.keeping(&|p| p.pane == Some(PaneId::MAIN) || p.pane.is_none() && ready(p))
@@ -917,8 +925,7 @@ impl Restoring {
 
 /// What a browser pane shows: this machine's Emission, its page drawn here, or another host's, streamed.
 enum Browser {
-    /// (its profile's number, the lowest free as it opened: the same pages again for the next one)
-    Here(Entity<EmissionView>, u32, #[allow(dead_code)] gpui::Subscription),
+    Here(Entity<EmissionView>, #[allow(dead_code)] gpui::Subscription),
     There(Entity<BrowserPane>, String),
 }
 
@@ -933,6 +940,7 @@ impl Quad {
             tree: Node::Pane(PaneId::MAIN),
             browsers: BTreeMap::new(),
             terminals: BTreeMap::new(),
+            agents: BTreeMap::new(),
             hovered: None,
             size: Default::default(),
             origin: Default::default(),
@@ -1032,7 +1040,7 @@ impl Shell {
     /// A host by its name (none: this machine's).
     fn pane_host(&self, name: Option<&str>) -> Result<String, String> {
         let Some(name) = name else {
-            return self.frame.local.clone().or_else(|| self.host_for_new()).ok_or_else(|| "Choose a connected host first".into());
+            return self.frame.local.clone().or_else(|| self.host_for_new()).ok_or_else(|| say("frames.no_host", &[]));
         };
         let hosts = self.pane_hosts();
         // (by the name a pane's said with, or the key the app knows it by: this machine's is "local")
@@ -1060,29 +1068,17 @@ impl Shell {
         }
         let quad = self.quad.as_ref().ok_or("No panes here")?;
         match kind {
-            Kind::Chat => Err("A chat's pane is its well".into()),
+            Kind::Chat | Kind::Subagent => Err("Say which chat or subagent the pane shows".into()),
             Kind::Browser => {
-                let slot = panes::free(quad.browsers.values().filter_map(|b| match b {
-                    Browser::Here(_, slot, _) => Some(*slot),
-                    Browser::There(..) => None,
-                }));
                 let n = self.next_pane();
                 let browser = if here.as_ref() == Ok(&host) {
-                    let profile = match (&url, slot) {
-                        (Some(_), 1) => "GPUI frame preview".to_owned(),
-                        _ => format!("Frame {} · {slot}", window.window_handle().window_id().as_u64()),
+                    // (url: a scene's)
+                    let view = match url {
+                        Some(_) => EmissionView::hosted("GPUI frame preview".into(), url, window, cx)?,
+                        None => EmissionView::pane(window, cx)?,
                     };
-                    // (another Baude's window has that one: a profile of its own)
-                    let mut view = EmissionView::hosted(profile.clone(), url.clone(), window, cx);
-                    for more in 2..=9 {
-                        if view.is_ok() {
-                            break;
-                        }
-                        view = EmissionView::hosted(format!("{profile} · {more}"), url.clone(), window, cx);
-                    }
-                    let view = view?;
                     let picked = cx.subscribe(&view, move |this, _, _: &Selected, cx| this.pane_active(PaneId::Browser(n), cx));
-                    Browser::Here(view, slot, picked)
+                    Browser::Here(view, picked)
                 } else {
                     let (network, handle) = (self.network.clone(), self.runtime.handle().clone());
                     let metrics = Metrics::of(&self.package);
@@ -1125,8 +1121,8 @@ impl Shell {
         }
     }
 
-    /// A new browser's or terminal's number: never one a closed pane had, which Meta may still name.
-    fn next_pane(&mut self) -> u32 {
+    /// A new browser's, terminal's or subagent's number: never one a closed pane had, which Meta may still name.
+    pub(super) fn next_pane(&mut self) -> u32 {
         self.panes_made += 1;
         self.panes_made
     }
@@ -1143,6 +1139,7 @@ impl Shell {
         match (id, self.quad.as_mut()) {
             (PaneId::Chat(n), _) => self.drop_well(n, cx),
             (PaneId::Browser(n), Some(q)) => drop(q.browsers.remove(&n)),
+            (PaneId::Subagent(n), Some(q)) => drop(q.agents.remove(&n)),
             (PaneId::Terminal(n), Some(q)) => {
                 if let Some((term, _)) = q.terminals.remove(&n) {
                     Self::stop_terminals(&term, cx);
@@ -1180,12 +1177,35 @@ impl Shell {
     /// A pane as Meta reads it.
     fn pane_said(&self, id: PaneId, cx: &gpui::App) -> PaneSpec {
         let (title, host) = self.pane_title(id, cx);
-        let chat = match id {
-            PaneId::Chat(n) => self.well_chat(n).map(|c| c.id).filter(|c| !c.is_empty()),
+        let agent = match id {
+            PaneId::Subagent(n) => self.quad.as_ref().and_then(|q| q.agents.get(&n)),
             _ => None,
         };
+        let chat = match id {
+            PaneId::Chat(n) => self.well_chat(n).map(|c| c.id).filter(|c| !c.is_empty()),
+            _ => agent.map(|a| a.chat.id.clone()),
+        };
+        // (a subagent's is said: chats on two hosts may have one id)
         let host = host.filter(|_| !matches!(id, PaneId::Chat(_)));
-        PaneSpec { pane: Some(id), kind: Some(id.kind()), host, chat, title: Some(title), focused: false }
+        PaneSpec { pane: Some(id), kind: Some(id.kind()), host, chat, subagent: agent.map(|a| a.call.clone()), title: Some(title), focused: false }
+    }
+
+    /// The chat a subagent's pane says it's in: on the host it names, else on this machine if it has that chat, else
+    /// wherever it is.
+    fn subagent_chat(&self, pane: &PaneSpec) -> Result<client_core::state::HostItem, String> {
+        let chat = pane.chat.as_deref().unwrap_or_default();
+        let on: Vec<String> = self
+            .network
+            .read(|app| app.hosts.remotes.iter().filter(|(_, h)| h.chats.iter().any(|c| c.id == chat)).map(|(key, _)| key.clone()).collect());
+        let host = match &pane.host {
+            Some(name) => on.iter().find(|key| key.eq_ignore_ascii_case(name) || self.res_host_name(key).eq_ignore_ascii_case(name)),
+            None => on.iter().find(|key| Some(*key) == self.frame.local.as_ref()),
+        };
+        match (host, &pane.host) {
+            (Some(host), _) => Ok(client_core::state::HostItem { host: host.clone(), id: chat.to_owned() }),
+            (None, None) => self.chat_named(Some(chat)),
+            (None, Some(name)) => Err(format!("{name} has no chat {chat}.")),
+        }
     }
 
     /// A pane's title (a chat's name, a page's title), and its host's name.
@@ -1216,6 +1236,10 @@ impl Shell {
                     .and_then(|q| q.terminals.get(&n))
                     .and_then(|(t, _)| t.read(cx).pane.read(cx).current().map(|t| t.read(cx).host_label()));
                 (say("multiplex.terminal_menu", &[]), host)
+            }
+            PaneId::Subagent(n) => {
+                let host = q.and_then(|q| q.agents.get(&n)).map(|a| self.res_host_name(&a.chat.host));
+                (self.agent_pane_said(n).map(|(_, title, _)| title).unwrap_or_default(), host)
             }
         }
     }
@@ -1248,6 +1272,7 @@ impl Shell {
         for p in spec.panes().into_iter().filter(|p| p.pane.is_none_or(|id| !old.contains(&id))) {
             match p.kind {
                 Some(Kind::Chat) => chats.push(p.chat.as_deref().map(|c| self.chat_named(Some(c))).transpose()?),
+                Some(Kind::Subagent) => chats.push(Some(self.subagent_chat(p)?)),
                 _ => drop(self.pane_host(p.host.as_deref())?),
             }
         }
@@ -1261,6 +1286,10 @@ impl Shell {
             }
             let id = match p.kind {
                 Some(Kind::Chat) => PaneId::Chat(self.new_well(chats.next().flatten(), None, window, cx)),
+                Some(Kind::Subagent) => {
+                    let (chat, call) = chats.next().flatten().zip(p.subagent.clone()).ok_or("Say which subagent the pane shows")?;
+                    self.agent_pane_open(chat, call, cx)?
+                }
                 kind => {
                     let host = self.pane_host(p.host.as_deref())?;
                     self.pane_open(kind.unwrap_or(Kind::Terminal), Some(host), None, false, window, cx)?
@@ -1340,11 +1369,28 @@ impl Shell {
         opened.map(|_| ())
     }
 
+    /// A subagent in a pane beside another, given the keys.
+    pub(super) fn agent_beside(&mut self, chat: client_core::state::HostItem, call: String, base: PaneId, side: Side, cx: &mut Context<Self>) -> Result<PaneId, String> {
+        // (a chat in a window of its own isn't among these panes)
+        let base = self.pane_named(&base.to_string()).unwrap_or(PaneId::MAIN);
+        if self.quad.as_ref().is_some_and(|q| q.tree.panes().len() >= panes::MOST) {
+            return Err(say("tiles.full", &[("n", (panes::MOST as i64).into())]));
+        }
+        self.quad.get_or_insert_with(Quad::alone);
+        let new = self.agent_pane_open(chat, call, cx)?;
+        if let Some(q) = self.quad.as_mut() {
+            q.tree = q.tree.clone().beside(base, new, side);
+        }
+        self.pane_active(new, cx);
+        self.panes_changed(cx);
+        Ok(new)
+    }
+
     /// A pane closed: those beside it take its room. The window's own chat stays.
     pub(super) fn close_pane(&mut self, pane: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let id = self.pane_named(pane)?;
         if id == PaneId::MAIN {
-            return Err("The window's own chat stays: close the others".into());
+            return Err(say("frames.own_chat_stays", &[]));
         }
         if let Some(q) = self.quad.as_mut()
             && let Some(rest) = q.tree.clone().without(id)
@@ -1385,6 +1431,7 @@ impl Shell {
         const LAST: std::time::Duration = std::time::Duration::from_secs(60);
         let Some(mut r) = self.restoring.take() else { return };
         let there = |p: &PaneSpec| match (p.kind, &p.chat, &p.host) {
+            (Some(Kind::Subagent), ..) => self.subagent_chat(p).is_ok(),
             (Some(Kind::Chat), Some(chat), _) => self.chat_named(Some(chat)).is_ok(),
             (Some(Kind::Chat), None, _) => true,
             (_, _, Some(host)) => self.pane_host(Some(host)).is_ok(),
@@ -1436,6 +1483,7 @@ impl Shell {
                                 term.read(cx).pane.clone().update(cx, |p, cx| p.focus_current(cx));
                             }
                         }
+                        PaneId::Subagent(n) => self.agent_pane_focus(n, window, cx),
                         PaneId::Browser(_) => {}
                     }
                     self.pane_active(id, cx);
@@ -1515,10 +1563,20 @@ impl Shell {
         // (this machine's own not said: only another's tells anything)
         let here = self.frame.local.as_ref().map(|k| self.res_host_name(k));
         let host = host.filter(|h| Some(h) != here.as_ref());
+        // (a subagent's: how it's going in its icon's place, and the chat it's in)
+        let agent = match id {
+            PaneId::Subagent(n) => self.agent_pane_said(n),
+            _ => None,
+        };
+        let host = match &agent {
+            Some((_, _, chat)) => Some([Some(chat.clone()), host].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+            None => host,
+        };
         let icon = match id {
             PaneId::Chat(_) => "baude/baude-app-baude-symbolic.svg",
             PaneId::Browser(_) => "adwaita/web-browser-symbolic.svg",
             PaneId::Terminal(_) => "adwaita/utilities-terminal-symbolic.svg",
+            PaneId::Subagent(_) => "adwaita/system-users-symbolic.svg",
         };
         let button = |name: &'static str, path: &'static str, tip: String| {
             div()
@@ -1545,7 +1603,10 @@ impl Shell {
             .pl(px(10.))
             .pr(px(4.))
             .text_size(px(Metrics::of(&self.package).caption))
-            .child(super::view::tinted(icon, theme.muted_foreground))
+            .child(match agent.and_then(|(mark, ..)| mark) {
+                Some(mark) => frontend_gpui::ui::mark(mark, &theme),
+                None => super::view::tinted(icon, theme.muted_foreground).into_any_element(),
+            })
             .child(div().flex_shrink_1().min_w_0().truncate().child(title))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).children(host))
             .children(term.map(|term| {
@@ -1564,23 +1625,22 @@ impl Shell {
 
     /// What's in a pane, under its bar.
     fn pane_body(&mut self, id: PaneId, main: &mut Option<AnyElement>, width: i32, shown: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let over = self.over_browser();
         let skin = self.skin.clone();
         let empty = || div().into_any_element();
         match id {
             PaneId::MAIN => main.take().unwrap_or_else(empty),
             PaneId::Chat(n) => self.draw_well(n, window, cx),
+            PaneId::Subagent(n) => self.agent_pane_body(n, width as f32, window, cx),
             PaneId::Terminal(n) => self.quad.as_ref().and_then(|q| q.terminals.get(&n)).map_or_else(empty, |(t, _)| t.clone().into_any_element()),
             PaneId::Browser(n) => match self.quad.as_ref().and_then(|q| q.browsers.get(&n)) {
                 Some(Browser::Here(view, ..)) => {
                     let view = view.clone();
                     view.read(cx).visible(shown);
-                    div().size_full().flex().flex_col().children(EmissionView::frame_page(&view, over, window, cx)).into_any_element()
+                    div().size_full().flex().flex_col().children(EmissionView::frame_page(&view, window, cx)).into_any_element()
                 }
                 Some(Browser::There(view, _)) => {
                     let view = view.clone();
                     view.update(cx, |pane, cx| {
-                        pane.shell_overlay = over;
                         pane.skin = Some(skin);
                         pane.dock_width = width as f32;
                         pane.after(cx);

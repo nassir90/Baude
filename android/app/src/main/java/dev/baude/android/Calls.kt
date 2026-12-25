@@ -18,6 +18,11 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     val base = name.substringAfterLast("__")
     var input by mutableStateOf(input)
     var state by mutableStateOf("running")
+    /** Of a turn that's over: its chat was listed idle since it was read, or it's marked as stopped. */
+    var over = false
+    /** Interrupted while it ran, by nothing but a listing that may be from before its turn (settle): listed may set it
+     * going again. */
+    var guessed = false
     var decision by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Out>()
     val images = mutableStateListOf<HeldPicture>()
@@ -52,6 +57,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
                 report = text.trim()
                 outputs.add(Out(text, markdown = true))
             }
+            if (taskId != null) taskStatus = "completed" // (its report: over, its own word of that heard or not)
         } else if (name == ANSWER_TASK && !isError && answerResult(text)?.also { answer = it } != null) {
             // (it went through: the card says what was answered, no Output to open)
         } else if (name in ASKS_PERSON && !isError && askMade(text)?.also { askId = it } != null) {
@@ -79,6 +85,12 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
         taskStatus = "running"
         if (type == "local_agent") subagent = true
         if (state == "done") state = "background"
+    }
+
+    /** Its task's state, by its chat's listing (settleTasks); fresh: started too lately for that to have it, maybe. */
+    fun settle(listed: Msg.Session, fresh: Boolean) {
+        val id = taskId.takeIf { taskStatus == "running" && (state == "background" || state == "interrupted") } ?: return
+        state = if (fresh || runs(id, taskType == "local_agent", listed)) "background" else "interrupted"
     }
 
     /** The task ended (ToolCard.finish_task): its report, or a command's summary, and how it ended. */
@@ -131,11 +143,7 @@ fun saidNothing(base: String, text: String, isError: Boolean): Boolean {
 val ASKS_PERSON = setOf("mcp__chat__ask_user", "mcp__chat__revise_ask")
 
 /** The ask an ask_user or revise_ask call made or put anew, or null. */
-fun askMade(text: String): String? = try {
-    var got = JSONObject(text)
-    got.optJSONArray("content")?.let { c -> got = JSONObject((0 until c.length()).joinToString("") { c.optJSONObject(it)?.optString("text").orEmpty() }) }
-    got.optString("ask").ifBlank { null }
-} catch (_: Exception) { null }
+fun askMade(text: String): String? = toolReply(text)?.optString("ask")?.ifBlank { null }
 
 /** A Bot's answer to its task's ask: drawn as "Answered <task>". */
 const val ANSWER_TASK = "mcp__mesh__answer_task"
@@ -152,16 +160,8 @@ fun answerLine(input: JSONObject): String {
     return first((input.opt("text") as? String).orEmpty())
 }
 
-/** What an answer_task call came back with (Codex's inside the MCP result it gives), or
- * null. */
-fun answerResult(text: String): JSONObject? {
-    var got = runCatching { JSONObject(text) }.getOrNull() ?: return null
-    got.optJSONArray("content")?.let { parts ->
-        got = runCatching { JSONObject((0 until parts.length()).joinToString("") { parts.optJSONObject(it)?.optString("text").orEmpty() }) }
-            .getOrNull() ?: return null
-    }
-    return if (got.opt("task") is String) got else null
-}
+/** What an answer_task call came back with, or null. */
+fun answerResult(text: String): JSONObject? = toolReply(text)?.takeIf { it.opt("task") is String }
 
 /** The mesh's tools that start a subagent on a host or message a chat there, which Baude draws as cards of their own. */
 val MESH_CHAT_TOOLS = setOf("mcp__mesh__start_session", "mcp__mesh__start_subagent", "mcp__mesh__message_chat")  // (start_subagent: its name before)
@@ -237,15 +237,47 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
             val since = lines.takeLastWhile { it.kind != "you" }
             val cut = since.any { l -> l.kind == "call" && calls.byId[l.text]?.state.let { it == "running" || it == "interrupted" } }
             if (!cut) lines.add(Line("note", Wording.ChatNotes.interrupted, line.uuid))
+            for (l in since) if (l.kind == "call") calls.byId[l.text]?.over = true
         }
     }
 }
 
 /** The calls a chat's host says aren't going on settled: with its session idle or stopped, those running never
- * will be (stopped: nor those in the background). */
+ * will be. */
 fun settle(calls: ChatCalls, state: String?) {
     if (state != "idle" && state != "stopped") return
     for (call in calls.byId.values) {
-        if (call.state == "running" || state == "stopped" && call.state == "background") call.state = "interrupted"
+        if (call.state == "running") call.guessed = !call.over
+        if (call.state == "running") call.state = "interrupted"
     }
 }
+
+/** The background tasks calls started, as their chat's host lists them now: one never said to have ended goes on while
+ * its agent runs it, and was cut off if it doesn't. turn: the lines of a chat at a turn, whose own may not be listed yet
+ * (history.rs, cut_tasks). */
+fun settleTasks(calls: ChatCalls, turn: List<Line>, listed: Msg.Session?) {
+    if (listed == null) return
+    val fresh = sinceYou(calls, turn).toSet()
+    for (call in calls.byId.values) call.settle(listed, call in fresh)
+}
+
+/** Whether a chat is at the turn that made this call: what it started may not be listed yet. */
+fun ofTurn(chat: Chat, call: String) = isWorking(chat) && sinceYou(chat.calls, chat.lines).any { it.id == call }
+
+/** (its host lists its session, at work or not) At work: the calls since you last wrote that settle took for over by a
+ * listing from before their turn (a chat opened as the app comes back, a call read before its turn's listed) going on
+ * again. Not: every call there is, over. */
+fun listed(calls: ChatCalls, lines: List<Line>, working: Boolean) {
+    if (!working) return calls.byId.values.forEach { it.over = true }
+    for (call in sinceYou(calls, lines)) if (call.guessed && !call.over && call.state == "interrupted") call.state = "running"
+}
+
+/** (a message of yours read after these lines) Their calls are of a turn that's over: one with no result by then was cut
+ * off, its host gone in it, and says so whatever its chat's at now. (Its result, if it comes after all, is taken as any
+ * is.) */
+fun overtaken(calls: ChatCalls, lines: List<Line>) {
+    for (call in sinceYou(calls, lines)) if (call.state == "running") call.state = "interrupted"
+}
+
+private fun sinceYou(calls: ChatCalls, lines: List<Line>) =
+    lines.takeLastWhile { it.kind != "you" }.mapNotNull { if (it.kind == "call") calls.byId[it.text] else null }

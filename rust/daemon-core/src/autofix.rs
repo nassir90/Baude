@@ -259,6 +259,13 @@ fn github_repo(top: &Path) -> Option<String> {
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
+impl Kept {
+    /// Whether it has something still to send its chat.
+    pub(crate) fn owes(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+}
+
 /// What Auto-fix keeps in a chat's file: the pull request it follows, and what it's seen and is to send of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {
@@ -601,7 +608,7 @@ fn look(af: &Kept, view: &GhView, lines: &[GhComment], at_now: f64, me: Option<&
 /// The message the chat's sent: what needs fixing on its pull request.
 fn told(af: &Kept, found: &[Found]) -> String {
     let asks: Vec<&Found> = found.iter().filter(|f| !f.outside()).collect();
-    let at = [("number", json!(af.number)), ("repo", json!(af.repo))];
+    let at = [("number", af.number.into()), ("repo", (&af.repo).into())];
     let mut lines = vec![say(if asks.is_empty() { "autofix.about" } else { "autofix.intro" }, &at), String::new()];
     for f in found {
         match f {
@@ -689,7 +696,7 @@ fn note(server: &Server, session: &mut Session, said: &str) {
     }
     let sid = session.session_id().to_owned();
     for conn in session.viewers.keys() {
-        server.send(*conn, crate::server::claude(&sid, &json!({"type": "system", "subtype": "informational", "content": said})));
+        server.send(*conn, crate::server::own(&sid, &crate::agentmsg::out::Out::System(crate::agentmsg::out::System::Informational { content: said.to_string() })));
     }
 }
 
@@ -710,7 +717,8 @@ fn send(server: &mut Server, sid: &str) {
     let Some(af) = server.sessions.get(sid).and_then(|s| s.meta.autofix.clone()) else {
         return;
     };
-    if af.waiting.is_empty() {
+    // (its subscription out: kept till it's back, as its own queue is)
+    if af.waiting.is_empty() || server.sessions.get(sid).is_some_and(|s| crate::sessions::queue_paused(&server.dir, s)) {
         return;
     }
     let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
@@ -887,7 +895,7 @@ pub(crate) fn start(host: &Host) {
                 ready.into_iter().map(|(_, c, s, t)| (c, s, t)).collect()
             };
             for (conn, sid, said) in ready {
-                server.send(conn, crate::server::claude(&sid, &json!({"type": "system", "subtype": "informational", "content": said})));
+                server.send(conn, crate::server::own(&sid, &crate::agentmsg::out::Out::System(crate::agentmsg::out::System::Informational { content: said.to_string() })));
             }
             due(&host, &mut server);
         }

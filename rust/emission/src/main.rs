@@ -23,6 +23,8 @@ pub struct Launch {
     /// For the Bot's tools: out of sight, gone when idle.
     pub agent: bool,
     pub theme: Option<PathBuf>,
+    /// The theme's Settings', not one given here.
+    pub settings_theme: bool,
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
@@ -80,6 +82,7 @@ impl Launch {
         }
         launch.profile = launch.profile.trim().to_string();
         if launch.theme.is_none() && !no_theme {
+            launch.settings_theme = true;
             launch.theme = client_core::themes::picked(); // (Settings' theme, as every app draws in)
         }
         Ok(launch)
@@ -119,7 +122,6 @@ fn main() -> ExitCode {
     } else {
         let pid = add_profile(&launch.profile);
         clear_leftovers();
-        #[cfg(unix)]
         if !lock_profile(&pid) {
             // (another Emission has the profile: what this one was for handed to it, never a second on it)
             if hand_over(
@@ -145,6 +147,7 @@ fn main() -> ExitCode {
         #[cfg(feature = "gpui")]
         "gpui" => frontend_gpui::emission::run(frontend_gpui::emission::Launch {
             profile:launch.profile, url:launch.url, size:launch.size, theme:launch.theme,
+            settings_theme:launch.settings_theme,
             dark:launch.dark, agent:launch.agent, snapshot:launch.snapshot,
         }),
         other => {

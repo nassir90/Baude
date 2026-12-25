@@ -1,4 +1,4 @@
-//! Real host processes for tests: each a baude-daemon of its own state, socket and keys, linked by an ssh that goes
+//! Real host processes on one machine, each a baude-daemon of its own state, socket and keys, linked by an ssh that goes
 //! through the test, which slows the way, stalls it, cuts it or refuses it. (BAUDE_TEST_DAEMON: another build's binary,
 //! to see how that one does; BAUDE_TEST_DAEMON_HOSTS: only for those of a test's hosts, a mesh being updated.)
 #![allow(dead_code)] // (each test file uses its own part of it)
@@ -17,6 +17,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -36,7 +37,12 @@ pub struct Way {
     pub made: AtomicU64,
     /// Its first connections this many carry nothing any more, and nobody's told.
     pub stranded: AtomicU64,
-    pub lanes: [Mutex<()>; 2],
+    /// When each of its two directions is next free to send.
+    pub lanes: [Mutex<Option<Instant>>; 2],
+    /// How long a byte takes to get there, in milliseconds.
+    pub delay: AtomicU64,
+    /// What's come through each direction, while it's watched.
+    pub seen: Mutex<Option<[Vec<(Instant, Vec<u8>)>; 2]>>,
 }
 
 impl Way {
@@ -64,6 +70,9 @@ impl Way {
 
     pub fn carry(self: &Arc<Self>, made: u64, lane: usize, mut from: UnixStream, mut to: UnixStream) {
         let way = self.clone();
+        // (what's on its way, each piece with when it's there: a window's worth at most, as TCP's)
+        let (sent, coming) = mpsc::sync_channel::<(Instant, Vec<u8>)>(64);
+        let mut back = from.try_clone().unwrap();
         thread::spawn(move || {
             let mut buf = [0; 4096];
             while let Ok(n @ 1..) = from.read(&mut buf) {
@@ -71,18 +80,47 @@ impl Way {
                     thread::sleep(Duration::from_millis(50));
                 }
                 let rate = way.rate.load(Ordering::Relaxed);
-                if rate > 0 {
+                let gone = if rate > 0 {
                     // (all its connections share it)
-                    let _lane = way.lanes[lane].lock().unwrap();
-                    thread::sleep(Duration::from_secs_f64(n as f64 / rate as f64));
+                    let mut free = way.lanes[lane].lock().unwrap();
+                    let gone = free.unwrap_or_else(Instant::now).max(Instant::now()) + Duration::from_secs_f64(n as f64 / rate as f64);
+                    *free = Some(gone);
+                    thread::sleep(gone.saturating_duration_since(Instant::now()));
+                    gone
+                } else {
+                    Instant::now()
+                };
+                let there = gone + Duration::from_millis(way.delay.load(Ordering::Relaxed));
+                if sent.send((there, buf[..n].to_vec())).is_err() {
+                    break;
                 }
-                if to.write_all(&buf[..n]).is_err() {
+            }
+        });
+        let way = self.clone();
+        thread::spawn(move || {
+            for (there, bytes) in coming {
+                thread::sleep(there.saturating_duration_since(Instant::now()));
+                if let Some(seen) = way.seen.lock().unwrap().as_mut() {
+                    seen[lane].push((Instant::now(), bytes.clone()));
+                }
+                if to.write_all(&bytes).is_err() {
                     break;
                 }
             }
             let _ = to.shutdown(Shutdown::Both);
-            let _ = from.shutdown(Shutdown::Both);
+            let _ = back.shutdown(Shutdown::Both);
+            let _ = back.flush();
         });
+    }
+
+    /// What comes through noted from now on.
+    pub fn watch(&self) {
+        *self.seen.lock().unwrap() = Some(Default::default());
+    }
+
+    /// What's come through each way since watched, each piece with when.
+    pub fn watched(&self) -> [Vec<(Instant, Vec<u8>)>; 2] {
+        self.seen.lock().unwrap().take().unwrap_or_default()
     }
 }
 
@@ -139,6 +177,7 @@ impl Lab {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env("XDG_STATE_HOME", home.join("state-home"))
             .env("BAUDE_RUNTIME_DIR", home.join("run"))
@@ -299,3 +338,4 @@ impl Drop for Lab {
         }
     }
 }
+

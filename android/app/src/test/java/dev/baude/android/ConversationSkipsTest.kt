@@ -1,21 +1,19 @@
 package dev.baude.android
 
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import dev.baude.android.screenshots.FixtureConnection
+import dev.baude.android.screenshots.drawn
 import dev.baude.android.screenshots.freshCompose
-import dev.baude.android.screenshots.settle
 import java.time.Duration
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.baude.android.screenshots.parts
+import dev.baude.android.screenshots.roots
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,24 +58,10 @@ class ConversationSkipsTest {
         drawn()
     }
 
-    /** What's changed composed and laid out: a list composes its items only as it's laid out. */
-    private fun drawn() {
-        settle()
-        roots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
-        settle()
-    }
-
-    private fun roots(v: View): List<RootForTest> = when (v) {
-        is RootForTest -> listOf(v)
-        is ViewGroup -> (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
-        else -> emptyList()
-    }
-
-    private fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
+    private fun drawn() = drawn(activity.window.decorView)
 
     /** Every text on the page, and what's in its box. */
-    private fun texts(): List<String> = roots(activity.window.decorView)
-        .flatMap { walk(it.semanticsOwner.unmergedRootSemanticsNode) }
+    private fun texts(): List<String> = parts(activity.window.decorView)
         .flatMap { n ->
             n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
                 listOfNotNull(n.config.getOrNull(SemanticsProperties.EditableText)?.text)

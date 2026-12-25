@@ -1,113 +1,25 @@
-//! A theme's 3D scene behind a window (baude-scene): Baude's, Multiplex's, Emission's: drawn on a thread of its own,
-//! where its GL context lives, frame after frame on a real clock, with what the window shows sent to it (its size,
-//! the shot, the stage the shot's framed in, the glass panes over it, the chats for its presents). Each frame comes
-//! back as a picture for the window's backdrop.
+//! A theme's 3D scene behind a window of Record, Multiplex or Emission: baude-scene's Backdrop (its own thread), each
+//! frame a picture for the window's backdrop. Nothing in it is clicked there: only its frames come back.
 
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender, TryRecvError},
-    },
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, sync::Arc};
 
-use baude_scene::{Item, Pane, Rect, SceneRenderer, Shot};
+pub use baude_scene::backdrop::{Backdrop, View};
+use baude_scene::backdrop::Event;
 use futures::channel::mpsc as async_mpsc;
 use gpui::RenderImage;
 
-/// What the window shows, as the scene needs it.
-#[derive(Clone, PartialEq)]
-pub struct View {
-    pub size: (u32, u32),
-    pub shot: Shot,
-    pub stage: Option<Rect>,
-    pub frost: Vec<Pane>,
-    pub items: Vec<Item>,
-}
-
-/// The scene's thread: what the window shows goes in; frames come out of `frames`.
-pub struct Backdrop {
-    view: Sender<View>,
-    last: Option<View>,
-}
-
-impl Backdrop {
-    /// The scene of the package at path drawn on a thread of its own; None if it has none (or none can be drawn: said
-    /// once, on stderr). Frames arrive on the receiver returned.
-    pub fn start(path: PathBuf) -> (Self, async_mpsc::UnboundedReceiver<Arc<RenderImage>>) {
-        let (view, views) = mpsc::channel();
-        let (frames, receiver) = async_mpsc::unbounded();
-        std::thread::Builder::new()
-            .name("scene".into())
-            .spawn(move || run(path, views, frames))
-            .expect("start the scene's thread");
-        (Self { view, last: None }, receiver)
-    }
-
-    /// What the window shows now: sent on only when it changed.
-    pub fn show(&mut self, view: View) {
-        if self.last.as_ref() != Some(&view) {
-            self.last = Some(view.clone());
-            let _ = self.view.send(view);
-        }
-    }
-}
-
-/// Frames at most this often (the scene's lights and snow move; nothing needs more).
-const FRAME: Duration = Duration::from_millis(33);
-
-fn run(
-    path: PathBuf,
-    views: Receiver<View>,
-    frames: async_mpsc::UnboundedSender<Arc<RenderImage>>,
-) {
-    let theme = match crate::theme::load(Some(&path)) {
-        Ok(theme) => theme,
-        Err(error) => return eprintln!("baude: the theme's scene: {error}"),
-    };
-    let mut scene = match SceneRenderer::new(&theme) {
-        Ok(Some(scene)) => scene,
-        Ok(None) => return,
-        Err(error) => return eprintln!("baude: the theme's scene couldn't be drawn: {error}"),
-    };
-    drop(theme);
-    let started = Instant::now();
-    let Ok(mut view) = views.recv() else { return };
-    let mut items = None;
-    loop {
-        loop {
-            match views.try_recv() {
-                Ok(next) => view = next,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        }
-        if items.as_ref() != Some(&view.items) {
-            if let Err(error) = scene.set_items(&view.items) {
-                eprintln!("baude: the scene's presents: {error}");
-            }
-            items = Some(view.items.clone());
-        }
-        scene.set_stage(view.stage);
-        scene.set_frost(view.frost.clone());
-        let begun = Instant::now();
-        let (w, h) = view.size;
-        match scene.render(w, h, started.elapsed().as_secs_f64(), view.shot) {
-            Ok(frame) => {
-                if frames
-                    .unbounded_send(render_image(frame))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            Err(error) => return eprintln!("baude: the theme's scene couldn't be drawn: {error}"),
-        }
-        if let Some(rest) = FRAME.checked_sub(begun.elapsed()) {
-            std::thread::sleep(rest);
-        }
-    }
+/// The scene of the package at path drawn on a thread of its own; None drawn if it has none. Frames arrive on the
+/// receiver returned.
+pub fn start(path: PathBuf) -> (Backdrop, async_mpsc::UnboundedReceiver<Arc<RenderImage>>) {
+    let (frames, receiver) = async_mpsc::unbounded();
+    let backdrop = Backdrop::start(
+        move || crate::theme::load(Some(&path)).map_err(|e| e.to_string()),
+        move |event| match event {
+            Event::Frame(frame) => frames.unbounded_send(render_image(frame)).is_ok(),
+            _ => true,
+        },
+    );
+    (backdrop, receiver)
 }
 
 /// A frame drawn behind all a window shows.
@@ -132,8 +44,43 @@ pub struct Dress {
     pub scene: Option<PathBuf>,
     pub title_font: Option<gpui::SharedString>,
     pub header_ink: Option<gpui::Hsla>,
+    /// What the header's words cast on the scene.
+    pub header_shadow: Option<gpui::Hsla>,
     /// The skin's glass, where there's a scene: the panes it frosts and how much of the view colour they keep.
     pub glass: Option<baude_theme::Glass>,
+    /// The skin's own pictures for the address bar and the tabs, with a scene or without.
+    pub address: Option<crate::art::Bar>,
+    pub tabs: Option<crate::art::Tabs>,
+}
+
+impl Dress {
+    /// The header's words, the skin's shadow under them.
+    pub fn over_scene(&self, words: impl Into<gpui::SharedString>) -> gpui::Div {
+        shadowed(words.into(), self.header_shadow)
+    }
+}
+
+/// Words with a shadow under them, so they read on a pale sky (none: as they are). Cut with an … where there's no room.
+pub fn shadowed(words: gpui::SharedString, shadow: Option<gpui::Hsla>) -> gpui::Div {
+    use gpui::{ParentElement as _, Styled as _, div, px};
+    let copies = copies(shadow).map(|(x, y, c)| {
+        div().absolute().left(px(x)).top(px(y)).w_full().truncate().text_color(c).child(words.clone())
+    });
+    div().relative().min_w_0().children(copies).child(div().relative().truncate().child(words.clone()))
+}
+
+/// An icon in this ink with a shadow under it, as shadowed's words have.
+pub fn shadowed_icon(path: &'static str, ink: gpui::Hsla, shadow: Option<gpui::Hsla>) -> gpui::Div {
+    use gpui::{ParentElement as _, Styled as _, div, px};
+    let copies = copies(shadow).map(|(x, y, c)| crate::ui::icon(path).absolute().left(px(x)).top(px(y)).text_color(c));
+    div().relative().flex_shrink_0().children(copies).child(crate::ui::icon(path).relative().text_color(ink))
+}
+
+/// A shadow's copies, each its place and its colour: gpui blurs a box's shadow, not words' or an icon's, so a few
+/// under them, fainter the farther.
+fn copies(shadow: Option<gpui::Hsla>) -> impl Iterator<Item = (f32, f32, gpui::Hsla)> {
+    const COPIES: [(f32, f32, f32); 5] = [(0., 1., 0.6), (-1., 1., 0.3), (1., 1., 0.3), (0., 2., 0.3), (0., 3., 0.15)];
+    shadow.into_iter().flat_map(|c| COPIES.map(|(x, y, a)| (x, y, c.opacity(a))))
 }
 
 pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mut gpui::App) -> Dress {
@@ -160,7 +107,10 @@ pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mu
     Dress {
         title_font: scene.as_ref().and(artwork.font("title")).and_then(|f| f.families.first().cloned()).map(Into::into),
         header_ink: scene.as_ref().and(ink),
+        header_shadow: scene.as_ref().and(theme.look().header_shadow).map(crate::skin::hsla),
         glass: scene.as_ref().and(theme.look().glass),
+        address: crate::art::address(theme),
+        tabs: crate::art::tabs(theme),
         scene,
     }
 }

@@ -21,6 +21,7 @@ mod autofix;
 mod backoff;
 mod bot;
 mod catalogue;
+mod chats;
 mod claude_models;
 mod claudetrust;
 pub mod cli;
@@ -85,6 +86,7 @@ mod ownwatch;
 mod phones;
 #[cfg(unix)]
 pub mod piclaude;
+mod pictures;
 mod plain_chats;
 mod platform;
 mod procs;
@@ -99,6 +101,7 @@ mod server;
 mod sessions;
 mod shared;
 mod state;
+mod subscribed;
 mod tasks;
 mod tailnet;
 mod taskvars;
@@ -115,6 +118,8 @@ mod uiindex;
 mod usagealerts;
 mod wording;
 mod worktree;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod winsample;
 
 pub use baude_wire as wire;
 pub use mcprelay::relay_client as mcp_relay;

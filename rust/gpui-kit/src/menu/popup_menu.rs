@@ -9,8 +9,9 @@ use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, Anchor, DismissEvent, Edges, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, anchored, canvas, div, prelude::FluentBuilder, px, rems,
+    WeakEntity, Window, canvas, div, prelude::FluentBuilder, px, rems,
 };
+use crate::anchored;
 use gpui::{ClickEvent, Half, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Subscription};
 use std::rc::Rc;
 
@@ -1177,6 +1178,7 @@ impl PopupMenu {
                 .disabled(*disabled)
                 .h(item_height)
                 .gap_x_1()
+                .children(crate::scene::named(format_args!("menu:{label}")))
                 .children(Self::render_icon(
                     has_left_icon,
                     is_left_check,

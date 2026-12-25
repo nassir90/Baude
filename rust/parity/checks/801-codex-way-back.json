@@ -1,0 +1,7 @@
+{
+ "id": "801-codex-way-back",
+ "rows": [],
+ "feature": "Signing in to Codex on another machine finishes by itself, nothing pasted (BaudeInternal#801)",
+ "check": "Given Settings → Subscriptions on a desktop app, and a host on another machine, when a Codex sign-in is started for it and its page finished in this machine's browser, then the browser shows Codex's own page saying it's signed in, and the dialog says Signed in to Codex, with nothing pasted. Given the port Codex uses is taken on this machine, then the dialog says so over the box, and pasting the address the browser ended on signs in. Given the sign-in is cancelled, ends, or goes over to a device code, then this machine listens there no more. Given the host is this machine's, then the app doesn't listen: Codex does.",
+ "gpui": "client_core::subscriptions codexs_way_back_reaches_another_machines_sign_in, signin_retries_isolate_browser_device_and_pasted_code_events"
+}

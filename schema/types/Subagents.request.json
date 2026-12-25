@@ -27,6 +27,10 @@
       "type": "boolean",
       "description": "Only the files that say what each subagent is (agent-….meta.json), and of them only those that have changed, for a page listing them. A host that doesn't know it sends all of them."
     },
+    "before": {
+      "type": "integer",
+      "description": "With name: not its lines, but what those that start before here come to (SubagentFile's done), for a page that shows its end without having read the rest. Sent only to a host whose hello says it takes it (Info's agent_pages)."
+    },
     "have": {
       "type": "object",
       "additionalProperties": {

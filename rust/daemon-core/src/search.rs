@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::access::Level;
 use crate::filelines::FileLines;
 use crate::{
-    server::{Host, Server},
+    server::Server,
     wording::say,
 };
 
@@ -31,11 +31,13 @@ struct Rec {
     message: RecMessage,
     #[serde(default, deserialize_with = "crate::given::string")]
     timestamp: Option<String>,
-    /// Claude Code's own rows (a caveat, a reminder; an image's scaling note beside a turn): nobody said them.
+    /// Claude Code's own rows (a caveat, a reminder, the summary of a compaction; an image's scaling note beside a turn): nobody said them.
     #[serde(default, rename = "isMeta", deserialize_with = "crate::given::truthy")]
     is_meta: bool,
     #[serde(default, rename = "turnCompanion", deserialize_with = "crate::given::truthy")]
     turn_companion: bool,
+    #[serde(default, rename = "isCompactSummary", deserialize_with = "crate::given::truthy")]
+    is_compact_summary: bool,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -62,7 +64,7 @@ fn text_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 /// What a transcript record says: (who, its text, its ISO time); None for one that isn't a message.
 fn said(rec: Rec) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Option<String>)> {
-    if rec.is_meta || rec.turn_companion {
+    if rec.is_meta || rec.turn_companion || rec.is_compact_summary {
         return None;
     }
     let who = match rec.kind.as_deref()? {
@@ -311,7 +313,7 @@ fn mtime_ns(path: &PathBuf) -> Option<u128> {
         .map(|d| d.as_nanos())
 }
 
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<baude_wire::Outgoing> {
+pub(crate) fn op(server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<baude_wire::Outgoing> {
     let req = asked.req.clone();
     let fail = |e: String| -> baude_wire::Outgoing { crate::server::failed(req.clone(), e).into() };
     let query = asked.query.clone();
@@ -380,7 +382,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
         .as_ref()
         .and_then(|n| n.as_f64())
         .filter(|s| *s != 0.0);
-    let host = host.clone();
+    let answerer = server.connections.get(&conn)?.tx.answerer();
     let_go_after(KEPT_FOR);
     tokio::task::spawn_blocking(move || {
         use rayon::prelude::*;
@@ -427,7 +429,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
                 }
             })
             .collect();
-        host.lock().unwrap().send(conn, wire::SearchChatsReply { req, hits, ..Default::default() });
+        let _ = answerer.send(wire::SearchChatsReply { req, hits, ..Default::default() });
     });
     None
 }
@@ -473,6 +475,7 @@ mod tests {
         assert_eq!(read(&format!(r#"{{"type":"user","message":{{"content":"{note}"}}}}"#)), None);
         assert_eq!(read(&format!(r#"{{"type":"user","message":{{"content":[{{"type":"text","text":"{note}"}}]}}}}"#)), None);
         assert_eq!(read(r#"{"type":"user","turnCompanion":true,"message":{"content":"hidden"}}"#), None);
+        assert_eq!(read(r#"{"type":"user","isCompactSummary":true,"message":{"content":"hidden"}}"#), None);
         assert_eq!(read(r#"{"type":"user","isMeta":true,"message":{"content":"hidden"}}"#), None);
         let asked = format!("Can I stop getting stuff like this: {note}");
         assert_eq!(read(&format!(r#"{{"type":"user","message":{{"content":"{asked}"}}}}"#)), Some(asked));

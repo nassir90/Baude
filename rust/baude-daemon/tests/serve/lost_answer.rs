@@ -7,6 +7,11 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 /// An agent that writes down each message it's given. A turn told to wait ends once the file `go` is there.
 const AGENT: &str = r#"#!/bin/sh
+if [ "$1 $2" = "auth login" ]; then
+    i=0; while [ ! -f "$HOME/signed" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done
+    exit 0
+fi
+[ "$1" = auth ] && exit 1
 while IFS= read -r line; do
     case "$line" in
       *'"type":"control_request"'*)
@@ -14,25 +19,34 @@ while IFS= read -r line; do
         printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
         echo "$line" >> "$HOME/heard"
+        echo "${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:+account} $$ $line" >> "$HOME/ran-on"
         case "$line" in *'ask me'*) echo '{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which milk?","options":[{"label":"Oat"},{"label":"Soy"}]}]}}}'; continue ;; esac
+        case "$line" in *'signed out'*) echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login."}'; continue ;; esac
         case "$line" in *'wait here'*) i=0; while [ ! -f "$HOME/go" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done ;; esac
+        case "$line" in *'at the limit'*) echo '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"rejected","utilization":1.0,"resetsAt":4102444800}}' ;; esac
         echo '{"type":"result","subtype":"success","result":"ok"}' ;;
     esac
 done
 "#;
 
-const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+pub(super) const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
-struct Lab {
-    home: PathBuf,
-    socket: PathBuf,
+pub(super) struct Lab {
+    pub(super) home: PathBuf,
+    pub(super) socket: PathBuf,
     _daemon: super::Daemon,
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::with(|_| ())
+    }
+
+    /// One whose folder is as `set` leaves it before its host starts.
+    pub(super) fn with(set: impl FnOnce(&std::path::Path)) -> Self {
         let home = tempfile::tempdir_in("/tmp").unwrap();
+        set(home.path());
         let cli = home.path().join("claude");
         fs::write(&cli, AGENT).unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
@@ -40,22 +54,42 @@ impl Lab {
         Self { home: at, _daemon: serve(home, &socket), socket }
     }
 
-    fn head(&self) -> Head {
+    pub(super) fn head(&self) -> Head {
         Head::new(&self.socket, None)
     }
 
+    pub(super) fn restart(&mut self) {
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host told to stop, as an update does, and started again.
+    pub(super) fn restart_kindly(&mut self) {
+        let host = self._daemon.child.id().to_string();
+        assert!(std::process::Command::new("/bin/kill").arg(host).status().unwrap().success());
+        self._daemon.child.wait().unwrap();
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host ended, its folder changed, and it started again.
+    pub(super) fn restart_with(&mut self, change: impl FnOnce(&std::path::Path)) {
+        self._daemon.child.kill().unwrap();
+        self._daemon.child.wait().unwrap();
+        change(&self.home);
+        self._daemon.restart(&self.socket);
+    }
+
     /// How many times the agent was told words, once it has had time to be told again.
-    fn told(&self, words: &str) -> usize {
+    pub(super) fn told(&self, words: &str) -> usize {
         std::thread::sleep(Duration::from_millis(700));
         fs::read_to_string(self.home.join("heard")).unwrap_or_default().matches(words).count()
     }
 }
 
-fn message(sid: &str, id: &str, words: &str) -> Value {
+pub(super) fn message(sid: &str, id: &str, words: &str) -> Value {
     json!({"op":"input","session":sid,"msg":{"type":"user","uuid":id,"message":{"role":"user","content":words}}})
 }
 
-fn queued(sid: &str, id: &str, words: &str) -> Value {
+pub(super) fn queued(sid: &str, id: &str, words: &str) -> Value {
     json!({"op":"queue","session":sid,"add":[{"id":id,"text":words,"content":words}]})
 }
 

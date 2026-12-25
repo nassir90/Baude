@@ -15,6 +15,10 @@
       "type": "string",
       "description": "The session's id."
     },
+    "agent": {
+      "type": "string",
+      "description": "The subagent's file it's of (left out for the session's own)."
+    },
     "offset": {
       "type": "integer",
       "description": "Where data starts."
@@ -26,6 +30,10 @@
     "size": {
       "type": "integer",
       "description": "The transcript's size."
+    },
+    "line": {
+      "type": "integer",
+      "description": "Where the line that data starts part way through begins (left out if data starts at a line's start): what's before it can be read without reading that line, a picture's megabytes, say."
     },
     "data": {
       "type": "string",

@@ -87,7 +87,8 @@ pub(crate) fn handle(
         Request::Login(asked) => crate::accounts::login(host, server, conn, asked),
         Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
         Request::Themes(_) | Request::ThemeFile(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) => {
-            Some(crate::themes::handle(request))
+            crate::themes::answer(tx, request.clone());
+            None
         }
         Request::Catalogue(asked) => {
             // (on a blocking task of its own, as it waits to be made)
@@ -205,8 +206,8 @@ pub(crate) struct Setup {
     pub limit_resets: std::collections::BTreeMap<String, f64>,
     /// What's held for chats whose transcript the host keeps (hostkept.rs).
     pub kept: std::collections::BTreeMap<String, crate::hostkept::Kept>,
-    /// Each chat's sign-in (ChatLogin), by session.
-    pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
+    /// Each chat's sign-ins, by session.
+    pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogins>,
     /// Agents run here for chats on other hosts (agentproxy.rs).
     pub agents: crate::agentproxy::Runs,
     /// Chats' tools that are a head's own (apptools.rs: start's app_tools, Meta's).

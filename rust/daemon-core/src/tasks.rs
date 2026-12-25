@@ -34,10 +34,10 @@ use tokio::{
 use crate::access::Level;
 use crate::filelines::FileLines;
 use crate::forms::{self, answered, clean_field, coerce, field_said};
-use crate::imagehead;
 
 use crate::{
     given::{self, Scalar},
+    pictures::{self, Copied},
     server::{Host, Server},
     sessions,
     state::{Session, bot_dir, expand, from_json, new_id, now, number, os_text, write_json_indented},
@@ -55,7 +55,7 @@ const RUNS_KEPT: usize = 100;
 const RUNS_SHOWN: usize = 50;
 const LOG_SHOWN: usize = 2000;
 const INLINE_LISTED: usize = 20;
-const PICTURES_KEPT: usize = 50;
+pub(crate) const PICTURES_KEPT: usize = 50;
 const PICTURES_GIVEN: usize = 8;
 const GIVEN_BYTES: u64 = 8 * 1024 * 1024;
 const CHATS_KEPT: usize = 50;
@@ -82,8 +82,6 @@ const SECRETS_MAX: usize = 50;
 const SECRET_MIN: usize = 3;
 const MASK: &str = "[secret]";
 const RUNTIMES: [&str; 3] = ["python", "shell", "bot"];
-const PICTURE_MAX: usize = baude_wire::constants::IMAGE_BYTES_MAX as usize;
-const VIDEO_MAX: usize = 20_000_000;
 const TICK: Duration = Duration::from_millis(250);
 
 /// What Baude's copy (schema/copy) says for key, with no arguments.
@@ -1107,39 +1105,6 @@ fn picture_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(c))
 }
 
-/// A picture given ({name, mime?, data}), checked: (its listing, its bytes), or why it can't be shown.
-fn picture(p: &wire::InboxPictureData) -> Result<(wire::InboxPicture, Vec<u8>), String> {
-    let Some(name) = Some(p.name.as_str()).filter(|n| picture_name_ok(n)) else {
-        return Err(say_with("inbox.bad_name", &[("name", p.name.as_str().into())]));
-    };
-    let bad = || say_with("inbox.bad_picture", &[("name", name.into())]);
-    let given = &p.data;
-    let data = STANDARD.decode(given.as_bytes()).map_err(|_| bad())?;
-    let mime = imagehead::mime_of(&data).ok_or_else(bad)?;
-    let limit = if mime == "video/mp4" {
-        VIDEO_MAX
-    } else {
-        PICTURE_MAX
-    };
-    if data.len() > limit {
-        return Err(say_with(
-            "inbox.too_big",
-            &[("name", name.into()), ("max", limit.into())],
-        ));
-    }
-    let size = imagehead::size_of(&data, mime);
-    Ok((
-        wire::InboxPicture {
-            name: name.to_owned(),
-            mime: mime.to_owned(),
-            size: (data.len() as i64).into(),
-            width: Some(size.map(|s| (s.0 as i64).into())),
-            height: Some(size.map(|s| (s.1 as i64).into())),
-        },
-        data,
-    ))
-}
-
 // --------------------------------------------------------------------------------------------------------- Store
 
 fn yes() -> bool {
@@ -1425,7 +1390,7 @@ impl Store {
     }
 
     /// A script's pictures (a list of them, any JSON) kept with its run: their listings, or why they can't be.
-    fn keep_pictures(&self, rid: &str, given: &[wire::InboxPictureData]) -> Result<Vec<wire::InboxPicture>, String> {
+    fn keep_pictures(&self, rid: &str, given: &[wire::InboxPictureData], copied: Option<&Copied>) -> Result<Vec<wire::InboxPicture>, String> {
         let folder = self.pictures_dir(rid);
         let mut have: BTreeSet<String> = fs::read_dir(&folder)
             .into_iter()
@@ -1438,9 +1403,13 @@ impl Store {
         };
         let mut out = Vec::new();
         for p in given {
-            let (mut listed, data) = picture(p)?;
-            let original = listed.name.clone();
-            if !listed.mime.starts_with("image/") {
+            let original = p.name.clone();
+            if !picture_name_ok(&original) {
+                return Err(say_with("inbox.bad_name", &[("name", original.into())]));
+            }
+            let picture = pictures::Given::of(p, copied)?;
+            let about = picture.about();
+            if !about.mime.starts_with("image/") {
                 return Err(say_with("inbox.bad_picture", &[("name", original.into())]));
             }
             let (mut name, mut n) = (original.clone(), 1);
@@ -1451,10 +1420,14 @@ impl Store {
             have.insert(name.clone());
             crate::platform::mkdir_mode(&folder, true, 0o700)
                 .map_err(|e| os_text(&e, Some(&folder)))?;
-            crate::state::write_strict(&folder.join(&name), &data, None)
-                .map_err(|e| os_text(&e, None))?;
-            listed.name = name;
-            out.push(listed);
+            picture.put(&folder.join(&name)).map_err(|e| os_text(&e, None))?;
+            out.push(wire::InboxPicture {
+                name,
+                mime: about.mime.to_owned(),
+                size: (about.size as i64).into(),
+                width: Some(about.shape.map(|s| i64::from(s.0).into())),
+                height: Some(about.shape.map(|s| i64::from(s.1).into())),
+            });
         }
         Ok(out)
     }
@@ -1469,8 +1442,9 @@ impl Store {
         let mut out = Vec::new();
         let mut room = GIVEN_BYTES;
         for p in listed.iter().rev() {
+            // (one too big to be given is left out, those before it not)
             if p.size.as_i64().unwrap_or(0).max(0) as u64 > room {
-                break;
+                continue;
             }
             let Ok(data) = fs::read(self.pictures_dir(rid).join(&p.name)) else {
                 continue;
@@ -1479,7 +1453,8 @@ impl Store {
             out.push(wire::InboxPictureData {
                 name: p.name.clone(),
                 mime: Some(Some(p.mime.clone())),
-                data: STANDARD.encode(&data),
+                data: Some(STANDARD.encode(&data)),
+                ..Default::default()
             });
         }
         out.reverse();
@@ -2688,6 +2663,25 @@ pub(crate) fn stop_all(server: &mut Server) {
     for rid in rids {
         stop(server, &rid, &copy("tasks.host_stopped"));
     }
+    // (their questions still in their Bots' queues: nothing would take the answers once the host's back)
+    let asked: Vec<(String, String)> = server.tasks.waiting.iter()
+        .flat_map(|(sid, keys)| keys.iter().map(move |k| (sid, k)))
+        .filter_map(|(sid, k)| server.tasks.waits.get(k).filter(|w| w.queued).map(|w| (sid.clone(), w.said.clone())))
+        .collect();
+    for (sid, said) in asked {
+        unqueue(server, &sid, &said);
+    }
+}
+
+/// The question said taken out of the queue of the chat sid, if it's still there.
+fn unqueue(server: &mut Server, sid: &str, said: &str) {
+    let Some(mut s) = server.sessions.remove(sid) else { return };
+    let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
+    if turns.iter().any(|t| t.id == said) {
+        let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said).collect();
+        let _ = sessions::put_queue(server, &mut s, &rest, upto.flatten().as_deref(), None);
+    }
+    server.sessions.insert(sid.to_owned(), s);
 }
 
 /// Each run going, as a pending restart lists it (RestartBlocker).
@@ -2897,7 +2891,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
     }
     let ask = match request {
         Request::TaskReport(r) => {
-            return Some(match report(server, r) {
+            return Some(match report(server, conn, r) {
                 Ok(()) => wire::TaskReported { req, ..Default::default() }.into(),
                 Err(e) => crate::server::failed(req, e).into(),
             });
@@ -2905,7 +2899,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
         Request::TaskAsk(a) => a.clone(),
         _ => return None,
     };
-    let host = host_of(server)?;
+    let (host, answerer) = (host_of(server)?, server.connections.get(&conn)?.tx.answerer());
     tokio::spawn(async move {
         let answer: baude_wire::Outgoing = match script_ask(&host, &ask).await {
             Ok((said, values)) => wire::TaskAnswer {
@@ -2917,12 +2911,12 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
             .into(),
             Err(e) => crate::server::failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        let _ = answerer.send(answer);
     });
     None
 }
 
-fn report(server: &mut Server, r: &wire::TaskReport) -> Result<(), String> {
+fn report(server: &mut Server, conn: u64, r: &wire::TaskReport) -> Result<(), String> {
     let sid = held_sid(server, &r.run, &r.token).ok_or_else(|| copy("host_errors.no_run"))?;
     let rid = r.run.clone();
     let Some(st) = server.tasks.stores.get_mut(&sid) else {
@@ -2944,7 +2938,7 @@ fn report(server: &mut Server, r: &wire::TaskReport) -> Result<(), String> {
     }
     let (mut shown, mut why) = (None, None);
     if !pictures.is_empty() {
-        match st.keep_pictures(&rid, &pictures) {
+        match st.keep_pictures(&rid, &pictures, server.copied.get(&conn)) {
             Ok(got) => shown = Some(got),
             Err(e) => why = Some(e),
         }
@@ -3262,7 +3256,7 @@ async fn ask_turn(
 }
 
 /// said sent the Bot sid and waited for: None, or (why, true) if it couldn't be sent. At a turn, it's put in the
-/// Bot's queue at once and sent as the turn ends.
+/// Bot's queue at once and sent as the turn ends; its subscription out, as that's back.
 #[allow(clippy::too_many_arguments)]
 async fn send(
     host: &Host,
@@ -3303,20 +3297,13 @@ async fn send(
             .push(key);
         if s.busy {
             server.tasks.waits.get_mut(&key).unwrap().queued = true;
-            let wire::ChatQueue { mut turns, upto, .. } = sessions::queue(&s);
-            turns.push(wire::QueuedMessage {
-                id: said_id.clone(),
-                text: said.to_owned(),
-                content: wire::QueuedMessageContent::String(said.to_owned()),
-                at: Some(Some(crate::state::number(now()))),
-                sender: Some(Some(sender.clone())),
-            });
-            let _ = sessions::put_queue(&server, &mut s, &turns, upto.flatten().as_deref(), None);
+            let _ = sessions::put_off(&server, &mut s, said_id, said, Some(sender), crate::agent_access::Writer::Host);
             server.sessions.insert(sid.to_owned(), s);
         } else {
-            let value = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": said}});
             server.sessions.insert(sid.to_owned(), s);
-            let sent = sessions::take_input(&mut server, sid, value, Some(sender));
+            let sent = sessions::take_or_wait(&mut server, sid, said_id, said, Some(sender), crate::agent_access::Writer::Host);
+            // (its subscription out: in its queue, as at a turn)
+            server.tasks.waits.get_mut(&key).unwrap().queued = matches!(sent, Ok(true));
             if let Err(e) = sent {
                 if let Some(list) = server.tasks.waiting.get_mut(sid) {
                     list.retain(|k| *k != key);
@@ -3356,13 +3343,8 @@ async fn send(
         let w = &server.tasks.waits[&key];
         (w.queued, w.said.clone())
     };
-    if queued && let Some(mut s) = server.sessions.remove(sid) {
-        let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
-        if turns.iter().any(|t| t.id == said_id) {
-            let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said_id).collect();
-            let _ = sessions::put_queue(&server, &mut s, &rest, upto.flatten().as_deref(), None);
-        }
-        server.sessions.insert(sid.to_owned(), s);
+    if queued {
+        unqueue(&mut server, sid, &said_id);
     }
     if let Some(list) = server.tasks.waiting.get_mut(sid) {
         list.retain(|k| *k != key);
@@ -3664,7 +3646,9 @@ async fn tell(host: &Host, cid: &str) {
             if free {
                 let b = &server.sessions[&bot];
                 let mut gave = false;
-                if b.deleting.is_none() && !b.busy && !b.meta.archived {
+                // (its subscription out: kept till it's back)
+                let out = sessions::queue_paused(&dir, b);
+                if b.deleting.is_none() && !b.busy && !b.meta.archived && !out {
                     let c = &server.sessions[cid];
                     let sender = wire::Sender {
                         kind: wire::SenderKind::Subagent,
@@ -3683,7 +3667,7 @@ async fn tell(host: &Host, cid: &str) {
                             _ => wire::SenderOver::Finished,
                         }),
                     };
-                    let value = json!({"type": "user", "uuid": report.id, "message": {"role": "user", "content": report.text}});
+                    let value = crate::agentmsg::input::ToAgent::user(report.id.clone(), report.text.as_str()).line();
                     let sent = sessions::take_input(&mut server, &bot, value, Some(sender.clone()));
                     match sent {
                         Err(e) => {
@@ -3711,7 +3695,7 @@ async fn tell(host: &Host, cid: &str) {
                             gave = true;
                         }
                     }
-                } else if begun.elapsed().as_secs_f64() > BUSY_SAID_S
+                } else if !out && begun.elapsed().as_secs_f64() > BUSY_SAID_S
                     && said.insert(("busy".to_owned(), at.clone().unwrap_or_default()))
                 {
                     let title = server.sessions[cid].title().unwrap_or_default();

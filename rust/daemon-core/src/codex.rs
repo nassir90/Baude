@@ -593,7 +593,7 @@ pub(crate) fn stderr_notice(
                 "model",
                 say(
                     "model_providers.codex_unsupported",
-                    &[("model", json!(name))],
+                    &[("model", name.into())],
                 ),
             )),
             _ => None, // (another model's: one it tried ahead, say, not the one this chat asks for)
@@ -1435,6 +1435,31 @@ fn dumps(v: &impl Serialize) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// What Codex's Sites app says of a Site its call deployed. The rest of its structured result isn't read: some of its
+/// calls answer with credentials.
+#[derive(Deserialize)]
+struct DeployedSite {
+    title: String,
+    url: String,
+}
+
+/// Whether a call's one of Codex's Sites app.
+fn of_sites(item: &Item) -> bool {
+    let named = |s: &Option<Said>, is: fn(&str) -> bool| s.as_ref().is_some_and(|s| is(&s.0));
+    named(&item.server, |s| s == "codex_apps") && named(&item.tool, |t| t.starts_with("sites."))
+}
+
+/// The title of the Site a Sites call says is up: only its structured result has it, its text is the address alone. Told
+/// in the result's text, for a head to list the Site by (client-core's artifacts.rs, the phone's Chats.kt).
+fn site_title(item: &Item, result: &McpResult) -> Option<String> {
+    if !of_sites(item) {
+        return None;
+    }
+    let site = DeployedSite::deserialize(result.structured_content.as_ref()?).ok()?;
+    let title = site.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!site.url.is_empty() && !title.is_empty()).then_some(title)
+}
+
 /// An MCP tool call's result as its tool_result's content, as Claude Code's is: its text and pictures as blocks of
 /// their own (a screenshot a picture, not its base64 in a JSON string); an error, its message.
 fn mcp_output(item: &Item) -> ToolContent {
@@ -1491,10 +1516,13 @@ fn mcp_output(item: &Item) -> ToolContent {
             McpContent::Other(_) => {}
         }
     }
+    if let Some(title) = site_title(item, &result) {
+        blocks.push(ResultBlock::Text { text: format!("Site title: {title}") });
+    }
     if !blocks.is_empty() {
         return ToolContent::Blocks(blocks);
     }
-    ToolContent::Text(match &result.structured_content {
+    ToolContent::Text(match result.structured_content.as_ref().filter(|_| !of_sites(item)) {
         Some(structured) => dumps(structured),
         None => "{}".to_owned(),
     })
@@ -2784,7 +2812,7 @@ impl CodexWire {
             return; // (each once: Codex repeats its warnings for every request)
         }
         self.said.insert(text.clone(), kind);
-        crate::agentmsg::out::emit(io, Out::Stderr { text });
+        crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text });
     }
 
     fn forget(&mut self, kinds: &[&str]) {
@@ -2825,7 +2853,7 @@ impl CodexWire {
         );
         let applied = Applied {
             fast_mode: self.choice(&self.model).and_then(|c| c.supports_fast_mode).map(|_| self.fast),
-            model: self.model.clone(),
+            model: Some(self.model.clone()),
             effort: self.effort.clone(),
         };
         let answer = Answer::Initialize {
@@ -3507,7 +3535,7 @@ impl CodexWire {
         let subtype = request.subtype.as_ref().map(|s| s.0.as_str());
         let applied = || Applied {
             fast_mode: self.choice(&self.model).and_then(|c| c.supports_fast_mode).map(|_| self.fast),
-            model: self.model.clone(),
+            model: Some(self.model.clone()),
             effort: self.effort.clone(),
         };
         match subtype {
@@ -3594,7 +3622,7 @@ impl CodexWire {
         if let Some((_, message)) = msg.error() {
             match then {
                 Pending::Inject => {
-                    crate::agentmsg::out::emit(io, Out::Stderr { text: format!("Could not add voice context to Codex: {message}") });
+                    crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text: format!("Could not add voice context to Codex: {message}") });
                     self.advance(io);
                 }
                 Pending::Initialize => self.fail(io, &message),
@@ -3615,7 +3643,7 @@ impl CodexWire {
                     }
                 }
                 Pending::Steer(msg) => self.refused(io, msg),
-                Pending::Interrupt => crate::agentmsg::out::emit(io, Out::Stderr { text: message }),
+                Pending::Interrupt => crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text: message }),
             }
             return Ok(());
         }
@@ -4674,6 +4702,30 @@ mod tests {
         assert_eq!(io.emit[0]["type"], "result");
         assert_eq!(io.emit[0]["is_error"], true);
         assert_eq!(io.emit[0]["result"], message);
+    }
+
+    #[test]
+    fn a_deployed_sites_title_is_told_and_no_more_of_its_result() {
+        let said = |server: &str, tool: &str, text: &str, structured: Value| {
+            let item: Item = serde_json::from_value(json!({"type": "mcpToolCall", "id": "s", "server": server, "tool": tool,
+                "result": {"content": [{"type": "text", "text": text}], "structuredContent": structured}})).unwrap();
+            serde_json::to_value(mcp_output(&item)).unwrap()
+        };
+        let url = "https://garden-planner-12.example-0001.chatgpt.site";
+        let up = json!({"title": "Garden\nplanner", "url": url, "status": "succeeded", "token": "secret"});
+        assert_eq!(
+            said("codex_apps", "sites.get_deployment_status", &format!("Site URL: {url}"), up.clone()),
+            json!([{"type": "text", "text": format!("Site URL: {url}")}, {"type": "text", "text": "Site title: Garden planner"}])
+        );
+        // (not up yet, a Site read, another server's tool: as they were)
+        let one = |text: &str| json!([{"type": "text", "text": text}]);
+        assert_eq!(said("codex_apps", "sites.deploy_site_version", "Deployment pending.", json!({"title": "Garden", "url": null})), one("Deployment pending."));
+        assert_eq!(said("codex_apps", "sites.get_site", "Action completed.", json!({"title": "Garden", "current_live_url": url})), one("Action completed."));
+        assert_eq!(said("other", "sites.x", "ok", up), one("ok"));
+        // (one that says nothing: its credentials aren't said in its place)
+        let item: Item = serde_json::from_value(json!({"type": "mcpToolCall", "id": "s", "server": "codex_apps", "tool": "sites.get_site",
+            "result": {"content": [], "structuredContent": {"token": "secret"}}})).unwrap();
+        assert_eq!(serde_json::to_value(mcp_output(&item)).unwrap(), json!("{}"));
     }
 
     #[test]

@@ -131,10 +131,12 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
         }
     }
     let bin = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
-    match baude_sitefeed::find(&dir, &bin) {
-        Some(exe) if runs(&exe) && serves(&exe) => Fetched::Ready(exe),
-        _ => Fetched::Broken,
+    let Some(exe) = baude_sitefeed::find(&dir, &bin) else { return Fetched::Broken };
+    // (first: on a busy Mac this can take longer than it's given to run, and a good version was taken for a broken one)
+    if let Ok(false) = baude_children::checked_while(&exe, || !STOPPING.load(Ordering::Relaxed)) {
+        return Fetched::NotNow;
     }
+    if runs(&exe) && serves(&exe) { Fetched::Ready(exe) } else { Fetched::Broken }
 }
 
 /// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket/pipe, no ssh) listening
@@ -255,7 +257,8 @@ pub const CONFIRM_S: u64 = 60;
 /// kept: what to start instead. Its version is never installed again; pending's cleared either way.
 pub fn roll_back() -> Option<PathBuf> {
     let to = install::folder().join("baude-daemon");
-    let restored = install::put(&previous(), &to).is_ok();
+    // (moved: checked as it was kept, so it's started at once)
+    let restored = install::place(&previous(), &to).is_ok();
     if let Some(mut info) = install::installed() {
         let pending = info.pending.take().and_then(|p| p.version_code);
         if restored {
@@ -427,7 +430,7 @@ fn look() -> (Option<String>, Option<&'static str>) {
         }
     };
     let to = folder.join("baude-daemon");
-    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let held = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // (stopping: a binary half put in place would be the one started next)
     if STOPPING.load(Ordering::Relaxed) {
         let _ = std::fs::remove_dir_all(&new);
@@ -441,7 +444,7 @@ fn look() -> (Option<String>, Option<&'static str>) {
         baude_sitefeed::note(false);
         return (None, None);
     }
-    if install::put(&exe, &to).is_err() {
+    if install::place(&exe, &to).is_err() {
         baude_sitefeed::note(false);
         return (None, None);
     }
@@ -457,6 +460,11 @@ fn look() -> (Option<String>, Option<&'static str>) {
         let _ = install::write_info(&info);
     }
     crate::selfupdate::set_restart_exe(to);
+    drop(held);
+    if !unproven {
+        // (a copy, so not checked with the one it's of)
+        let _ = baude_children::checked_while(&previous(), || !STOPPING.load(Ordering::Relaxed));
+    }
     (Some(label(Some(&found.name), code)), None)
 }
 

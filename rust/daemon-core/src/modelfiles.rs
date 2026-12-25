@@ -22,10 +22,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{Outgoing, types as wire};
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     atomic::dumps,
+    given::{self, Lenient, Object},
     models::{hf_hub, hub_snapshot},
     server::Sender,
     state::{expand, os_text, read_json, xdg},
@@ -183,6 +184,23 @@ fn joined(dirs: &[PathBuf]) -> String {
         .join(", ")
 }
 
+/// An Ollama model's manifest, as far as it's read here: the files it's made of.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Manifest {
+    #[serde(deserialize_with = "given::object")]
+    config: Layer,
+    #[serde(deserialize_with = "given::each")]
+    layers: Vec<Object<Layer>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Layer {
+    #[serde(deserialize_with = "given::string")]
+    digest: Option<String>,
+}
+
 fn ollama_where(name: &str) -> Result<OllamaWhere, Fault> {
     let parsed = parse_name(name);
     let Some(((ns, model, tag), (d, path))) =
@@ -194,17 +212,12 @@ fn ollama_where(name: &str) -> Result<OllamaWhere, Fault> {
         )));
     };
     let text = fs::read_to_string(&path).map_err(|e| os_fault(e, &path))?;
-    let manifest: Value = serde_json::from_str(&text).map_err(|e| Fault::Value(format!("{e}")))?;
+    let Lenient(Object(manifest)) =
+        serde_json::from_str::<Lenient<Object<Manifest>>>(&text).map_err(|e| Fault::Value(format!("{e}")))?;
     let mut blobs = Vec::new();
-    let layers = std::iter::once(manifest.get("config").cloned().unwrap_or(json!({})))
-        .chain(manifest["layers"].as_array().cloned().unwrap_or_default());
     let mut total = 0;
-    for layer in layers {
-        let digest = match &layer["digest"] {
-            Value::String(s) => s.clone(),
-            Value::Null => String::new(),
-            other => crate::wording::plain(other),
-        };
+    for layer in std::iter::once(manifest.config).chain(manifest.layers.into_iter().map(|l| l.0)) {
+        let digest = layer.digest.unwrap_or_default();
         if let Some(m) = digest_re().captures(&digest) {
             let p = d.join("blobs").join(format!("sha256-{}", &m[1]));
             let size = fs::metadata(&p).ok().map(|m| m.len());
@@ -467,7 +480,7 @@ pub(crate) fn serve(name: &str, asked: wire::Files, tx: Sender) {
             wire::InferHead {
                 req: req.clone(),
                 status: Some(i64::from(status).into()),
-                headers: Some(h.into_iter().map(|(k, v)| (k, Value::String(v))).collect()),
+                headers: Some(h),
                 ..Default::default()
             }
             .into(),
@@ -835,6 +848,20 @@ fn mlx_put(hub: &Path, found: &MlxWhere, from: From, progress: &dyn Fn(u64)) -> 
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+
+    #[test]
+    fn a_manifests_files_are_read_whatever_else_it_holds() {
+        let digests = |text: &str| -> Vec<Option<String>> {
+            let Lenient(Object(m)) = serde_json::from_str::<Lenient<Object<Manifest>>>(text).unwrap();
+            std::iter::once(m.config).chain(m.layers.into_iter().map(|l| l.0)).map(|l| l.digest).collect()
+        };
+        assert_eq!(
+            digests(r#"{"schemaVersion":2,"config":{"digest":"a"},"layers":[{"digest":"b","size":1},7,["c"],{"digest":3}]}"#),
+            [Some("a".into()), Some("b".into()), None]
+        );
+        assert_eq!(digests(r#"{"config":[],"layers":"x"}"#), [None]);
+        assert_eq!(digests(r#"[{"digest":"a"}]"#), [None]);
+    }
     use std::cell::{Cell, RefCell};
 
     const TINY: &[u8] = b"weights, all of them";

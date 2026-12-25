@@ -9,7 +9,10 @@ use std::{
 };
 
 use fancy_regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+
+use crate::given::{self, Object};
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:"));
 static NAME_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$"));
@@ -140,33 +143,120 @@ pub(crate) fn linked_paths(text: &str, cwd: Option<&str>) -> BTreeSet<PathBuf> {
     found
 }
 
+/// A line of a transcript, as far as it's read here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Line {
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "given::object")]
+    message: Message,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Message {
+    content: Content,
+}
+
+/// What a message, or a tool's result in it, says: a text, or blocks.
+#[derive(Default)]
+enum Content {
+    Text(String),
+    Blocks(Vec<Block>),
+    #[default]
+    Nothing,
+}
+
+impl<'de> Deserialize<'de> for Content {
+    /// (by its kind, not as an untagged enum: one of those fails whole on a number past 64 bits anywhere in it)
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::String(text) => Self::Text(text),
+            Value::Array(blocks) => {
+                Self::Blocks(blocks.into_iter().filter_map(|b| Object::deserialize(b).ok()).map(|Object(b)| b).collect())
+            }
+            _ => Self::Nothing,
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Block {
+    #[serde(deserialize_with = "given::string")]
+    text: Option<String>,
+    content: Content,
+}
+
 /// Normalized absolute file paths linked or named in one JSONL transcript line (its user's and assistant's texts,
 /// and its tool results').
 pub(crate) fn transcript_paths(line: &[u8], cwd: Option<&str>) -> BTreeSet<PathBuf> {
-    let Ok(obj) = serde_json::from_slice::<Value>(line) else {
+    let Some(Object(line)) = given::parse::<Object<Line>>(line) else {
         return BTreeSet::new();
     };
-    if !matches!(obj["type"].as_str(), Some("assistant" | "user")) {
+    if !matches!(line.kind.as_deref(), Some("assistant" | "user")) {
         return BTreeSet::new();
     }
-    let content = &obj["message"]["content"];
     let mut texts: Vec<&str> = vec![];
-    if let Some(t) = content.as_str() {
-        texts.push(t);
-    } else if let Some(blocks) = content.as_array() {
-        for blk in blocks.iter().filter(|b| b.is_object()) {
-            if let Some(t) = blk["text"].as_str() {
-                texts.push(t);
-            } else if let Some(t) = blk["content"].as_str() {
-                texts.push(t);
-            } else if let Some(subs) = blk["content"].as_array() {
-                texts.extend(subs.iter().filter_map(|s| s["text"].as_str()));
+    match &line.message.content {
+        Content::Text(t) => texts.push(t),
+        Content::Blocks(blocks) => {
+            for block in blocks {
+                match (&block.text, &block.content) {
+                    (Some(t), _) | (None, Content::Text(t)) => texts.push(t),
+                    (None, Content::Blocks(parts)) => texts.extend(parts.iter().filter_map(|p| p.text.as_deref())),
+                    (None, Content::Nothing) => {}
+                }
             }
         }
+        Content::Nothing => {}
     }
     let mut out = BTreeSet::new();
     for t in texts {
         out.extend(linked_paths(t, cwd));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transcripts_files_are_those_its_texts_and_results_name() {
+        let named = |line: &str| -> Vec<String> {
+            transcript_paths(line.as_bytes(), None).iter().map(|p| p.display().to_string()).collect()
+        };
+        assert_eq!(named(r#"{"type":"user","message":{"content":"see /w/a.txt"}}"#), ["/w/a.txt"]);
+        assert_eq!(
+            named(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"/w/a.txt"},"/w/no.txt",
+                {"type":"tool_result","content":"/w/b.txt"},
+                {"type":"tool_result","content":[{"type":"text","text":"/w/c.txt"},{"type":"image","n":1.5},7]},
+                {"type":"tool_use","input":{"path":"/w/no.txt"}}]}}"#
+            ),
+            ["/w/a.txt", "/w/b.txt", "/w/c.txt"]
+        );
+        // (a number past 64 bits beside them)
+        assert_eq!(
+            named(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"/w/a.txt"},
+                {"type":"tool_use","input":{"n":100000000000000000000}}]}}"#
+            ),
+            ["/w/a.txt"]
+        );
+        for nothing in [
+            r#"{"type":"system","message":{"content":"/w/a.txt"}}"#,
+            r#"{"type":"user","message":"/w/a.txt"}"#,
+            r#"{"type":"user","message":{"content":{"text":"/w/a.txt"}}}"#,
+            r#"["user",{"content":"/w/a.txt"}]"#,
+            r#"{"type":"user","message":["/w/a.txt"]}"#,
+            r#"{"type":"user","message":{"content":[["/w/a.txt"],[7,"/w/a.txt"]]}}"#,
+            r#"{"type":"user","message":{"content":[{"content":[["/w/a.txt"]]}]}}"#,
+            "/w/a.txt",
+        ] {
+            assert!(named(nothing).is_empty(), "{nothing}");
+        }
+    }
 }

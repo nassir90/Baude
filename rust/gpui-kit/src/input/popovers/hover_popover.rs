@@ -181,7 +181,7 @@ impl Element for Popover {
 
         let is_open = *open_state.read(cx);
 
-        let mut popover = deferred(
+        let mut popover = deferred(crate::above::above(
             div()
                 .id("hover-popover-content")
                 .when(!is_open, |s| s.invisible())
@@ -196,7 +196,7 @@ impl Element for Popover {
                 .overflow_y_scroll()
                 .refine_style(&self.style)
                 .child((self.content_builder)(window, cx)),
-        )
+        ))
         .into_any_element();
 
         let popover_size = popover.layout_as_root(AvailableSpace::min_size(), window, cx);

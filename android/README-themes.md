@@ -54,6 +54,9 @@ fonts/, skin/     the skin's fonts and pictures
 
 ## The scene
 
+It's drawn behind one screen at a time: with two panes (Open in Other Pane) there is none, and the screens are drawn in
+the theme's own colours. The phone's status icons are light or dark as the header's `ink` is over it.
+
 `scene.json` places glTF models and says how they're lit, seen and played with:
 
 | key | what |
@@ -258,6 +261,11 @@ it on this machine. A package made for another Baude (its manifest's `baude`) ha
   taken away or can't be drawn; kept while paused), and `scene-home`, `scene-chat` or `scene-inbox` for the shot. A
   package's `theme.css` scopes a still picture of its scene (a fallback for desktops that don't draw it) to
   `window:not(.scene-on)`.
+- **What else its CSS can name**: `.baude-frame` (the window's frame, its bar a `headerbar`), `.baude-inside` (the
+  chat's pane), `.baude-sidebar` (the left bar; its top `.sidebar-top`, a chat's row `.chat-row`, a sub-chat's
+  `.sub-row` too), `.inbox-tabs` (the Inbox's pane, a `.baude-inside` as the chat's is), `.inbox-page` (the Inbox on it)
+  and `.ask-card` (an ask in its list, its title `.heading`). Over a scene the panes are the skin's `glass` instead.
+  Pictures go in as `data:` URLs (`url("data:image/png;base64,…")`), `theme.css` at most 256 KB.
 - **Presents**: the slot's chats are the sidebar's top-level chats (Bots first, as listed). A click on one, where
   nothing of the window's own is and the scene's clear (the stage, the Inbox), opens its chat; a drag pulls it on
   its string.

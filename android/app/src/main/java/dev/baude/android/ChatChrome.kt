@@ -163,7 +163,10 @@ private fun result(chat: Chat, m: JSONObject) {
         seconds = String.format(Locale.ROOT, "%.1f", m.optDouble("duration_ms", 0.0) / 1000), used = fmtTokens(used),
         written = fmtTokens(u.optInt("output_tokens")))
     if (m.optBoolean("is_error") && OVERFLOW.containsMatchIn(m.optString("result"))) c.outgrown.value = true
-    if (!c.keepsLogin && !c.loginAsked) loginAsk(chat, m)?.let { Logins.ask(chat, it) } // (in place of the error)
+    val login = loginAsk(chat, m)
+    if (!c.keepsLogin && !c.loginAsked) login?.let { Logins.ask(chat, it) } // (in place of the error)
+    if (login == null && m.optBoolean("is_error")) // (why it failed: said once its transcript's read to here)
+        chat.turnEnds.add(FailedTurn(m, chat.endedAt?.takeIf { it.uuid == m.str("uuid") }?.size?.toLong()))
     c.loginAsked = false
     c.turnSent = null
     if (c.restartAfterTurn) { // (signed in while it ran: its claude there started again on it now)
@@ -173,6 +176,31 @@ private fun result(chat: Chat, m: JSONObject) {
     c.interrupting = 0
     c.retrying.value = null
     CompactMarks.turnEnded(chat)
+}
+
+/** A turn that failed: its result, and its transcript's size as it ended (null: its host doesn't say, as for a chat
+ * another started). */
+internal class FailedTurn(val result: JSONObject, val size: Long?)
+
+/** (its transcript taken up to [upTo]) Why each turn that had ended by there failed, after what it said. last: nothing
+ * more of it to read for now, so also one whose end isn't known. */
+internal fun sayTurnsFailed(chat: Chat, upTo: Long, last: Boolean = false) {
+    if (chat.turnEnds.isEmpty()) return
+    for (end in chat.turnEnds.toList()) {
+        if (if (end.size == null) !last else end.size > upTo) continue
+        chat.turnEnds.remove(end)
+        turnFailed(end.result, chat.lines, chat.stopped)?.let { chat.lines.add(Line("note", it)) }
+    }
+}
+
+/** What a turn that failed says of why, in a quiet line (history.rs's, as the desktop says it): the error its result
+ * has, or its kind where it has none; nothing for one stopped, or whose error is already what the chat ends on. */
+internal fun turnFailed(m: JSONObject, lines: List<Line>, stopped: Boolean): String? {
+    if (stopped || !m.optBoolean("is_error") || m.optString("subtype") == "error_during_execution") return null
+    val why = m.str("result")?.ifBlank { null } ?: m.str("subtype")?.ifBlank { null } ?: return null
+    val last = lines.lastOrNull()
+    if (last?.kind == "error" || last?.kind == "bot" && last.text.trim() == why.trim().trimStart('\u26a0').trim()) return null
+    return if ("already has an active writer" in why) Wording.ChatNotes.codexThreadBusy else Wording.ChatNotes.turnError(why = why)
 }
 
 /** A background task's event (on_task_event): its fields kept, its status as the event says. */
@@ -197,8 +225,37 @@ private fun put(c: Chrome, id: String, t: JSONObject) {
     c.tasks[id] = t
 }
 
-/** The tasks that run now: (processes, subagents). */
-fun runningTasks(c: Chrome): List<JSONObject> = c.tasks.values.filter { it.optString("status") == "running" }
+/** A task known already, its start read since: the call that started it, and where it writes. */
+fun startedAs(c: Chrome, id: String, start: JSONObject) {
+    val known = c.tasks[id] ?: return
+    val more = listOf("tool_use_id", "output_file").filter { known.optString(it).isBlank() && start.optString(it).isNotBlank() }
+    if (more.isNotEmpty()) c.tasks[id] = JSONObject(known.toString()).also { t -> for (k in more) t.put(k, start.getString(k)) }
+}
+
+/** What chat's host lists as running that nothing read of the chat has told of (started before what's read, or by a
+ * subagent): on its pages, and counted, too. */
+fun runningListed(chat: Chat, listed: Msg.Session?) {
+    if (listed == null || listed.state == "stopped") return
+    val later = chat.loaded.value // (else it's just been read to its end: older than what's read)
+    var at = if (later) 0 else chat.agents.size
+    for (s in listed.runningSubagents.orEmpty()) { // (oldest first; the page's the other way round)
+        val i = chat.agents.indexOfFirst { it.toolUseId == s.id || s.task != null && it.agentId.value == s.task }
+        if (i >= 0) at = i
+        else chat.agents.add(at, Subagent(s.id.orEmpty(), s.what?.ifBlank { null } ?: Wording.SidePanel.subagent, s.kind.orEmpty(), ""))
+        val a = chat.agents[at]
+        if (a.agentId.value == null) a.agentId.value = s.task
+        if (a.parent.value == null) a.parent.value = s.parent
+    }
+    val c = chat.chrome
+    val unheard = listed.commands.orEmpty().filter { it.background == true && it.id != null && it.id !in c.tasks }
+    for (t in unheard) taskEvent(c, "task_started", JSONObject().put("task_id", t.id).put("task_type", "local_bash")
+        .put("description", t.what.orEmpty()).put("is_backgrounded", true))
+    if (!later && unheard.isNotEmpty()) {
+        val ids = unheard.map { it.id!! }
+        c.taskOrder.removeAll(ids)
+        c.taskOrder.addAll(0, ids)
+    }
+}
 
 // ---- context
 
@@ -264,14 +321,18 @@ private fun stopStuck(chat: Chat, ran: Boolean) {
 }
 
 /** A new chat on the host of one it no longer has (new_session_on): its folder the last used there, its model the
- * chat's if claude runs it, under the agent it's under; opened once the host has started it. */
-fun newChatOn(chat: Chat, open: (String, String) -> Unit, cwd: String? = null) {
+ * chat's if claude runs it, under the agent it's under; opened once the host has started it, with what's written and
+ * attached in it if it's in its place (carry). */
+fun newChatOn(chat: Chat, open: (String, String) -> Unit, cwd: String? = null, carry: Boolean = false) {
     val at = chat.hostId
     val s = Mesh.session(at, chat.sid)
     val model = s?.model?.ifBlank { null }?.takeIf { program(it) == "claude" }
     val msg = Msg.Start(prompt = "", cwd = cwd ?: HomePrefs.folder(Mesh.app, at) ?: "~", model = model,
         effort = if (model != null) s?.effort?.ifBlank { null } else null, mode = Levels.mode(at), draft = true,
         group = s?.group, spawnedBy = s?.spawnedBy?.ifBlank { null }).json()
+    if (carry) return Mesh.startInstead(at, chat.sid, msg, open) { why ->
+        if (why != null) chat.said.value = Wording.NewSession.hostRefused(host = Mesh.label(at), why = why)
+    }
     Mesh.ask(at, msg) { r ->
         val id = Msg.Started.from(r).session?.id
         if (r.optString("op") == Op.STARTED && id != null) open(at, id)

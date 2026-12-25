@@ -4,8 +4,9 @@
 //! as, and Send again for what the failed turn sent. client_core::chat_login decides what it says (as GTK's
 //! chat_login.rs).
 
+use frontend_gpui::link_menu::LinkMenu as _;
 #[allow(unused_imports)]
-use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
+use frontend_gpui::{host_pages::HostPagesOps as _, resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _}};
 use std::sync::Arc;
 
 use client_core::{chat_login, copy::say, history::ChatBlock, state::HostItem, subscriptions::SignInCard};
@@ -24,6 +25,8 @@ use super::Shell;
 /// This window's own sign-in: the chat it's for, its connection (dropped: stopped), what its card says.
 pub(super) struct Running {
     item: HostItem,
+    /// The subscription the chat was on as it began: let go of once the chat's on another.
+    on: Option<(&'static str, Option<String>)>,
     sign_in: Option<Arc<chat_login::ChatSignIn>>,
     // Cancel callbacks when this attempt is cancelled or replaced, even
     // when the next attempt belongs to the same chat.
@@ -43,6 +46,8 @@ pub(super) struct Login {
     code: Option<Entity<InputState>>,
     /// A sign-in begun since the code's box was last emptied: emptied as the window's next drawn.
     clear_code: bool,
+    /// Sign in asked for, for a chat on an account of its own: that account's dialog opened as the window's next drawn.
+    account: bool,
     pub scene: Option<String>,
 }
 
@@ -56,20 +61,35 @@ impl Login {
 impl Shell {
     /// Whether the open chat's sign-in is at its page or waits for its code (one left for another chat isn't waited on).
     pub(super) fn signing_in(&self) -> bool {
-        let open = self.view.selected_chat.as_ref();
-        self.login.running.as_ref().is_some_and(|r| !r.card.done && !r.card.again && Some(&r.item) == open)
+        self.own_sign_in().is_some_and(|r| !r.card.done && !r.card.again)
     }
 
-    /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it.
+    fn moved_off(&self, r: &Running) -> bool {
+        chat_login::moved(&r.on, &self.network.read(|app| chat_login::subscription_of(app, &r.item)))
+    }
+
+    /// This window's sign-in for the open chat, if the chat's still on the subscription it was begun for.
+    fn own_sign_in(&self) -> Option<&Running> {
+        let open = self.view.selected_chat.as_ref()?;
+        self.login.running.as_ref().filter(|r| &r.item == open && !self.moved_off(r))
+    }
+
+    /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it; for a chat
+    /// on an account of its own, that account's sign-in, or a new token for it, as Subscriptions asks for them.
     pub(super) fn login_start(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {
             return self.toast(say("chat_notes.login_needs_chat", &[]), cx);
         };
+        if self.network.read(|app| chat_login::account_of(app, &item)).is_some() {
+            self.login.account = true;
+            return cx.notify();
+        }
         let Some(address) = self.network.read(|app| app.hosts.remotes.get(&item.host).map(|r| r.way())) else { return };
         let retry = self
             .network
             .read(|app| chat_login::login_of(app, &item))
             .is_some_and(|l| l.state == client_core::wire::types::ChatLoginState::Needed);
+        let on = self.network.read(|app| chat_login::subscription_of(app, &item));
         let owner = item.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let started = self.runtime.spawn(chat_login::ChatSignIn::start(address, Some(item.id.clone()), args, tx));
@@ -120,6 +140,7 @@ impl Shell {
         });
         self.login.running = Some(Running {
             item: owner,
+            on,
             sign_in: None,
             _watch: watch,
             card: SignInCard::code("sign_in.signing_in"),
@@ -208,12 +229,19 @@ impl Shell {
         .detach();
     }
 
-    /// As the window's drawn: one of this window's sign-ins that's over, for a chat no longer open, let go of (its
-    /// host's say from then on); the code's box made once one asks for it.
+    /// As the window's drawn: one of this window's sign-ins that's over, for a chat no longer open, let go of (its host's
+    /// say from then on), and one whose chat was moved to another subscription, stopped if it's going on; the code's box
+    /// made once one asks for it.
     pub(super) fn login_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let item = self.view.selected_chat.clone();
-        if self.login.running.as_ref().is_some_and(|r| (r.card.done || r.card.again) && Some(&r.item) != item.as_ref()) {
+        let open = self.view.selected_chat.as_ref();
+        if self.login.running.as_ref().is_some_and(|r| self.moved_off(r) || (r.card.done || r.card.again) && Some(&r.item) != open) {
             self.login.running = None;
+        }
+        if std::mem::take(&mut self.login.account)
+            && let Some(item) = self.view.selected_chat.clone()
+            && let Some(account) = self.network.read(|app| chat_login::account_of(app, &item))
+        {
+            self.chat_account_form(&item.host, &item.id, account, window, cx);
         }
         let wants_code = self.login.scene.as_deref() == Some("page") || self.login.running.as_ref().is_some_and(|r| r.card.code_box);
         if wants_code && self.login.code.is_none() {
@@ -237,13 +265,14 @@ impl Shell {
         let (card, cancel, again) = if let Some(scene) = self.login.scene.clone() {
             let card = scene_card(&scene);
             (card.clone(), card.cancel, card.done)
-        } else if let Some(r) = self.login.running.as_ref().filter(|r| Some(&r.item) == item.as_ref()) {
+        } else if let Some(r) = self.own_sign_in() {
             (r.card.clone(), r.card.cancel, r.card.done && r.retry)
         } else {
             let item = item?;
             let login = self.network.read(|app| chat_login::login_of(app, &item))?;
             let host = (self.frame.local.as_deref() != Some(item.host.as_str())).then(|| self.res_host_name(&item.host));
-            let card = chat_login::card_of(&login, host.as_deref());
+            let account = self.network.read(|app| chat_login::account_of(app, &item));
+            let card = chat_login::card_of(&login, host.as_deref(), account.as_ref());
             let done = card.done;
             (card, false, done)
         };
@@ -263,6 +292,7 @@ impl Shell {
                         .text_color(theme.link)
                         .cursor_pointer()
                         .child(label)
+                        .link_menu(url.as_str())
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
@@ -370,6 +400,7 @@ fn scene_card(which: &str) -> SignInCard {
                 turn: None,
             },
             Some("another machine"),
+            None,
         ),
     }
 }

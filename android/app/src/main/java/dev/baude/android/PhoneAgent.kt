@@ -116,7 +116,7 @@ object Inference {
                         Op.RELAYED -> line.send(Msg.Hello(client = "baude-android", req = 1).json())
                         Op.HELLO -> line.send(infer)
                         Op.INFER_HEAD -> Msg.InferHead.from(m).let { h ->
-                            sse.head(h.status?.toInt() ?: 0, h.headers?.optString("Content-Type").orEmpty()) }
+                            sse.head(h.status?.toInt() ?: 0, h.headers?.get("Content-Type").orEmpty()) }
                         Op.INFER_DATA -> sse.feed(Base64.getDecoder().decode(Msg.InferData.from(m).data.orEmpty()))
                         Op.INFER_END -> line.shut()
                         Op.ERROR -> {

@@ -128,23 +128,50 @@ pub fn hash(what: impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
-/// A list at the box's caret (@'s names, /'s commands), its foot saying how many matched: over the words it's for.
+/// What a list at a box's caret has besides its rows (its padding and foot), and the gap between it and its line.
+const CARET_LIST_REST: f32 = 32.;
+const CARET_LIST_GAP: f32 = 6.;
+
+/// Where a list at the caret goes: over its line, or under it when there isn't room above for a full one and there's more
+/// below; and the most its rows can be tall there, so it never covers the line being written. The same whatever it lists,
+/// so it keeps its side as it's narrowed down.
+fn caret_side(top: f32, bottom: f32, window: f32) -> (bool, f32) {
+    use crate::ref_list::{AT_HEIGHT, ROW_H};
+    let rest = CARET_LIST_REST + CARET_LIST_GAP + 8.;
+    let (above, below) = (top - rest, window - bottom - rest);
+    let under = above < AT_HEIGHT && below > above;
+    (under, (if under { below } else { above }).clamp(ROW_H, AT_HEIGHT))
+}
+
+/// A list at the box's caret (@'s names, /'s commands), its foot saying how many matched: beside the line of the words
+/// it's for (`line`: where that is), with all its `rows` in sight if there's room.
 pub fn caret_list(
     id: &'static str,
     width: f32,
-    caret: gpui::Point<gpui::Pixels>,
-    list: impl IntoElement,
+    line: gpui::Bounds<gpui::Pixels>,
+    list: gpui::UniformList,
+    rows: usize,
     foot: String,
     loading: bool,
     dress: impl FnOnce(gpui::Stateful<Div>) -> gpui::Stateful<Div>,
+    window: &gpui::Window,
     cx: &gpui::App,
 ) -> gpui::AnyElement {
     let theme = gpui_kit::ActiveTheme::theme(cx);
-    let pop = column().id(id).w(px(width)).p(px(4.)).gap(px(4.)).rounded(px(10.)).bg(theme.popover).shadow_lg();
+    let (under, most) = caret_side(line.top().into(), line.bottom().into(), window.viewport_size().height.into());
+    let pop = column().id(id).debug_selector(|| id.to_owned()).w(px(width)).p(px(4.)).gap(px(4.)).rounded(px(10.)).bg(theme.popover).shadow_lg().occlude();
     let foot = list_foot(foot, loading, cx).text_color(theme.muted_foreground);
-    let at = gpui::point(caret.x - px(10.), caret.y - px(6.));
+    let (y, corner) = if under {
+        (line.bottom() + px(CARET_LIST_GAP), gpui::Anchor::TopLeft)
+    } else {
+        (line.top() - px(CARET_LIST_GAP), gpui::Anchor::BottomLeft)
+    };
     gpui::deferred(
-        gpui::anchored().position(at).anchor(gpui::Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(dress(pop).child(list).child(foot)),
+        gpui_kit::anchored()
+            .position(gpui::point(line.left() - px(10.), y))
+            .anchor(corner)
+            .snap_to_window_with_margin(px(8.))
+            .child(dress(pop).child(list.h(px((rows as f32 * crate::ref_list::ROW_H).min(most)))).child(foot)),
     )
     .with_priority(2)
     .into_any_element()
@@ -152,6 +179,12 @@ pub fn caret_list(
 
 /// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
 pub fn dots_row(shown: client_core::dots::Dots, cx: &gpui::App) -> Div {
+    // (a theme's own mark while something's at work)
+    if matches!(shown, client_core::dots::Dots::Working(_))
+        && let Some(mark) = crate::working::mark(14., cx)
+    {
+        return row().w(px(22.)).items_center().child(mark);
+    }
     let theme = gpui_kit::ActiveTheme::theme(cx);
     let dot_colour = match shown {
         client_core::dots::Dots::Asking => theme.warning,
@@ -159,6 +192,8 @@ pub fn dots_row(shown: client_core::dots::Dots, cx: &gpui::App) -> Div {
         _ => theme.muted_foreground,
     };
     let lit = match shown {
+        // (the system set to reduce motion: all three, still)
+        client_core::dots::Dots::Working(_) if cx.reduce_motion() => 3,
         client_core::dots::Dots::None => 0,
         client_core::dots::Dots::Asking => 1,
         client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
@@ -252,4 +287,22 @@ pub fn inside(skin: &crate::skin::Skin, theme: &gpui_kit::Theme) -> gpui::Div {
             Some(pane) => theme.list.opacity(pane),
             None => theme.list,
         })
+}
+
+#[cfg(test)]
+#[test]
+fn a_list_at_the_caret_never_covers_its_line() {
+    use crate::ref_list::{AT_HEIGHT, ROW_H};
+    // (a chat's box, at the window's foot: over it, whole)
+    assert_eq!(caret_side(780., 800., 860.), (false, AT_HEIGHT));
+    // (a page's first line: under it, whole)
+    assert_eq!(caret_side(130., 150., 860.), (true, AT_HEIGHT));
+    // (halfway down a small window: the roomier side, as many rows as fit there)
+    for (top, bottom) in [(200., 220.), (250., 270.), (300., 320.)] {
+        let (under, most) = caret_side(top, bottom, 520.);
+        assert_eq!(under, 520. - bottom > top);
+        assert!((ROW_H..AT_HEIGHT).contains(&most));
+        let room = if under { 520. - bottom } else { top };
+        assert!(most + CARET_LIST_REST + CARET_LIST_GAP + 8. <= room);
+    }
 }

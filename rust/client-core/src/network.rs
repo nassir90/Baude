@@ -360,6 +360,37 @@ impl Network {
         taken && gone
     }
 
+    /// What's typed in a box saved to its host (None: it couldn't be given to it), and known here as it kept it: a host
+    /// tells the other apps of it, not the one that wrote it, whose lists say something of it too (a new chat's listed
+    /// once it's typed in).
+    pub async fn save_draft(&self, key: &str, message: &crate::wire::types::DraftSave) -> Option<crate::boxdraft::SaveReply> {
+        let reply = self.client(key)?.call_or_error::<_, crate::wire::types::DraftSaved>(message).await.ok()?;
+        if let Ok(saved) = &reply {
+            self.draft_saved(key, saved);
+        }
+        Some(reply)
+    }
+
+    fn draft_saved(&self, key: &str, saved: &crate::wire::types::DraftSaved) {
+        let mut inner = self.shared.lock();
+        let (Some(chat), Some(remote)) = (saved.session.clone(), inner.state.hosts.remotes.get_mut(key)) else { return };
+        let at = |draft| { let d = crate::boxdraft::Draft::from_wire(draft); (d.epoch, d.rev) };
+        let kept = remote.state.chat_drafts.get(&chat).and_then(Option::as_ref);
+        // (another app's write that came meanwhile is the later one)
+        if kept.is_some_and(|kept| at(kept) >= at(&saved.draft)) {
+            return;
+        }
+        // (a list says only whether there are words in it: not made again for each save of more)
+        let begun = |draft: &crate::wire::types::ChatDraft| !draft.text.trim().is_empty();
+        let listed_so = kept.is_some_and(begun) == begun(&saved.draft);
+        remote.state.chat_drafts.insert(chat, Some(saved.draft.clone()));
+        if listed_so {
+            self.shared.changed_in_a_chat(&mut inner);
+        } else {
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
     /// starts one (baude_wire::starting): a host away or restarting is waited for a while, and one whose answer was
     /// lost is found, not started twice. Failed, why in words.
@@ -417,6 +448,31 @@ impl Network {
         }
     }
 
+    /// A command or subagent the chat's agent runs moved to the background, where it goes on: asked of the agent, its
+    /// answer read off the chat as it comes, for up to 15 s. what: the call, as it's shown.
+    pub async fn to_background(&self, chat: &crate::state::HostItem, tool_use_id: &str, what: &str) -> crate::chat::ToBackground {
+        use crate::{chat::{ControlRequest, ToBackground}, copy::say};
+        let not = |why: Option<String>| ToBackground::Not(match why {
+            Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
+            None => say("tool_calls.not_moved", &[("what", what.into())]),
+        });
+        let Some(client) = self.client(&chat.host) else { return not(Some(crate::connection::Error::Closed.to_string())) };
+        let request = ControlRequest::BackgroundTasks { tool_use_id: tool_use_id.to_owned() };
+        let request_id = match client.control(&chat.id, &request).await {
+            Ok(id) => id,
+            Err(why) => return not(Some(why.to_string())),
+        };
+        for _ in 0..60 {
+            rt::sleep(Duration::from_millis(250)).await;
+            match self.read(|app| crate::chat::background_outcome(app, chat, &request_id)) {
+                Some(Ok(())) => return ToBackground::Moved,
+                Some(Err(why)) => return not(why),
+                None => {}
+            }
+        }
+        ToBackground::Unanswered
+    }
+
     /// Follow the agent's answer even when its chat is no longer visible.
     pub async fn change_mode(&self, chat: &crate::state::HostItem, mode: String) -> Result<crate::chat::ModeReply, crate::connection::Error> {
         use crate::{chat::ControlRequest, connection::Error};
@@ -449,6 +505,17 @@ impl Network {
         }
     }
 
+    /// A scene's only: what a chat's agent says (its stream-json), as if its host had just relayed it.
+    #[cfg(feature = "meta-scenes")]
+    pub fn scene_frames(&self, item: &crate::state::HostItem, frames: Vec<serde_json::Value>) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) {
+            let transcript = remote.transcripts.entry(item.id.clone()).or_default();
+            frames.into_iter().for_each(|frame| transcript.push_live(frame));
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// Revalidate and install under one lock so incoming host bytes win.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn seed_transcript(
@@ -467,6 +534,34 @@ impl Network {
         remote.transcripts.entry(item.id.clone()).or_default().seed_bytes(offset, wanted.size, bytes);
         self.shared.changed(&mut inner);
         true
+    }
+
+    /// A host of that id there.
+    #[cfg(test)]
+    pub(crate) fn with_host(&self, id: &str) {
+        let remote = crate::hosts::Remote::new(1, id.into(), Default::default(), crate::hosts::FoundBy::Local);
+        self.shared.lock().state.hosts.remotes.insert(id.into(), remote);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gone(&self, host: &str, id: &str) {
+        self.shared.lock().state.hosts.remotes.get_mut(host).unwrap().transcripts.remove(id);
+    }
+
+    /// A page of a transcript that came otherwise than as one (a subagent's, of a host that only sends its files).
+    pub(crate) fn page_came(&self, item: &crate::state::HostItem, page: crate::state::TranscriptChunk) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().insert(page);
+            self.shared.changed_in_a_chat(&mut inner);
+        }
+    }
+
+    /// The chat at item is being read at its newest page (Transcript::at_newest).
+    pub(crate) fn at_newest(&self, item: &crate::state::HostItem, passed: u64) {
+        if let Some(remote) = self.shared.lock().state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().at_newest = Some(passed);
+        }
     }
 
     /// The chat at item left, no window showing it any more: its end kept for its next opening (mirror), and its
@@ -681,6 +776,12 @@ impl Shared {
 
     /// Listeners hear soon, and what is known is saved if it hasn't been lately.
     fn changed(&self, inner: &mut Inner) {
+        inner.state.listings += 1;
+        self.changed_in_a_chat(inner);
+    }
+
+    /// changed, by nothing but what's in a chat: the lists of chats are as they were.
+    fn changed_in_a_chat(&self, inner: &mut Inner) {
         self.revision.send_modify(|revision| *revision += 1);
         if inner.saved_at.is_none_or(|at| at.elapsed() > SAVE_EVERY) {
             self.save(inner, false, None);
@@ -716,6 +817,7 @@ impl Shared {
     }
 
     fn apply(self: &Arc<Self>, slot: u64, event: DesktopEvent) {
+        let in_a_chat = matches!(&event, DesktopEvent::Update(update) if update.in_a_chat());
         let mut inner = self.lock();
         let Some(remote) = inner.state.hosts.get_slot(slot) else {
             return;
@@ -780,7 +882,11 @@ impl Shared {
             DesktopEvent::Disconnected { reason, .. } => remote.lost(reason),
         }
         self.offer(&inner);
-        self.changed(&mut inner);
+        if in_a_chat {
+            self.changed_in_a_chat(&mut inner);
+        } else {
+            self.changed(&mut inner);
+        }
     }
 
     /// The records of whose each message is, of the chats open here that have changed since they were read: asked for.
@@ -1237,6 +1343,97 @@ mod save_tests {
         network.tell(&there().unwrap(), msg);
         assert!(hears.recv_timeout(Duration::from_secs(5)).expect("not told").contains("plan"));
         while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
+    }
+
+    /// (what the left bar shows needn't be worked out again while an agent writes: BaudeInternal#582)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_left_bars_lists_are_made_of_the_same_while_only_whats_in_a_chat_changes() {
+        use crate::{desktop::{ListedBy, row_tips, sidebar_groups}, state::ViewState};
+        use serde_json::{Value, from_value, json};
+        let _alone = SAVES.lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
+        let path = Some(home.path().join("gone.sock").to_string_lossy().into_owned());
+        let host = network.add(Where { via: WhereVia::Unix, path, ..Where::default() }, true).expect("added");
+        // (nothing of its own comes from it meanwhile)
+        network.deactivate(&host, true);
+        let slot = network.read(|app| app.hosts.remotes[&host].slot);
+        let view = ViewState::default();
+        let shown = || network.read(|app| {
+            let groups = sidebar_groups(app, &view, None, &[]);
+            let rows: Vec<_> = groups.iter().flat_map(|g| &g.rows).map(|r| (r.item(), r.chat.title.clone())).collect();
+            let mut by = ListedBy::of(app, &view, None, None, &[]);
+            by.minute = 0;
+            (by, rows, row_tips(app, &view, &groups))
+        });
+        let tell = |update: DesktopUpdate| {
+            let heard = *network.shared.revision.borrow();
+            network.shared.apply(slot, DesktopEvent::Update(update));
+            assert!(*network.shared.revision.borrow() > heard, "windows hear of every change");
+        };
+        let listed = |title: &str| {
+            let chat = json!({"id": "c1", "title": title, "cwd": "/p", "state": "working"});
+            DesktopUpdate::Sessions(Box::new(from_value(json!({"op": "sessions", "sessions": [chat]})).unwrap()))
+        };
+        tell(listed("One"));
+        let was = shown();
+        assert_eq!(was.1.len(), 1);
+        fn read<T: serde::de::DeserializeOwned>(frame: Value) -> Box<T> { Box::new(from_value(frame).unwrap()) }
+        let run = json!({"id": "r1", "task": "t1", "kind": "manual", "status": "running", "started": 1.0});
+        for update in [
+            DesktopUpdate::Claude(read(json!({"op": "claude", "session": "c1", "msg": {"type": "assistant", "message": {"content": "words"}}}))),
+            DesktopUpdate::Transcript(read(json!({"op": "transcript", "session": "c1", "offset": 0, "next": 3, "size": 3, "data": "e30K"}))),
+            DesktopUpdate::QueueChanged(read(json!({"op": "queue_changed", "session": "c1", "queue": {"turns": [], "rev": 1}}))),
+            DesktopUpdate::Tasks(read(json!({"op": "tasks", "session": "c1", "tasks": []}))),
+            DesktopUpdate::TaskRun(read(json!({"op": "task_run", "session": "c1", "run": run}))),
+        ] {
+            let what = format!("{update:?}");
+            tell(update);
+            assert!(shown() == was, "{what}");
+        }
+        network.read(|app| assert!(app.hosts.remotes[&host].transcripts["c1"].size == 3, "what came is kept"));
+        // (what the lists do say something of)
+        tell(listed("Two"));
+        let now = shown();
+        assert!(now.0 != was.0 && now.1 != was.1 && now.2 != was.2);
+        tell(DesktopUpdate::DraftChanged(read(json!({"op": "draft_changed", "session": "c1", "draft": {"text": "typed", "rev": 1}}))));
+        assert!(shown().0 != now.0, "a new chat typed in is listed");
+        // (typed in here: its host tells the others, not this app)
+        let (typed, drafted) = (shown(), |text: &str, rev: i64| *read::<crate::wire::types::DraftSaved>(json!({"op": "draft_saved", "session": "c1", "draft": {"text": text, "rev": rev}})));
+        let draft = || network.read(|app| app.hosts.remotes[&host].chat_drafts["c1"].as_ref().map(|d| d.text.clone()));
+        network.draft_saved(&host, &drafted("typed here", 2));
+        assert!(shown().0 == typed.0 && draft().as_deref() == Some("typed here"), "more words: the lists as they were");
+        network.draft_saved(&host, &drafted("an older one", 1));
+        assert_eq!(draft().as_deref(), Some("typed here"));
+        network.draft_saved(&host, &drafted("", 3));
+        let emptied = shown();
+        assert!(emptied.0 != typed.0, "emptied: not listed");
+        network.draft_saved(&host, &drafted("again", 4));
+        assert!(shown().0 != emptied.0, "typed in: listed");
+        // (and each thing picked in the window)
+        let item = crate::state::HostItem { host: host.clone(), id: "c1".into() };
+        let of = |view: &ViewState, meta: Option<&crate::state::HostItem>, metas: &[String]| network.read(|app| {
+            let mut by = ListedBy::of(app, view, None, meta, metas);
+            by.minute = 0;
+            by
+        });
+        let plain = of(&view, None, &[]);
+        assert!(plain == of(&view, None, &[]));
+        let picks: [fn(&mut ViewState); 7] = [
+            |v| v.selected_chat = Some(crate::state::HostItem { host: "h".into(), id: "c1".into() }),
+            |v| { v.sidebar_groups.insert("Work".into()); },
+            |v| { v.chat_groups.insert("c1".into(), "Work".into()); },
+            |v| { v.hidden_remote.insert("c1".into(), crate::state::HiddenChat { updated: None, dead: Some(true), at: None }); },
+            |v| { v.sidebar_hosts.insert("h".into()); },
+            |v| v.sidebar_grouping = crate::state::SidebarGrouping::Created,
+            |v| v.sidebar_query = "one".into(),
+        ];
+        for (n, pick) in picks.into_iter().enumerate() {
+            let mut view = ViewState::default();
+            pick(&mut view);
+            assert!(of(&view, None, &[]) != plain, "pick {n}");
+        }
+        assert!(of(&view, Some(&item), &[]) != plain && of(&view, None, &["c1".into()]) != plain, "Meta's chats are left out");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

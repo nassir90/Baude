@@ -245,6 +245,39 @@ fn an_agent_is_no_way_past_its_starters_level() {
     assert!(start.contains(&format!("{state}\"")) && !sent.starts_with(&format!("{state}/")), "{sent} {state}");
     p.denied("sam", attach(&adas));
 
+    // a picture its agent shows by its file is one it could read: none of the host's private folders, however it's named
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0";
+    let work = p.lab.home("ada").join("work");
+    let (open, hidden, link) = (work.join("plan.png"), std::path::Path::new(state).join("hidden.png"), work.join("link.png"));
+    fs::write(&open, png).unwrap();
+    fs::write(&hidden, png).unwrap();
+    std::os::unix::fs::symlink(&hidden, &link).unwrap();
+    let shows = |sid: &str, file: &std::path::Path| {
+        let mut tools = BufReader::new(UnixStream::connect(p.lab.socket("ada")).unwrap());
+        tools.get_ref().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut told = |msg: Value| {
+            writeln!(tools.get_mut(), "{msg}").unwrap();
+            let mut line = String::new();
+            while tools.read_line(&mut line).expect("told in time") > 0 {
+                let got: Value = serde_json::from_str(&line).unwrap();
+                if got["req"] == msg["req"] {
+                    return got;
+                }
+                line.clear();
+            }
+            panic!("the host hung up");
+        };
+        told(json!({"op": "hello", "client": "tool", "as": sid, "req": 1}));
+        told(json!({"op": "inbox_raise", "session": sid, "body": "This one?", "buttons": [{"label": "OK"}],
+            "pictures": [{"name": "plan.png", "path": file}], "req": 2}))
+    };
+    assert_eq!(shows(&chat, &open)["op"], "inbox_raised");
+    for file in [&hidden, &link] {
+        let refused = shows(&chat, file);
+        assert!(refused["op"] == "error" && refused.to_string().contains("plan.png: Host Write"), "{refused}");
+    }
+    assert_eq!(shows(&adas, &hidden)["op"], "inbox_raised", "Ada's own may");
+
     // Ada's stays Ada's: asked of, not written to
     assert_eq!(p.can("sam", &adas).as_deref(), Some("ask"));
     let refused = p.ask("sam", People::says(&adas, "rm everything"));

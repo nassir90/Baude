@@ -131,7 +131,7 @@ fn run(args: &[String], timeout: u64) -> Result<String, Fault> {
         let stderr = crate::text::decode_text(&out.stderr).map_err(Fault::plain)?;
         let said = str::trim(if !stderr.is_empty() { &stderr } else { &stdout }).to_owned();
         let said = if said.is_empty() {
-            wording::say("docker.exited", &[("code", json!(out.returncode()))])
+            wording::say("docker.exited", &[("code", out.returncode().into())])
         } else {
             said
         };
@@ -453,7 +453,7 @@ fn args_of(name: &str) -> Result<Vec<String>, String> {
         .into_iter()
         .find(|c| c.name == name)
         .map(|c| c.args)
-        .ok_or_else(|| wording::say("docker.no_such_context", &[("context", json!(name))]))
+        .ok_or_else(|| wording::say("docker.no_such_context", &[("context", name.into())]))
 }
 
 /// Why Docker can't be reached, from what docker said.
@@ -616,11 +616,21 @@ fn state_text(state: &str, status: &str) -> String {
     }
 }
 
+use wire::DockerRowKeysItem as Key;
+
+fn number(n: f64) -> Option<Key> {
+    serde_json::Number::from_f64(n).map(Key::Number)
+}
+
+fn worded(text: &str) -> Option<Key> {
+    Some(Key::String(text.to_owned()))
+}
+
 /// One of a row's cells: what it shows, what it sorts by, its tone and its tip.
 struct Cell {
     text: String,
-    // (a sort key: its text, a number, or none, as the schema's DockerRow keys are any JSON)
-    key: Value,
+    /// What it sorts by: a number, its text, or nothing.
+    key: Option<Key>,
     tone: &'static str,
     tip: String,
 }
@@ -630,13 +640,13 @@ fn age(at: Option<i64>, t: f64) -> Cell {
     match at {
         Some(at) => Cell {
             text: baude_units::age(t - at as f64),
-            key: Value::from(t - at as f64),
+            key: number(t - at as f64),
             tone: "",
             tip: full_time(at as f64),
         },
         None => Cell {
             text: String::new(),
-            key: Value::Null,
+            key: None,
             tone: "",
             tip: String::new(),
         },
@@ -674,7 +684,7 @@ fn row(r: Row) -> wire::DockerRow {
 fn plain(text: &str) -> Cell {
     Cell {
         text: text.to_owned(),
-        key: json!(text),
+        key: worded(text),
         tone: "",
         tip: String::new(),
     }
@@ -683,7 +693,7 @@ fn plain(text: &str) -> Cell {
 fn short(text: &str, key: &str) -> Cell {
     Cell {
         text: text.to_owned(),
-        key: json!(key),
+        key: worded(key),
         tone: "",
         tip: String::new(),
     }
@@ -762,7 +772,7 @@ fn containers_of(out: &str, args: &[String], cols: Columns, t: f64, executable: 
         ];
         let status_cell = Cell {
             text: shown.clone(),
-            key: json!(shown),
+            key: worded(&shown),
             tone: tone(&state, &status),
             tip: String::new(),
         };
@@ -830,7 +840,7 @@ fn images_of(out: &str, cols: Columns, t: f64) -> Listed {
             .collect();
         let size_cell = Cell {
             text: size.clone(),
-            key: bytes_of(&size).map_or(Value::Null, Value::from),
+            key: bytes_of(&size).and_then(number),
             tone: "",
             tip: String::new(),
         };
@@ -987,7 +997,7 @@ fn compose_of(out: &str, cols: Columns) -> Listed {
         };
         let status_cell = Cell {
             text: status.clone(),
-            key: json!(status),
+            key: worded(&status),
             tone,
             tip: String::new(),
         };
@@ -1185,7 +1195,7 @@ fn log(args: &[String], page: &str, oid: &str, tail: Option<i64>) -> Result<Stri
     if out.returncode() != 0 {
         let said = str::trim(&text);
         return Err(if said.is_empty() {
-            wording::say("docker.exited", &[("code", json!(out.returncode()))])
+            wording::say("docker.exited", &[("code", out.returncode().into())])
         } else {
             said.to_owned()
         });
@@ -1216,7 +1226,7 @@ pub(crate) fn run_command(argv: &[String], timeout: Option<f64>) -> Ran {
         Ok(out) if out.status.is_none() => {
             let seconds = timeout.round_ties_even() as i64;
             let text = tail(&out.output)
-                + &wording::say("docker.exec_timed_out", &[("seconds", json!(seconds))]);
+                + &wording::say("docker.exec_timed_out", &[("seconds", seconds.into())]);
             Ran { text, status: -9 }
         }
         Ok(out) => Ran {
@@ -1245,7 +1255,7 @@ fn act(args: &[String], page: &str, what: &str, oid: &str) -> Result<String, Str
         };
         run(&with(args, &[kind, "rm", oid]), 120).map_err(|f| f.text)?
     } else {
-        return Err(wording::say("docker.cant_do", &[("what", json!(what))]));
+        return Err(wording::say("docker.cant_do", &[("what", what.into())]));
     };
     let said = str::trim(&out);
     if !said.is_empty() {
@@ -1258,7 +1268,7 @@ fn act(args: &[String], page: &str, what: &str, oid: &str) -> Result<String, Str
     };
     Ok(wording::say(
         "docker.done",
-        &[("what", json!(what)), ("name", json!(name))],
+        &[("what", what.into()), ("name", name.into())],
     ))
 }
 

@@ -4,6 +4,13 @@
     "all": "All side questions",
     "ask_tip": "Ask ({$key})\nNew line: Enter",
     "not_asked": "The side question couldn't be asked: {$why}",
-    "failed": "The side question failed."
+    "failed": "The side question failed.",
+    "hide": "Hide this side question",
+    "show": "Show this side question",
+    "open_whole": "Open this side question in the whole panel",
+    "working": "Working…",
+    "ask_after": "Ask after it",
+    "ask_one": "Ask a side question",
+    "ask": "Ask"
   }
 }

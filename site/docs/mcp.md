@@ -903,10 +903,12 @@ An ask the person dismisses without answering: out of the Inbox's top (Dismissed
 
 #### `inbox_picture` (InboxPictureGet)
 
-One of an ask's pictures, its bytes.
+One of an ask's pictures, its bytes: a part of them (offset, limit), or all.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `offset` | integer |  | Where in it to start (0 if none). |
+| `limit` | integer |  | How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes in one answer). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `version` | integer | yes | Its version (1 for the first). |
@@ -1483,6 +1485,7 @@ A session's subagents' files (in the folder beside its transcript).
 | `session` | string | yes | The session's id. |
 | `name` | string |  | Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one subagent. None: all of them. A host that doesn't know it sends all of them. |
 | `metas` | boolean |  | Only the files that say what each subagent is (agent-….meta.json), and of them only those that have changed, for a page listing them. A host that doesn't know it sends all of them. |
+| `before` | integer |  | With name: not its lines, but what those that start before here come to (SubagentFile's done), for a page that shows its end without having read the rest. Sent only to a host whose hello says it takes it (Info's agent_pages). |
 | `have` | object |  | Where the client's copy of each is: {name: [size, mtime]}. |
 | `limit` | integer |  | All of them together, at most. |
 
@@ -1739,8 +1742,10 @@ Whole lines of a session's transcript.
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
-| `offset` | integer |  | From here. |
+| `agent` | string |  | One of its subagents' transcripts instead of its own (a SubagentFile's name: agent-….jsonl). Sent only to a host whose hello says it takes it (Info's agent_pages). |
+| `offset` | integer |  | From here. Negative: that much of its end (sent only to a host with Info's agent_pages). |
 | `limit` | integer |  | This much at most. |
+| `exact` | boolean |  | Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.) |
 
 #### `trust_folder` (TrustFolder)
 
@@ -2370,7 +2375,8 @@ inbox_picture's answer.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `mime` | string | yes | What it is. |
-| `data` | string | yes | Its bytes, base64. |
+| `size` | integer |  | How many bytes all of it is (none: an older host's, which sends all of it whatever's asked for). |
+| `data` | string | yes | Its bytes, base64: those asked for. |
 
 #### `inbox_raised` (InboxRaised)
 
@@ -2893,6 +2899,7 @@ Whole lines of its transcript, as they are, byte for byte.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string | yes | The session's id. |
+| `agent` | string |  | The subagent's file it's of (left out for the session's own). |
 | `offset` | integer |  | Where data starts. |
 | `next` | integer |  | Where the next read starts. |
 | `size` | integer |  | The transcript's size. |
@@ -3573,7 +3580,7 @@ An object's row.
 | `id` | string | yes | What it's asked for by: a container's, image's, volume's or network's id, a Compose project's name. |
 | `name` | string | yes | Its name. |
 | `cells` | array of string |  | Each column's text. |
-| `keys` | array of any |  | Each column's sort key: a number or text. |
+| `keys` | array of number, string or null |  | Each column's sort key: a number, text, or null for nothing (last). |
 | `tones` | array of string |  | Each column's tone (ok, warn, bad), or empty. |
 | `tips` | array of string |  | Each column's tooltip, or empty (an age's: its time in full). |
 | `filters` | array of string |  | What each column's filter goes by, where it isn't the column's text, else empty (a container's Status: its state, Running or Exited, where the text says for how long). |
@@ -3805,13 +3812,14 @@ One of an ask's version's pictures, as it's listed: its bytes are fetched by its
 
 #### InboxPictureData
 
-A picture given with an ask (inbox_raise, inbox_revise): its bytes.
+A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes, or a file on the host itself to copy it from.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | Its name, as the body and buttons use it (letters, digits, . _ -). |
 | `mime` | string/null |  | What it is (found from its bytes, if none). |
-| `data` | string | yes | Its bytes, base64. |
+| `data` | string |  | Its bytes, base64 (none: path has it). |
+| `path` | string |  | The file on this host it's copied from, whatever its size (taken only from a program on the host itself, not from another host). |
 
 #### InboxProposal
 
@@ -3855,6 +3863,7 @@ What a host is, as its hello says (and sessions carries).
 | `lists_changes` | boolean |  | true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it. |
 | `takes_once` | boolean |  | true: it takes an inbox_say's id, and an inbox_say, a queue's add or a start sent again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't say would refuse an inbox_say with one, may queue a message its agent has had, and start another chat. |
 | `takes_files` | boolean |  | true: it takes files sent for a chat's agent (attach_file); one that doesn't say has to be updated for that. |
+| `agent_pages` | boolean |  | true: it takes a transcript's agent and negative offset, and a subagents' before: a subagent's page opens at its end. One that doesn't say is asked for all of it, from its start. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |
@@ -3956,7 +3965,7 @@ An object's row.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `cells` | array of string |  | Each column's text. |
-| `keys` | array of any |  | Each column's sort key: a number, a list of numbers or text. |
+| `keys` | array of number, string, array of integer or null |  | Each column's sort key: a number, a list of numbers compared in turn, text, or null for nothing (last). |
 | `tones` | array of string |  | Each column's tone (ok, warn, bad), or empty. |
 | `tips` | array of string |  | Each column's tooltip, or empty (an age's: its time in full). |
 | `name` | string | yes | The object's name. |
@@ -3998,7 +4007,7 @@ A namespace's or a node's part of the stack's totals, a row of its table.
 |---|---|---|---|
 | `name` | string |  | The namespace or node. |
 | `cells` | array of string |  | Each column's text. |
-| `keys` | array of any |  | Each column's number (the name's, its text in lower case), or null where there's none (no limit set, nothing requested, no metrics API): what it's sorted by, and what an "Other (n)" row adds up. |
+| `keys` | array of number, string or null |  | Each column's number (the name's, its text in lower case), or null where there's none (no limit set, nothing requested, no metrics API): what it's sorted by, and what an "Other (n)" row adds up. |
 
 #### KubeShareColumn
 
@@ -4316,6 +4325,7 @@ A session as a host lists it.
 | `subagents` | number |  | The mtime of its subagents' newest file (0 for none: what a client's copy is checked against). |
 | `commands` | array of Command |  | What its agent is running; none once its agent's gone. |
 | `running_tasks` | array of string |  | The task_ids of background tasks and subagents its agent is running now; none once its agent's gone. |
+| `running_subagents` | array of Subagent |  | The subagents its agent is running now; none once its agent's gone. |
 | `cut` | number/null |  | When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it. |
 | `bot` | BotListing? |  | A Bot's; null for a chat. |
 | `rotated` | number/null |  | A Bot's: when it was last rotated (its conversation archived as a past thread, a new one begun), epoch seconds; null if it never has. A head's copy of its transcript is let go of as it changes. |
@@ -4390,6 +4400,30 @@ Who a message to a session is from, as its host's sender store keeps it (by the 
 | `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
 | `shown` | string |  | What heads show of the message in place of its text: set by the host only (a held answer sent: its shown, its agent having been told more). |
 
+#### Subagent
+
+A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `id` | string | yes | Its Agent call's tool_use_id: what a head knows a subagent by. |
+| `task` | string |  | Its task_id, once its agent's said it: its transcript is `agent-<task>.jsonl`. |
+| `what` | string |  | What it was started for, 80 characters at most. |
+| `kind` | string |  | The kind of subagent, where its call names one. |
+| `since` | number |  | When it started, epoch seconds. |
+| `parent` | string |  | The Agent call of the subagent that started it, if one did. |
+
+#### SubagentDone
+
+What a stretch of a subagent's transcript says it's done.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `tool_uses` | integer |  | Its tool calls. |
+| `total_tokens` | integer |  | The tokens its last reply there had in play: input, cache and output. |
+| `first` | integer |  | When its first message there was (ms since 1970). |
+| `last` | integer |  | When its last message there was (ms since 1970). |
+
 #### SubagentFile
 
 One of a session's subagents' files, from where the client's copy is.
@@ -4402,6 +4436,7 @@ One of a session's subagents' files, from where the client's copy is.
 | `offset` | integer |  | Where data starts. |
 | `next` | integer |  | Where the next read starts. |
 | `data` | string |  | What's new of it, in whole lines (a meta.json whole). |
+| `done` | SubagentDone |  | What its lines before the request's before say it's done (left out unless that was asked). |
 
 #### Tab
 
@@ -4649,7 +4684,7 @@ An error a process on a host's machine had, kept by that host by its fingerprint
 | `file` | string/null |  | The file it was raised in, under the checkout, relative to it. |
 | `line` | integer/null |  | Its line there. |
 | `function` | string/null |  | The function. |
-| `stack` | array of string |  | Its frames (file:line function), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after callback module.Class.method)" alone, the last that ran. |
+| `stack` | array of string |  | Its frames (file:line function, or the function alone where the build carries no line numbers), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after callback module.Class.method)" alone, the last that ran. |
 | `count` | integer | yes | Times it happened. |
 | `first` | number | yes | When it first happened, in seconds since the epoch. |
 | `last` | number | yes | When it last happened. |
@@ -4710,12 +4745,12 @@ What a process holds of one kind, in a memory snapshot: one of an app's or the h
 
 #### TelemetryLine
 
-A line of code the line profiler timed.
+A line of code the line profiler timed, or a whole function where the build it runs carries no line numbers (a released host's).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `file` | string | yes | Its file: under the checkout, relative to it. |
-| `line` | integer | yes | Its line number. |
+| `file` | string | yes | Its file: under the checkout, relative to it; empty for a whole function. |
+| `line` | integer | yes | Its line number; 0 for a whole function. |
 | `function` | string | yes | The function it's in. |
 | `code` | string/null |  | The line's text, stripped. |
 | `hits` | integer | yes | Times it ran. |

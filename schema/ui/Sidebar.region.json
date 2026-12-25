@@ -9,7 +9,6 @@
   ],
   "code": [
     "Home.kt:startedElsewhere",
-    "Home.kt:OpenFolder",
     "Inbox.kt:InboxRow"
   ],
   "copy": [
@@ -145,15 +144,10 @@
           "does": "With this machine picked beside New session: a folder chooser opens; the open chat, if it's had a message, is this machine's and may be written in (not archived or read-only), carries on in the folder picked, as /cd does (any agent: its host starts it again there, resumed; at a turn, a note says to wait), else the folder picked gets a new, blank chat here. With another host picked: a dialog \"Open a folder on <host>\" over the window, with a path field (starting as the folder last used on that host, else its home; ~ means its home) and under it a list, 240 tall, of the host's folders as the field is typed (read from the host with list_dir): .. (the folder above) first, then the folders in the folder typed, else those of its parent whose names begin with the path's last part (hidden ones only once that part begins with a dot), by name; clicking one puts its path in the field, with a /, and lists its folders. Keys in the path field, as file choosers and shells have them: Tab puts in the one folder the path's last part begins (with a /, so its folders are listed), else as much as every folder it begins shares, else rings the bell, and never leaves the field (waiting for the folders if they're still being listed); Up and Down pick a folder in the list (Down first picks the first folder past ..), and Enter with one picked goes into it; Alt+Up or Cmd+Up goes to the folder above the one listed; Alt+Down or Cmd+Down goes into the one picked, else the only one listed; Alt+Home or Cmd+Shift+H goes home; Ctrl+H, Alt+. or Cmd+Shift+. shows or hides hidden folders. Cancel and Open (suggested; Enter with none picked too): Open opens a new, blank chat on that host in that folder at once, as New session does, and keeps the folder as the host's last. If that host is gone, deactivated or not known, nothing opens and a toast says why (its banner text)."
         }
       ],
-      "phone": {
-        "does": "Always the \"Open a folder on <host>\" step, for whichever host is picked; tapping a folder in its list is clicking it, and Back goes back out of the folders gone into (tapped, or by Enter, Alt+Up, Alt+Down or Alt+Home) one at a time before it closes the step, as Android's folder picker has it. A hardware keyboard's keys are the desktop's, Meta for Cmd",
-        "why": "The phone's chats are all on hosts; it has no folder chooser of its own",
-        "decided": "2026-11-22"
-      },
       "decisions": [
         {
           "said": "Look up other file managers' keybindings for Open Folder, desktop and mobile: things like Tab taking the only match don't work well (paraphrased)",
-          "rule": "Every app's \"Open a folder on <host>\" step takes the keys file choosers and shells share: Tab completes (GTK's location bar, bash), Up/Down and Enter pick and go into a folder (GTK's location bar, Finder's Go to Folder), Alt+Up / Cmd+Up goes up (Nautilus, Dolphin, GTK; Finder), Alt+Down / Cmd+Down goes in, Alt+Home / Cmd+Shift+H goes home, Ctrl+H / Alt+. / Cmd+Shift+. shows hidden folders (Nautilus, GTK; Dolphin; Finder); on the phone Back steps back out of folders before closing (Android's folder picker)",
+          "rule": "Every app's \"Open a folder on <host>\" step takes the keys file choosers and shells share: Tab completes (GTK's location bar, bash), Up/Down and Enter pick and go into a folder (GTK's location bar, Finder's Go to Folder), Alt+Up / Cmd+Up goes up (Nautilus, Dolphin, GTK; Finder), Alt+Down / Cmd+Down goes in, Alt+Home / Cmd+Shift+H goes home, Ctrl+H / Alt+. / Cmd+Shift+. shows hidden folders (Nautilus, GTK; Dolphin; Finder)",
           "decided": "2026-11-27",
           "source": [
             {
@@ -214,7 +208,7 @@
         }
       ],
       "phone": {
-        "does": "The same row on home, under Open folder… and over Search sessions; tapping it opens the Inbox as a screen of its own, Back returns home",
+        "does": "The same row on home, under New session and over Search sessions; tapping it opens the Inbox as a screen of its own, Back returns home",
         "why": "One column at a time on a phone",
         "decided": "2026-11-27"
       },
@@ -505,7 +499,7 @@
         },
         {
           "name": "Bot row",
-          "shows": "For a session on a host that is a Bot (top level only, its host reachable; a Bot whose host is gone is a session row showing its name, dimmed, with the crossed-out cloud): twice a chat's height: a round avatar with the Bot's picture (its initials until it has one), 32px against the name's 12px text (8px from the name), set into the page: see README's A picture is set into the page, the Bot's name in bold on one line, a \"held\" tag if any, the status dot. The tree line to the chats under it starts under its picture (see Fork nesting). A Bot has only its Name: the row never shows its chat's title or any second line. Bots are listed first in the list with no header, the last used first, each with what is under it (its forks and threads, whatever host). By date, Bots are among the chats by time. Tooltip: name; folder; \"On <host> (<address>)\"; held; \"Group <name>\"; worktree (never the chat's title).",
+          "shows": "For a session on a host that is a Bot (top level only, its host reachable; a Bot whose host is gone is a session row showing its name, dimmed, with the crossed-out cloud): twice a chat's height: a round avatar with the Bot's picture (its initials until it has one), 32px against the name's 12px text (8px from the name), set into the page: see README's A picture is set into the page, the Bot's name in bold on one line, a \"held\" tag if any, a zzz if its subscription is disabled, the status dot, its name greyed as a session row's is (its host deactivated, with no dot; its subscription disabled). The tree line to the chats under it starts under its picture (see Fork nesting). A Bot has only its Name: the row never shows its chat's title or any second line. Bots are listed first in the list with no header, the last used first, each with what is under it (its forks and threads, whatever host). By date, Bots are among the chats by time. Tooltip: name; folder; \"On <host> (<address>)\"; held; \"Group <name>\"; worktree (never the chat's title).",
           "copy": [
             "sidebar.bot",
             "sidebar.held",
@@ -561,7 +555,7 @@
     },
     {
       "name": "Daemon restart toast",
-      "shows": "Not in the sidebar: a toast over the window in front (a snackbar over the phone's home screen), one per host keeping a daemon restart, This Mac's first, each named \"<host>: …\" when there's more than one: \"Restarting the daemon once N things are done\", kept up as that changes, or \"Daemon restart paused\" while any app shows what it waits for or a See Thread from it is being looked at; Details, and the toast's close button. Each pending restart is toasted once, in the window in front, for 10 s; after See Thread it's toasted again till dismissed.",
+      "shows": "Not in the sidebar: a toast over the window in front (a snackbar over the phone's home screen), one per host keeping a daemon restart, This Mac's first, each named \"<host>: …\" when there's more than one: \"Restarting the daemon once N things are done\", kept up as that changes, or \"Daemon restart paused\" while any app shows what it waits for; Details, and the toast's close button. Each pending restart is toasted once, in the window in front, for 10 s. After See Thread the desktop shows no toast: the health light is lit, its list saying \"Daemon restart paused\" with Details (HealthLight); the phone's snackbar is shown again till dismissed.",
       "copy": [
         "hosts.restart_waiting",
         "hosts.restart_paused",
@@ -586,11 +580,11 @@
       "actions": [
         {
           "by": "click Details",
-          "does": "Opens the restart dialog, \"Restart <host>\", the same one ☰ → Mesh's Restart… opens for any host, read from that host itself (the wire's restart_status), every 2 seconds while it's open. Over the rows, dim: the version waiting, that Force Restart stops what's listed, how many of those listed are terminals nobody has open (a restart doesn't wait for them, and ends them), and how many chats' turns it cuts short; something the asker's access rules there don't let them see has a row without its name; a host whose access rules don't let the asker restart it says so and offers neither Restart nor Force Restart; one on code older than the question lists what its info says a restart waits for and says what it can't tell, or, with none waiting there, that it can't say what's running, not that nothing is; Cancel closes it. A row for each chat running a command (a terminal icon, the chat's title, or its Bot's name), each task running (a play icon, the task's name; one waiting for input, the hourglass in the warning colour, its tooltip saying so), each agent run for a chat on another host (a gear icon, the model) and each terminal someone's attached to (a keyboard icon, its title), or \"Nothing running\"; See Thread on each row that has a chat this app can open (Record opens none); a pending restart is paused while it's open. The rows are one rounded list ending at its last row, a rule only between rows. On desktop each row is one line: a title too long is cut with … and shown in full in its tooltip. Restart (suggested) lets go of the pause, and the daemon restarts once nothing is running; Force Restart (destructive) restarts it now, what's running stopped, turns cut short and their queued follow-ups sent again once it's back. Closing it lets go of the pause (only while the restart is still pending). See Thread closes it and shows that chat, run page or terminal, the restart still paused, and the toast back reading \"Daemon restart paused\"; dismissing that toast, or the window closing, lets go of it. On the phone the pause is sent again as its connection comes back while it's open, and let go of as it leaves the screen without See Thread."
+          "does": "Opens the restart dialog, \"Restart <host>\", the same one ☰ → Mesh's Restart… opens for any host, read from that host itself (the wire's restart_status), every 2 seconds while it's open. Over the rows, dim: the version waiting, that Force Restart stops what's listed, how many of those listed are terminals nobody has open (a restart doesn't wait for them, and ends them), and how many chats' turns it cuts short; something the asker's access rules there don't let them see has a row without its name; a host whose access rules don't let the asker restart it says so and offers neither Restart nor Force Restart; one on code older than the question lists what its info says a restart waits for and says what it can't tell, or, with none waiting there, that it can't say what's running, not that nothing is; Cancel closes it. A row for each chat running a command (a terminal icon, the chat's title, or its Bot's name), each task running (a play icon, the task's name; one waiting for input, the hourglass in the warning colour, its tooltip saying so), each agent run for a chat on another host (a gear icon, the model) and each terminal someone's attached to (a keyboard icon, its title), or \"Nothing running\"; See Thread on each row that has a chat this app can open (Record opens none); a pending restart is paused while it's open. The rows are one rounded list ending at its last row, a rule only between rows. On desktop each row is one line: a title too long is cut with … and shown in full in its tooltip. Restart (suggested) lets go of the pause, and the daemon restarts once nothing is running; Force Restart (destructive) restarts it now, what's running stopped, turns cut short and their queued follow-ups sent again once it's back. Closing it lets go of the pause (only while the restart is still pending). See Thread closes it and shows that chat, run page or terminal, the restart still paused, which the desktop's health light says (its Details opens this again, and closing this or the window lets go of the pause) and on the phone the snackbar back reading \"Daemon restart paused\", dismissing which lets go of it. On the phone the pause is sent again as its connection comes back while it's open, and let go of as it leaves the screen without See Thread."
         },
         {
           "by": "dismiss (or 10 s go by)",
-          "does": "The toast goes and the restart goes on, as after Restart; a See Thread's pause it was showing is let go of"
+          "does": "The toast goes and the restart goes on, as after Restart; on the phone a See Thread's pause it was showing is let go of"
         }
       ],
       "decisions": [
@@ -606,7 +600,7 @@
         },
         {
           "said": "can I click it to go to the thread? There should be a \"See Thread\" button",
-          "rule": "Every app's \"Waiting For\" gives each row a See Thread button: a chat (or the chat elsewhere an agent run is for) opens that chat, a running task opens its run page, an attached terminal opens that terminal. The restart stays paused while the person looks: its toast is back reading \"Daemon restart paused\", and its Details brings back Restart and Force Restart",
+          "rule": "Every app's \"Waiting For\" gives each row a See Thread button: a chat (or the chat elsewhere an agent run is for) opens that chat, a running task opens its run page, an attached terminal opens that terminal. The restart stays paused while the person looks: the desktop's health light (HealthLight), or the phone's snackbar, says \"Daemon restart paused\", and its Details brings back Restart and Force Restart",
           "decided": "2026-11-26",
           "source": [
             {
@@ -642,7 +636,7 @@
         },
         {
           "said": "The pending daemon restart's line shouldn't sit in the bar where Update is: the toast it was before was fine, it only needed a button to open what the restart waits for. Not sure \"Waiting For\" updates as things finish, or stays stuck with the first ones (paraphrased)",
-          "rule": "Every app says a host's pending daemon restart as a toast (the phone's snackbar), never in the Update bar, which keeps only Update. The toast says what the restart waits for, kept up as that changes, with Details, which opens \"Waiting For\" (the restart paused while it's open). It's shown once per pending restart, in the window in front, and goes as toasts do (10 s, or dismissed): the restart goes on, as after Restart. After See Thread the toast is back, \"Daemon restart paused\", till it's dismissed (that pause let go of) or Details is clicked. \"Waiting For\" and the toast are drawn again as the host says what the restart waits for (the host looks every 500 ms and pushes its info when that changes), so a chat's command or a task's run ending takes its row away and the count down",
+          "rule": "Every app says a host's pending daemon restart as a toast (the phone's snackbar), never in the Update bar, which keeps only Update. The toast says what the restart waits for, kept up as that changes, with Details, which opens \"Waiting For\" (the restart paused while it's open). It's shown once per pending restart, in the window in front, and goes as toasts do (10 s, or dismissed): the restart goes on, as after Restart. After See Thread the phone's snackbar is back, \"Daemon restart paused\", till it's dismissed (that pause let go of) or Details is clicked; the desktop's health light says it instead, with Details. \"Waiting For\" and the toast are drawn again as the host says what the restart waits for (the host looks every 500 ms and pushes its info when that changes), so a chat's command or a task's run ending takes its row away and the count down",
           "decided": "2026-11-26",
           "source": [
             {
@@ -674,12 +668,13 @@
     },
     {
       "name": "Update bar",
-      "shows": "At the very foot, under a rule from the list, whenever a newer version is there, whether or not Auto restart on update is on: a flat button \"Update\" at the left. Tooltip: \"Waiting for:\" with bullet lines of what an automatic restart waits for, or \"A new version is ready\". Shown in every window, one opened after the version was found too. A newer version that can't be restarted onto says why in dim text in place of the button: \"Local changes in the checkout\", \"Can't fast-forward\" or \"The new version didn't start\". A checkout on a branch other than main, or following no upstream, is offered only what its upstream moved, never its own commits.",
+      "shows": "At the very foot, under a rule from the list, whenever a newer version is there, whether or not Auto restart on update is on: a flat button \"Update\" at the left. Tooltip: \"Waiting for:\" with bullet lines of what an automatic restart waits for, or \"A new version is ready\". Shown in every window, one opened after the version was found too. A newer version that can't be restarted onto says why in dim text in place of the button: \"Local changes in the checkout\", \"Can't fast-forward\", \"The new version didn't start\" or, for one from the site that crashed as it started and was put back, \"Baude 0.1.2 didn't start here: still on 0.1.1\" with Retry, which offers it again. A checkout on a branch other than main, or following no upstream, is offered only what its upstream moved, never its own commits.",
       "copy": [
         "update_bar.update",
         "update_bar.why_dirty",
         "update_bar.why_diverged",
         "update_bar.why_broken",
+        "update_bar.why_crashed",
         "update_bar.waiting_for",
         "update_bar.ready"
       ],
@@ -738,7 +733,7 @@
     },
     {
       "name": "Status dot",
-      "shows": "A small round dot at the right of each row (also in Bot rows), same size as the icon size set in Settings → Size. Working: grey (the text colour at 55% strength) and pulsing, tooltip \"Working\". Waiting: yellow (#e5a50a), tooltip \"Waiting for your answer\" (a question or permission prompt needs an answer). Done: blue (#3584e4), tooltip \"Finished — waiting for input\" (the turn finished, waiting for your next message). Inactive: not drawn at all. The open session's dot follows the live chat. For other sessions on this machine: working while another program is mid-turn in the file, waiting if it asks, done for a minute after its last write, else inactive; mid-turn but silent 10 minutes counts as inactive. For a session on a host: as that host last said (working, waiting); between turns, done (blue) while its last turn's end hasn't been seen on any head of the mesh (its host's listing: ended, not seen), else inactive; inactive while the host is gone. The open session on a host is the same: done till its turn's end is seen, here or on any other head.",
+      "shows": "A small round dot at the right of each row (also in Bot rows), same size as the icon size set in Settings → Size. Working: grey (the text colour at 55% strength) and pulsing, tooltip \"Working\". Waiting: yellow (#e5a50a), tooltip \"Waiting for your answer\" (a question or permission prompt needs an answer, or a restart cut its last turn short). Done: blue (#3584e4), tooltip \"Finished — waiting for input\" (the turn finished, waiting for your next message). Inactive: not drawn at all. The open session's dot follows the live chat. For other sessions on this machine: working while another program is mid-turn in the file, waiting if it asks, done for a minute after its last write, else inactive; mid-turn but silent 10 minutes counts as inactive. For a session on a host: as that host last said (working, waiting); between turns, done (blue) while its last turn's end hasn't been seen on any head of the mesh (its host's listing: ended, not seen), else inactive; inactive while the host is gone. The open session on a host is the same: done till its turn's end is seen, here or on any other head.",
       "decisions": [
         {
           "said": "If I see a bot message anywhere on the mesh, the notification should disappear / Specificlly, the notiifaction shoulddisappear from my phone",
@@ -847,7 +842,7 @@
       ]
     },
     {
-      "name": "New session form (a dialog of host, folder, group, prompt, model, effort and mode: the desktop's from a folder's + on another host, or on this machine while a new chat here wouldn't be listed; the phone's from a folder's + and Open folder…)",
+      "name": "New session form (a dialog of host, folder, group, prompt, model, effort and mode: the desktop's from a folder's + on another host, or on this machine while a new chat here wouldn't be listed; the phone's from a folder's +)",
       "apps": [
         "baude",
         "phone"
@@ -865,6 +860,19 @@
         {
           "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
           "message": "751b7f5b-1334-4706-9f63-ff1cc661336e"
+        }
+      ]
+    },
+    {
+      "name": "Open folder… (a step to pick a folder on the host, then a blank chat in it)",
+      "apps": [
+        "phone"
+      ],
+      "why": "On the owner's list for the phone's home. A folder's + starts a chat there.",
+      "decided": "2026-12-13",
+      "source": [
+        {
+          "issue": "BaudeInternal#647"
         }
       ]
     },
@@ -922,7 +930,7 @@
     },
     {
       "said": "(BaudeInternal#540, paraphrased) Open Folder should change the working folder of the chat you're in, for every agent",
-      "rule": "Baude's Open folder (this machine picked) carries the open chat on in the folder picked (the host's set_cwd, /cd's: any agent, started again there and resumed) once it's had a message and may be written in; otherwise, and on another host or the phone's home (no chat open there), it starts a new chat in the folder.",
+      "rule": "Baude's Open folder (this machine picked) carries the open chat on in the folder picked (the host's set_cwd, /cd's: any agent, started again there and resumed) once it's had a message and may be written in; otherwise, and on another host, it starts a new chat in the folder.",
       "decided": "2026-12-02",
       "source": [
         {

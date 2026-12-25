@@ -1050,6 +1050,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-agentdone"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "baude-bundled-themes"
 version = "0.1.0"
 dependencies = [
@@ -1076,13 +1085,18 @@ version = "0.1.0"
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "baude-children",
  "baude-git",
  "baude-kube",
  "baude-mcp",
+ "baude-pipe",
  "baude-providers",
  "baude-telemetry",
+ "baude-wire",
+ "client-core",
  "daemon-core",
+ "image",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1145,6 +1159,8 @@ name = "baude-pipe"
 version = "0.1.0"
 dependencies = [
  "sha1_smol",
+ "tempfile",
+ "tokio",
  "windows-sys 0.59.0",
 ]
 
@@ -1963,6 +1979,7 @@ dependencies = [
  "aes-gcm",
  "backon",
  "base64 0.22.1",
+ "baude-agentdone",
  "baude-bundled-themes",
  "baude-children",
  "baude-clears",
@@ -1990,6 +2007,7 @@ dependencies = [
  "imagesize 0.13.0",
  "jiff 0.2.46",
  "js-sys",
+ "libc",
  "libloading",
  "lsp-types",
  "markup5ever_rcdom",
@@ -2000,6 +2018,7 @@ dependencies = [
  "notify-debouncer-mini",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "pbkdf2",
@@ -2010,6 +2029,7 @@ dependencies = [
  "regex-lite",
  "resvg 0.45.1",
  "rusqlite",
+ "rustc-demangle",
  "rustix 1.1.6",
  "security-framework",
  "serde",
@@ -2747,9 +2767,11 @@ dependencies = [
 name = "daemon-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "backtrace",
  "base64 0.22.1",
  "baude-accounts",
+ "baude-agentdone",
  "baude-bundled-themes",
  "baude-children",
  "baude-clears",
@@ -2773,6 +2795,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "indexmap",
  "io-kit-sys",
  "jiff 0.2.46",
  "libc",
@@ -3573,6 +3596,17 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "fancy-regex"
 version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
@@ -3913,6 +3947,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-web-kit",
  "openh264",
  "pulldown-cmark",
@@ -3926,6 +3961,9 @@ dependencies = [
  "tokio",
  "ureq 3.6.0",
  "webkit2gtk",
+ "webview2-com",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
  "x11-dl",
  "x11rb",
 ]
@@ -5373,7 +5411,6 @@ dependencies = [
  "enum-iterator",
  "gpui",
  "html5ever 0.27.0",
- "include_dir",
  "indoc",
  "itertools 0.13.0",
  "lb-wry",
@@ -5403,6 +5440,7 @@ dependencies = [
  "tree-sitter-json",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-sum-tree",
 ]
 
@@ -8875,9 +8913,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
 ]
@@ -10685,7 +10726,9 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "regex",
+ "rusqlite",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -12650,6 +12693,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "656b45c05d95a5704399aeef6bd0ddec7b2b3531b7c9e900abbf7c4d2190c925"
 dependencies = [
  "bincode",
+ "fancy-regex 0.16.2",
  "flate2",
  "fnv",
  "once_cell",

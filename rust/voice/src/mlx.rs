@@ -1,5 +1,6 @@
 //! MLX Audio is an optional inference runtime on the same Mac. Own its
 //! lifetime, do not forward via proxies, and never follow a redirect with audio.
+use client_core::copy::say;
 use super::*;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -8,6 +9,19 @@ use std::time::Duration;
 
 pub(super) const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
 pub(super) const WHISPER: &str = "whisper-base.en-asr-8bit";
+
+/// Runs the server named after it, until its input ends. Only the app holds the other end, so it stops with the app
+/// however that goes: quit in the middle of a dictation (nothing is dropped then), replaced by an update, or crashed.
+const WITH_THE_APP: &str = "
+import os, runpy, sys, threading
+def watch():
+    while os.read(0, 1):
+        pass
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name='__main__')
+";
 
 pub struct Service {
     child: Child,
@@ -37,9 +51,11 @@ impl Service {
         }
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
-        let program = dir.join("mlx/bin/mlx_audio.server");
+        let (python, program) = (dir.join("mlx/bin/python"), dir.join("mlx/bin/mlx_audio.server"));
         drop(listener);
-        let child = Command::new(&program)
+        let child = Command::new(&python)
+            .args(["-c", WITH_THE_APP])
+            .arg(&program)
             .args([
                 "--host",
                 "127.0.0.1",
@@ -50,11 +66,11 @@ impl Service {
             ])
             .current_dir(dir)
             .env("HF_HUB_OFFLINE", "1")
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("Could not start MLX Audio ({})", program.display()))?;
+            .with_context(|| say("speech.mlx_not_run", &[("program", python.display().to_string().into())]))?;
         let mut service = Self {
             child,
             said: Default::default(),
@@ -75,17 +91,17 @@ impl Service {
         })?;
         for _ in 0..600 {
             if events.is_closed() {
-                bail!("Call ended")
+                bail!(say("speech.mlx_ended", &[]))
             }
             if let Some(why) = service.stopped() {
-                bail!("MLX Audio could not start: {why}")
+                bail!(say("speech.mlx_not_started", &[("why", why.to_string().into())]))
             }
             if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
                 return Ok(service);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        bail!("Timed out starting MLX Audio")
+        bail!(say("speech.mlx_timed_out", &[]))
     }
     /// Why it's not running any more, if it isn't: its last words, else how it ended.
     fn stopped(&mut self) -> Option<String> {
@@ -104,8 +120,8 @@ impl Service {
     }
     pub fn transcribe(&mut self, input: picker::Input, samples: &[f32]) -> Result<String> {
         self.endpoint.transcribe(input, samples).map_err(|e| match self.stopped() {
-            Some(why) => anyhow::anyhow!("MLX Audio stopped: {why}"),
-            None => e.context("MLX Audio could not write this phrase"),
+            Some(why) => anyhow::anyhow!(say("speech.mlx_stopped", &[("why", why.to_string().into())])),
+            None => e.context(say("speech.mlx_phrase", &[])),
         })
     }
 }
@@ -243,15 +259,21 @@ mod starting {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn failure(server: Option<&str>) -> (String, bool) {
+    /// A folder with MLX Audio in it: `python`, what runs it, and `server`, its program.
+    fn installed(python: &str, server: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("mlx/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("python"), "data").unwrap();
+        std::fs::write(bin.join("python"), python).unwrap();
+        std::fs::set_permissions(bin.join("python"), PermissionsExt::from_mode(0o755)).unwrap();
         if let Some(text) = server {
             std::fs::write(bin.join("mlx_audio.server"), text).unwrap();
-            std::fs::set_permissions(bin.join("mlx_audio.server"), PermissionsExt::from_mode(0o755)).unwrap();
         }
+        dir
+    }
+
+    fn failure(python: &str, server: Option<&str>) -> (String, bool) {
+        let dir = installed(python, server);
         let (events, _kept) = mpsc::unbounded_channel();
         let why = Service::start_in(dir.path(), &events).err().expect("it can't start");
         (format!("{why:#}"), why.is::<Missing>())
@@ -259,15 +281,39 @@ mod starting {
 
     #[test]
     fn missing_only_when_its_files_are() {
-        assert_eq!(failure(None), ("MLX Audio isn't installed. Install it in Settings → Dependencies → Voice".into(), true));
+        assert_eq!(failure("data", None), ("MLX Audio isn't installed. Install it in Settings → Dependencies → Voice".into(), true));
         // (there, and still "No such file or directory": the program it's a script for isn't)
-        let (why, missing) = failure(Some("#!/nowhere/python\n"));
+        let (why, missing) = failure("#!/nowhere/python\n", Some("data"));
         assert!(!missing && !why.contains("nstall"), "{why}");
-        assert!(why.starts_with("Could not start MLX Audio (") && why.contains("mlx/bin/mlx_audio.server"), "{why}");
+        assert!(why.starts_with("Could not start MLX Audio (") && why.contains("mlx/bin/python"), "{why}");
         assert!(why.ends_with("No such file or directory (os error 2)"), "{why}");
-        let (why, missing) = failure(Some("#!/bin/sh\necho 'No module named mlx' >&2\nexit 1\n"));
+        let (why, missing) = failure("#!/bin/sh\necho 'No module named mlx' >&2\nexit 1\n", Some("data"));
         assert_eq!((why.as_str(), missing), ("MLX Audio could not start: No module named mlx", false));
-        let (why, _) = failure(Some("#!/bin/sh\nexit 3\n"));
+        let (why, _) = failure("#!/bin/sh\nexit 3\n", Some("data"));
         assert_eq!(why, "MLX Audio could not start: exit status: 3");
+    }
+
+    /// The app gone with nothing dropped (quit in the middle of a dictation) left it running for good.
+    #[test]
+    fn stops_when_the_app_is_gone() {
+        let server = "import socket, sys, time
+assert sys.argv[1:3] == ['--host', '127.0.0.1'], sys.argv
+held = socket.create_server((sys.argv[2], int(sys.argv[4])))
+time.sleep(600)
+";
+        let dir = installed("#!/bin/sh\nexec python3 \"$@\"\n", Some(server));
+        let (events, _kept) = mpsc::unbounded_channel();
+        let mut service = Service::start_in(dir.path(), &events).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(service.child.try_wait().unwrap().is_none(), "it runs while the app does");
+        // (what the system does with an app's end of it, however the app went)
+        drop(service.child.stdin.take());
+        for _ in 0..100 {
+            if service.child.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("still running 10 s after the app went");
     }
 }

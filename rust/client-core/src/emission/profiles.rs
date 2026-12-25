@@ -10,18 +10,14 @@ use std::{
     sync::Mutex,
 };
 
-#[cfg(unix)]
-use serde::Deserialize;
-use serde::{Serialize, de::DeserializeOwned};
-use sha1::{Digest, Sha1};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 pub use super::protocol::Profile;
-// (a profile's socket's replies: Unix's only)
-#[cfg(unix)]
-use super::protocol::{ErrorReply, OkReply, OpenRequest};
+use crate::lines::{Asked, Server};
 use super::protocol::{
-    OpenPagesData, OpenPagesFile, ProfileEntry, ProfilesFileRead,
+    ErrorReply, OkReply, OpenPagesData, OpenPagesFile, OpenRequest, ProfileEntry, ProfilesFileRead,
     ProfilesFileWrite, TrackingFile,
 };
 
@@ -85,16 +81,14 @@ fn write_profiles(items: &[Profile]) -> std::io::Result<()> {
 /// profiles.json changed by one process at a time (a read, then a write).
 fn changing<T>(f: impl FnOnce() -> T) -> T {
     let _ = fs::create_dir_all(data_home());
-    #[cfg(unix)]
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(data_home().join("profiles.lock"));
-    #[cfg(unix)]
     if let Ok(file) = &lock {
-        let _ = rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive);
+        let _ = file.lock();
     }
     f()
 }
@@ -129,6 +123,62 @@ pub fn add_profile(name: &str) -> String {
         }
         profile_id(name).unwrap_or_default()
     })
+}
+
+/// A browser pane's profile, by its number.
+fn pane_name(n: u32) -> String {
+    format!("Browser pane {n}")
+}
+
+/// Where a pane's profile named by its window's number inside the program goes among them: "Frame 4294967297 · 1", and
+/// after all of those "Frame 4294967297 · 1 · 2" (a second Baude's, open beside the first). (Those numbers are all over 32 bits: a person's own "Frame 2 · 1"
+/// isn't one.)
+fn old_pane(name: &str) -> Option<(u32, u64, u32)> {
+    let mut parts = name.strip_prefix("Frame ")?.split(" · ");
+    let window = parts.next()?.parse().ok().filter(|w| *w > u64::from(u32::MAX))?;
+    let slot = parts.next()?.parse().ok()?;
+    let more = parts.next().map_or(Some(1), |m| m.parse().ok())?;
+    parts.next().is_none().then_some((more, window, slot))
+}
+
+/// The panes' profiles named by a window's number given names a person can read, in the same order; each keeps its id,
+/// so its cookies and logins.
+fn name_old_panes() {
+    if !read_profiles().iter().any(|p| old_pane(&p.name).is_some()) {
+        return;
+    }
+    changing(|| {
+        let mut items = read_profiles();
+        let mut old: Vec<_> = items.iter().enumerate().filter_map(|(i, p)| Some((old_pane(&p.name)?, i))).collect();
+        old.sort_unstable();
+        for (_, i) in old {
+            let name = (1..).map(pane_name).find(|n| items.iter().all(|p| p.name != *n));
+            items[i].name = name.unwrap_or_default();
+        }
+        let _ = write_profiles(&items);
+    });
+}
+
+/// The profile a browser pane of a Baude window opens with, its lock taken: name and id. The lowest numbered no other
+/// pane has, in this process or another, so a pane finds the sign-ins it had. None: none can be locked.
+pub fn pane_profile() -> Option<(String, String)> {
+    name_old_panes();
+    let mut refused = 0;
+    for name in (1..).map(pane_name) {
+        let had = profile_id(&name);
+        let new = had.is_none();
+        let id = had.unwrap_or_else(|| add_profile(&name));
+        let taken = held().contains(&id);
+        if !taken && lock_profile(&id) {
+            return Some((name, id));
+        }
+        // (one just made: another Baude was that quick, or no lock can be made here at all)
+        refused += u32::from(new);
+        if refused == 3 {
+            break;
+        }
+    }
+    None
 }
 
 pub fn bot_profile_id(bot_id: &str) -> String {
@@ -202,21 +252,57 @@ pub fn lock_profile(pid: &str) -> bool {
     }
     let folder = data_home().join("profiles");
     let _ = fs::create_dir_all(&folder);
-    let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(folder.join(format!("{pid}.lock")))
-    else {
-        return false;
-    };
-    #[cfg(unix)]
-    if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
-        return false;
-    }
+    let Some(file) = locked(&folder.join(format!("{pid}.lock"))) else { return false };
     held.insert(pid.into(), file);
     true
+}
+
+/// The profiles this process has the locks of.
+pub fn held() -> Vec<String> {
+    HELD.lock().expect("locks").iter().flatten().map(|(pid, _)| pid.clone()).collect()
+}
+
+/// The file, locked for as long as it's open; None: it's locked already, or can't be made.
+fn locked(path: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// The home socket (what a host asks to show a Bot's browser in Baude), served by one live Baude of those it could be
+/// asked of: its place is held, by a lock beside it, till this is dropped or its process goes.
+pub struct AtHome {
+    // (let go of first: whoever has the place next finds no socket there)
+    socket: Server,
+    _place: fs::File,
+}
+
+impl AtHome {
+    /// Served at path, unless another live Baude has it (Ok(None)). One from before its place was held has no lock: its
+    /// socket's answered to.
+    fn take(path: &Path, asked: &UnboundedSender<Asked>) -> std::io::Result<Option<Self>> {
+        // (nothing's beside a pipe: with the profiles)
+        #[cfg(windows)]
+        let beside = if path.starts_with(r"\\.\pipe") { data_home().join("home.lock") } else { path.with_extension("lock") };
+        #[cfg(unix)]
+        let beside = path.with_extension("lock");
+        let Some(place) = locked(&beside) else { return Ok(None) };
+        if baude_pipe::answers(path) {
+            return Ok(None);
+        }
+        let socket = Server::listen(path.to_owned(), "baude-home", asked.clone())?;
+        Ok(Some(Self { socket, _place: place }))
+    }
+
+    /// Served here from now on if it can be: called again every so often, as another Baude's may go, or one from before
+    /// its place was held may have put its own socket over this one.
+    pub fn keep(this: &mut Option<Self>, path: &Path, asked: &UnboundedSender<Asked>) -> std::io::Result<()> {
+        if this.as_ref().is_none_or(|home| !home.socket.in_place()) {
+            *this = None;
+            *this = Self::take(path, asked)?;
+        }
+        Ok(())
+    }
 }
 
 pub fn unlock_profile(pid: &str) {
@@ -262,8 +348,8 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
-/// Shell windows in opening order. The first eligible window hosts each Bot. The listener and
-/// its tasks live until the last shell closes, independently of other app windows.
+/// Shell windows in opening order. The first eligible window hosts each Bot. What serves them lives until the last
+/// shell closes, independently of other app windows.
 pub struct HostWindows<W, S> {
     shells: Vec<W>,
     service: Option<S>,
@@ -275,16 +361,16 @@ impl<W, S> HostWindows<W, S> {
     }
 
     pub fn eligible(&self, accepts: impl Fn(&W) -> bool) -> Option<&W> {
-        self.service.as_ref()?;
         self.shells.iter().find(|w| accepts(w))
     }
 
-    pub fn register(&mut self, window: W, serve: impl FnOnce() -> Option<S>) {
-        if self.service.is_none() {
-            self.service = serve();
-        }
-        // A later successful bind serves all windows still open.
+    pub fn register(&mut self, window: W, serve: impl FnOnce() -> S) {
+        self.service.get_or_insert_with(serve);
         self.shells.push(window);
+    }
+
+    pub fn service(&mut self) -> Option<&mut S> {
+        self.service.as_mut()
     }
 
     /// True when the native views must be released, including on a handoff.
@@ -382,24 +468,20 @@ pub fn phone_note(pid: &str, note: &str) -> Option<String> {
 
 /// Where the Emission that has pid's profile takes requests.
 pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
-    let mut sha = Sha1::new();
-    sha.update(format!("{}\0{pid}", data_home().display()).as_bytes());
-    let hex: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let name = format!("{}.sock", &hex[..20]);
-    let runtime = crate::connection::runtime_dir()?;
-    let base = std::path::absolute(runtime.join("emission")).unwrap_or(runtime.join("emission"));
-    let base = if base.join(&name).as_os_str().len() > 100 {
-        #[cfg(unix)]
-        let uid = rustix::process::getuid().as_raw();
-        #[cfg(not(unix))]
-        let uid = 0;
-        PathBuf::from("/tmp").join(format!("emission-{uid}"))
-    } else {
-        base
-    };
-    fs::create_dir_all(&base)?;
+    let key = baude_pipe::profile_key(&data_home(), pid);
+    #[cfg(windows)]
+    return baude_pipe::profile_pipe(&key);
     #[cfg(unix)]
     {
+        let name = format!("{key}.sock");
+        let runtime = crate::connection::runtime_dir()?;
+        let base = std::path::absolute(runtime.join("emission")).unwrap_or(runtime.join("emission"));
+        let base = if base.join(&name).as_os_str().len() > 100 {
+            PathBuf::from("/tmp").join(format!("emission-{}", rustix::process::getuid().as_raw()))
+        } else {
+            base
+        };
+        fs::create_dir_all(&base)?;
         // (a folder in /tmp another user could have made first: this user's own and closed to others, or none)
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let meta = fs::symlink_metadata(&base)?;
@@ -410,41 +492,177 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
             ));
         }
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700))?;
+        Ok(base.join(name))
     }
-    Ok(base.join(name))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Tried again till it's so, as a window tries for the home socket: a program another test is starting holds a place
+    /// let go of here a moment longer.
+    fn in_time(mut ok: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
+    }
+
+    /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
+    /// does till its input ends.
+    #[test]
+    fn a_second_process_at_home() {
+        let Some(at) = std::env::var_os("BAUDE_TEST_HOME") else { return };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let home = AtHome::take(&std::path::PathBuf::from(at).join("home.sock"), &tx).unwrap();
+        println!("\nhas it: {}", home.is_some());
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    /// Run again as a process with a data folder of its own by the test below.
+    #[test]
+    fn panes_in_a_data_folder_of_its_own() {
+        if std::env::var_os("BAUDE_TEST_PANES").is_none() {
+            return;
+        }
+        // (two panes' as they were called, a second Baude's, out of order, and a person's own profile)
+        let ids: Vec<_> = ["Frame 4294967297 · 1 · 2", "Frame 4294967297 · 2", "Frame 2 · 1", "Frame 4294967297 · 1"].map(add_profile).into();
+        let first = pane_profile().unwrap();
+        assert_eq!(first, ("Browser pane 1".into(), ids[3].clone()), "the first pane has the sign-ins it had");
+        assert_eq!(pane_profile().unwrap(), ("Browser pane 2".into(), ids[1].clone()));
+        assert_eq!(profile_id("Browser pane 3"), Some(ids[0].clone()));
+        assert_eq!(profile_id("Frame 2 · 1"), Some(ids[2].clone()), "a name a person gave is theirs");
+        unlock_profile(&first.1);
+        assert_eq!(pane_profile(), Some(first), "closed and opened again, it's the same one");
+        // (the third is another Baude's)
+        let _other = locked(&data_home().join("profiles").join(format!("{}.lock", ids[0]))).unwrap();
+        assert_eq!(pane_profile().unwrap().0, "Browser pane 4");
+        println!("\nchecked");
+    }
+
+    /// Given browser panes' profiles named by their windows' numbers, when panes are opened, then they're "Browser pane
+    /// 1", 2… with the sign-ins they had, and never one another pane or Baude has open (BaudeInternal#827).
+    #[test]
+    fn a_browser_pane_has_a_readable_profile_and_keeps_its_sign_ins() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["panes_in_a_data_folder_of_its_own", "--nocapture"])
+            .env("BAUDE_TEST_PANES", "1")
+            .env("XDG_DATA_HOME", temp.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("checked"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn a_live_processs_home_socket_isnt_taken_and_is_once_its_gone() {
+        use std::{io::{BufRead, BufReader}, process::{Child, Command, Stdio}};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("home.sock");
+        let start = || -> (Child, bool) {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["a_second_process_at_home", "--nocapture"])
+                .env("BAUDE_TEST_HOME", temp.path())
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let said = BufReader::new(child.stdout.as_mut().unwrap()).lines().map_while(Result::ok).find_map(|l| l.strip_prefix("has it: ").map(|l| l == "true"));
+            (child, said.unwrap())
+        };
+        let end = |mut child: Child| {
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        };
+        let reached = || baude_pipe::answers(&path);
+        let (mut first, has) = start();
+        assert!(has && reached());
+        let (second, has) = start();
+        assert!(!has, "the first's alive");
+        end(second);
+        assert!(reached(), "the first is still where it's looked for");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ours = None;
+        AtHome::keep(&mut ours, &path, &tx).unwrap();
+        assert!(ours.is_none());
+        // (killed, not closed: its socket file stays, its place doesn't. Its input's held till it's gone: wait closes
+        // it, and a kill that hasn't landed yet would find it closing as it does at its input's end)
+        let input = first.stdin.take();
+        first.kill().unwrap();
+        first.wait().unwrap();
+        drop(input);
+        assert!(!reached(), "it's gone");
+        #[cfg(unix)]
+        assert!(path.exists(), "its socket file stays");
+        AtHome::keep(&mut ours, &path, &tx).unwrap();
+        assert!(ours.is_some() && reached(), "taken the next time it's looked");
+        let (third, has) = start();
+        assert!(!has);
+        end(third);
+        drop(ours);
+        assert!(!reached() && !path.exists());
+        let mut fourth = None;
+        assert!(in_time(|| {
+            let (child, has) = start();
+            if has { fourth = Some(child) } else { end(child) }
+            has
+        }) && reached());
+        end(fourth.unwrap());
+    }
+
+    // (such a Baude never listened on Windows, nor can one take a pipe's name over)
     #[cfg(unix)]
     #[test]
-    fn failed_socket_bind_keeps_the_first_window_for_a_later_listener() {
+    fn a_baude_from_before_the_place_was_held_is_left_its_socket_and_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("home.sock");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
+        let reached = || baude_pipe::answers(&path);
+        let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let taken = |ours: &mut Option<AtHome>| in_time(|| {
+            keep(ours);
+            ours.is_some()
+        });
+        let first = older();
+        keep(&mut ours);
+        assert!(ours.is_none() && reached(), "it was there before");
+        drop(first);
+        assert!(taken(&mut ours));
+        // (it puts its own over ours, and takes that away as it goes)
+        let second = older();
+        keep(&mut ours);
+        assert!(ours.is_none() && reached());
+        drop(second);
+        assert!(!reached());
+        assert!(taken(&mut ours) && reached());
+    }
+
+    #[cfg(unix)] // (what's in the way is a folder that isn't there: a pipe needs none)
+    #[test]
+    fn a_window_shows_a_bots_browser_with_or_without_the_home_socket() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("missing");
-        let path = folder.join("home");
+        let path = folder.join("home.sock");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let bind = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).ok();
+        let serve = || {
+            let mut home = None;
+            (AtHome::keep(&mut home, &path, &tx).is_ok(), home)
+        };
         let mut hosts = HostWindows::new();
-        hosts.register(1, bind);
-        assert!(hosts.eligible(|_| true).is_none());
-        std::fs::create_dir(&folder).unwrap();
-        hosts.register(2, bind);
+        hosts.register(1, serve);
+        assert!(hosts.service().unwrap().1.is_none());
         assert_eq!(hosts.eligible(|_| true), Some(&1));
-        assert!(hosts.close(|w| *w == 2));
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        std::fs::create_dir(&folder).unwrap();
+        AtHome::keep(&mut hosts.service().unwrap().1, &path, &tx).unwrap();
+        assert!(baude_pipe::answers(&path));
         assert!(hosts.close(|_| true));
-        assert!(!path.exists());
+        assert!(!path.exists() && hosts.service().is_none(), "the last window closed");
     }
 
     #[test]
     fn native_host_hands_off_and_releases_the_last_listener() {
         let listener = std::rc::Rc::new(());
         let mut hosts = HostWindows::new();
-        hosts.register(1, || None);
         assert_eq!(hosts.eligible(|_| true), None);
-        hosts.register(2, || Some(listener.clone()));
+        hosts.register(1, || listener.clone());
+        hosts.register(2, || panic!("duplicate listener"));
         assert_eq!(hosts.eligible(|_| true), Some(&1));
         assert!(hosts.close(|w| *w == 1));
         assert_eq!(hosts.eligible(|_| true), Some(&2));
@@ -457,7 +675,7 @@ mod tests {
         assert_eq!(std::rc::Rc::strong_count(&listener), 2);
         assert!(hosts.close(|w| *w == 3));
         assert_eq!(std::rc::Rc::strong_count(&listener), 1);
-        hosts.register(5, || Some(listener.clone()));
+        hosts.register(5, || listener.clone());
         assert!(!hosts.close(|w| *w == 2));
         assert_eq!(hosts.eligible(|_| true), Some(&5));
     }
@@ -596,7 +814,6 @@ pub fn clear_leftovers() {
     }
 }
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ProfileCallReply<Res> {
@@ -604,9 +821,13 @@ enum ProfileCallReply<Res> {
     Ok(Res),
 }
 
+/// Whether an Emission that has pid's profile takes requests here.
+pub fn listening(pid: &str) -> bool {
+    profile_socket(pid).is_ok_and(|path| baude_pipe::answers(&path))
+}
+
 /// msg to the Emission that has pid's profile: its answer, or why there's none (it said what went wrong, or none's
 /// there).
-#[cfg(unix)]
 pub fn call<Req: Serialize, Res: DeserializeOwned>(
     pid: &str,
     msg: &Req,
@@ -629,24 +850,7 @@ pub fn call<Req: Serialize, Res: DeserializeOwned>(
     }
 }
 
-/// (Off Unix, no profile has a socket (lines::Server listens on Unix sockets): none answers, as none's there.)
-#[cfg(not(unix))]
-pub fn call<Req: Serialize, Res: DeserializeOwned>(
-    _pid: &str,
-    _msg: &Req,
-    _timeout: std::time::Duration,
-) -> Result<Res, String> {
-    Err("no browser answers here: its socket is Unix's".to_string())
-}
-
-/// (Off Unix: never taken, as no Emission listens for it.)
-#[cfg(not(unix))]
-pub fn hand_over(_pid: &str, _urls: &[String]) -> bool {
-    false
-}
-
 /// urls opened in the Emission that has pid's profile: whether it took them.
-#[cfg(unix)]
 pub fn hand_over(pid: &str, urls: &[String]) -> bool {
     if crate::links::kept_in().is_some() {
         return false;

@@ -25,6 +25,7 @@ pub struct WryWeb {
     pub title: Rc<RefCell<String>>,
     pub loading: Rc<Cell<bool>>,
     pub failure: RefCell<Option<String>>,
+    activity: super::activity::Activity,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pending: Pending,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -59,6 +60,7 @@ impl WryWeb {
             title: Rc::default(),
             loading: Rc::default(),
             failure: RefCell::new(None),
+            activity: Default::default(),
             pending: Rc::clone(&pending),
             next: Cell::new(0),
         });
@@ -103,7 +105,7 @@ impl WryWeb {
         if let Some(v) = self.view() {
             return snapshot_mac(&v, Some(within));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(v) = self.view() {
             return capture::picture(&v, Some(within));
         }
@@ -231,6 +233,12 @@ impl WryWeb {
 }
 
 impl Web for WryWeb {
+    fn show_activity(&self) {
+        if let Some(view) = self.view() {
+            self.activity.pulse(&view);
+        }
+    }
+
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>> {
         let Some(view) = self.view() else {
             return Box::pin(async { Err("its tab's closed".to_string()) });
@@ -326,7 +334,7 @@ impl Web for WryWeb {
         if let Some(v) = self.view() {
             return snapshot_mac(&v, None);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(v) = self.view() {
             return capture::picture(&v, None);
         }
@@ -536,5 +544,19 @@ pub fn forget_store(profile: &str, done: impl FnOnce(Option<String>) + 'static) 
     let _: () = unsafe { msg_send![store, removeDataStoreForIdentifier: &*id, completionHandler: &*finished] };
 }
 
+/// A picture no bigger than a watcher asked for.
+#[cfg(any(target_os = "linux", windows))]
+fn shrunk(pixels: image::RgbaImage, within: Option<(u32, u32)>) -> image::RgbaImage {
+    match within {
+        Some((w, h)) if pixels.width() > w || pixels.height() > h => {
+            image::DynamicImage::ImageRgba8(pixels).thumbnail(w.max(1), h.max(1)).into_rgba8()
+        }
+        _ => pixels,
+    }
+}
+
 #[cfg(target_os = "linux")]
+mod capture;
+#[cfg(windows)]
+#[path = "web/capture_windows.rs"]
 mod capture;

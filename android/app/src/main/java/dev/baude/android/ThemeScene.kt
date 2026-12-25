@@ -54,6 +54,8 @@ object ThemeScene {
     var view: SceneView? = null
     /** Whether a screen that shows the scene is up, and which shot of it. */
     val shot = mutableStateOf<String?>(null)
+    /** The shot a screen (MainActivity's screen) shows the scene at, or null: it shows none. */
+    fun shotOf(screen: List<String>): String? = when (screen[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null }
     /** What the UI covers (cards, bars): a touch there isn't the scene's. */
     private val covers = HashMap<Any, Rect>()
 
@@ -268,6 +270,7 @@ fun Modifier.sceneTouches(): Modifier = if (ThemeScene.active.value?.scene == nu
             val v = ThemeScene.view ?: continue
             val first = e.changes.firstOrNull() ?: continue
             if (e.type != PointerEventType.Press) continue
+            if (ThemeScene.shot.value == null) continue // (not drawn, as with two panes: nothing of it to touch)
             val at = first.position
             if (ThemeScene.covered(at) || !v.onPresent(at.x, at.y)) continue
             first.consume()

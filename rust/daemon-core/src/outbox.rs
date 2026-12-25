@@ -67,11 +67,29 @@ impl Shown {
     }
 }
 
+/// How many chats a part of a listing has: about as much as goes on a mesh link at a time.
+const PART: usize = 32;
+
+/// A subscribe's answer, all its chats, as its parts: the first with its req and what the host is.
+pub(crate) fn in_parts(whole: wire::Sessions) -> Vec<wire::Sessions> {
+    let mut left = whole.sessions.unwrap_or_default();
+    let mut first = Some((whole.req, whole.server));
+    let mut parts = Vec::new();
+    while first.is_some() || !left.is_empty() {
+        let rest = left.split_off(PART.min(left.len()));
+        let (req, server) = first.take().unwrap_or_default();
+        parts.push(wire::Sessions { req, server, more: Some(!rest.is_empty()), changed: Some(left), ..Default::default() });
+        left = rest;
+    }
+    parts
+}
+
 /// What's queued, in the order it's sent.
 enum Queued {
     Message(Value),
-    /// A subscribe's answer to a head that takes changes, and what it shows: what's changed is since that.
-    Whole(Value, Box<Shown>),
+    /// A subscribe's answer (or a part of it), its line made already: a big one, off the thread every connection's
+    /// written on. With what it shows, to a head that takes changes: what's changed is since that.
+    Whole(Arc<[u8]>, Option<Box<Shown>>),
     /// The listing numbered so, if no newer one has taken its place.
     Listing(u64),
 }
@@ -98,6 +116,21 @@ pub(crate) struct Sender {
     newest: Arc<Mutex<Newest>>,
 }
 
+/// Where the answer to a connection's request is sent once it's made, the host's lock not needed for it. It keeps no
+/// connection open: one the host has let go of ends, however long what's still being made for it takes.
+#[derive(Clone)]
+pub(crate) struct Answerer {
+    tx: mpsc::WeakUnboundedSender<Queued>,
+    newest: Arc<Mutex<Newest>>,
+}
+
+impl Answerer {
+    pub fn send(&self, answer: impl Into<Outgoing>) -> Result<(), Gone> {
+        let tx = self.tx.upgrade().filter(|tx| !tx.is_closed()).ok_or(Gone)?;
+        Sender { tx, newest: self.newest.clone() }.send(answer.into().to_json())
+    }
+}
+
 /// Where they're taken from, to be written.
 pub(crate) struct Outbox {
     rx: mpsc::UnboundedReceiver<Queued>,
@@ -110,7 +143,7 @@ pub(crate) struct Outbox {
 #[derive(Debug)]
 pub(crate) struct Gone;
 
-/// A message to write: any JSON the host says, or a listing as its line's bytes.
+/// A message to write: any JSON the host says, or a listing (or a subscribe's answer) as its line's bytes.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Line {
     Message(Value),
@@ -124,6 +157,10 @@ pub(crate) fn channel() -> (Sender, Outbox) {
 }
 
 impl Sender {
+    pub fn answerer(&self) -> Answerer {
+        Answerer { tx: self.tx.downgrade(), newest: self.newest.clone() }
+    }
+
     pub fn send(&self, message: Value) -> Result<(), Gone> {
         // (a subscribe's answer, or the host's Info alone: the head no longer has just what the last listing said)
         if message["op"] == "sessions" {
@@ -145,9 +182,12 @@ impl Sender {
         self.queue(newest, Waiting::Line(line))
     }
 
-    /// A subscribe's answer to a head that takes changes: what it says all there is of.
-    pub fn send_whole(&self, answer: Value, shown: Shown) -> Result<(), Gone> {
-        self.tx.send(Queued::Whole(answer, Box::new(shown))).map_err(|_| Gone)
+    /// A subscribe's answer, or a part of it, as its line; shown: what it says all there is of, to a head that takes
+    /// changes.
+    pub fn send_whole(&self, answer: Arc<[u8]>, shown: Option<Shown>) -> Result<(), Gone> {
+        // (the head no longer has just what the last listing said)
+        self.newest.lock().unwrap_or_else(|e| e.into_inner()).said = None;
+        self.tx.send(Queued::Whole(answer, shown.map(Box::new))).map_err(|_| Gone)
     }
 
     /// What such a head's to be shown now: what of it it hasn't been told is sent, after all that's queued.
@@ -181,8 +221,10 @@ impl Outbox {
         match queued {
             Queued::Message(message) => Some(Line::Message(message)),
             Queued::Whole(answer, shown) => {
-                self.told = Some(*shown);
-                Some(Line::Message(answer))
+                if let Some(shown) = shown {
+                    self.told = Some(*shown);
+                }
+                Some(Line::Listing(answer))
             }
             Queued::Listing(n) => {
                 let waiting = {
@@ -232,8 +274,42 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn an_answer_still_being_made_keeps_no_connection_open() {
+        let (tx, mut outbox) = channel();
+        let answerer = tx.answerer();
+        assert!(answerer.send(wire::Quitting::default()).is_ok());
+        assert!(matches!(outbox.recv().await, Some(Line::Message(said)) if said["op"] == "quitting"));
+        // (the host lets go of the connection: it ends, and what's made for it later goes nowhere)
+        drop(tx);
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), outbox.recv()).await;
+        assert_eq!(end.expect("ended"), None);
+        assert!(answerer.send(wire::Quitting::default()).is_err());
+        // (one its app closed: gone though the host hasn't let go of it yet)
+        let (tx, outbox) = channel();
+        drop(outbox);
+        assert!(tx.answerer().send(wire::Quitting::default()).is_err());
+    }
+
     fn listing(text: &str) -> Arc<[u8]> {
         text.as_bytes().into()
+    }
+
+    #[test]
+    fn a_whole_listing_in_parts_says_it_all_once_and_which_is_the_last() {
+        let whole = |n: usize| -> wire::Sessions {
+            let chats: Vec<_> = (0..n).map(|i| json!({"id": i.to_string()})).collect();
+            serde_json::from_value(json!({"op": "sessions", "req": 7, "server": {"id": "h"}, "sessions": chats})).unwrap()
+        };
+        for n in [0, 1, PART, PART + 1, 3 * PART] {
+            let parts = in_parts(whole(n));
+            let ids: Vec<_> = parts.iter().flat_map(|p| p.changed.iter().flatten()).map(|s| s.id.clone()).collect();
+            assert_eq!(ids, (0..n).map(|i| i.to_string()).collect::<Vec<_>>());
+            let (last, others) = parts.split_last().unwrap();
+            assert!(last.more == Some(false) && others.iter().all(|p| p.more == Some(true)));
+            let firsts: Vec<_> = parts.iter().map(|p| p.req.is_some() && p.server.is_some()).collect();
+            assert!(firsts[0] && !firsts[1..].contains(&true));
+        }
     }
 
     #[test]
@@ -272,6 +348,10 @@ mod tests {
         tx.send_listing(listing("a")).unwrap();
         assert_eq!(outbox.try_recv(), Some(Line::Message(json!({"op": "sessions"}))));
         assert_eq!(outbox.try_recv(), Some(Line::Listing(listing("a"))));
+        tx.send_whole(listing("all"), None).unwrap();
+        tx.send_listing(listing("a")).unwrap();
+        assert_eq!(outbox.try_recv(), Some(Line::Listing(listing("all"))));
+        assert_eq!(outbox.try_recv(), Some(Line::Listing(listing("a"))));
         // (changed and changed back before it's read: the last said is what's sent)
         tx.send_listing(listing("b")).unwrap();
         tx.send_listing(listing("a")).unwrap();
@@ -302,8 +382,12 @@ mod tests {
         // (one published before its subscribe's answered: the answer says it all)
         tx.send_changes(shown("shop", &[("a", "One")])).unwrap();
         assert_eq!(said(&mut outbox), None);
-        tx.send_whole(json!({"op": "sessions", "req": 1}), shown("shop", &[("a", "One"), ("b", "Two")])).unwrap();
-        assert_eq!(said(&mut outbox), Some(json!({"op": "sessions", "req": 1})));
+        let whole = shown("shop", &[("a", "One"), ("b", "Two")]);
+        tx.send_whole(listing("all"), Some(whole)).unwrap();
+        // (its next part, with nothing of its own to be told against)
+        tx.send_whole(listing("more"), None).unwrap();
+        assert_eq!(outbox.try_recv(), Some(Line::Listing(listing("all"))));
+        assert_eq!(outbox.try_recv(), Some(Line::Listing(listing("more"))));
         tx.send_changes(shown("shop", &[("a", "One"), ("b", "Two")])).unwrap();
         assert_eq!(said(&mut outbox), None);
         // (two before it's read: what's changed since it was last told, once)

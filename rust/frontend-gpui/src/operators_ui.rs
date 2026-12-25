@@ -215,7 +215,7 @@ pub trait OperatorsOps: HostPagesHost {
                 .collect();
             deferred(
                 anchored().snap_to_window_with_margin(px(8.)).child(
-                    div().id(SharedString::from(format!("list-{id}"))).occlude().max_h(px(420.)).overflow_y_scroll().child(kit::drop_list(rows, look, 340.)),
+                    kit::drop_list(SharedString::from(format!("list-{id}")), rows, look, 340.).occlude(),
                 ),
             )
             .with_priority(2)

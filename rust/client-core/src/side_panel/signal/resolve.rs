@@ -1,6 +1,7 @@
 //! How Signal settles a name (lookup's finders): each resolver reads the repository (git,
 //! its files) and returns a Ref whose locations are anchored afterwards. Only reads: nothing here writes the folder.
 
+use crate::copy::say;
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
@@ -240,7 +241,7 @@ impl Repo {
             }
             "config" => self.config(surface).unwrap_or_else(|| {
                 let mut r = Ref::new(surface, "config", "not_found");
-                r.reason = "no YAML key or Helm helper has this name".into();
+                r.reason = say("signal_reason.no_yaml", &[]);
                 r
             }),
             "tool" => tool(surface),
@@ -328,10 +329,7 @@ impl Repo {
         }
         if hits.is_empty() {
             let mut r = Ref::new(surface, "file", "not_found");
-            r.reason = format!(
-                "no file or folder in {} ends with {want} (files git ignores, like build output, aren't searched)",
-                self.base_name()
-            );
+            r.reason = say("signal_reason.no_file", &[("folder", self.base_name().to_string().into()), ("want", want.to_string().into())]);
             return r;
         }
         let locs: Vec<Loc> = hits
@@ -355,7 +353,7 @@ impl Repo {
             return r;
         }
         let mut r = Ref::new(surface, "file", "ambiguous");
-        r.reason = format!("{} files end with {want}", hits.len());
+        r.reason = say("signal_reason.files_end", &[("n", hits.len().to_string().into()), ("want", want.to_string().into())]);
         r.locations = locs;
         r
     }
@@ -364,7 +362,7 @@ impl Repo {
         let span = names::commit_range(surface);
         let Some(top) = self.top.clone() else {
             let mut r = Ref::new(surface, "commit", "not_found");
-            r.reason = "this folder isn't in a git repository".into();
+            r.reason = say("signal_reason.no_git", &[]);
             return r;
         };
         let want = span
@@ -395,7 +393,7 @@ impl Repo {
         };
         if sha.is_empty() || (span.is_some() && base.is_empty()) {
             let mut r = Ref::new(surface, "commit", "not_found");
-            r.reason = "no commit with this hash in this repository or the others this chat worked in (it may be another kind of hash)".into();
+            r.reason = say("signal_reason.no_commit", &[]);
             return r;
         }
         let info = git_out(
@@ -623,7 +621,7 @@ impl Repo {
             .or_else(|| self.github.clone());
         let (Some(c), Some(repo)) = (c, repo) else {
             let mut r = Ref::new(surface, "pr", "not_found");
-            r.reason = "no GitHub repository to look it up in".into();
+            r.reason = say("signal_reason.no_github", &[]);
             return r;
         };
         let n: i64 = c[2].parse().unwrap_or(0);
@@ -734,10 +732,10 @@ impl Repo {
         let mut r = Ref::new(name, "env", "not_found");
         if !locs.is_empty() {
             r.reason =
-                format!("only mentioned ({total} places): nothing sets, reads or defines it");
+                say("signal_reason.only_mentioned", &[("total", total.to_string().into())]);
             r.locations = locs;
         } else {
-            r.reason = format!("not in any file in {}", self.base_name());
+            r.reason = say("signal_reason.no_file_in", &[("folder", self.base_name().to_string().into())]);
         }
         r
     }
@@ -813,7 +811,7 @@ impl Repo {
             }
             let mut r = Ref::new(surface, "symbol", "not_found");
             r.reason =
-                format!("no module {owner} defines {last}, and {name} isn't used in any code file");
+                say("signal_reason.no_module", &[("owner", owner.to_string().into()), ("last", last.to_string().into()), ("name", name.to_string().into())]);
             return r;
         }
         if !defs.is_empty() {
@@ -849,12 +847,9 @@ impl Repo {
             .map(|(p, n, _)| loc(p, *n, "used", ""))
             .collect();
         r.reason = if words.is_empty() {
-            "not in any code file".into()
+            say("signal_reason.no_code_file", &[])
         } else {
-            format!(
-                "used in {} places but defined in no code file (a JSON field, a config key?)",
-                words.len()
-            )
+            say("signal_reason.used_not_defined", &[("n", words.len().to_string().into())])
         };
         r
     }
@@ -895,7 +890,7 @@ impl Repo {
         let hits = self.grep(&["-F", "-e", &text], CODE_PATHS, 200);
         if hits.is_empty() {
             let mut r = Ref::new(surface, "symbol", "not_found");
-            r.reason = "this code isn't written anywhere in the repository".into();
+            r.reason = say("signal_reason.not_written", &[]);
             return r;
         }
         let locs: Vec<Loc> = hits
@@ -913,7 +908,7 @@ impl Repo {
             },
         );
         if locs.len() > 1 {
-            r.reason = format!("written in {} places", hits.len());
+            r.reason = say("signal_reason.written_in", &[("n", hits.len().to_string().into())]);
         }
         r.locations = locs;
         r
@@ -1082,7 +1077,7 @@ impl Repo {
         if hits.is_empty() {
             let mut r = Ref::new(surface, "route", "not_found");
             r.reason =
-                "no handler for this route (FastAPI routers, OpenAPI files, nginx locations)"
+                say("signal_reason.no_handler", &[])
                     .into();
             return r;
         }
@@ -1096,7 +1091,7 @@ impl Repo {
             },
         );
         if hits.len() > 1 {
-            r.reason = format!("{} handlers match", hits.len());
+            r.reason = say("signal_reason.handlers", &[("n", hits.len().to_string().into())]);
         }
         r.locations = hits;
         r
@@ -1130,7 +1125,7 @@ impl Repo {
                 );
                 if hits.is_empty() {
                     let mut r = Ref::new(surface, "cli", "not_found");
-                    r.reason = format!("no code defines {flag}");
+                    r.reason = say("signal_reason.no_flag", &[("flag", flag.to_string().into())]);
                     return r;
                 }
                 let mut r = Ref::new(
@@ -1143,7 +1138,7 @@ impl Repo {
                     },
                 );
                 if hits.len() > 1 {
-                    r.reason = format!("{} places define {flag}", hits.len());
+                    r.reason = say("signal_reason.flags", &[("n", hits.len().to_string().into()), ("flag", flag.to_string().into())]);
                 }
                 r.locations = hits
                     .iter()
@@ -1174,7 +1169,7 @@ impl Repo {
                     }
                 }
                 let mut r = Ref::new(surface, "cli", "not_found");
-                r.reason = "not a command this repository defines".into();
+                r.reason = say("signal_reason.no_command", &[]);
                 r
             }
         }
@@ -1239,11 +1234,10 @@ impl Repo {
                 }
             }
             let mut r = Ref::new(surface, "k8s", "not_found");
-            r.reason = format!(
-                "no manifest in {} defines {}{name}",
-                self.base_name(),
-                kind.map(|k| format!("a {k} ")).unwrap_or_default()
-            );
+            r.reason = match kind {
+                Some(k) => say("signal_reason.no_manifest_kind", &[("folder", self.base_name().to_string().into()), ("kind", k.to_string().into()), ("name", name.to_string().into())]),
+                None => say("signal_reason.no_manifest", &[("folder", self.base_name().to_string().into()), ("name", name.to_string().into())]),
+            };
             return r;
         }
         let mut r = Ref::new(
@@ -1258,7 +1252,7 @@ impl Repo {
         r.data.kind = Some(hits[0].2.clone());
         r.data.name = Some(name);
         if hits.len() > 1 {
-            r.reason = format!("{} manifests define it", hits.len());
+            r.reason = say("signal_reason.manifests", &[("n", hits.len().to_string().into())]);
         }
         r.locations = hits
             .iter()
@@ -1305,7 +1299,7 @@ impl Repo {
             },
         );
         if locs.len() > 1 {
-            r.reason = format!("{} files set it", locs.len());
+            r.reason = say("signal_reason.files_set", &[("n", locs.len().to_string().into())]);
         }
         r.locations = locs;
         Some(r)
@@ -1364,7 +1358,7 @@ fn symbol_ref(surface: &str, name: &str, mut locs: Vec<Loc>, touched: &[String])
         _ => name.to_owned(),
     };
     if defs.len() > 1 {
-        r.reason = format!("{} definitions", defs.len());
+        r.reason = say("signal_reason.definitions", &[("n", defs.len().to_string().into())]);
     }
     locs.truncate(30);
     r.locations = locs;
@@ -1521,7 +1515,7 @@ pub fn tool(surface: &str) -> Ref {
     let known = tool_catalog().is_some_and(|(t, _, _)| t.contains_key(&name));
     if !known && !names::TOOL_NAMES.contains(&name.as_str()) && !name.starts_with("mcp__") {
         let mut r = Ref::new(surface, "tool", "not_found");
-        r.reason = "no tool by this name in Claude Code".into();
+        r.reason = say("signal_reason.no_tool", &[]);
         return r;
     }
     let mut r = Ref::new(surface, "tool", "resolved");
@@ -1650,14 +1644,7 @@ impl Agents {
         };
         let Some(d) = found else {
             let mut r = Ref::new(surface, kind, "not_found");
-            r.reason = format!(
-                "no {} by this name here",
-                if kind == "subagent" {
-                    "subagent type"
-                } else {
-                    "skill"
-                }
-            );
+            r.reason = say(if kind == "subagent" { "signal_reason.no_subagent" } else { "signal_reason.no_skill" }, &[]);
             return r;
         };
         let mut r = Ref::new(surface, kind, "resolved");

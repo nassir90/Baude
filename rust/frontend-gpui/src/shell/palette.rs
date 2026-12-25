@@ -26,7 +26,7 @@ pub(super) use frontend_gpui::palette::Palette;
 use frontend_gpui::palette::{PaletteHost, PaletteOps as _};
 
 pub(super) use frontend_gpui::ref_list::AtList;
-use frontend_gpui::ref_list::{self, AT_HEIGHT, AT_WIDTH, AtHost, ICON_PX, ROW_H, Row};
+use frontend_gpui::ref_list::{self, AT_WIDTH, AtHost, ICON_PX, ROW_H, Row};
 
 /// Baude's chat box as the @ list's host (frontend_gpui::ref_list): what it searches, its rows with the Bots' faces.
 impl AtHost for Shell {
@@ -142,7 +142,7 @@ impl Shell {
                     Some(client) if here => {
                         let reading = runtime.spawn_blocking(move || {
                             let place = client_core::side_panel::signal::glossary::place(&of.path);
-                            let connection = client_core::side_panel::signal::live::Host { client, runtime: handle };
+                            let connection = client_core::side_panel::signal::live::Host { key: of.host.clone(), client: Some(client), runtime: handle };
                             let (names, more) = folder_names::live_names(&of.path, place, &of.host, connection, first);
                             more.map(|more| (names, more))
                         });
@@ -388,9 +388,9 @@ impl Shell {
     }
 
     /// The @ list over the box, its left on the @'s (frontend_gpui::ref_list).
-    pub(super) fn at_list_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn at_list_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let composer = self.composer.clone();
-        ref_list::view(self, &composer, cx)
+        ref_list::view(self, &composer, window, cx)
     }
 }
 
@@ -469,13 +469,13 @@ impl Shell {
     }
 
     /// The / list over the box, its left on the /.
-    pub(super) fn slash_list_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn slash_list_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let l = self.slash_list.as_ref().filter(|l| !l.shown.is_empty())?;
-        let spot = self.composer.read(cx).bounds_for_offset(l.at)?;
+        let spot = ref_list::written(self.composer.read(cx), l.at)?;
         let (shown, pick) = (l.shown.clone(), l.pick);
         let shell = cx.entity().downgrade();
-        let height = (shown.len() as f32 * ROW_H).min(AT_HEIGHT);
-        let list = uniform_list("slash-list", shown.len(), move |range, _, cx| {
+        let rows = shown.len();
+        let list = uniform_list("slash-list", rows, move |range, _, cx| {
             let theme = cx.theme().clone();
             range
                 .map(|i| {
@@ -505,9 +505,8 @@ impl Shell {
                 })
                 .collect()
         })
-        .track_scroll(&l.scroll)
-        .h(px(height));
+        .track_scroll(&l.scroll);
         let count = say("glossary.count", &[("matched", (l.shown.len() as i64).into()), ("total", (l.total as i64).into())]);
-        Some(frontend_gpui::ui::caret_list("slash-pop", AT_WIDTH, spot.origin, list, count, false, |pop| pop, cx))
+        Some(frontend_gpui::ui::caret_list("slash-pop", AT_WIDTH, spot, list, rows, count, false, |pop| pop, window, cx))
     }
 }

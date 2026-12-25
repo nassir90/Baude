@@ -30,16 +30,6 @@ use super::{Shell, chat_select, host_draft, palette, view::Metrics};
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
 
-/// A splice only makes sense against the rows the well previously
-/// displayed. A changed backing count invalidates the measured ranges.
-pub(super) fn splice_rows(list: &ListState, old: usize, new: usize, head: usize, tail: usize) {
-    if list.item_count() != old || (head == 0 && tail == 0) {
-        list.reset(new);
-    } else {
-        list.splice(head..old - tail, new - tail - head);
-    }
-}
-
 /// A well's own state: what the window's fields hold while it's the active one.
 pub(super) struct Well {
     /// Which well this is (MAIN, or a split's): moves with the slot, not the state.
@@ -74,6 +64,7 @@ pub(super) struct Well {
     continuing: Option<HostItem>,
     cancelling: Option<HostItem>,
     applied_code_max: Cell<Option<f32>>,
+    applied_room: Cell<Option<f32>>,
     queued_seen: RefCell<(usize, Vec<(String, String)>)>,
     chat_focus: FocusHandle,
     /// Its chat as its host lists it (its state, model, folder, context), what's gone wrong under it, its mesh cards'
@@ -100,6 +91,11 @@ impl Shell {
         for well in &self.wells {
             well.list.remeasure();
         }
+    }
+
+    /// Every pane's questions' forms, by the request that asked.
+    pub(super) fn question_forms(&self) -> impl Iterator<Item = (&String, &Rc<super::tool_cards::QuestionForm>)> {
+        self.questions.iter().chain(self.wells.iter().flat_map(|w| &w.questions))
     }
 
     /// The active well: its state the window's own.
@@ -138,6 +134,7 @@ impl Shell {
         swap(&mut self.continuing, &mut w.continuing);
         swap(&mut self.cancelling, &mut w.cancelling);
         swap(&mut self.applied_code_max, &mut w.applied_code_max);
+        swap(&mut self.applied_room, &mut w.applied_room);
         swap(&mut self.queued_seen, &mut w.queued_seen);
         swap(&mut self.chat_focus, &mut w.chat_focus);
         swap(&mut self.frame.current, &mut w.current);
@@ -267,6 +264,7 @@ impl Shell {
             continuing: None,
             cancelling: None,
             applied_code_max: Cell::new(None),
+            applied_room: Cell::new(None),
             queued_seen: RefCell::default(),
             chat_focus: cx.focus_handle(),
             current: None,
@@ -510,29 +508,5 @@ mod room_tests {
         assert_eq!(CollapseRoom { settled: false, ..held }.next(500., Some(-60.)), Held::Done);
         assert_eq!(closed.next(500., None), Held::Done);
         assert_eq!(held.next(0., Some(3.)), Held::Done);
-    }
-}
-
-#[cfg(test)]
-mod row_tests {
-    use super::*;
-
-    #[test]
-    fn well_rows_preserve_the_tail_across_paging_and_recover_a_stale_count() {
-        let list = ListState::new(4, ListAlignment::Top, px(800.));
-        list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: px(3.) });
-        splice_rows(&list, 4, 16, 0, 4);
-        assert_eq!(list.item_count(), 16);
-        assert_eq!(list.logical_scroll_top().item_ix, 14);
-        splice_rows(&list, 16, 15, 14, 1);
-        assert_eq!(list.item_count(), 15);
-        list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
-        list.scroll_to(gpui::ListOffset { item_ix: 14, offset_in_item: px(0.) });
-        assert_eq!(list.logical_scroll_top().item_ix, 14);
-        // The pane's source now has fewer rows than GPUI measured.
-        splice_rows(&list, 3, 4, 2, 0);
-        assert_eq!(list.item_count(), 4);
-        splice_rows(&list, 12, 2, 0, 2);
-        assert_eq!(list.item_count(), 2);
     }
 }

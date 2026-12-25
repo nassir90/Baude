@@ -25,6 +25,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -215,7 +217,7 @@ fun hostState(id: String?): String? {
     val host = Mesh.label(id)
     if (off(id)) return Wording.Hosts.deactivated(host = host)
     val conn = Mesh.conn(id)
-    if (Mesh.hosts.none { it.id == id } && id !in Mesh.sessions.keys && conn == null)
+    if (id == picked() && Mesh.hosts.none { it.id == id } && id !in Mesh.sessions.keys && conn == null) // (the name's the one picked)
         return Wording.Hosts.looking(host = HomePrefs.hostName.value.ifBlank { id })
     return when (conn?.state) {
         "up" -> null
@@ -441,7 +443,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         // (the top: over a theme's scene it scrolls with the list, under the stage (open ground where the scene's
         // tree and presents show), so the cards ride up over the scene; else it stays put over the list)
         val top = @Composable {
-        if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
+        if (Mesh.hosts.isEmpty()) GreyBanner(Wording.Sidebar.addAHost, onClick = { adding = true })
         // the top: New session and the host it's on, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
         OnPanel(skin, "search") {
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
@@ -477,6 +479,12 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         LaunchedEffect(over) { // (the stage come: shown, not scrolled past; only when it comes, not each time Home does)
             if (over && !HomeScroll.over) listState.scrollToItem(0)
             HomeScroll.over = over
+        }
+        val first = all.firstOrNull()?.run { "$key/${rows.firstOrNull()?.run { "$hostId/$id" }}" }
+        SideEffect { // (at its top, it stays there as another comes first, while a chat was open over it too: a lazy
+            // list keeps to the row it had first, the one just written to out of sight above it)
+            if (HomeScroll.first != first && !listState.canScrollBackward) listState.requestScrollToItem(0)
+            HomeScroll.first = first
         }
         if (all.isEmpty() && !over) {
             Spacer(Modifier.weight(1f))
@@ -756,12 +764,12 @@ private fun HeaderIn(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle:
             val style = if (skin != null) Type.folder.copy(fontSize = Tokens.Font.body * 0.85f).skinned(skin, 1.6f).overScene(skin) else Type.folder.copy(fontSize = Tokens.Font.body * 0.85f)
             Text(sec.label, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).weight(1f, fill = false))
-            Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(24.dp).alpha(if (folded || skin != null) 0.75f else 0.4f).overScene(skin), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                     if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
             }
         }
-        if (plus != null) Box(Modifier.size(24.dp).alpha(0.75f).clip(RoundedCornerShape(6.dp)).clickable(onClick = plus),
+        if (plus != null) Box(Modifier.size(24.dp).alpha(0.75f).overScene(LocalSkin.current?.takeIf { LocalOverScene.current }).clip(RoundedCornerShape(6.dp)).clickable(onClick = plus),
             contentAlignment = Alignment.Center) {
             Icon(Adwaita.ListAdd, sec.hostId?.let {
                 Wording.Sidebar.newSessionInOn(folder = shortPath(it, sec.folder.orEmpty()), host = Mesh.label(it))
@@ -776,6 +784,33 @@ private fun Modifier.pressed(at: (Offset) -> Unit, onClick: () -> Unit, onLong: 
     this.pointerInput(Unit) { awaitEachGesture { at(awaitFirstDown(requireUnconsumed = false).position) } }
         .combinedClickable(onClick = onClick, onLongClick = onLong)
 
+/** Its subscription's disabled, on a host that's reached: nothing's sent to it till it's enabled (BaudeInternal#625). */
+internal fun asleep(item: Item): Boolean = item.s.accountDisabled == true && !dead(item.hostId) && !off(item.hostId)
+
+/** Its name's greyed, a Bot's as a chat's (the desktop's row): its host's gone or deactivated; its subscription's
+ * disabled; a finished Bot subagent on its archive clock (#382); archived, the chat last open or its agent (#406). */
+internal fun dim(item: Item): Boolean = dead(item.hostId) || off(item.hostId) || asleep(item) ||
+    item.s.botChildArchiveAt != null || item.greyed
+
+/** What's after a row's name, a Bot's and a chat's alike: a crossed-out cloud with its host gone, else whether
+ * messages are held for it, and a zzz with its subscription disabled; its model, its tag; who else is in it; its status dot, none where
+ * its host isn't reached. */
+@Composable
+private fun RowEnd(item: Item, tag: String?, model: String?, mark: Mark?, faces: Dp = 16.dp.icon) {
+    val c = LocalBaude.current
+    val s = item.s
+    val dead = dead(item.hostId)
+    val asleep = asleep(item)
+    if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
+    else HeldTag(s)
+    if (asleep) Icon(Adwaita.Sleeping, Wording.Sidebar.subscriptionDisabled, tint = c.dim, modifier = Modifier.size(16.dp.icon))
+    model?.let { ModelTag(s.model.orEmpty(), it) }
+    tag?.let { RowTag(it) }
+    if (!dead && !off(item.hostId)) PresenceFaces(item.hostId, item.id, faces) // (who else is in it now)
+    if (!dead && !off(item.hostId)) StatusDot(Mesh.dot(s), !s.asks.isNullOrEmpty(), muted = asleep)
+    MarkNote(mark)
+}
+
 /** A chat's row (Baude's session_row): its title on one line, nested under its parent with its parents' lines
  * (underBot: the top one comes down from a Bot's picture), its status dot; a long-press: its menu. A host that's gone or deactivated: its title dim, and a crossed-out cloud if it's gone. */
 @Composable
@@ -783,8 +818,6 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
                         onClick: () -> Unit) {
     val c = LocalBaude.current
     val s = item.s
-    val off = off(item.hostId)
-    val dead = dead(item.hostId)
     var menu by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(Offset.Zero) }
     var height by remember { mutableStateOf(0) }
@@ -799,23 +832,14 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             val title = chatName(s) ?: Wording.Common.untitled
             // (a sub-Bot, a Bot under another: its picture small before its name, a chat row's height, as the
             // desktop's: BaudeInternal#648)
-            if (item.bot != null && item.depth > 0 && !dead) {
+            if (item.bot != null && item.depth > 0 && !dead(item.hostId)) {
                 val contact = Contact(item.hostId, s)
                 LaunchedEffect(contact.pictureKey) { Mesh.picture(contact) }
                 Avatar(contact.name, Mesh.pictures[contact.pictureKey], size = Tokens.Gap.subAvatar.icon)
             }
             val mark = metaMark(item.hostId, item.id)
-            Text(foundIn(markedName(title, mark?.how, mark != null)), style = Type.body, color = if (dead || off ||
-                s.botChildArchiveAt != null || item.greyed) c.dim else c.fg, // (a finished Bot subagent on its archive
-                // clock: greyed, #382; archived, the chat last open or its agent: #406)
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
-            else HeldTag(s)
-            model?.let { ModelTag(item.s.model.orEmpty(), it) }
-            tag?.let { RowTag(it) }
-            if (!dead && !off) PresenceFaces(item.hostId, item.id, 16.dp.icon)
-            StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))
-            MarkNote(mark)
+            FadedLine(foundIn(markedName(title, mark?.how, mark != null)), Type.body, if (dim(item)) c.dim else c.fg, Modifier.weight(1f))
+            RowEnd(item, tag, model, mark)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
     }
@@ -827,7 +851,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
 fun ModelTag(value: String, name: String) {
     val c = LocalBaude.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp)) }
+        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp.icon)) }
         Text(name, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 90.dp))  // (the title keeps most of a phone's row)
     }
@@ -855,18 +879,11 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: Strin
             .padding(top = Tokens.Rows.space).heightIn(min = Gap.botRow).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
             .padding(start = BOT_START, end = Tokens.Rows.padH + Tokens.Rows.end, top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
-            verticalAlignment = Alignment.CenterVertically) {
-            Avatar(contact.name, Mesh.pictures[contact.pictureKey])
-            Spacer(Modifier.width(Gap.avatarGap))
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
+            Box(Modifier.padding(end = Gap.avatarGap - Tokens.Rows.gap)) { Avatar(contact.name, Mesh.pictures[contact.pictureKey]) }
             val mark = metaMark(item.hostId, item.id)
-            Text(foundIn(markedName(contact.name, mark?.how, mark != null)), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            HeldTag(item.s)
-            model?.let { ModelTag(item.s.model.orEmpty(), it) }
-            tag?.let { RowTag(it) }
-            PresenceFaces(item.hostId, item.id, 18.dp.icon, Modifier.padding(horizontal = 6.dp))
-            StatusDot(Mesh.dot(item.s), contact.asking)
-            MarkNote(mark)
+            FadedLine(foundIn(markedName(contact.name, mark?.how, mark != null)), Type.bold, if (dim(item)) c.dim else c.fg, Modifier.weight(1f))
+            RowEnd(item, tag, model, mark, faces = 18.dp.icon)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
     }
@@ -1068,10 +1085,12 @@ object HomeScroll {
     var list = androidx.compose.foundation.lazy.LazyListState()
         private set
     var over = false
+    var first: String? = null // (the row it began with)
 
     /** As the app starts (the tests' each scene: none inherits another's scroll). */
     fun reset() {
         list = androidx.compose.foundation.lazy.LazyListState()
         over = false
+        first = null
     }
 }

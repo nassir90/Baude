@@ -7,15 +7,16 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use client_core::{
     host_files::Item,
     linked_media::{Kind, token},
-    side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs},
+    side_panel::files::{self as core, ChatFiles, Copy, Entry, GalleryRow, thumbs, watch::{Changed, FolderWatch}},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Task, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
@@ -38,7 +39,16 @@ pub struct Elsewhere {
     pub list: Rc<dyn Fn(&str, &mut App) -> Task<Result<Arc<Vec<Item>>, String>>>,
     /// A file there brought here: where it is.
     pub fetch: Rc<dyn Fn(&str, &Item, &mut App) -> Task<Result<PathBuf, String>>>,
+    /// A video there's first frame, of only as much of it as that takes (None: it's not to be had now).
+    pub film: Rc<dyn Fn(&str, &Item, Visit, &mut App) -> Task<Option<Arc<client_core::encoded::Encoded>>>>,
 }
+
+/// A host's folder is read again as it's drawn this long after it was.
+const REREAD: Duration = Duration::from_secs(60);
+/// A changed picture that couldn't be made is tried again this long after.
+const RETRY: Duration = Duration::from_secs(10);
+/// Pictures' shapes kept, besides those of the folder shown.
+const SHAPES: usize = 4096;
 
 /// What the page keeps while another is shown: each chat's place, what's been read of the folders, the thumbnails.
 #[derive(Default)]
@@ -57,6 +67,14 @@ struct State {
     asked_ignored: HashSet<String>,
     thumbs: HashMap<(String, u32), (Visit, Option<Arc<client_core::encoded::Encoded>>)>,
     shapes: HashMap<String, f32>,
+    /// What's changed on the disk since it was read, shown as it was till it's read again: the folders whose reading
+    /// was on its way, the gallery's, the thumbnails; and the thumbnails being made again.
+    again: HashSet<String>,
+    gallery_old: bool,
+    stale: HashSet<(String, u32)>,
+    remaking: HashSet<(String, u32)>,
+    /// When each of a host's folders was last read (this machine's are watched).
+    read_at: HashMap<String, Instant>,
     gallery_scroll: gpui::ScrollHandle,
     gallery_layout: (String, Vec<(String, f32)>),
     folder_height: Rc<std::cell::Cell<f32>>,
@@ -92,6 +110,8 @@ pub struct FilesPage {
     folder: Option<String>,
     /// How its files are read, if they're another host's.
     elsewhere: Option<Elsewhere>,
+    /// The folders shown watched, if they're this machine's, and what's done as they change.
+    watch: Option<(FolderWatch, Task<()>)>,
     width: f32,
     metrics: Option<Metrics>,
     scene: Vec<String>,
@@ -110,6 +130,7 @@ impl FilesPage {
             chat: None,
             folder: None,
             elsewhere: None,
+            watch: None,
             width: PANEL_WIDTH,
             metrics: None,
             scene: Vec::new(),
@@ -218,10 +239,54 @@ impl State {
     /// folder's entries as last read (none if it hasn't been yet); it's wanted if it's not been read since the page
     /// was last read again (list_wanted reads it).
     fn children(&mut self, folder: &str) -> Vec<Entry> {
+        if self.long_ago(folder) {
+            self.fresh.remove(folder);
+        }
         if !self.fresh.contains(folder) && !self.listing.contains(folder) {
             self.wanted.push(folder.to_owned());
         }
         self.listed.get(folder).cloned().unwrap_or_default()
+    }
+
+    /// Whether folder's a host's, read long enough ago to be read again.
+    fn long_ago(&self, folder: &str) -> bool {
+        self.host.is_some() && self.read_at.get(folder).is_some_and(|at| at.elapsed() > REREAD)
+    }
+
+    /// folder read: its entries kept. It's read again if it changed meanwhile.
+    fn read(&mut self, folder: String, entries: Vec<Entry>) {
+        self.listing.remove(&folder);
+        if !self.again.remove(&folder) {
+            self.fresh.insert(folder.clone());
+        }
+        if self.listed.get(&folder) != Some(&entries) {
+            self.asked_ignored.remove(&folder);
+            self.listed.insert(folder, entries);
+        }
+    }
+
+    /// Something in folder changed (path: only that): it's read again, and its thumbnails made again, as they're next
+    /// drawn.
+    fn changed(&mut self, folder: &str, path: Option<&str>) {
+        self.fresh.remove(folder);
+        if self.listing.contains(folder) {
+            self.again.insert(folder.to_owned());
+        }
+        self.gallery_old |= self.reading.as_deref() == Some(folder) || self.gallery_entries.as_ref().is_some_and(|(f, _, _)| f == folder);
+        let of = |of: &str| path.map_or_else(|| Path::new(of).parent() == Some(Path::new(folder)), |path| path == of);
+        self.stale.extend(self.thumbs.keys().filter(|(p, _)| of(p)).cloned());
+        // (one with no thumbnail kept has its shape read again with it)
+        let made: HashSet<&String> = self.thumbs.keys().map(|(p, _)| p).collect();
+        self.shapes.retain(|p, _| !of(p) || made.contains(p));
+    }
+
+    /// path's shape kept. Whether it's another than before.
+    fn shaped(&mut self, path: &str, ratio: f32) -> bool {
+        if self.shapes.len() >= SHAPES && !self.shapes.contains_key(path) {
+            let shown = self.now.gallery.as_deref().map(Path::new);
+            self.shapes.retain(|p, _| Path::new(p).parent() == shown);
+        }
+        self.shapes.insert(path.to_owned(), ratio) != Some(ratio)
     }
 
     fn open_set(&self) -> BTreeSet<String> {
@@ -279,7 +344,7 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
         let key = (path, size);
         let Some(entity) = page.upgrade() else { return div().into_any_element() };
         let state = &entity.read(cx).state;
-        let start = !state.thumbs.get(&key).is_some_and(|(ticket, data)| ticket.current() || data.is_some());
+        let start = !state.thumbs.get(&key).is_some_and(|(ticket, data)| ticket.current() || data.is_some()) || state.remade(&key);
         let ready = state.ready_preview(&key, gallery);
         let pin = ready.as_ref().and_then(|(size, old, _)| (!old.same(&visit)).then_some(*size));
         if start || pin.is_some() {
@@ -336,8 +401,18 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
 }
 
 fn remote_preview(state: &State, path: &str) -> bool {
-    Kind::of(path) == Some(Kind::Image)
-        && state.items.get(path).is_some_and(|i| i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.))
+    state.items.get(path).is_some_and(|i| match Kind::of(path) {
+        Some(Kind::Image) => i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.),
+        Some(Kind::Video) => true,
+        _ => false,
+    })
+}
+
+impl State {
+    /// Whether key's thumbnail, made already, is to be made again.
+    fn remade(&self, key: &(String, u32)) -> bool {
+        self.stale.contains(key) && !self.remaking.contains(key) && self.thumbs.get(key).is_some_and(|(_, data)| data.is_some())
+    }
 }
 
 fn trim_thumbnails(state: &mut State, mut spare: usize) {
@@ -347,22 +422,40 @@ fn trim_thumbnails(state: &mut State, mut spare: usize) {
         spare -= cost;
         true
     }));
+    state.stale.retain(|key| state.thumbs.contains_key(key));
 }
 
 fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &mut Context<FilesPage>) {
     trim_thumbnails(&mut page.state, 16 * 1024 * 1024);
-    if !visit.current() || page.state.thumbs.contains_key(&key) {
+    let again = page.state.remade(&key);
+    if !visit.current() || !again && page.state.thumbs.contains_key(&key) {
         return;
     }
     let (path, size) = key.clone();
-    page.state.thumbs.insert(key.clone(), (visit.clone(), None));
-    let read_shape = page.elsewhere.is_none() && !page.state.shapes.contains_key(&path);
+    if again {
+        page.state.stale.remove(&key);
+        page.state.remaking.insert(key.clone());
+    }
+    // (what's shown of it stays till it's made again)
+    page.state.thumbs.entry(key.clone()).or_insert((visit.clone(), None)).0 = visit.clone();
+    let there = page.elsewhere.is_some();
+    let read_shape = page.elsewhere.is_none() && (again || !page.state.shapes.contains_key(&path));
     let remote = page.elsewhere.as_ref().map(|there| {
         page.state
             .items
             .get(&path)
             .filter(|_| size > core::THUMB * 2 && remote_preview(&page.state, &path))
-            .map(|item| (there.fetch)(&path, item, cx))
+            .map(|item| {
+                let visit = visit.clone();
+                if Kind::of(&path) == Some(Kind::Video) {
+                    return (there.film)(&path, item, visit, cx);
+                }
+                let fetched = (there.fetch)(&path, item, cx);
+                cx.background_spawn(async move {
+                    let here = fetched.await.ok()?;
+                    visit.current().then(|| crate::media::preview(&here, Kind::Image, size).ok()?.picture).flatten()
+                })
+            })
     });
     cx.spawn(async move |weak, cx| {
         let shape = if read_shape && visit.current() {
@@ -372,7 +465,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
         if let Some(Some(ratio)) = shape {
             let _ = weak.update(cx, |this, cx| {
                 if this.state.thumbs.get(&key).is_some_and(|(ticket, _)| ticket.same(&visit))
-                    && this.state.shapes.insert(key.0.clone(), ratio) != Some(ratio)
+                    && this.state.shaped(&key.0, ratio)
                     && ratio != 1. {
                     cx.notify();
                 }
@@ -381,13 +474,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
         let active = visit.clone();
         let image: Option<Arc<client_core::encoded::Encoded>> = match remote {
             None if shape == Some(None) => None,
-            Some(Some(fetch)) => match fetch.await {
-                Ok(here) if visit.current() => {
-                    cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture })
-                        .await
-                }
-                _ => None,
-            },
+            Some(Some(made)) => made.await,
             Some(None) => None,
             None => {
                 cx.background_spawn(async move {
@@ -408,12 +495,39 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                 .await
             }
         };
+        // (whether one that can't be made may be soon: a host's, or written just now)
+        let written = again && image.is_none() && (there || {
+            let path = PathBuf::from(&key.0);
+            cx.background_spawn(async move { std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|since| since < RETRY)) }).await
+        });
         let _ = weak.update(cx, |this, cx| {
-            if let Some((ticket, data)) = this.state.thumbs.get_mut(&key)
+            let state = &mut this.state;
+            state.remaking.remove(&key);
+            if let Some((ticket, data)) = state.thumbs.get_mut(&key)
                 && ticket.same(&visit)
                 && visit.current()
             {
+                if again && image.is_none() && written {
+                    // (part written, or its host is away: what's shown stays, and it's tried again)
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(RETRY).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.state.stale.insert(key);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    return;
+                }
                 *data = Some(image.unwrap_or_default());
+                if again {
+                    // (its other sizes are of what it was)
+                    let old = |k: &(String, u32)| k.0 == key.0 && k.1 != key.1;
+                    state.thumbs.retain(|k, _| !(old(k) && state.stale.contains(k)));
+                }
+                cx.notify();
+            } else if again {
+                state.stale.insert(key);
                 cx.notify();
             }
         });
@@ -439,15 +553,38 @@ fn list_wanted(page: &mut FilesPage, cx: &mut Context<FilesPage>) {
                 .spawn(async move { core::children(&read) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                let state = &mut this.state;
-                state.listing.remove(&folder);
-                state.fresh.insert(folder.clone());
-                state.listed.insert(folder, entries);
+                this.state.read(folder, entries);
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+/// The folders drawn watched for what changes in them, if they're this machine's.
+fn watch(page: &mut FilesPage, folders: BTreeSet<String>, cx: &mut Context<FilesPage>) {
+    if page.elsewhere.is_some() {
+        page.watch = None;
+        return;
+    }
+    let (watching, _) = page.watch.get_or_insert_with(|| {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<BTreeSet<Changed>>();
+        let told = cx.spawn(async move |weak, cx| {
+            while let Some(all) = futures::StreamExt::next(&mut rx).await {
+                let drawn = weak.update(cx, |this, cx| {
+                    for change in all {
+                        this.state.changed(&change.folder, change.path.as_deref());
+                    }
+                    cx.notify();
+                });
+                if drawn.is_err() {
+                    return;
+                }
+            }
+        });
+        (FolderWatch::start(move |all| drop(tx.unbounded_send(all))), told)
+    });
+    watching.show(folders);
 }
 
 /// A host's folder read through it (what it ignores with it), then done with its entries, the page drawn again.
@@ -459,28 +596,30 @@ fn read_there(
 ) {
     let (host, listed) = (there.host.clone(), (there.list)(&folder, cx));
     cx.spawn(async move |weak, cx| {
-        let items = listed.await.unwrap_or_else(|why| {
-            eprintln!("{folder}: not listed: {why}");
-            Arc::default()
-        });
+        let items = listed.await.inspect_err(|why| eprintln!("{folder}: not listed: {why}"));
         let _ = weak.update(cx, |this, cx| {
             let state = &mut this.state;
             // (another host's by now: not this one's to keep)
             if state.host.as_ref() != Some(&host) {
                 return;
             }
-            let mut entries = Vec::new();
-            for item in items.iter().filter(|i| i.name != ".git") {
+            state.read_at.insert(folder.clone(), Instant::now());
+            // (not to be had now: what it had is still shown)
+            let mut entries = items.is_err().then(|| state.listed.get(&folder).cloned()).flatten().unwrap_or_default();
+            for item in items.iter().flat_map(|items| items.iter()).filter(|i| i.name != ".git") {
                 let path = core::join(&folder, &item.name);
                 if item.ignored {
                     state.ignored.insert(path.clone());
                 }
-                state.items.insert(path.clone(), item.clone());
+                let was = state.items.insert(path.clone(), item.clone());
+                if was.is_some_and(|was| was.stamp != item.stamp) {
+                    // (one out of sight, as a row's tooltip's, is made anew when it's next wanted)
+                    state.thumbs.retain(|(p, _), (ticket, _)| *p != path || ticket.current());
+                    state.stale.extend(state.thumbs.keys().filter(|(p, _)| *p == path).cloned());
+                }
                 entries.push(Entry { path, name: item.name.clone(), is_dir: item.dir });
             }
-            state.listing.remove(&folder);
-            state.fresh.insert(folder.clone());
-            state.listed.insert(folder.clone(), entries.clone());
+            state.read(folder.clone(), entries.clone());
             let items = std::mem::take(&mut state.items);
             done(state, folder, entries, &items);
             state.items = items;
@@ -529,6 +668,7 @@ fn read_gallery(page: &mut FilesPage, folder: &str, cx: &mut Context<FilesPage>)
         return;
     }
     page.state.reading = Some(folder.to_owned());
+    page.state.gallery_old = false;
     let folder = folder.to_owned();
     if let Some(there) = page.elsewhere.clone() {
         let read = |state: &mut State, folder: String, entries: Vec<Entry>, _: &HashMap<String, Item>| {
@@ -537,8 +677,12 @@ fn read_gallery(page: &mut FilesPage, folder: &str, cx: &mut Context<FilesPage>)
             let mut files: Vec<(Entry, f32, bool)> = files
                 .into_iter()
                 .map(|e| {
-                    let picture = Kind::of(&e.path) == Some(Kind::Image);
-                    (e, if picture { 4. / 3. } else { 1. }, picture)
+                    let shape = match Kind::of(&e.path) {
+                        Some(Kind::Image) => Some(4. / 3.),
+                        Some(Kind::Video) => Some(16. / 9.),
+                        _ => None,
+                    };
+                    (e, shape.unwrap_or(1.), shape.is_some())
                 })
                 .collect();
             files.sort_by_key(|(_, _, picture)| !*picture);
@@ -693,6 +837,9 @@ fn render(
         state.thumbs.clear();
         state.shapes.clear();
         state.items.clear();
+        state.read_at.clear();
+        state.again.clear();
+        state.stale.clear();
         state.gallery_entries = None;
         state.reading = None;
     }
@@ -893,6 +1040,7 @@ fn tree_view(
         };
         core::tree_rows(root, &open, &mut list)
     };
+    watch(page, listed_now.iter().cloned().collect(), cx);
     list_wanted(page, cx);
     mark_ignored(page, listed_now, cx);
     let line = theme.foreground.opacity(0.3);
@@ -1100,6 +1248,11 @@ fn gallery_view(
     cx: &mut Context<FilesPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    watch(page, [folder.to_owned()].into(), cx);
+    // (what's shown of it stays till it's read again)
+    if (page.state.gallery_old || page.state.long_ago(folder)) && page.state.reading.is_none() {
+        read_gallery(page, folder, cx);
+    }
     let read = page
         .state
         .gallery_entries
@@ -1336,10 +1489,10 @@ fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx
 
 #[cfg(test)]
 #[gpui::test]
-fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
+fn remote_tree_only_asks_for_what_is_hovered(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);
     let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let got = requests.clone();
+    let (got, films) = (requests.clone(), requests.clone());
     let (page, cx) = files_window(cx, {
         let mut page = FilesPage::new(false);
         page.width = 528.;
@@ -1349,12 +1502,18 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
         page.elsewhere(Some(Elsewhere {
             host: "test".into(),
             home: None,
-            list: Rc::new(|_, _| Task::ready(Ok(Arc::new(["a.pdf","b.png"].map(|name| Item {
-                name: name.into(), dir: false, ignored: false, size: Some(20), stamp: "one".into(),
+            list: Rc::new(|_, _| Task::ready(Ok(Arc::new(["a.pdf","b.png","c.mp4"].map(|name| Item {
+                // (a video that's too big to be fetched unasked)
+                name: name.into(), dir: false, ignored: false, size: Some(if name == "c.mp4" { 1 << 30 } else { 20 }), stamp: "one".into(),
             }).to_vec())))),
             fetch: Rc::new(move |path, _, _| {
                 got.borrow_mut().push(path.to_string());
                 Task::ready(Err("offline".into()))
+            }),
+            film: Rc::new(move |path, _, visit, _| {
+                assert!(visit.current());
+                films.borrow_mut().push(format!("film {path}"));
+                Task::ready(None)
             }),
         }));
         page
@@ -1362,7 +1521,7 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
     cx.simulate_resize(gpui::size(px(528.),px(600.)));
     cx.run_until_parked();
     assert!(requests.borrow().is_empty());
-    for name in ["a.pdf", "b.png"] {
+    for name in ["a.pdf", "b.png", "c.mp4"] {
         let bounds = cx.debug_bounds(name).expect("remote row");
         cx.simulate_mouse_move(bounds.center(), None, Default::default());
         cx.executor().advance_clock(std::time::Duration::from_secs(2));
@@ -1371,5 +1530,121 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
             page.read_with(cx, |page,_| assert!(page.state.thumbs.is_empty()));
         }
     }
-    assert_eq!(requests.borrow().as_slice(), ["/fixture/b.png"]);
+    assert_eq!(requests.borrow().as_slice(), ["/fixture/b.png", "film /fixture/c.mp4"]);
+}
+
+/// A host's picture changes: what was shown stays till the folder's been read again and the new one's made, however
+/// often that fails.
+#[cfg(test)]
+#[gpui::test]
+fn a_changed_picture_is_made_again_while_what_was_shown_stays(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path().join("plan.png");
+    let write = |w: u32| image::RgbaImage::new(w, 100).save(&here).unwrap();
+    write(200);
+    // (the picture's stamp there, whether the host's there, how often it was fetched)
+    let there = Rc::new(std::cell::RefCell::new(("one", true, 0)));
+    let (listed, fetched, brought) = (there.clone(), there.clone(), here.clone());
+    let (page, cx) = files_window(cx, {
+        let mut page = FilesPage::new(false);
+        page.width = 528.;
+        page.metrics = Some(Metrics::of(&crate::theme::load(None).unwrap()));
+        page.folder = Some("/fixture".into());
+        page.state.now.root = page.folder.clone();
+        page.state.now.gallery = page.folder.clone();
+        page.elsewhere(Some(Elsewhere {
+            host: "test".into(),
+            home: None,
+            list: Rc::new(move |_, _| Task::ready(Ok(Arc::new(vec![Item {
+                name: "plan.png".into(), dir: false, ignored: false, size: Some(20), stamp: listed.borrow().0.into(),
+            }])))),
+            fetch: Rc::new(move |_, _, _| {
+                let mut there = fetched.borrow_mut();
+                there.2 += 1;
+                Task::ready(if there.1 { Ok(brought.clone()) } else { Err("offline".into()) })
+            }),
+            film: Rc::new(|_, _, _, _| Task::ready(None)),
+        }));
+        page
+    });
+    cx.simulate_resize(gpui::size(px(528.), px(600.)));
+    cx.run_until_parked();
+    let made = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |page, _| {
+        assert_eq!(page.state.thumbs.len(), 1);
+        page.state.thumbs.values().next().and_then(|(_, data)| data.clone()).filter(|data| !data.is_empty()).expect("a picture shown")
+    });
+    let first = made(cx);
+    assert_eq!(there.borrow().2, 1);
+    // Drawn again soon after, nothing's asked for.
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(there.borrow().2, 1);
+    let long_ago = |cx: &mut gpui::VisualTestContext| {
+        page.update(cx, |page, cx| {
+            let at = page.state.read_at.get_mut("/fixture").unwrap();
+            *at = at.checked_sub(REREAD * 2).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    // It changed there, and its host went away.
+    write(300);
+    *there.borrow_mut() = ("two", false, 0);
+    long_ago(cx);
+    assert_eq!(there.borrow().2, 1);
+    assert!(Arc::ptr_eq(&made(cx), &first), "still shown");
+    there.borrow_mut().1 = true;
+    cx.executor().advance_clock(RETRY + Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(there.borrow().2, 2);
+    assert!(!Arc::ptr_eq(&made(cx), &first), "the new one");
+    page.read_with(cx, |page, _| assert!(page.state.stale.is_empty() && page.state.remaking.is_empty()));
+}
+
+/// What's marked as a folder of this machine's changes.
+#[test]
+fn a_change_marks_what_it_is_of_and_no_more() {
+    let mut state = State::default();
+    let png = || Some(Arc::new(vec![1].into()));
+    for path in ["/f/a.png", "/f/b.png", "/f/in/c.png"] {
+        state.thumbs.insert((path.into(), 480), (Visit::default(), png()));
+        state.shapes.insert(path.into(), 2.);
+    }
+    state.shapes.insert("/f/away.png".into(), 2.);
+    state.gallery_entries = Some(("/f".into(), vec![], vec![]));
+    state.changed("/f", Some("/f/a.png"));
+    let stale = |state: &State| state.stale.iter().map(|(p, _)| p.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(stale(&state), ["/f/a.png".to_owned()].into());
+    assert!(state.gallery_old && state.shapes.len() == 4);
+    state.changed("/f", None);
+    assert_eq!(stale(&state), ["/f/a.png".to_owned(), "/f/b.png".to_owned()].into());
+    assert!(!state.shapes.contains_key("/f/away.png") && state.shapes.contains_key("/f/a.png"));
+}
+
+#[test]
+fn a_folder_changed_while_its_read_is_read_again() {
+    let mut state = State::default();
+    let one = vec![Entry { path: "/f/a".into(), name: "a".into(), is_dir: false }];
+    assert!(state.children("/f").is_empty());
+    assert_eq!(std::mem::take(&mut state.wanted), ["/f"]);
+    state.listing.insert("/f".into());
+    state.changed("/f", Some("/f/b"));
+    state.read("/f".into(), one.clone());
+    assert_eq!(state.children("/f"), one);
+    assert_eq!(std::mem::take(&mut state.wanted), ["/f"], "it changed meanwhile");
+    state.read("/f".into(), one.clone());
+    assert!(state.children("/f") == one && state.wanted.is_empty());
+}
+
+#[test]
+fn shapes_kept_are_the_folder_shown_s_past_the_most() {
+    let mut state = State::default();
+    state.now.gallery = Some("/shown".into());
+    assert!(state.shaped("/shown/a", 2.) && !state.shaped("/shown/a", 2.));
+    for n in 0..SHAPES * 2 {
+        state.shaped(&format!("/other/{n}"), 1.5);
+        assert!(state.shapes.len() <= SHAPES);
+    }
+    assert_eq!(state.shapes.get("/shown/a"), Some(&2.));
 }

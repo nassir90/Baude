@@ -1,0 +1,8 @@
+{
+ "id": "828-keys-in-a-terminal",
+ "rows": [],
+ "feature": "Tab, Ctrl+A and Ctrl+N in a terminal are its program's",
+ "check": "Given a terminal open in a pane of Baude's, with a shell in it, when the start of a path is typed and Tab pressed, then the shell completes it and the keys stay in the terminal; when Ctrl+A is pressed, then the shell's cursor is at the start of the line and nothing in the chat is selected; when Ctrl+N is pressed, then the shell has it and no new chat is opened. With the message box focused instead, Ctrl+N opens a new chat, and Tab goes to the window's next stop. Given Settings opened with its shortcut while the terminal has the keys, when Tab is pressed, then it goes through Settings; when Settings is closed, then what's typed is the terminal's again.",
+ "gpui": "frontend-gpui with a terminal pane",
+ "tests": "gpui_kit::root::tests, frontend_gpui shell::main_menu::tests"
+}

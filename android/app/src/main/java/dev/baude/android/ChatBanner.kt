@@ -56,11 +56,10 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
     val reach = Mesh.reach(at)
     val title: AnnotatedString? = when {
         stopping != null -> AnnotatedString(stopping)
-        reach == "away" -> return Away()
-        conn == null || conn.state != "up" -> AnnotatedString(if (conn?.state == "connecting") Wording.Hosts.looking(host = name)
-            else conn?.why?.let { Wording.Hosts.downBecause(host = name, why = it) } ?: Wording.Hosts.down(host = name))
+        reach == "away" && !off(at) -> return Away()
+        off(at) || conn?.state != "up" -> AnnotatedString(hostState(at) ?: Wording.Hosts.down(host = name)) // (as over its chats, Home)
         chat.chrome.missing.value -> {
-            button = Wording.ChatBanner.newChat to { newChatOn(chat, open) }
+            button = Wording.ChatBanner.newChat to { newChatOn(chat, open, carry = true) }
             AnnotatedString(Wording.ChatBanner.missing(name = name))
         }
         Mesh.session(at, chat.sid)?.elsewhere == true -> AnnotatedString(Wording.ChatBanner.activeElsewhere)
@@ -118,8 +117,9 @@ fun subscriptionOff(chat: Chat): Boolean = Mesh.session(chat.hostId, chat.sid)?.
  * that's ahead), as when it resets (null where not known); null where it isn't. */
 class Exhausted(val resets: Double?)
 
-fun subscriptionExhausted(chat: Chat): Exhausted? {
-    val s = Mesh.session(chat.hostId, chat.sid)
+fun subscriptionExhausted(chat: Chat): Exhausted? = subscriptionExhausted(Mesh.session(chat.hostId, chat.sid))
+
+fun subscriptionExhausted(s: Msg.Session?): Exhausted? {
     if (s?.accountExhausted != true) return null
     val at = s.accountResets?.toDouble() ?: return Exhausted(null)
     return if (at > System.currentTimeMillis() / 1000.0) Exhausted(at) else null

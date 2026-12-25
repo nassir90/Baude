@@ -1,0 +1,11 @@
+{
+ "id": "242-record-large-picture",
+ "rows": [
+  "P242-2"
+ ],
+ "feature": "Record opens a chat's picture large, as Baude does",
+ "check": "Given a chat open in Record whose replies show a picture from a file and one from the web, when the first is clicked, then it opens large over the whole window, read from the file itself at its full size, with its path, size, Copy, Show in Folder and Open above it (and Open in Browser for the web's). ← and → go through the chat's pictures in order and wrap; +, −, 0 and the wheel zoom; Esc, ✕ or a click beside it closes it and the chat is as it was, its tab still open. The picture's right-click menu has View, which does the same. While it's open, Record's own shortcuts do nothing, and Esc still closes it after Tab. Copy, Show in Folder and Open aren't offered for a picture there's nothing of. A picture whose file is gone says so. A picture in a feedback round opens large too.",
+ "gtk": "",
+ "gpui": "frontend-gpui/tests/chat-pictures.sh BIN OUT record-large record-large-dark record-next record-closed record-tabbed record-menu record-view record-gone",
+ "tests": "large_view::tests"
+}

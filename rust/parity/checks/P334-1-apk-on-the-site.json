@@ -1,0 +1,10 @@
+{
+  "id": "P334-1-apk-on-the-site",
+  "rows": [
+    "P334-1",
+    "P681-1"
+  ],
+  "feature": "The site offers the phone app, and each build installs over the last",
+  "check": "Given Baude's page on the site, when Download the APK is clicked, then the phone app downloads. Given a phone with any build published before, when the newest is opened on it, then it installs over it: its version code is higher than every one published, 1599 among them.",
+  "gpui": ""
+}

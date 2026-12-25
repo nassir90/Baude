@@ -1,5 +1,8 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
+use client_core::copy::say;
+use super::lightbox::{LargeView as _, LargeViewHost as _};
+use super::linked_media::InView as _;
 use super::*;
 use frontend_gpui::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};
@@ -14,6 +17,9 @@ use gpui::{
 #[path = "voice_viewer.rs"]
 mod viewer;
 pub(super) use viewer::ViewerCard;
+
+#[path = "voice_restart.rs"]
+mod restart;
 
 #[cfg(feature = "snapshot")]
 #[path = "voice_media_scene.rs"]
@@ -32,6 +38,21 @@ impl Drop for VoiceLease {
     }
 }
 
+/// When a key was last pressed and not seen let go: a press again soon after is it held, going again. (A key-up can be
+/// lost as the window's left, so one long after isn't: the longest wait before a key repeats is 2 s.)
+#[derive(Default)]
+struct LastPress(Option<std::time::Instant>);
+
+impl LastPress {
+    fn again(&mut self, now: std::time::Instant) -> bool {
+        self.0.replace(now).is_some_and(|at| now.duration_since(at) < Duration::from_millis(2500))
+    }
+
+    fn let_go(&mut self) {
+        self.0 = None;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Voice {
     pub(super) draft_target: Option<gpui::EntityId>,
@@ -45,7 +66,7 @@ pub(super) struct Voice {
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
     #[cfg(feature = "snapshot")]
-    scene_foreground: bool,
+    pub(super) scene_foreground: bool,
     /// The floating card's window, while it's open.
     card: Option<gpui::AnyWindowHandle>,
     failed_card: Option<super::voice_widget::Look>,
@@ -69,9 +90,12 @@ pub(super) struct Voice {
     /// key-up, even once what it began is over (a hold abandoned, a send done).
     pub(super) space_down: bool,
     /// When the chat's box last had an Enter, till its key-up: another soon after is that one held.
-    enter_at: Option<std::time::Instant>,
+    enter_at: LastPress,
+    space_at: LastPress,
     pub(super) dictation: Option<baude_voice::Dictation>,
     pub(super) dictation_owner: Option<HostItem>,
+    /// A restart's dictation, till its chat's box is back to go on in (voice_restart.rs).
+    resuming: Option<client_core::restart::DictationState>,
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,
@@ -80,7 +104,7 @@ pub(super) struct Voice {
     /// A call's live caption, as the box shows it while nothing's typed, and the words last put in it.
     caption: std::cell::OnceCell<(Entity<InputState>, std::cell::RefCell<String>)>,
     ask: Option<String>,
-    cursor: usize,
+    pub(super) cursor: usize,
     rebuilds: u64,
     waiting: bool,
 }
@@ -94,6 +118,16 @@ impl Voice {
             ..Default::default()
         }
     }
+    /// A key down in the window: whether it's Space held, going again. (X11 repeats only the key pressed last, so any
+    /// other key ends that)
+    fn space_again(&mut self, key: &str, now: std::time::Instant) -> bool {
+        if key != "space" {
+            self.space_at.let_go();
+            return false;
+        }
+        self.space_at.again(now)
+    }
+
     /// The field a live caption's drawn in, holding it: laid out as the draft is, its newest lines in sight.
     pub(super) fn caption_field(&self, caption: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
         let (field, last) = self.caption.get_or_init(|| (cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).shown_only()
@@ -179,6 +213,9 @@ impl Voice {
             if owner.as_ref() == Some(old) {
                 *owner = Some(new.clone());
             }
+        }
+        if let Some(kept) = self.resuming.as_mut().filter(|kept| kept.chat == *old) {
+            kept.chat = new.clone();
         }
     }
     pub fn bind_new(&mut self, chat: &HostItem, epoch: Option<u64>) {
@@ -457,25 +494,31 @@ impl Shell {
                 && self.voice.call.as_ref().is_some_and(Call::receiving))
     }
 
-    pub(super) fn caption(&self, meta: bool) -> &str {
+    pub(super) fn caption(&self, meta: bool) -> String {
         if let Some(caption) = self.voice.scene_caption.as_deref().filter(|_| meta == self.voice.meta) {
-            return caption;
+            return caption.to_owned();
         }
         if if meta { self.voice.meta } else { self.voice_here() } {
             let preview = self.voice.controls.preview.text();
             if meta && let Some(call) = &self.voice.call {
                 return call.caption(preview);
             }
-            return preview;
+            return preview.to_owned();
         }
-        ""
+        String::new()
+    }
+
+    /// The window left: its keys are let go elsewhere, their key-ups never seen here.
+    pub(super) fn window_left(&mut self) {
+        self.voice.space_at.let_go();
     }
 
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
         if ev.keystroke.key == "space" {
             self.voice.space_down = false;
+            self.voice.space_at.let_go();
         } else if ev.keystroke.key == "enter" {
-            self.voice.enter_at = None;
+            self.voice.enter_at.let_go();
         }
         if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
@@ -500,10 +543,9 @@ impl Shell {
         }
     }
 
-    /// An Enter in the chat's box: whether it's one held, going again. (an action doesn't say; a key-up can be lost as the
-    /// window's left, so one long after isn't: the longest wait before a key repeats is 2 s)
+    /// An Enter in the chat's box: whether it's one held, going again (an action doesn't say).
     pub(super) fn enter_again(&mut self) -> bool {
-        self.voice.enter_at.replace(std::time::Instant::now()).is_some_and(|at| at.elapsed() < Duration::from_millis(2500))
+        self.voice.enter_at.again(std::time::Instant::now())
     }
 
     /// Enter in the chat's box while it's dictated into: what's in it sent, as by Space held, and the dictation goes on.
@@ -534,9 +576,12 @@ impl Shell {
 
     pub(super) fn voice_key_down(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = &ev.keystroke;
+        // (under X11 gpui says no key's held: each time Space goes again comes as a press of its own, BaudeInternal#800)
+        let again = self.voice.space_again(&key.key, std::time::Instant::now());
+        let held = ev.is_held || (again && cx.compositor_name() == "X11");
         // (a fresh Space (not a repeat) with a hold still pending: its key-up was lost; dropped, doing nothing, never
         // left swallowing every Space after or firing what it reached on the next)
-        if key.key == "space" && !ev.is_held {
+        if key.key == "space" && !held {
             // (a fresh press: whatever the last one began, its key-up was seen or lost)
             self.voice.space_down = false;
             if baude_voice::Dictation::drop_stale(&mut self.voice.dictation) {
@@ -555,7 +600,7 @@ impl Shell {
             && let Some(call) = self.voice.call.as_mut().filter(|c| c.manual()) {
             // (a Call's turn: Enter sends it, as Space does, when the box is empty)
             call.send_turn();
-        } else if key.key == "space" && !ev.is_held && plain
+        } else if key.key == "space" && !held && plain
             && self.voice.dictation.as_ref().is_some_and(|d| d.listening()) && self.dictation_focused(window, cx) {
             // (Space in the box being dictated into: held, sent; Shift+Space held, sent now; let go too soon, nothing)
             if let Some(d) = self.voice.dictation.as_mut() { d.press_send(key.modifiers.shift); }
@@ -563,11 +608,11 @@ impl Shell {
         } else if key.key != "space" || !plain
             // (a dictation stopped and finishing its last words isn't the box's: its Space types)
             || !((self.voice.dictation.as_ref().is_some_and(|d| !d.finishing()) && self.dictation_focused(window, cx))
-                || (ev.is_held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
+                || (held && (self.voice.menu || self.voice.space_down || (self.voice.call.as_ref().is_some_and(|c| c.manual())
                     && self.composer.read(cx).value().is_empty()
                     && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window))))
                 // (never a new hold over a dictation going in another box)
-                || (!ev.is_held && self.voice.dictation.is_none() && self.hold_space(None, key.modifiers.shift, window, cx))) {
+                || (!held && self.voice.dictation.is_none() && self.hold_space(None, key.modifiers.shift, window, cx))) {
             return false;
         }
         window.prevent_default();
@@ -1450,7 +1495,7 @@ impl Shell {
                 if client_core::voice_route::meta_target(&self.network, &self.area.settings, meta.clone(), None).is_none() {
                     if self.voice.started_meta {
                         self.voice.stop();
-                        self.toast("Could not start Meta voice chat", cx);
+                        self.toast(say("voice.meta_not_started", &[]), cx);
                     } else {
                         self.voice.started_meta = true;
                         self.meta_say(None, String::new(), cx);
@@ -1494,7 +1539,7 @@ impl Shell {
         });
         if self.voice.call.as_ref().is_some_and(|call| call.engine == Engine::Codex)
             && codex == Some(false) {
-            self.failure = Some("Codex Realtime stopped because the chat changed models.".into());
+            self.failure = Some(say("voice.model_changed", &[]));
             self.keep_heard();
             self.voice.stop();
             cx.notify();
@@ -1519,7 +1564,7 @@ impl Shell {
             let event = match call.try_event(self.pending, self.voice.ask.as_deref()) {
                 Ok(e) => e,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                    self.failure = Some("Voice disconnected. Restart voice to reconnect.".into());
+                    self.failure = Some(say("voice.disconnected", &[]));
                     self.keep_heard();
                     self.voice.stop();
                     cx.notify();
@@ -1582,7 +1627,7 @@ impl Shell {
                         .as_ref()
                         .and_then(Option::as_deref)
                         .unwrap_or("a tool");
-                    let prompt = format!("{tool} needs permission. Review the request on screen.");
+                    let prompt = say("voice.tool_permission", &[("tool", tool.to_string().into())]);
                     self.voice.call.as_ref().unwrap().say(prompt);
                 }
                 cx.notify();
@@ -1647,7 +1692,7 @@ impl Shell {
                 )
             });
             if blocked || decision(&text).is_some() {
-                self.failure = Some("Review the request in the voice chat".into());
+                self.failure = Some(say("voice.review_in_chat", &[]));
             } else {
                 self.say_turn(Some(owner), text, busy, cx);
             }
@@ -1670,7 +1715,7 @@ impl Shell {
                 };
                 self.answer_ask(chat, ask.request_id.clone(), how, cx);
             } else {
-                self.failure = Some("No single pending request to answer".into())
+                self.failure = Some(say("voice.no_single_ask", &[]))
             }
             return;
         }
@@ -1680,7 +1725,7 @@ impl Shell {
             return self.say_turn(Some(chat), text, true, cx);
         }
         if !self.chat_asks().list.is_empty() {
-            self.failure = Some("Review the pending request first".into());
+            self.failure = Some(say("voice.review_first", &[]));
             return;
         }
         self.say_turn(self.voice.owner.clone(), text, false, cx);
@@ -1703,7 +1748,7 @@ impl Shell {
     /// It couldn't be: no host to start it on.
     pub(super) fn voice_not_started(&mut self) {
         self.voice.stop();
-        self.failure = Some("Connect to a host to start a voice chat".into());
+        self.failure = Some(say("voice.connect_first", &[]));
     }
 
     fn start_voice_chat(&mut self, cx: &mut Context<Self>) {
@@ -1727,9 +1772,9 @@ impl Shell {
                     Ok(Ok(list)) => list,
                     _ => {
                         if write {
-                            this.failure = Some("Could not save the Codex account voice".into())
+                            this.failure = Some(say("voice.account_voice_unsaved", &[]))
                         }
-                        Account::Error("Codex voice settings unavailable".into())
+                        Account::Error(say("voice.account_voice_unavailable", &[]))
                     }
                 };
                 cx.notify()
@@ -1858,6 +1903,30 @@ impl Shell {
 mod tests {
     use super::*;
     #[test]
+    fn space_after_another_key_is_a_press_of_its_own() {
+        let (mut voice, start) = (Voice::default(), std::time::Instant::now());
+        let mut key = |key, ms| voice.space_again(key, start + Duration::from_millis(ms));
+        assert!(!key("space", 0));
+        assert!(key("space", 660));
+        // (its key-up named by another symbol, Shift+Space's on some layouts, so not known for it; a letter typed)
+        assert!(!key("a", 700));
+        assert!(!key("space", 800));
+    }
+
+    #[test]
+    fn a_key_going_again_is_held_till_its_let_go() {
+        let (mut key, start) = (LastPress::default(), std::time::Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        // (held: X11 says each repeat as a press, the first after the desktop's wait)
+        assert_eq!([0, 660, 700, 740].map(|ms| key.again(at(ms))), [false, true, true, true]);
+        // (let go, and tapped at once)
+        key.let_go();
+        assert!(!key.again(at(800)));
+        // (its key-up lost as another window was gone to)
+        assert!(!key.again(at(9000)));
+    }
+
+    #[test]
     fn approval_requires_explicit_words() {
         assert_eq!(decision("Approve request."), Some(true));
         assert_eq!(decision("deny this request"), Some(false));
@@ -1973,6 +2042,8 @@ impl Shell {
         let pending = working
             || self.meta.starting
             || self.meta.resuming
+            // (what's in it already is no answer to what's said now)
+            || self.meta.talk.opening()
             || !self.meta.input.read(cx).value().is_empty();
         while let Some(call) = self.voice.call.as_mut() {
             match call.try_event(false, None) {
@@ -2107,7 +2178,7 @@ impl Shell {
                             .p(px(3.))
                             .bg(color.opacity(if stop { 0.22 } else { 0.14 }))
                             .opacity(if call.hearing() {
-                                self.voice.controls.pulse()
+                                self.voice.controls.pulse(cx.reduce_motion())
                             } else {
                                 1.
                             })
@@ -2457,6 +2528,36 @@ impl Shell {
 
 #[cfg(feature = "snapshot")]
 impl Shell {
+    /// voice:state-[draft-]STATE: the chat's box in each state the phone's test rig draws it in (Screens.voiceStates),
+    /// with the same words, for the two side by side (BaudeInternal#806).
+    pub(super) fn state_scene(&mut self, state: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (draft, state) = state.strip_prefix("draft-").map_or((false, state), |s| (true, s));
+        let mut text = if draft { "Put the sync fixes first, then settings, and" } else { "" }.to_owned();
+        if matches!(state, "words" | "sending") {
+            if draft { text.push(' '); }
+            text.push_str("then thank everyone who sent one in.");
+        }
+        self.scene_no_draft = true;
+        self.composer.update(cx, |input, cx| input.set_transcript(text, window, cx));
+        self.voice.dictation = baude_voice::Dictation::scene(match state {
+            "hold" => "hold-dictate",
+            "starting" => "listening",
+            "listening" | "words" => "receiving",
+            _ => "",
+        });
+        self.voice.scene_connection = baude_voice::Connection::scene(match state {
+            "call-starting" => "rtc-connecting",
+            "call-listening" | "call-words" => "rtc-connected",
+            _ => "",
+        });
+        if state == "call-words" {
+            self.voice.scene_caption = Some("Could you also group the fixes by area and then put the ones about sync at the top?".into());
+        }
+        if state == "error" {
+            self.toast(say("speech.no_microphone", &[]), cx);
+        }
+    }
+
     /// voice:wrap-[meta-][long-]STATE: a draft of several lines in the box (long-: its last line reaching the buttons)
     /// in one of the states whose buttons differ: idle, hold (Space held), recording, released (held, then let go),
     /// or call (its live caption, the box empty).
@@ -2546,7 +2647,7 @@ impl Shell {
             let mut list = view::column().id("draft-models").w(px(288.)).p(px(8.))
                 .bg(cx.theme().popover).rounded(px(12.)).shadow_lg().occlude()
                 .on_mouse_down_out(cx.listener(|this,_,_,cx| { this.voice.draft_menu = None; cx.notify(); }))
-                .child(div().p(px(6.)).text_sm().child("Input Model"));
+                .child(div().p(px(6.)).text_sm().child(say("speech.input_model", &[])));
             for (i,r) in Settings::load(preference()).input_rows().into_iter().enumerate() {
                 let Some(Choice::Input(model)) = r.choice else { continue };
                 let mark = prefs_kit::icon(prefs_kit::icon_path(r.icon), 16.).text_color(fg);
@@ -2562,7 +2663,7 @@ impl Shell {
                     })));
             }
             button = button.child(div().absolute().bottom(px(30.)).right_0().child(
-                gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomRight)
+                gpui::deferred(gpui_kit::anchored().anchor(gpui::Anchor::BottomRight)
                     .snap_to_window_with_margin(px(8.)).child(list)).with_priority(2)));
         }
         Corner::default().button(Some(button.on_click(cx.listener(move |this,_,window,cx| {

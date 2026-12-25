@@ -1,0 +1,88 @@
+{
+  "nodes": [
+    {"metadata": {"name": "worker-1", "uid": "n1", "creationTimestamp": "2026-11-01T00:00:00Z", "labels": {"node-role.kubernetes.io/gpu": "true", "node-role.kubernetes.io/worker": ""}},
+      "spec": {"unschedulable": true},
+      "status": {"addresses": [{"type": "Hostname", "address": "worker-1"}, {"type": "InternalIP", "address": "10.1.0.4"}], "nodeInfo": {"kubeletVersion": "v1.31.2"},
+        "conditions": [{"type": "MemoryPressure", "status": "False"}, {"type": "Ready", "status": "False"}]}},
+    {"metadata": {"name": "node-1"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+  ],
+  "pods": [
+    {"metadata": {"name": "Web-2", "namespace": "shop", "creationTimestamp": "2026-12-09T09:00:00Z", "ownerReferences": [{"kind": "Node", "name": "x"}, {"kind": "StatefulSet", "name": "web", "controller": true}]},
+      "spec": {"nodeName": "node-1", "containers": [{"name": "a"}, {"name": "b"}]},
+      "status": {"phase": "Running", "containerStatuses": [{"name": "a", "ready": true, "restartCount": 2, "state": {"running": {}}}, {"name": "b", "ready": false, "restartCount": 5, "state": {"waiting": {"reason": "ErrImagePull"}}}]}},
+    {"metadata": {"name": "new", "namespace": "shop"}, "spec": {"containers": [{"name": "a"}]}, "status": {"phase": "Pending"}}
+  ],
+  "deployments": [
+    {"metadata": {"name": "api", "namespace": "shop"}, "spec": {"replicas": 0}, "status": {"conditions": [{"type": "Available", "status": "False"}, {"type": "Progressing", "status": "True"}]}}
+  ],
+  "daemonsets": [
+    {"metadata": {"name": "agent", "namespace": "kube-system", "creationTimestamp": "2026-12-01T00:00:00Z"}, "spec": {"template": {"spec": {"nodeSelector": {"disk": "ssd", "kubernetes.io/os": "linux"}}}},
+      "status": {"desiredNumberScheduled": 3, "currentNumberScheduled": 3, "numberReady": 2, "updatedNumberScheduled": 3, "numberAvailable": 2}},
+    {"metadata": {"name": "plain", "namespace": "kube-system"}, "spec": {"template": {"spec": {}}}, "status": {"desiredNumberScheduled": 0}}
+  ],
+  "statefulsets": [{"metadata": {"name": "db", "namespace": "shop"}, "spec": {"replicas": 3}, "status": {"readyReplicas": 1, "replicas": 3}}],
+  "replicasets": [{"metadata": {"name": "web-abc", "namespace": "shop"}, "spec": {"replicas": 3}, "status": {"replicas": 3, "readyReplicas": 2}}],
+  "replicationcontrollers": [{"metadata": {"name": "old", "namespace": "shop"}, "spec": {"replicas": 1}, "status": {"replicas": 1}}],
+  "jobs": [
+    {"metadata": {"name": "running", "namespace": "batch"}, "spec": {"completions": 3, "parallelism": 2}, "status": {"active": 2, "startTime": "2026-12-09T09:30:00Z"}},
+    {"metadata": {"name": "failed", "namespace": "batch"}, "spec": {"completions": 1, "parallelism": 1}, "status": {"failed": 1, "startTime": "2026-12-09T08:00:00Z", "completionTime": "2026-12-09T08:01:00Z", "conditions": [{"type": "FailureTarget", "status": "True"}, {"type": "Failed", "status": "True"}]}},
+    {"metadata": {"name": "suspended", "namespace": "batch"}, "spec": {"suspend": true}, "status": {"conditions": [{"type": "Suspended", "status": "True"}]}}
+  ],
+  "cronjobs": [
+    {"metadata": {"name": "nightly", "namespace": "batch", "creationTimestamp": "2026-10-01T00:00:00Z"}, "spec": {"schedule": "0 3 * * *", "timeZone": "Europe/Dublin", "suspend": false}, "status": {"active": [{"name": "nightly-1"}, {"name": "nightly-2"}], "lastScheduleTime": "2026-12-09T03:00:00Z"}},
+    {"metadata": {"name": "off", "namespace": "batch"}, "spec": {"schedule": "@daily", "suspend": true}, "status": {}}
+  ],
+  "configmaps": [{"metadata": {"name": "conf", "namespace": "shop"}, "data": {"z.yaml": "1", "a": "2"}, "binaryData": {"logo": "AAA="}}],
+  "secrets": [{"metadata": {"name": "token", "namespace": "shop", "creationTimestamp": "2026-12-01T00:00:00Z"}, "type": "Opaque", "keys": ["user", "password"]}],
+  "horizontalpodautoscalers": [{"metadata": {"name": "web", "namespace": "shop"}, "spec": {"minReplicas": 2, "maxReplicas": 10}, "status": {"currentReplicas": 4}}],
+  "poddisruptionbudgets": [
+    {"metadata": {"name": "a", "namespace": "shop"}, "spec": {"minAvailable": "50%"}, "status": {"currentHealthy": 3, "desiredHealthy": 2}},
+    {"metadata": {"name": "b", "namespace": "shop"}, "spec": {"maxUnavailable": 1}, "status": {"currentHealthy": 0, "desiredHealthy": 0}}
+  ],
+  "priorityclasses": [{"metadata": {"name": "system-node-critical"}, "value": 2000001000}, {"metadata": {"name": "low"}, "value": -5, "globalDefault": true}],
+  "runtimeclasses": [{"metadata": {"name": "gvisor"}, "handler": "runsc"}],
+  "leases": [{"metadata": {"name": "node-1", "namespace": "kube-node-lease"}, "spec": {"holderIdentity": "node-1"}}],
+  "mutatingwebhookconfigurations": [{"metadata": {"name": "inject"}, "webhooks": [{"name": "a"}, {"name": "b"}]}],
+  "validatingwebhookconfigurations": [{"metadata": {"name": "check"}, "webhooks": [{"name": "a"}]}, {"metadata": {"name": "none"}}],
+  "services": [
+    {"metadata": {"name": "pending", "namespace": "shop"}, "spec": {"type": "LoadBalancer", "clusterIP": "10.0.0.1", "ports": [{"port": 53, "protocol": "UDP"}]}, "status": {"loadBalancer": {}}},
+    {"metadata": {"name": "outside", "namespace": "shop"}, "spec": {"type": "ClusterIP", "clusterIP": "None", "externalIPs": ["1.1.1.1", "2.2.2.2"], "ports": [{"port": 80, "nodePort": 0}]}},
+    {"metadata": {"name": "name", "namespace": "shop"}, "spec": {"type": "ExternalName", "externalName": "db.example"}}
+  ],
+  "endpoints": [
+    {"metadata": {"name": "web", "namespace": "shop"}, "subsets": [{"addresses": [{"ip": "10.0.0.1"}, {"ip": "10.0.0.2"}], "ports": [{"port": 80}, {"port": 443}]}, {"addresses": [{"ip": "10.0.0.3"}, {"ip": "10.0.0.4"}, {"ip": "10.0.0.5"}]}]},
+    {"metadata": {"name": "none", "namespace": "shop"}, "subsets": [{"notReadyAddresses": [{"ip": "10.0.0.9"}], "ports": [{"port": 80}]}]}
+  ],
+  "endpointslices": [{"metadata": {"name": "web-x", "namespace": "shop"}, "addressType": "IPv4", "ports": [{"port": 80, "protocol": "TCP"}, {"port": 53, "protocol": "UDP"}], "endpoints": [{"addresses": ["10.0.0.1"]}, {"addresses": ["10.0.0.2", "10.0.0.3"]}]}],
+  "ingresses": [
+    {"metadata": {"name": "web", "namespace": "shop"}, "spec": {"rules": [{"host": "shop.example", "http": {"paths": [{"path": "/api", "backend": {"service": {"name": "api", "port": {"number": 8080}}}}, {"backend": {"service": {"name": "web", "port": {"name": "http"}}}}]}}, {"http": {"paths": [{"path": "/r", "backend": {"resource": {"kind": "Bucket", "name": "b"}}}]}}]}, "status": {"loadBalancer": {"ingress": [{"hostname": "lb.example"}]}}}
+  ],
+  "ingressclasses": [{"metadata": {"name": "nginx"}, "spec": {"controller": "k8s.io/ingress-nginx"}}],
+  "networkpolicies": [{"metadata": {"name": "deny", "namespace": "shop"}, "spec": {"policyTypes": ["Ingress", "Egress"]}}],
+  "persistentvolumeclaims": [
+    {"metadata": {"name": "wait", "namespace": "shop"}, "spec": {"storageClassName": "fast", "resources": {"requests": {"storage": "1500M"}}}, "status": {"phase": "Pending"}},
+    {"metadata": {"name": "grown", "namespace": "shop"}, "spec": {"resources": {"requests": {"storage": "20Gi"}}}, "status": {"phase": "Bound", "capacity": {"storage": "10Gi"}}}
+  ],
+  "persistentvolumes": [
+    {"metadata": {"name": "pv-1"}, "spec": {"storageClassName": "fast", "capacity": {"storage": "10Gi"}, "claimRef": {"namespace": "shop", "name": "data"}}, "status": {"phase": "Bound"}},
+    {"metadata": {"name": "pv-2"}, "spec": {"capacity": {"storage": "1Ti"}}, "status": {"phase": "Available"}}
+  ],
+  "storageclasses": [
+    {"metadata": {"name": "fast", "annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}, "provisioner": "ebs.csi.aws.com", "reclaimPolicy": "Delete"},
+    {"metadata": {"name": "slow", "annotations": {"storageclass.kubernetes.io/is-default-class": "false"}}, "provisioner": "nfs"}
+  ],
+  "namespaces": [{"metadata": {"name": "shop", "labels": {"env": "prod", "kubernetes.io/metadata.name": "shop", "team": "web"}}, "status": {"phase": "Active"}}, {"metadata": {"name": "old"}, "status": {"phase": "Terminating"}}],
+  "events": [
+    {"metadata": {"name": "web-1.a", "namespace": "shop", "creationTimestamp": "2026-12-09T09:00:00Z"}, "type": "Warning", "message": "Back-off restarting failed container", "involvedObject": {"kind": "Pod", "name": "web-1"}, "source": {"component": "kubelet"}, "count": 12, "lastTimestamp": "2026-12-09T09:59:00Z"},
+    {"metadata": {"name": "web-1.b", "namespace": "shop", "creationTimestamp": "2026-12-09T09:00:00Z"}, "type": "Normal", "message": "Scheduled", "involvedObject": {"kind": "Pod", "name": "web-1"}, "source": {}, "reportingComponent": "default-scheduler", "lastTimestamp": null, "eventTime": "2026-12-09T09:30:00.123456Z"}
+  ],
+  "releases": [
+    {"name": "shop", "namespace": "shop", "revision": "12", "updated": "2026-12-01 10:11:12.123456 +0000 UTC", "status": "deployed", "chart": "shop-1.2.3", "app_version": "4.5"},
+    {"name": "odd", "namespace": "shop", "revision": 3, "updated": "", "status": "pending-upgrade", "chart": "odd-0.1.0", "app_version": ""}
+  ],
+  "clusterrolebindings": [{"metadata": {"name": "admins"}, "roleRef": {"kind": "ClusterRole", "name": "admin"}, "subjects": [{"kind": "Group", "name": "ops"}, {"kind": "User", "name": "ann"}]}, {"metadata": {"name": "nobody"}}],
+  "customresourcedefinitions": [{"metadata": {"name": "widgets.example.com", "creationTimestamp": "2026-12-01T00:00:00Z"}, "spec": {"group": "example.com", "scope": "Namespaced", "names": {"kind": "Widget", "plural": "widgets"}, "versions": [{"name": "v1beta1", "served": true, "storage": false}, {"name": "v1", "served": true, "storage": true}]}}],
+  "scaledobjects.keda.sh": [{"metadata": {"name": "q", "namespace": "shop", "creationTimestamp": "2026-12-01T00:00:00Z"}, "spec": {"scaleTargetRef": {"name": "worker"}, "minReplicaCount": 0, "maxReplicaCount": 20, "triggers": [{"type": "kafka", "authenticationRef": {"name": "k"}}, {"type": "cron"}]}, "status": {"scaleTargetKind": "apps/v1.Deployment", "conditions": [{"type": "Ready", "status": "True"}, {"type": "Active", "status": "False"}, {"type": "Fallback", "status": "Unknown"}]}}],
+  "certificates.cert-manager.io": [{"metadata": {"name": "tls", "namespace": "shop"}, "spec": {"secretName": "tls"}, "status": {"conditions": [{"type": "Ready", "status": "False", "message": "waiting"}]}}],
+  "ingressroutes.traefik.io": [{"metadata": {"name": "r", "namespace": "shop"}, "spec": {"entryPoints": ["web", "websecure"], "routes": [{"match": "Host(`a`)", "services": [{"name": "a"}, {"name": "b"}]}]}}]
+}

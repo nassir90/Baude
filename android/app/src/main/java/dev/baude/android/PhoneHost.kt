@@ -722,7 +722,7 @@ object PhoneHost {
     private fun start(head: Head, msg: JSONObject, tools: Boolean, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
         val r = Msg.Start.from(msg)
         if (r.adopt != null)
-            return reply(Op.ERROR, arrayOf("error" to "a chat on $name can't take up a conversation it doesn't have", "plain" to true))
+            return reply(Op.ERROR, arrayOf("error" to Wording.ThisPhone.noTakeUp(phone = name), "plain" to true))
         if (r.askDefault != null && r.askDefault !in setOf("deny", "allow"))
             return reply(Op.ERROR, arrayOf("error" to "ask_default is deny or allow"))
         // (a fork: a copy of one of its agents' conversations, under an id of its own; ephemeral, a side question's,
@@ -734,8 +734,8 @@ object PhoneHost {
         }
         val served = (if (model.isNotBlank()) Inference.of(model)
             else src?.meta?.optJSONObject("infer")?.let { Served.of(it) } ?: Inference.found().firstOrNull())
-            ?: return reply(Op.ERROR, arrayOf("error" to "$name can't run ${model.ifBlank { "a model" }}: its chats " +
-                "run the models the mesh's machines serve over an API, and none does now", "plain" to true))
+            ?: return reply(Op.ERROR, arrayOf("error" to if (model.isBlank()) Wording.ThisPhone.cantRunAny(phone = name)
+                else Wording.ThisPhone.cantRun(phone = name, model = model), "plain" to true))
         val sid = UUID.randomUUID().toString()
         val botName = r.bot?.let { it.name.orEmpty() }?.trim()?.take(64)?.ifBlank { null }?.takeIf { !ephemeral }
         val slug = (botName ?: if (src != null) "fork" else "chat").lowercase().replace(Regex("[^a-z0-9]+"), "-")
@@ -884,7 +884,7 @@ object PhoneHost {
                         setMode(s, request.optString("mode"))
                         answer(JSONObject())
                     } else answer(null, "no such permission mode: ${request.optString("mode")}")
-                    "rewind_conversation" -> answer(null, "a chat on this phone can't be taken back to an earlier message yet")
+                    "rewind_conversation" -> answer(null, Wording.ThisPhone.noRewind)
                     else -> answer(JSONObject())
                 }
             }

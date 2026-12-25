@@ -13,9 +13,10 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
+    outbox::Answerer,
     server::{Host, Server},
     state::{number, truthy},
     wording::{say, say_with},
@@ -591,36 +592,32 @@ fn deciders_run(host: &Host, deciders: &Arc<Deciders>, asked: &wire::Deciders) -
 
 /// deciders: this host's (with their URLs), then the other members' as their records say; one added, removed or
 /// tested first. On a thread of its own, as looks take a while.
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::Deciders) {
-    let deciders = server.deciders.clone();
+pub(crate) fn op(host: &Host, answerer: Answerer, asked: &wire::Deciders) {
     let (host, asked) = (host.clone(), asked.clone());
     tokio::task::spawn_blocking(move || {
-        let answer = deciders_run(&host, &deciders, &asked);
-        host.lock().unwrap().send(conn, answer);
+        let answer = deciders_run(&host, &host.fixed.deciders, &asked);
+        let _ = answerer.send(answer);
     });
 }
 
 
 /// decide: asked of one of this host's deciders, or carried to the member that has it; decided either way
 /// (unavailable: why it couldn't be asked).
-pub(crate) fn decide(host: &Host, conn: u64, asked: &wire::Decide) {
+pub(crate) fn decide(host: &Host, answerer: Answerer, asked: &wire::Decide) {
     let (host, asked) = (host.clone(), asked.clone());
     tokio::spawn(async move {
         let answer: baude_wire::Outgoing = match decide_run(&host, &asked).await {
             Ok(decided) => wire::Decided { req: asked.req.clone(), ..decided }.into(),
             Err(refusal) => crate::server::failed(asked.req.clone(), refusal).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        let _ = answerer.send(answer);
     });
 }
 
 /// decide's answer, or why it was refused (an error, not unavailable).
 async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, String> {
     let name = asked.decider.clone().flatten().filter(|n| !n.trim().is_empty()).unwrap_or_default();
-    let (here, me, deciders) = {
-        let server = host.lock().unwrap();
-        (server.name().to_owned(), server.id().to_owned(), server.deciders.clone())
-    };
+    let crate::ownwatch::Fixed { name: here, id: me, deciders, .. } = &host.fixed;
     let (member_name, which) =
         name.rsplit_once('/').map_or((String::new(), name.clone()), |(h, w)| (h.to_owned(), w.to_owned()));
     let unavailable = |decider: &str, host: &str, why: String| wire::Decided {
@@ -630,10 +627,10 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
         ..Default::default()
     };
     let gone = |host_name: &str| say_with("deciders.host_gone", &[("host", host_name.into())]);
-    if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != me {
+    if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != *me {
         let member = {
             let server = host.lock().unwrap();
-            server.mesh.member_named(server.id(), &here, &member_name)
+            server.mesh.member_named(me, here, &member_name)
         };
         let Some(member) = member else {
             return Ok(unavailable(&which, &member_name, gone(&member_name)));
@@ -656,6 +653,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
         };
     }
     let (host, asked) = (host.clone(), asked.clone());
+    let (here, deciders) = (here.clone(), deciders.clone());
     tokio::task::spawn_blocking(move || {
         let entry = if which.is_empty() { deciders.entries().into_iter().next() } else { deciders.find(&which) };
         let Some(entry) = entry else {
@@ -666,7 +664,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
             };
             return Ok(unavailable(&which, &here, why));
         };
-        let at = |e: &str| [("name", json!(entry.name)), ("host", json!(here)), ("why", json!(e))];
+        let at = |e: &str| [("name", (&entry.name).into()), ("host", (&here).into()), ("why", e.into())];
         match deciders.decide(&entry, &asked) {
             Ok(got) => Ok(wire::Decided { decider: Some(entry.name.clone()), host: Some(here.clone()), ..got }),
             Err(Failed::Unavailable(e)) => {

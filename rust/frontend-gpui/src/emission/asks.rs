@@ -6,6 +6,7 @@
 //!
 //! On macOS what WebKit asks comes through wry's own delegates, given the methods wry's lack (install).
 
+use client_core::copy::say;
 use std::sync::Arc;
 
 use client_core::emission::protocol::{PromptAnswer, PromptInfo};
@@ -68,7 +69,7 @@ impl Model {
     }
 
     /// f done in the window once what's running now is done (never inside the app's update that's running).
-    fn later(self: &Rc<Self>, f: impl FnOnce(&Rc<Model>, &mut Window, &mut App) + 'static) {
+    pub(super) fn later(self: &Rc<Self>, f: impl FnOnce(&Rc<Model>, &mut Window, &mut App) + 'static) {
         let Some(cx) = self.cx.borrow().clone() else { return };
         let me = Rc::clone(self);
         cx.spawn(async move |_| {
@@ -214,16 +215,16 @@ impl Model {
                     say("browser.sign_in_realm", &[("host", host.as_str().into()), ("realm", realm.as_str().into())])
                 };
                 if about.failed_before == Some(true) {
-                    body = format!("That didn't work. {body}");
+                    body = say("emission.failed_before", &[("ask", body.into())]);
                 }
-                ("Sign In".to_owned(), body)
+                (say("emission.sign_in", &[]), body)
             }
             _ => {
                 // (the page that asks: its tab's, which needn't be the one in front)
                 let asking = about.tab.as_deref().and_then(|t| self.tabs.borrow().iter().find(|x| x.id == t).cloned());
                 let page = asking.or_else(|| self.current()).map(|t| t.web.state().url).unwrap_or_default();
                 let site = url_host(&page);
-                (format!("{} says", if site.is_empty() { "This page" } else { site.as_str() }), about.message.clone().unwrap_or_default())
+                (if site.is_empty() { say("emission.page_says", &[]) } else { say("emission.site_says", &[("site", site.into())]) }, about.message.clone().unwrap_or_default())
             }
         };
         let (me, ok_me, id, ok_id) = (Rc::downgrade(self), Rc::downgrade(self), about.id.clone(), about.id.clone());
@@ -236,7 +237,7 @@ impl Model {
             for field in [t, u, p].into_iter().flatten() {
                 body_column = body_column.child(crate::fields::search_field(Input::new(&field), cx));
             }
-            let ok_word = if kind == "sign_in" { "Sign In".to_owned() } else { say("common.ok", &[]) };
+            let ok_word = if kind == "sign_in" { say("emission.sign_in", &[]) } else { say("common.ok", &[]) };
             let dialog = if kind == "alert" { dialog.alert() } else { dialog.confirm() };
             dialog
                 .title(title.clone())
@@ -366,7 +367,7 @@ pub(super) mod hooks {
         PAGES.with_borrow_mut(|p| p.remove(&key(view)));
     }
 
-    fn page(view: *mut AnyObject) -> Option<(Rc<Model>, String)> {
+    pub fn page(view: *mut AnyObject) -> Option<(Rc<Model>, String)> {
         PAGES.with_borrow(|p| p.get(&(view as usize)).and_then(|(m, t)| Some((m.upgrade()?, t.clone()))))
     }
 

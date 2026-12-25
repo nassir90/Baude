@@ -465,8 +465,9 @@ fun controlAnswer(hostId: String, sid: String, request: JSONObject, then: (JSONO
 @Composable
 fun ControlsRow(inBar: Boolean, content: @Composable () -> Unit) {
     val c = LocalBaude.current
-    Row(if (inBar) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth().background(c.frame)
-        .horizontalScroll(rememberScrollState()).padding(start = 6.dp, end = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
+    val scroll = rememberScrollState()
+    Row(if (inBar) Modifier.keepsSwipes(scroll).horizontalScroll(scroll) else Modifier.fillMaxWidth().background(c.frame)
+        .keepsSwipes(scroll).horizontalScroll(scroll).padding(start = 6.dp, end = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically) { content() }
 }
 
@@ -575,7 +576,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             said(Wording.ChatHeader.effortNote(label = EFFORT_LABELS[v] ?: v))
             control(hostId, sid, JSONObject().put("subtype", "apply_flag_settings")
                 .put("settings", JSONObject().put("effortLevel", v))) { e ->
-                if (e != null) { asked.remove("effort"); said("Couldn't change the effort: $e") }
+                if (e != null) { asked.remove("effort"); said(Wording.ChatHeader.effortNotChanged(why = e.toString())) }
             }
         }
         if (prog in SUBSCRIBED || lists(hostId, "set_permission_mode")) { // (a host that keeps
@@ -593,7 +594,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     androidx.compose.runtime.SideEffect { for (k in asked.keys.toList()) if (listed(k) == asked[k]) asked.remove(k) }
 }
 
-private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, choices: List<ModelChoice>,
+internal fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, choices: List<ModelChoice>,
                       asked: MutableMap<String, String>, said: (String) -> Unit, open: (String, String) -> Unit,
                       modelSet: (String) -> Unit) {
     val was = s.model?.ifBlank { null } ?: defaultModel(hostId)
@@ -622,17 +623,18 @@ private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, ch
         val msg = Msg.Start(prompt = "", cwd = s.cwd.orEmpty().ifBlank { "~" }, model = v, effort = effort,
             mode = Levels.mode(hostId, if (program(v) == "codex") "default" else "auto"), draft = true, group = s.group,
             spawnedBy = s.spawnedBy?.ifBlank { null }).json()
-        Mesh.ask(hostId, msg) { r ->
-            val id = Msg.Started.from(r).session?.id
-            if (r.optString("op") == Op.STARTED && id != null) open(hostId, id)
-            else said(Wording.NewSession.hostRefused(host = Mesh.label(hostId), why = Msg.Error.from(r).said.orEmpty()))
+        asked["model"] = v
+        Mesh.startInstead(hostId, sid, msg, open) { why ->
+            asked.remove("model")
+            if (why != null) said(Wording.NewSession.hostRefused(host = Mesh.label(hostId), why = why))
         }
         return
     }
     asked["model"] = v
+    Mesh.keepTo(hostId, sid)
     said(Wording.ChatHeader.modelNote(name = chosen(choices, v)?.name ?: v))
     control(hostId, sid, JSONObject().put("subtype", "set_model").put("model", v)) { e ->
-        if (e != null) { asked.remove("model"); said("Couldn't change the model: $e") } else modelSet(v)
+        if (e != null) { asked.remove("model"); said(Wording.ChatHeader.modelNotChanged(why = e.toString())) } else modelSet(v)
     }
 }
 
@@ -815,7 +817,7 @@ fun StartPickers(hostId: String?, model: String?, effort: String?, mode: String,
     val now = chosen(choices, model ?: hostId?.let { defaultModel(it) })
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelPicker(now?.name ?: "Its default model", choices, now?.value) { v ->
+            ModelPicker(now?.name ?: Wording.NewSession.defaultModel, choices, now?.value) { v ->
                 val m = chosen(choices, v)
                 set(v, effort?.takeIf { m != null && it in m.efforts }, if (program(v) == "codex") "default" else programMode(program(v), mode))
             }

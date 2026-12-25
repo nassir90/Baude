@@ -16,7 +16,7 @@ use client_core::{
         Page,
         rows::{Clock, Row, tree_lines},
         side_questions::ChatQuestions,
-        work::{self, Subagents, Work},
+        work::{self, AgentPage, Work},
     },
     state::{HostItem, Transcript},
     wire::types::Session,
@@ -31,6 +31,7 @@ pub use frontend_gpui::ui::{inside, mark};
 use frontend_gpui::chat_find::{ChatFind, Scroller};
 use super::super::{
     Shell,
+    agent_talk::{AgentTalk, Place},
     view::{Metrics, column, flat, icon, row},
 };
 
@@ -38,8 +39,8 @@ use super::super::{
 #[derive(Default)]
 pub struct ChatWork {
     pub work: Work,
-    pub subagents: Subagents,
-    fetching: bool,
+    /// Its subagents' files, and the transcript of the one whose page is open.
+    pub subagents: AgentTalk,
     pub agents_clock: Clock,
     pub procs_clock: Clock,
     pub agent_shown: Option<String>,
@@ -63,8 +64,8 @@ pub enum Whose {
     Agent(String),
 }
 
-/// A conversation shown in the panel: whether it has the keys, its scroll while it fills the page, its find bar while
-/// that's open.
+/// A conversation shown in the panel: whether it has the keys, its scroll while it fills the page (a side question's: a
+/// subagent's is its list's, agent_talk), its find bar while that's open.
 #[derive(Clone)]
 pub struct Thread {
     pub focus: gpui::FocusHandle,
@@ -101,7 +102,11 @@ pub fn find_in(
     shell: &mut Shell, item: &HostItem, whose: &Whose, thread: &Thread, window: &mut Window, cx: &mut Context<Shell>,
 ) -> Entity<ChatFind> {
     let selected = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx).map(|(_, text)| text);
-    let find = ChatFind::open(thread.find.as_ref(), Scroller::Page(thread.scroll.clone()), selected, window, cx, |shell: &mut Shell, gone| {
+    let scroller = match whose {
+        Whose::Question(_) => Scroller::Page(thread.scroll.clone()),
+        Whose::Agent(_) => Scroller::List(shell.side.lists.chats.entry(item.clone()).or_default().subagents.list.clone()),
+    };
+    let find = ChatFind::open(thread.find.as_ref(), scroller, selected, window, cx, |shell: &mut Shell, gone| {
         for thread in shell.side.lists.chats.values_mut().flat_map(|c| c.threads.values_mut()) {
             thread.find.take_if(|f| f == gone);
         }
@@ -131,9 +136,9 @@ impl ChatWork {
     /// you did there stays (its side questions and drafts, what's open, when what finished did). Not while its
     /// subagents are being asked for: what comes is only what's new since those held.
     fn let_go(&mut self) {
-        if !self.fetching {
+        if !self.subagents.fetching {
             self.work = Work::default();
-            self.subagents = Subagents::default();
+            self.subagents.files = Default::default();
             self.outputs = HashMap::new();
         }
     }
@@ -166,11 +171,11 @@ pub struct Lists {
 }
 
 impl Lists {
-    /// How far a move is (0 to 1, eased), None once it's over.
-    pub fn progress(&mut self, page: Page) -> Option<(Move, f32)> {
+    /// How far a move is (0 to 1, eased), None once it's over (still, the system set to reduce motion: at once).
+    pub fn progress(&mut self, page: Page, still: bool) -> Option<(Move, f32)> {
         let m = self.moving.filter(|m| m.page == page)?;
         let t = m.at.elapsed().as_secs_f32() / MOVE.as_secs_f32();
-        if t >= 1. {
+        if t >= 1. || still {
             self.moving = None;
             return None;
         }
@@ -205,7 +210,7 @@ pub fn with<R>(
 ) -> Option<R> {
     let item = chat_item(shell)?;
     let listing = shell.current().cloned();
-    let network = &shell.network;
+    let network = shell.network.clone();
     let chat = shell.side.lists.chats.entry(item.clone()).or_default();
     network.read(|app| {
         if let Some(transcript) = app
@@ -215,59 +220,33 @@ pub fn with<R>(
             .and_then(|r| r.transcripts.get(&item.id))
             && chat.work.update(transcript)
         {
-            chat.work.take_subagents(&chat.subagents);
+            chat.work.take_subagents(&chat.subagents.files);
         }
     });
     // (the transcript of the one subagent whose page is open: let go as it's shut, or another chat's opened)
     let shown = chat.agent_shown.as_deref();
-    let task = shown.and_then(|id| chat.work.agent(id)).map(|t| t.task_id.as_str());
-    chat.subagents.show(shown.map(|id| (id, task)));
-    network.read(|app| {
-        for (other, chat) in shell.side.lists.chats.iter_mut().filter(|(other, _)| **other != item) {
-            chat.subagents.show(None);
-            let transcript = app.hosts.remotes.get(&other.host).and_then(|r| r.transcripts.get(&other.id));
-            if transcript.is_none_or(|t| t.held().is_none()) {
-                chat.let_go();
-            }
-        }
+    let task = shown.and_then(|id| chat.work.agent(id));
+    let page = shown.map(|call| AgentPage {
+        call,
+        task: task.map(|t| t.task_id.as_str()),
+        counted: task.is_none_or(|t| !t.told_usage),
     });
-    fetch_subagents(shell, &item, listing.as_ref(), cx);
+    chat.subagents.show(page, &network);
+    let chats = &mut shell.side.lists.chats;
+    let left: Vec<HostItem> = network.read(|app| {
+        let held = |of: &HostItem| app.hosts.remotes.get(&of.host)?.transcripts.get(&of.id)?.held();
+        chats.keys().filter(|of| **of != item && held(of).is_none()).cloned().collect()
+    });
+    for (other, chat) in chats.iter_mut().filter(|(other, _)| **other != item) {
+        chat.subagents.show(None, &network);
+        if left.contains(other) {
+            chat.let_go();
+        }
+    }
+    let stamp = listing.as_ref().and_then(|l| l.subagents.as_ref()).map(ToString::to_string);
+    shell.agent_talk_read(Place::Page(item.clone()), &item, stamp, cx);
     let chat = shell.side.lists.chats.get_mut(&item)?;
     Some(f(chat, listing.as_ref(), &item))
-}
-
-/// What's new of the chat's subagents' files asked for, if anything is and it's not being asked already (its answer
-/// draws the window, which asks for what's next).
-fn fetch_subagents(shell: &mut Shell, item: &HostItem, listing: Option<&Session>, cx: &mut Context<Shell>) {
-    let Some(client) = shell.network.client(&item.host) else {
-        return;
-    };
-    let Some(chat) = shell.side.lists.chats.get_mut(item).filter(|chat| !chat.fetching) else {
-        return;
-    };
-    let stamp = listing.and_then(|l| l.subagents.as_ref()).map(|n| n.to_string());
-    let Some(ask) = chat.subagents.ask(stamp.as_deref()) else {
-        return;
-    };
-    chat.fetching = true;
-    let (item, id) = (item.clone(), item.id.clone());
-    let task = shell
-        .runtime
-        .spawn(async move { work::fetch_subagents(&client, &id, ask).await });
-    cx.spawn(async move |weak, cx| {
-        let result = task.await;
-        let _ = weak.update(cx, |this, cx| {
-            if let Some(chat) = this.side.lists.chats.get_mut(&item) {
-                chat.fetching = false;
-                if let Ok(Ok(got)) = result {
-                    chat.subagents.take(got);
-                    chat.work.take_subagents(&chat.subagents);
-                }
-            }
-            cx.notify();
-        });
-    })
-    .detach();
 }
 
 /// Their processes' output read again each second while the panel shows Processes (poll_output); started once.
@@ -719,7 +698,7 @@ mod tests {
     #[test]
     fn a_chat_whose_subagents_are_being_asked_for_isnt_let_go_of() {
         let mut chat = worked();
-        chat.fetching = true;
+        chat.subagents.fetching = true;
         chat.let_go();
         assert_eq!(chat.work.tasks.len(), 1);
     }

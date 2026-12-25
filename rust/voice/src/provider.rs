@@ -1,4 +1,5 @@
 //! Provider selection and subscription audio over the owning mesh connection.
+use client_core::copy::say;
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::types::{
@@ -38,14 +39,14 @@ impl Provider {
     }
     pub fn rows(&self, network: &Network) -> Vec<picker::Row> {
         let mut choices = network.read(|app| {
-            let mut list = vec![("This device".to_owned(), ".".to_owned())];
+            let mut list = vec![(say("emission.this_device", &[]), ".".to_owned())];
             for (key, r) in &app.hosts.remotes {
                 if r.mine() || r.phone() || r.deactivated || (!r.alive() && *key != self.selected) {
                     continue;
                 }
                 let mut label = r.label().unwrap_or(key).to_owned();
                 if !r.alive() {
-                    label.push_str(" (offline)");
+                    label = say("speech.host_offline", &[("host", label.into())]);
                 }
                 list.push((label, key.clone()));
             }
@@ -53,7 +54,7 @@ impl Provider {
         });
         choices[1..].sort();
         if !self.selected.is_empty() && !choices.iter().any(|(_, key)| key == &self.selected) {
-            choices.push(("Unavailable host".into(), self.selected.clone()));
+            choices.push((say("speech.host_unavailable", &[]), self.selected.clone()));
         }
         let label = self.host.as_ref().and_then(|h| {
             network.read(|a| {
@@ -66,14 +67,14 @@ impl Provider {
         choices.insert(
             0,
             (
-                label.map_or("Chat host".into(), |name| format!("Chat host · {name}")),
+                label.map_or_else(|| say("speech.chat_host_unnamed", &[]), |name| say("speech.chat_host", &[("host", name.into())])),
                 String::new(),
             ),
         );
         choices
             .into_iter()
             .map(|(label, key)| picker::Row {
-                group: "Provider",
+                group: say("meta_settings.provider", &[]),
                 label,
                 checked: key == self.selected,
                 icon: "baude-model-openai-symbolic",
@@ -95,16 +96,14 @@ impl Provider {
                 .hosts
                 .remotes
                 .get(key)
-                .context("Voice provider unavailable. Choose a connected host.")?;
+                .with_context(|| say("speech.provider_unavailable", &[]))?;
             if remote.mine() {
                 return Ok(None);
             }
             if remote.deactivated || remote.phone() {
-                bail!("Voice provider unavailable");
+                bail!(say("speech.provider_off", &[]));
             }
-            Ok(Some(remote.client.clone().context(
-                "Voice provider offline. Choose a connected host.",
-            )?))
+            Ok(Some(remote.client.clone().with_context(|| say("speech.provider_offline", &[]))?))
         })
     }
     pub async fn voices(self, network: Network, pick: Option<String>) -> Result<picker::Account> {
@@ -159,7 +158,7 @@ pub(super) async fn run(
         .decode::<VoiceEvent>()?;
     let call = first
         .call
-        .context("Update the voice provider daemon to enable forwarding")?;
+        .with_context(|| say("speech.provider_old", &[]))?;
     let msg = || VoiceSpeak {
         call: call.clone(),
         ..Default::default()
@@ -172,7 +171,7 @@ pub(super) async fn run(
         loop {
             let ev = tokio::select! {
                 _ = events.closed() => break,
-                _=&mut timeout,if !ready => bail!("Voice provider connection timed out"),
+                _=&mut timeout,if !ready => bail!(say("speech.provider_timed_out", &[])),
                 frame = mic.recv() => {
                     let Some(frame)=frame else { break; };
                     if !ready { continue; }
@@ -188,7 +187,7 @@ pub(super) async fn run(
                     tokio::select! {
                         _ = events.closed() => break,
                         result = tokio::time::timeout(Duration::from_secs(3), client.send(&message)) =>
-                            result.context("Voice provider stopped receiving audio")??,
+                            result.with_context(|| say("speech.provider_stopped", &[]))??,
                     }
                     continue;
                 }
@@ -208,14 +207,14 @@ pub(super) async fn run(
                     ready = true;
                     *play.connection.lock().unwrap() = Connection::Connected;
                     if !connected{realtime::connected_chime(&play);connected = true;}
-                    Event::Status(Connection::Connected.label().into())
+                    Event::Status(Connection::Connected.label())
                 }
                 Kind::Status => {
                     let state=[Connection::SigningIn,Connection::Starting,Connection::Connecting,Connection::Reconnecting,Connection::WaitingForAudio,Connection::RetryingAudio,Connection::NoAudio].into_iter().find(|c|c.code()==text).unwrap_or(Connection::Connecting);
                     if ready && !state.online(){timeout.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(40));}
                     ready = state.online();
                     *play.connection.lock().unwrap() = state;
-                    Event::Status(state.label().into())
+                    Event::Status(state.label())
                 }
                 Kind::Opus => {
                     if text.len()>8000{bail!("Invalid voice packet")}
@@ -230,7 +229,7 @@ pub(super) async fn run(
                 Kind::Said => Event::Said(text),
                 Kind::Caption => Event::Caption(text),
                 Kind::Partial => Event::Partial(text),
-                Kind::Sdp => bail!("Update the voice provider daemon to enable forwarding"),
+                Kind::Sdp => bail!(say("speech.provider_old", &[])),
                 Kind::Closed if text.is_empty() => break,
                 Kind::Closed => bail!("{text}"),
             };

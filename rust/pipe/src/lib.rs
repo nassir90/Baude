@@ -1,9 +1,13 @@
-//! Where this machine's daemon listens on Windows, for the daemon and the desktops alike: a named pipe named by
-//! the user's SID (`\\.\pipe\baude-<SID>-host`), which only that user and SYSTEM may open, and whose maker a
-//! client checks is that user (windows.rs). Unix uses a socket file in the runtime folder instead.
+//! How Baude's programs reach each other on one machine, for the daemon and the desktops alike: a Unix socket in the
+//! runtime folder, or on Windows a named pipe named by the user's SID (`\\.\pipe\baude-<SID>-host`), which only that
+//! user and SYSTEM may open, and whose maker a client checks is that user (windows.rs). local.rs is the link itself.
 
 use std::path::{Path, PathBuf};
 
+#[cfg(any(unix, windows))]
+mod local;
+#[cfg(any(unix, windows))]
+pub use local::*;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -36,16 +40,53 @@ pub fn pipe_name_for(path: &Path) -> PathBuf {
 /// BAUDE_RUNTIME_DIR (a sandbox), or that variable itself if it names a pipe.
 #[cfg(windows)]
 pub fn default_pipe() -> std::io::Result<PathBuf> {
-    let user = user_sid()?;
-    if let Some(dir) = std::env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()) {
-        let p = PathBuf::from(&dir);
-        if is_pipe_path(&p) {
-            return Ok(p);
-        }
-        let h = hash(dir.as_encoded_bytes());
-        return Ok(PathBuf::from(format!(r"\\.\pipe\baude-{user}-{h}-host")));
+    match runtime_dir().filter(|dir| is_pipe_path(dir)) {
+        Some(pipe) => Ok(pipe),
+        None => Ok(PathBuf::from(own_name("host")?)),
     }
-    Ok(PathBuf::from(format!(r"\\.\pipe\baude-{user}-host")))
+}
+
+#[cfg(windows)]
+fn runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+/// The name of this user's pipe for what, a BAUDE_RUNTIME_DIR's its own.
+#[cfg(windows)]
+fn own_name(what: &str) -> std::io::Result<String> {
+    let user = user_sid()?;
+    Ok(match runtime_dir() {
+        Some(dir) => format!(r"\\.\pipe\baude-{user}-{}-{what}", hash(dir.as_os_str().as_encoded_bytes())),
+        None => format!(r"\\.\pipe\baude-{user}-{what}"),
+    })
+}
+
+/// Which of Emission's profiles one is, in its socket's name (and its pipe's): data is Emission's own folder.
+pub fn profile_key(data: &Path, pid: &str) -> String {
+    // (spelled one way: Windows takes both \ and /)
+    #[cfg(windows)]
+    let data: PathBuf = data.components().collect();
+    let mut sha = sha1_smol::Sha1::new();
+    sha.update(format!("{}\0{pid}", data.display()).as_bytes());
+    sha.digest().to_string()[..20].to_owned()
+}
+
+/// The pipe the Emission that has a profile (its profile_key) listens on.
+#[cfg(windows)]
+pub fn profile_pipe(key: &str) -> std::io::Result<PathBuf> {
+    own_name(&format!("emission-{key}")).map(PathBuf::from)
+}
+
+/// Every Emission's pipe there is now, of this user's.
+#[cfg(windows)]
+pub fn profile_pipes() -> std::io::Result<Vec<PathBuf>> {
+    let ours = own_name("emission-")?;
+    Ok(std::fs::read_dir(r"\\.\pipe\")?
+        .flatten()
+        .map(|pipe| format!(r"\\.\pipe\{}", pipe.file_name().to_string_lossy()))
+        .filter(|pipe| pipe.starts_with(&ours))
+        .map(PathBuf::from)
+        .collect())
 }
 
 #[cfg(test)]
@@ -59,5 +100,16 @@ mod tests {
         let p = pipe_name_for(Path::new("/tmp/host.sock"));
         assert!(p.to_string_lossy().starts_with(r"\\.\pipe\baude-path-"));
         assert_eq!(pipe_name_for(&p), p);
+    }
+
+    #[test]
+    fn a_profile_is_named_alike_by_the_daemon_and_emission() {
+        let data = Path::new("/home/a/.local/share");
+        let key = profile_key(&data.join("baude/emission"), "home");
+        assert_eq!(key, profile_key(&data.join("baude").join("emission"), "home"));
+        assert_ne!(key, profile_key(&data.join("baude/emission"), "other"));
+        // (what older versions' sockets are called)
+        #[cfg(unix)]
+        assert_eq!(key, "e11bf76d49e0f454d10d");
     }
 }

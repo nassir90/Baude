@@ -5,12 +5,11 @@
 //! #rrggbbaa. A theme kept as a package is brought up to date from the site's index at most hourly, in the background.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
-    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -151,14 +150,16 @@ pub(crate) fn names() -> Vec<String> {
     out
 }
 
-// Undo must restore the absence of an override, never unpack the fallback.
+/// A theme's own files here, never its package's or a bundled one's (undoing a save puts back their absence): None if
+/// it has no folder of its own; neither, for a package alone.
 fn local_files(name: &str) -> Result<Option<wire::ThemeFiles>> {
     let dir = folder().join(name);
-    if [CSS_FILE, TOKENS_FILE, PACKAGE_FILE].iter().any(|file| dir.join(file).is_file()) {
-        files(name)
-    } else {
-        Ok(None)
+    let [css, tokens, package] = [CSS_FILE, TOKENS_FILE, PACKAGE_FILE].map(|file| dir.join(file).is_file());
+    if !(css || tokens || package) {
+        return Ok(None);
     }
+    let read = if css || tokens { files(name)? } else { None }.unwrap_or_default();
+    Ok(Some(wire::ThemeFiles { css: Some(read.css.flatten().filter(|_| css)), tokens: Some(read.tokens.flatten().filter(|_| tokens)) }))
 }
 
 /// A theme's files as written: {"css": text or null, "tokens": data or null}; None if it isn't here.
@@ -319,14 +320,9 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 fn fetch(url: &str) -> std::result::Result<Vec<u8>, String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build()
-        .new_agent();
-    let mut response = agent
+    let mut response = baude_sitefeed::agent("baude-host")
         .get(url)
         .header("Cache-Control", "no-cache")
-        .header("User-Agent", "baude-host")
         .call()
         .map_err(|e| e.to_string())?;
     response
@@ -337,9 +333,9 @@ fn fetch(url: &str) -> std::result::Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Each theme kept here as a package brought up to date from the site's index. The names updated.
-fn site_update() -> std::result::Result<Vec<String>, String> {
-    let index: Index = serde_json::from_slice(&fetch(SITE_INDEX)?).map_err(|e| e.to_string())?;
+/// Each theme kept here as a package brought up to date from the site's index, at address. The names updated.
+fn site_update(address: &str) -> std::result::Result<Vec<String>, String> {
+    let index: Index = serde_json::from_slice(&fetch(address)?).map_err(|e| e.to_string())?;
     let mut updated = vec![];
     for name in names() {
         let Some(here) = package(&name) else { continue };
@@ -360,7 +356,7 @@ fn site_update() -> std::result::Result<Vec<String>, String> {
         let Some(url) = best.url.as_deref() else {
             continue;
         };
-        let url = match url::Url::parse(SITE_INDEX).and_then(|b| b.join(url)) {
+        let url = match url::Url::parse(address).and_then(|b| b.join(url)) {
             Ok(u) => u.to_string(),
             Err(_) => continue,
         };
@@ -393,7 +389,7 @@ fn site_soon() {
         *at = now();
     }
     let work = || {
-        if let Err(e) = site_update() {
+        if let Err(e) = site_update(SITE_INDEX) {
             eprintln!("themes: the site: {e}");
         }
     };
@@ -1118,7 +1114,8 @@ pub(crate) fn save(
             SIZE_MAX / 1024
         ));
     }
-    if css.is_none() && tokens.is_none() {
+    // (a package's needs none: those over it taken away)
+    if css.is_none() && tokens.is_none() && !folder().join(name).join(PACKAGE_FILE).is_file() {
         return Err("A theme has CSS, tokens or both.".into());
     }
     // (the tokens as given and kept: a theme's tokens.json, the schema's object of any JSON, read here as a resolver)
@@ -1163,8 +1160,60 @@ pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
     Ok(before)
 }
 
+/// An op of these answered on tx from a blocking task, off the host's lock: they read and write files, and none reads
+/// the host's state. One at a time, in the order they were asked (called under the host's lock): a listing never
+/// reads a theme half saved, and one asked for after a save has it.
+pub(crate) fn answer(tx: crate::server::Sender, request: Request) {
+    static ASKED: InTurn = InTurn::new();
+    let work = move || {
+        crate::server::send_on(&tx, handle(&request));
+    };
+    if ASKED.add(Box::new(work)) {
+        tokio::task::spawn_blocking(|| ASKED.work());
+    }
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Work done one at a time, in the order it was added, on one thread however much waits.
+struct InTurn(Mutex<Turns>);
+
+struct Turns {
+    waiting: VecDeque<Work>,
+    /// Whether a thread's at it (work), or about to be.
+    working: bool,
+}
+
+impl InTurn {
+    const fn new() -> Self {
+        Self(Mutex::new(Turns { waiting: VecDeque::new(), working: false }))
+    }
+
+    /// Whether whoever added it is to have a thread do the work: none's at it.
+    #[must_use]
+    fn add(&self, work: Work) -> bool {
+        let mut turns = self.0.lock().unwrap();
+        turns.waiting.push_back(work);
+        !std::mem::replace(&mut turns.working, true)
+    }
+
+    /// All that waits done, and what's added meanwhile. One that panics stops none after it.
+    fn work(&self) {
+        while let Some(work) = self.next() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        }
+    }
+
+    fn next(&self) -> Option<Work> {
+        let mut turns = self.0.lock().unwrap();
+        let next = turns.waiting.pop_front();
+        turns.working = next.is_some();
+        next
+    }
+}
+
 /// The ops: themes, theme_file, theme_save, theme_remove.
-pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
+fn handle(request: &Request) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
     let fail = |e: String| crate::server::failed(req.clone(), e).into();
     match request {
@@ -1200,6 +1249,38 @@ pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_is_done_in_the_order_it_was_added_on_one_thread_at_a_time() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static TURNS: InTurn = InTurn::new();
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static THREADS: AtomicUsize = AtomicUsize::new(0);
+        let done = std::sync::Arc::new(Mutex::new(Vec::new()));
+        std::thread::scope(|scope| {
+            for n in 0..40 {
+                let done = done.clone();
+                let started = TURNS.add(Box::new(move || {
+                    assert!(!BUSY.swap(true, SeqCst), "one while another's done");
+                    if n == 0 {
+                        // (the rest are added while it's at this one)
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    done.lock().unwrap().push(n);
+                    BUSY.store(false, SeqCst);
+                    assert_ne!(n, 5, "one that fails stops none after it");
+                }));
+                if started {
+                    THREADS.fetch_add(1, SeqCst);
+                    scope.spawn(|| TURNS.work());
+                }
+            }
+        });
+        assert_eq!(*done.lock().unwrap(), (0..40).collect::<Vec<_>>());
+        assert_eq!(THREADS.load(SeqCst), 1);
+        // (and once all's done, the next has a thread again)
+        assert!(TURNS.add(Box::new(|| ())));
+    }
 
     #[test]
     fn bundled_themes_over_wire() {
@@ -1238,6 +1319,75 @@ mod tests {
             assert!(names().contains(&lower));
             remove(&lower).unwrap();
         }
+    }
+
+    /// A site of one theme at three versions, and what a host with the first takes from it.
+    #[test]
+    fn a_newer_package_that_works_is_taken_from_the_site() {
+        use std::io::{BufRead, Write};
+        if std::env::var_os("BAUDE_THEME_TEST_CHILD").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("a_newer_package_that_works_is_taken_from_the_site")
+                .env("XDG_DATA_HOME", home.path())
+                .env("BAUDE_THEME_TEST_CHILD", home.path())
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let made = |version: &str, wire_min: i64| {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+            let manifest = serde_json::json!({"name": "Paper", "version": version, "format": 1, "baude": {"wire_min": wire_min}});
+            zip.write_all(manifest.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap().into_inner()
+        };
+        let next = baude_wire::constants::VERSION + 1;
+        // (3 works here, 9 is made for a newer Baude, and 4 isn't the file the index says)
+        let packages = [("3", 1, made("3", 1)), ("9", next, made("9", next)), ("4", 1, made("4", 1))];
+        let offers: Vec<Value> = packages.iter().map(|(version, wire_min, data)| {
+            let sha = if *version == "4" { "0".repeat(64) } else { hex::encode(ring::digest::digest(&ring::digest::SHA256, data)) };
+            serde_json::json!({"name": "Paper", "version": version, "baude": {"wire_min": wire_min}, "url": format!("themes/{version}"),
+                "size": data.len(), "sha256": sha})
+        }).collect();
+        let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = |list: &str| format!("http://{}/{list}.json", site.local_addr().unwrap());
+        let (whole, damaged) = (address("whole"), address("damaged"));
+        std::thread::spawn(move || {
+            for stream in site.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+                let asked = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let path = asked.split(' ').nth(1).unwrap();
+                let body = match path {
+                    "/whole.json" => serde_json::json!({"themes": offers[..2]}).to_string().into_bytes(),
+                    "/damaged.json" => serde_json::json!({"themes": offers}).to_string().into_bytes(),
+                    _ => packages.iter().find(|p| path.ends_with(p.0)).unwrap().2.clone(),
+                };
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let first = folder().parent().unwrap().join("first");
+        fs::create_dir_all(folder().join("Paper")).unwrap();
+        fs::write(&first, made("2", 1)).unwrap();
+        install_package(&first).unwrap();
+        let version = || package("Paper").unwrap().version;
+        assert_eq!(version().as_deref(), Some("2"));
+        // (its CSS replaced, and that undone: the package alone again, with no files over it)
+        let before = save("Paper", Some("/* mine */"), None).unwrap().unwrap();
+        assert_eq!((before.css.clone().flatten(), before.tokens.clone().flatten()), (None, None));
+        assert_eq!(local_files("Paper").unwrap().unwrap().css.flatten().as_deref(), Some("/* mine */"));
+        save("Paper", None, None).unwrap();
+        assert!(!folder().join("Paper").join(CSS_FILE).exists() && version().is_some());
+        assert!(save("Other", None, None).is_err());
+        assert_eq!(site_update(&whole).unwrap(), ["Paper"]);
+        assert_eq!(version().as_deref(), Some("3"));
+        // (nothing more on a second look; and one that came damaged isn't kept)
+        assert!(site_update(&whole).unwrap().is_empty());
+        assert!(site_update(&damaged).unwrap().is_empty());
+        assert_eq!(version().as_deref(), Some("3"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! the page set into the frame), its pages on wry, its profile's socket for a Bot's tools (Control), its tabs kept
 //! for the next browser on its profile, and the theme's scene behind it.
 
+mod activity;
 mod web;
 #[cfg(target_os = "linux")]
 mod pdf;
@@ -12,9 +13,15 @@ pub mod host;
 mod profile_menu;
 mod asks;
 #[cfg(target_os = "macos")]
+mod edit;
+#[cfg(target_os = "macos")]
 mod unseen;
+#[cfg(all(target_os = "macos", feature = "snapshot"))]
+pub use unseen::Awake;
 #[cfg(target_os = "linux")]
 mod x11;
+#[cfg(target_os = "linux")]
+pub mod typing;
 
 use std::{
     cell::{Cell, RefCell},
@@ -62,6 +69,8 @@ pub struct Launch {
     pub url: Option<String>,
     pub size: Option<(i32, i32)>,
     pub theme: Option<PathBuf>,
+    /// The theme's Settings': another picked there while it's open is taken at once. (Not one it was started with.)
+    pub settings_theme: bool,
     pub dark: bool,
     pub agent: bool,
     pub snapshot: Option<PathBuf>,
@@ -90,31 +99,112 @@ struct Tab {
 /// The window's pages and profile, as Control and the window both see them.
 impl Model {
     /// Whether its page is to be seen: not hidden (its pane closed, its own dialog up), not out of sight for not being
-    /// drawn, not covered by something its window draws over it.
+    /// drawn, not covered by something its window draws over it (or covered, its picture still to come).
     fn shows(&self) -> bool {
-        !self.hidden.get() && !self.unseen.get() && !self.covered.get()
+        !self.hidden.get() && !self.unseen.get() && (!self.covered.get() || self.owed.get())
     }
 
-    /// Covered: the tab in front's picture taken (asked for while it's still in sight), then the page put out of
-    /// sight, the picture shown in its place once it's in; a picture come back for a tab no longer in front, or once
-    /// uncovered, let go of.
-    fn freeze(&self) {
-        let Some(tab) = self.current() else { return };
-        let Some(view) = tab.web.view() else { return };
-        let shot = tab.web.snapshot();
-        let _ = view.set_visible(false);
-        self.frozen.borrow_mut().take();
-        let (me, id) = (self.weak.clone(), tab.id.clone());
-        let Some(cx) = self.cx.borrow().clone() else { return };
-        cx.spawn(async move |_| {
-            let picture = shot.await.ok();
-            let Some(me) = me.upgrade() else { return };
-            let front = me.current().is_some_and(|t| t.id == id);
-            if !me.covered.get() || !front {
-                return;
+    /// Something the window draws over it, or nothing now (BaudeInternal#573, #809: Send Feedback, a dialog, a menu
+    /// over Baude's Browser page left the native page drawn over them). Covered: a picture of the page in its place,
+    /// the page out of sight; uncovered: the page itself again.
+    /// Whether that's a change.
+    fn set_covered(&self, on: bool) -> bool {
+        if self.covered.replace(on) == on {
+            return false;
+        }
+        // (its own dialog's picture, if one's up, is its own, taken before the page was hidden)
+        let dialog = self.dialog.borrow().is_some();
+        if on {
+            if !dialog {
+                self.freeze();
             }
-            *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
-            me.refresh();
+            return true;
+        }
+        self.owed.set(false);
+        if !dialog {
+            self.frozen.borrow_mut().take();
+        }
+        if let Some(view) = self.current().and_then(|t| t.web.view()) {
+            let _ = view.set_visible(self.shows());
+        }
+        true
+    }
+
+    /// Whether something that floats is over the page, at bounds. (A toast or a tooltip isn't counted where there's no
+    /// picture of a page to put in its place (Windows): it'd go blank for each. Nor once the page is typed in under it.)
+    fn under(&self, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::{WindowExt, above::Over};
+        let mut over = gpui_kit::above::over(window, bounds);
+        if !window.notifications(cx).is_empty() {
+            over = over.max(Over::Passing);
+        }
+        #[cfg(target_os = "linux")]
+        if over != Over::Passing {
+            self.typed_under.set(false);
+        } else if self.typed_under.get() {
+            return false;
+        }
+        over == Over::Held || over == Over::Passing && !cfg!(target_os = "windows")
+    }
+
+    /// Whether each page has the keys told to it as it's drawn: the one in front, while the window's focus is on it.
+    #[cfg(target_os = "linux")]
+    fn give_keys(&self, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) {
+        let has = self.focus.is_focused(window) && window.is_window_active() && self.shows();
+        // (what was held when the keys went is let go of there, as the page hears no more of it)
+        let had = self.had_keys.replace(has);
+        let was = if has == had { self.held.get() } else { self.held.replace(if has { window.modifiers() } else { Default::default() }) };
+        let front = self.selected.borrow().clone();
+        for tab in self.tabs.borrow().iter() {
+            let Some(view) = tab.web.view() else { continue };
+            let mine = has && front.as_ref() == Some(&tab.id);
+            if had && !has && front.as_ref() == Some(&tab.id) {
+                typing::modifiers(&view, was, Default::default());
+            }
+            typing::focus(&view, mine);
+            if mine {
+                window.handle_input(&self.focus, typing::Written { view, bounds, marked: Rc::clone(&self.marked) }, cx);
+            }
+        }
+    }
+
+    /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place.
+    /// Not in within FREEZE_MS (what's over the page mustn't wait for it): the page goes without it, and it's shown once
+    /// it is. A picture come back for a tab no longer in front, or once uncovered, let go of.
+    fn freeze(&self) {
+        /// Long enough for a page's picture as a rule: hidden before it, every menu and tooltip had the page blink.
+        const FREEZE_MS: u64 = 120;
+        self.frozen.borrow_mut().take();
+        let turn = self.freezes.get() + 1;
+        self.freezes.set(turn);
+        let (tab, cx) = (self.current(), self.cx.borrow().clone());
+        let view = tab.as_ref().and_then(|t| t.web.view());
+        self.owed.set(view.is_some() && cx.is_some());
+        if let Some(view) = &view {
+            let _ = view.set_visible(self.shows());
+        }
+        let (Some(tab), Some(cx), true) = (tab, cx, self.owed.get()) else { return };
+        let (shot, me, id) = (tab.web.snapshot(), self.weak.clone(), tab.id.clone());
+        cx.spawn(async move |cx| {
+            // (still covered, by the same turn, the same tab in front)
+            let still = || me.upgrade().filter(|me| me.covered.get() && me.freezes.get() == turn && me.current().is_some_and(|t| t.id == id));
+            let settle = |picture: Option<_>| {
+                let Some(me) = still() else { return };
+                *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
+                me.owed.set(false);
+                if let Some(view) = me.current().and_then(|t| t.web.view()) {
+                    let _ = view.set_visible(me.shows());
+                }
+                me.refresh();
+            };
+            let late = cx.background_executor().timer(Duration::from_millis(FREEZE_MS));
+            match futures::future::select(shot, late).await {
+                futures::future::Either::Left((picture, _)) => settle(picture.ok()),
+                futures::future::Either::Right((_, shot)) => {
+                    settle(None);
+                    settle(shot.await.ok());
+                }
+            }
         })
         .detach();
     }
@@ -147,6 +237,10 @@ pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
     hidden: Cell<bool>,
+    /// How many times something's covered it: a picture asked for in an earlier one isn't this one's.
+    freezes: Cell<u32>,
+    /// Covered, its picture still to come and not late yet: the page not hidden yet (freeze).
+    owed: Cell<bool>,
     /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
     /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
     unseen: Cell<bool>,
@@ -154,6 +248,19 @@ pub struct Model {
     /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
     /// place till nothing's over it.
     covered: Cell<bool>,
+    /// Its window's focus while the page has the keys (edit.rs, typing.rs).
+    focus: gpui::FocusHandle,
+    /// What was held (Shift, Ctrl, …) when the page was last told.
+    #[cfg(target_os = "linux")]
+    held: Cell<gpui::Modifiers>,
+    #[cfg(target_os = "linux")]
+    had_keys: Cell<bool>,
+    /// Whether what an input method is composing is in the page (typing.rs).
+    #[cfg(target_os = "linux")]
+    marked: Rc<Cell<bool>>,
+    /// Typed in under a toast or a tooltip: the page is live till that's gone.
+    #[cfg(target_os = "linux")]
+    typed_under: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -205,7 +312,16 @@ pub struct Model {
 
 pub fn run(launch: Launch) -> ExitCode {
     crate::log_to_stderr();
-    let package = match gpui_theme::load(launch.theme.as_deref()) {
+    // (a Bot's, started by Copy Sign-ins, has that thread's signals: macOS blocks them on its background ones, and it
+    // stayed when told to stop)
+    #[cfg(unix)]
+    // SAFETY: an empty set of this thread's own; no others are running yet.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
+    let package = match gpui_theme::load_at_start(launch.theme.as_deref(), "emission") {
         Ok(package) => package,
         Err(error) => {
             eprintln!("emission: the theme: {error}");
@@ -226,25 +342,20 @@ pub fn run(launch: Launch) -> ExitCode {
         use gtk3::prelude::GtkSettingsExt;
         settings.set_gtk_font_name(Some(&format!("{family} {}", px * 72. / 96.)));
     }
-    gpui_platform::application()
+    crate::app_window::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
             client_core::app_list::show_logo(ICON);
             gpui_kit::init(cx);
+            #[cfg(target_os = "linux")]
+            typing::init(cx);
+            #[cfg(target_os = "linux")]
+            crate::asked::init(cx);
+            gpui_kit::motion::follow(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
-            cx.spawn(async move |cx| {
-                loop {
-                    while gtk3::events_pending() {
-                        gtk3::main_iteration_do(false);
-                    }
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(8))
-                        .await;
-                }
-            })
-            .detach();
+            gtk_beside(cx);
             // (light or dark as the system has it (gpui_kit::init read it), as Baude's and Record's are; --dark for a shot)
             let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
@@ -270,7 +381,13 @@ pub fn run(launch: Launch) -> ExitCode {
                     if !launch.dark {
                         gpui_theme::follow_appearance(window);
                     }
-                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
+                    let view = cx.new(|cx| {
+                        let mut view = EmissionView::new(m, c, dress, window, cx);
+                        if launch.settings_theme {
+                            view.follow_theme(launch.theme.clone(), window, cx);
+                        }
+                        view
+                    });
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
@@ -416,8 +533,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         if head.op == "exit_node" {
                             let key = asked.parse::<serde_json::Value>().ok()
                                 .and_then(|v| v.get("node")?.as_str().map(str::to_owned));
-                            let Some(key) = key else { asked.fail("Missing Exit Node"); continue };
-                            if model.routing.borrow().pending { asked.fail("Already connecting"); continue; }
+                            let Some(key) = key else { asked.fail(say("emission.exit_node_missing", &[])); continue };
+                            if model.routing.borrow().pending { asked.fail(say("emission.exit_node_busy", &[])); continue; }
                             model.routing.borrow_mut().pending = true;
                             let worker = cx.background_spawn(async move { route::Route::connect(key) });
                             let target = model.clone();
@@ -453,7 +570,6 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                             model.draw_now();
                         }
                     }
-                    #[cfg(unix)]
                     if head.op == "watch" {
                         let request = asked.parse().unwrap_or_default();
                         if let Some((stream,leftover)) = asked.keep_async_with_leftover() {
@@ -586,7 +702,7 @@ impl Model {
                             .and_then(|t| t.web.view())
                             .and_then(|v| v.webview().context())
                             .and_then(|c| c.website_data_manager())
-                            .ok_or("No active browser session")?;
+                            .ok_or_else(|| say("emission.no_session", &[]))?;
                         if let Some(port) = port {
                             let mut config =
                                 NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{port}")), &[]);
@@ -597,7 +713,7 @@ impl Model {
                         Ok(())
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                    Err("Routing unavailable on this platform".into())
+                    Err(say("emission.no_routing", &[]))
         })?;
 
         if let Some(t) = self.current() { t.web.reload(); }
@@ -611,7 +727,18 @@ impl Model {
             hosted,
             hidden: Cell::new(false),
             covered: Cell::new(false),
+            focus: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            held: Cell::default(),
+            #[cfg(target_os = "linux")]
+            had_keys: Cell::default(),
+            #[cfg(target_os = "linux")]
+            marked: Rc::default(),
+            #[cfg(target_os = "linux")]
+            typed_under: Cell::default(),
             unseen: Cell::new(false),
+            freezes: Cell::new(0),
+            owed: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
             controller: RefCell::default(),
@@ -880,12 +1007,23 @@ impl Model {
                     }
                     wry::NewWindowResponse::Deny
                 });
-            let completed = move |url: String, path: Option<std::path::PathBuf>, ok: bool| {
+            // (where each download under way was put, by its address: WebKit doesn't say once it's done, so on a Mac
+            // nothing was ever said of one. Two of one address at once can be said in each other's place: the address
+            // is all there is to tell them by)
+            let going: Rc<RefCell<Vec<(String, PathBuf)>>> = Rc::default();
+            #[cfg(not(target_os = "linux"))]
+            let put = Rc::clone(&going);
+            let completed = move |url: String, path: Option<PathBuf>, ok: bool| {
+                let kept = {
+                    let mut going = going.borrow_mut();
+                    going.iter().position(|(u, _)| *u == url).map(|at| going.remove(at).1)
+                };
+                let path = path.or(kept);
                 // (failed with nowhere to show for it: said, by the name its address gives)
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
-                    let why = "the download failed".to_string();
-                    *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
+                    let why = say("emission.download_failed", &[]);
+                    *m.said.borrow_mut() = Some((say("file_view.download_failed", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None));
                     m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
                     m.refresh();
                     return;
@@ -894,10 +1032,10 @@ impl Model {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     // (said in the banner, its Show opening its folder; kept for
                     // the tools)
-                    let why = (!ok).then(|| "the download failed".to_string());
+                    let why = (!ok).then(|| say("emission.download_failed", &[]));
                     *m.said.borrow_mut() = Some(match &why {
-                        None => (format!("Saved {name} to Downloads"), Some(path.clone())),
-                        Some(why) => (format!("Couldn't download {name}: {why}"), None),
+                        None => (say("emission.download_saved", &[("name", name.to_string().into())]), Some(path.clone())),
+                        Some(why) => (say("file_view.download_failed", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None),
                     });
                     m.downloads.borrow_mut().push(DownloadInfo {
                         name,
@@ -913,6 +1051,7 @@ impl Model {
                         url.rsplit('/').next().unwrap_or("download").to_string()
                     });
                     *path = download_path(&name);
+                    put.borrow_mut().push((url, path.clone()));
                     true
                 })
                 .with_download_completed_handler(completed);
@@ -935,6 +1074,19 @@ impl Model {
                 use webkit2gtk::{UserContentManagerExt, WebViewExt};
                 use wry::WebViewExtUnix;
                 pdf::install(&v.webview(), completed);
+                let owner = me.clone();
+                typing::install(v, move || {
+                    if let Some(m) = owner.upgrade() {
+                        m.later(|m, window, cx| window.focus(&m.focus, cx));
+                    }
+                });
+                // (a page just opened has the keys, as on a Mac, unless they're in use: an address or a name being
+                // typed; not a Bot's, nor one in another window's pane)
+                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent)
+                    && window.focused(_cx).is_none()
+                {
+                    window.focus(&m.focus, _cx);
+                }
                 if let Some(manager) = v.webview().user_content_manager() {
                     manager.connect_script_message_received(Some("ipc"), move |_, message| {
                         if let Some(value) = message.js_value() {
@@ -969,6 +1121,7 @@ impl Model {
                 use wry::WebViewExtMacOS;
                 // The native child has just been created on the AppKit thread.
                 let page = v.webview();
+                edit::keys(v);
                 unsafe { page.setAllowsMagnification(true) };
                 debug_assert!(unsafe { page.allowsMagnification() && page.allowsBackForwardNavigationGestures() });
                 if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {
@@ -1232,7 +1385,7 @@ impl Browser for Model {
     fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
         let view = self.current().and_then(|tab| tab.web.view());
         Box::pin(async move {
-            let view = view.ok_or("Open a tab before reading this profile")?;
+            let view = view.ok_or_else(|| say("emission.open_to_read", &[]))?;
             view.cookies().map_err(|error| error.to_string()).map(|cookies| {
                 cookies.into_iter().map(|cookie| client_core::emission::protocol::Cookie {
                     name: cookie.name().to_owned(),
@@ -1251,7 +1404,7 @@ impl Browser for Model {
     fn add_cookies(&self, cookies: Vec<client_core::emission::protocol::Cookie>) -> Fut<Result<usize, String>> {
         let view = self.current().and_then(|tab| tab.web.view());
         Box::pin(async move {
-            let view = view.ok_or("Open a tab before importing this profile")?;
+            let view = view.ok_or_else(|| say("emission.open_to_import", &[]))?;
             let mut added = 0;
             for cookie in cookies {
                 let mut builder = wry::cookie::Cookie::build((cookie.name, cookie.value))
@@ -1261,7 +1414,7 @@ impl Browser for Model {
                     .http_only(cookie.http_only);
                 if let Some(expires) = cookie.expires {
                     let date = wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires)
-                        .map_err(|_| "Cookie expiry is outside the supported range")?;
+                        .map_err(|_| say("emission.cookie_expiry", &[]))?;
                     builder = builder.expires(date);
                 }
                 if let Some(policy) = cookie.same_site {
@@ -1269,7 +1422,7 @@ impl Browser for Model {
                         "strict" => wry::cookie::SameSite::Strict,
                         "lax" => wry::cookie::SameSite::Lax,
                         "none" => wry::cookie::SameSite::None,
-                        _ => return Err("Unrecognized cookie SameSite policy".into()),
+                        _ => return Err(say("emission.cookie_same_site", &[])),
                     };
                     builder = builder.same_site(policy);
                 }
@@ -1302,6 +1455,8 @@ pub struct EmissionView {
     dress: crate::scene::Dress,
     backdrop: Option<crate::scene::Backdrop>,
     frame: Option<Arc<gpui::RenderImage>>,
+    /// The theme's scene's frames taken as they come: dropped with it, so none of one theme's is shown in another.
+    frames: Option<gpui::Task<()>>,
     typing: bool,
     told: Option<(String, Option<PathBuf>)>,
     /// Which time the banner was told, so an older one's timer doesn't take a newer one away.
@@ -1324,7 +1479,7 @@ impl EmissionView {
         cx.subscribe_in(
             &address,
             window,
-            |this, input, ev: &InputEvent, _window, cx| match ev {
+            |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } => {
                     // (the suggestion picked with ↑ ↓, else what's typed, as the gtk-rs address's popover)
                     let text = input.read(cx).value().to_string();
@@ -1334,7 +1489,12 @@ impl EmissionView {
                     };
                     if let Some(t) = this.model.current() {
                         t.web.load(&to);
+                        // (what's typed next is for the page asked for)
+                        #[cfg(target_os = "linux")]
+                        window.focus(&this.model.focus, cx);
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = window;
                     this.offers.clear();
                     this.offer_pick = None;
                     this.typing = false;
@@ -1377,32 +1537,80 @@ impl EmissionView {
             dress,
             backdrop: None,
             frame: None,
+            frames: None,
             typing: false,
             told: None,
             told_at: 0,
             told_seen: None,
             offer_pick: None,
         };
-        if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = crate::scene::Backdrop::start(path);
-            me.backdrop = Some(backdrop);
-            cx.spawn(async move |this, cx| {
-                use futures::StreamExt;
-                while let Some(frame) = frames.next().await {
-                    if this
-                        .update(cx, |this, cx| {
-                            this.frame = Some(frame);
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
+        me.start_scene(window, cx);
         me
+    }
+
+    /// The theme's scene behind the window, its frames shown as they come (none: the plain background).
+    fn start_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.backdrop, self.frames) = (None, None);
+        // (each frame let go of once it's no longer shown: gpui keeps a picture it's drawn till it's told)
+        if let Some(old) = self.frame.take() {
+            let _ = window.drop_image(old);
+        }
+        let Some(path) = self.dress.scene.clone() else { return };
+        let (backdrop, mut frames) = crate::scene::start(path);
+        self.backdrop = Some(backdrop);
+        self.frames = Some(cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(frame) = frames.next().await {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    if let Some(old) = this.frame.replace(frame) {
+                        let _ = window.drop_image(old);
+                    }
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Settings' theme followed: another picked (in Baude, or any app) while this window's open is taken at once.
+    /// on: the one it's in now.
+    fn follow_theme(&mut self, mut on: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(file) = client_core::state::SettingsFile::open_default() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let mut changes = file.subscribe();
+            // (one picked as it was starting, too)
+            changes.mark_changed();
+            while changes.changed().await.is_ok() {
+                let picked = client_core::themes::picked_in(&changes.borrow_and_update());
+                if picked == on {
+                    continue;
+                }
+                if this.update_in(cx, |this, window, cx| this.take_theme(picked.as_deref(), window, cx)).is_err() {
+                    return;
+                }
+                on = picked;
+            }
+        })
+        .detach();
+    }
+
+    fn take_theme(&mut self, path: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = gpui_theme::asked_mode(cx);
+        let taken = gpui_theme::load_picked(path).and_then(|package| {
+            gpui_theme::apply(&package, mode, Some(window), cx).map_err(|e| e.to_string())?;
+            Ok(package)
+        });
+        match taken {
+            Ok(package) => {
+                self.dress = crate::scene::dress(&package, path, cx);
+                self.start_scene(window, cx);
+                window.refresh();
+            }
+            // (one that can't be read: the window stays as it is)
+            Err(error) => eprintln!("emission: the theme: {error}"),
+        }
     }
 
     fn change_route(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1428,12 +1636,12 @@ impl EmissionView {
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let profile=self.model.profile.borrow().clone();
         cx.spawn_in(window, async move |this,cx| {
-            let answer=cx.prompt(gpui::PromptLevel::Warning, &format!("Clear history for {profile}?"), Some("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain."), &["Cancel", "Clear history"]).await;
+            let answer=cx.prompt(gpui::PromptLevel::Warning, &say("emission.clear_history_ask", &[("profile", profile.to_string().into())]), Some(&say("emission.clear_history_body", &[])), &[say("common.cancel", &[]).as_str(), &say("emission.clear_history", &[])]).await;
             if answer != Ok(1) {return;}
             let _=this.update(cx, |this,cx| {
                 let result=this.model.history.borrow_mut().clear();
                 this.offers.clear();
-                this.told=Some((match result {Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")},None));
+                this.told=Some((match result {Ok(())=>say("emission.history_cleared", &[]),Err(e)=>say("emission.history_not_cleared", &[("why", e.to_string().into())])},None));
                 cx.notify();
             });
         }).detach();
@@ -1445,7 +1653,7 @@ impl EmissionView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import passwords".into()),
+            prompt: Some(say("emission.import_passwords", &[]).into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -1481,13 +1689,13 @@ impl EmissionView {
                 Ok(c) => c,
             };
             let labels = choices.labels();
-            let mut buttons = labels.iter().map(String::as_str).collect::<Vec<_>>();
-            buttons.push("Cancel");
+            let cancel = say("common.cancel", &[]);
+            let buttons = labels.iter().chain([&cancel]).map(String::as_str).collect::<Vec<_>>();
             let Ok(i) = cx
                 .prompt(
                     gpui::PromptLevel::Warning,
-                    &format!("Fill on {}?", choices.site),
-                    Some(passwords::WARNING),
+                    &say("emission.fill_ask", &[("site", choices.site.to_string().into())]),
+                    Some(&say("emission.fill_warning", &[])),
                     &buttons,
                 )
                 .await
@@ -1506,7 +1714,7 @@ impl EmissionView {
             }
             if tab.web.run_js(js, false).await.as_deref() != Ok("true") {
                 let _ = this.update(cx, |this, cx| {
-                    this.told = Some(("No matching login form".into(), None));
+                    this.told = Some((say("emission.no_login_form", &[]), None));
                     cx.notify()
                 });
             }
@@ -1572,6 +1780,7 @@ impl Render for EmissionView {
         let viewport = window.viewport_size();
         if let Some(b) = self.backdrop.as_mut() {
             b.show(crate::scene::View {
+                still: cx.reduce_motion(),
                 size: (
                     f32::from(viewport.width).max(1.) as u32,
                     f32::from(viewport.height).max(1.) as u32,
@@ -1648,15 +1857,8 @@ impl Render for EmissionView {
         // Profile selector, matching the other toolbar labels.
         let owner = Rc::downgrade(&self.model);
         let pick = cx.entity().downgrade();
-        let visible = owner.clone();
-        let show_menu = move |open: bool| {
-            if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
-                let _ = view.set_visible(!open && m.shows());
-            }
-        };
-        let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
-        let route = self.model.routing.borrow().title("Exit Node");
+        let route = self.model.routing.borrow().title(&say("emission.exit_node", &[]));
         // (not drawn yet: as if there's room)
         let bar_width = match self.bar_width.get() {
             0. => f32::INFINITY,
@@ -1678,7 +1880,6 @@ impl Render for EmissionView {
                 (items,selected)
             },
             move |key,_,cx| if let Some(me)=pick.upgrade(){me.update(cx,|this,cx|this.change_route(key,cx))},
-            move |open, _| show_nodes(open),
             cx,
         );
         let me_who = cx.entity().downgrade();
@@ -1703,8 +1904,7 @@ impl Render for EmissionView {
                     ),
             )
             .tooltip(profile.clone())
-            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx))
-            .on_visibility_change(show_menu.clone());
+            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx));
         let me = cx.entity().downgrade();
         let menu = crate::ui::browser_button("menu", "adwaita/open-menu-symbolic.svg")
             .tooltip(say("chat_header.menu", &[]))
@@ -1714,15 +1914,15 @@ impl Render for EmissionView {
                 let csv=me.clone();
                 let clear=me.clone();
                 let pdf=me.clone();
-                menu.item(PopupMenuItem::new("Import Credentials").on_click(move |_,window,cx| {
+                menu.item(PopupMenuItem::new(say("emission.import_title", &[])).on_click(move |_,window,cx| {
                     if let Some(me)=import.upgrade(){let model=me.read(cx).model.clone();credentials::open(model,window,cx);}
                 }))
-                .item(PopupMenuItem::new(passwords::FILL).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
-                .item(PopupMenuItem::new("Import password CSV…").on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
+                .item(PopupMenuItem::new(say("emission.fill_menu", &[])).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
+                .item(PopupMenuItem::new(say("emission.import_csv", &[])).on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
                 .separator()
-                .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
+                .item(PopupMenuItem::new(say("emission.clear_history_menu", &[])).on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
                 .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
-            }).on_visibility_change(show_menu);
+            });
         let bar = crate::header::Header::new()
             .width_to(self.bar_width.clone())
             .start(back)
@@ -1751,7 +1951,7 @@ impl Render for EmissionView {
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .child(crate::fields::search_field(Input::new(&self.address), cx)),
+                    .child(crate::fields::address_field(Input::new(&self.address), self.dress.address.as_ref(), cx)),
             )
             .end(new_tab)
             .end(who)
@@ -1798,12 +1998,9 @@ impl Render for EmissionView {
                         .items_center()
                         .justify_center()
                         .relative()
-                        .rounded(px(6.))
                         .px(px(28.))
                         .text_size(cx.theme().font_size)
-                        .text_color(ink)
-                        .when(picked, |el| el.bg(ink.opacity(0.1)))
-                        .hover(|el| el.bg(ink.opacity(0.07)))
+                        .map(|el| crate::art::tab(el, self.dress.tabs.as_ref(), picked, ink))
                         .when(glowing, |el| {
                             el.shadow(vec![
                                 gpui::BoxShadow {
@@ -1838,7 +2035,7 @@ impl Render for EmissionView {
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
                         .when(picked, |el| {
-                            el.child(crate::tab_strip::close_button(("close", i), ink, move |_| m2.close_tab(&id2)))
+                            el.child(crate::tab_strip::close_button(("close", i), crate::art::tab_ink(self.dress.tabs.as_ref(), true, ink), move |_| m2.close_tab(&id2)))
                         })
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
@@ -1853,17 +2050,14 @@ impl Render for EmissionView {
                         .flex_row()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(crate::fields::search_field(Input::new(&self.address), cx)))
+                        .child(div().flex_1().min_w_0().child(crate::fields::address_field(Input::new(&self.address), self.dress.address.as_ref(), cx)))
                         .child(div().flex_1().min_w_0().child(tabs)),
                 ),
                 None => bar,
             };
             return div().child(bar).children(Root::render_dialog_layer(window, cx)).into_any_element();
         }
-        // The native child sits above GPUI, even above an absolute suggestion list.
-        #[cfg(target_os = "macos")]
-        self.covered(!self.offers.is_empty() || window_overlay(window, cx));
-        let page = self.page();
+        let page = self.page(window_overlay(window, cx));
         let offers = (!self.offers.is_empty()).then(|| {
             let mut list = div()
                 .absolute()
@@ -1876,7 +2070,8 @@ impl Render for EmissionView {
                 .rounded(px(8.))
                 .p(px(4.))
                 .flex()
-                .flex_col();
+                .flex_col()
+                .occlude();
             for (i, o) in self.offers.iter().enumerate() {
                 let (url, m) = (o.url.clone(), Rc::clone(&self.model));
                 let me = cx.entity().downgrade();
@@ -1919,7 +2114,7 @@ impl Render for EmissionView {
                         }),
                 );
             }
-            list
+            gpui_kit::above::above(list)
         });
         let told = self.told.clone().map(|(title, path)| {
             div()
@@ -1965,7 +2160,9 @@ impl Render for EmissionView {
                             true
                         }
                         "w" if mine && !md.shift && !md.alt => {
-                            if let Some(id) = m.selected.borrow().clone() {
+                            // (taken out first: closing it picks another)
+                            let front = m.selected.borrow().clone();
+                            if let Some(id) = front {
                                 m.close_tab(&id);
                             }
                             true
@@ -2061,10 +2258,53 @@ impl Render for EmissionView {
 }
 
 
-pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
+/// GTK's events, the pages', run beside gpui's from here on (once an app: its windows' pages are all on this thread).
+#[cfg(target_os = "linux")]
+fn gtk_beside(cx: &App) {
+    thread_local! {
+        static RUNS: Cell<bool> = const { Cell::new(false) };
+    }
+    if RUNS.replace(true) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            while gtk3::events_pending() {
+                gtk3::main_iteration_do(false);
+            }
+            cx.background_executor().timer(Duration::from_millis(8)).await;
+        }
+    })
+    .detach();
+}
+
+/// place, where the page v is drawn, giving it the window's keys while it has the focus.
+#[cfg(target_os = "linux")]
+fn typed(place: gpui::Div, model: &Rc<Model>, v: &Rc<wry::WebView>) -> gpui::Div {
+    let (down, up, held) = (Rc::clone(v), Rc::clone(v), Rc::clone(v));
+    let (pressed, let_go, model) = (Rc::clone(model), Rc::clone(model), Rc::clone(model));
+    place
+        .key_context(typing::CONTEXT)
+        .on_key_down(move |ev, window, cx| {
+            // (out of sight it takes no keys: a toast over it doesn't keep it from being typed in)
+            if pressed.covered.get() {
+                pressed.typed_under.set(true);
+                pressed.set_covered(false);
+                typing::focus(&down, true);
+                window.refresh();
+            }
+            typing::key(&down, &ev.keystroke, pressed.held.get(), true);
+            cx.stop_propagation();
+        })
+        .on_key_up(move |ev, _, _| typing::key(&up, &ev.keystroke, let_go.held.get(), false))
+        .on_modifiers_changed(move |ev, _, _| typing::modifiers(&held, model.held.replace(ev.modifiers), ev.modifiers))
+}
+
+/// Whether a dialog, a sheet or a question is over the window.
+pub fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
     use gpui_kit::WindowExt;
-    window.has_active_dialog(cx) || window.has_active_sheet(cx)
-        || (cfg!(target_os = "macos") && !window.notifications(cx).is_empty())
+    // (a question or a message gpui draws itself, where the system has none of its own: Linux)
+    window.has_active_dialog(cx) || window.has_active_sheet(cx) || window.has_active_prompt()
 }
 
 pub struct Selected;
@@ -2094,20 +2334,23 @@ impl EmissionView {
         .detach();
     }
 
-    /// Personal browsers in a frame or split pane sit above GPUI unless
-    /// the native view yields to the window's dialog or sheet.
-    pub fn frame_page(view: &Entity<Self>, shell_overlay: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-        let over = window_overlay(window, cx) || shell_overlay;
-        let browser = view.read(cx);
-        browser.covered(over);
-        browser.page()
+    /// Its page where a pane of a window draws it: out of sight while something's over it (page).
+    pub fn frame_page(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+        let over = window_overlay(window, cx);
+        view.read(cx).page(over)
     }
 
-    pub fn page(&self) -> Option<impl IntoElement + use<>> {
-        let drawn = Rc::clone(&self.model);
+    /// The page, laid over its place in the window. A native view: it's drawn over all the window draws, so
+    /// a picture of it is there instead while over (a dialog, a sheet), or while anything that floats (a menu, a list,
+    /// a tooltip, a view over the window: gpui_kit::above) reaches over its place. The one place it's decided.
+    fn page(&self, over: bool) -> Option<impl IntoElement + use<>> {
+        let (drawn, painted) = (Rc::clone(&self.model), Rc::clone(&self.model));
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().relative().children(frozen).child(
+            let place = div().track_focus(&self.model.focus);
+            #[cfg(target_os = "linux")]
+            let place = typed(place, &self.model, &v);
+            place.flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
                         // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's
@@ -2126,7 +2369,15 @@ impl EmissionView {
                             )),
                         });
                     },
-                    |_, _, _, _| {},
+                    // (as it's painted: what floats is laid out after it)
+                    move |bounds, _, window, cx| {
+                        if painted.set_covered(over || painted.under(bounds, window, cx)) {
+                            // (drawn before it was known: its picture there or gone in the next)
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                        #[cfg(target_os = "linux")]
+                        painted.give_keys(bounds, window, cx);
+                    },
                 )
                 .size_full(),
             )
@@ -2163,13 +2414,27 @@ impl EmissionView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Entity<Self>, String> {
-        #[cfg(target_os = "linux")]
-        {
-            gtk3::init().map_err(|e| e.to_string())?;
-        }
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         if !lock_profile(&pid) {
-            return Err("Emission profile in use".into());
+            return Err(say("emission.profile_in_use", &[]));
+        }
+        Self::host_locked(profile, pid, url, window, cx)
+    }
+
+    /// A browser pane of a Baude window, on a profile of the panes' own (pane_profile).
+    pub fn pane(window: &mut Window, cx: &mut App) -> Result<Entity<Self>, String> {
+        let (profile, pid) = profiles::pane_profile().ok_or_else(|| say("emission.profile_in_use", &[]))?;
+        Self::host_locked(profile, pid, None, window, cx)
+    }
+
+    fn host_locked(profile: String, pid: String, url: Option<String>, window: &mut Window, cx: &mut App) -> Result<Entity<Self>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Err(e) = gtk3::init() {
+                profiles::unlock_profile(&pid);
+                return Err(e.to_string());
+            }
+            gtk_beside(cx);
         }
         Ok(Self::host_in(profile, pid, false, url, window, cx))
     }
@@ -2193,26 +2458,9 @@ impl EmissionView {
         !self.model.hidden.get() && !self.model.unseen.get()
     }
 
-    /// Something the window draws over it, or nothing now (BaudeInternal#573: Send Feedback, a dialog, a sheet over
-    /// Baude's Browser page left the native page drawn over them, and a sliver of it over the note). Covered: a
-    /// picture of the page in its place, the page out of sight; uncovered: the page itself again.
+    /// Whether something's over it (Model::set_covered): told so where it's not drawn any more.
     pub fn covered(&self, on: bool) {
-        let model = &self.model;
-        if model.covered.replace(on) == on {
-            return;
-        }
-        if on {
-            model.freeze();
-            return;
-        }
-        // (its own dialog's picture, if one's up, is its own to let go of)
-        if model.dialog.borrow().is_none() {
-            model.frozen.borrow_mut().take();
-        }
-        if let Some(view) = model.current().and_then(|t| t.web.view()) {
-            let _ = view.set_visible(model.shows());
-        }
-        model.refresh();
+        self.model.set_covered(on);
     }
 
     /// Keep a window closing distinct from an idle timeout in the Bot's next reply.
@@ -2250,10 +2498,6 @@ impl EmissionView {
             }
             model.kept.set(true);
             while !model.done.get() {
-                #[cfg(target_os = "linux")]
-                while gtk3::events_pending() {
-                    gtk3::main_iteration_do(false);
-                }
                 if model.clicked.replace(false) {
                     let _ = weak.update(cx, |_, cx| cx.emit(Selected));
                 }

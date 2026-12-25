@@ -91,7 +91,7 @@ fn act(shell: &gpui::WeakEntity<Shell>, facts: Option<RowFacts>, action: RowActi
 
 impl Shell {
     /// An item of a row's menu picked.
-    fn row_act(&mut self, facts: Option<RowFacts>, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn row_act(&mut self, facts: Option<RowFacts>, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             RowAction::ArchivePicked => return self.archive_picked(cx),
             RowAction::TrashPicked => return self.ask_trash_picked(cx),
@@ -590,7 +590,13 @@ impl Shell {
             rows.get(nth)
         };
         let Some((item, depth)) = pick.cloned() else { return };
-        let Some(bounds) = ROWS.with_borrow(|r| r.get(&item).copied()) else { return };
+        // (one out of sight isn't drawn: scrolled to first)
+        let Some(bounds) = ROWS.with_borrow(|r| r.get(&item).copied()) else {
+            if self.sessions.show_chat(&item) {
+                cx.notify();
+            }
+            return;
+        };
         self.scene_row_menu = None;
         let at = gpui::point(bounds.origin.x + gpui::px(40.), bounds.origin.y + bounds.size.height / 2.);
         self.open_row_menu(item, depth, at, window, cx);

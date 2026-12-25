@@ -28,7 +28,7 @@ use crate::{
     access::{self, Access, Level, Right},
     agent,
     mesh::Mesh,
-    outbox::{Line, Shown},
+    outbox::{Line, Shown, in_parts},
     sessions,
     state::*,
 };
@@ -330,12 +330,14 @@ pub(crate) struct Server {
     pub next: u64,
     pub checkout: PathBuf,
     pub inbox: crate::inbox::Inbox,
-    pub shared: crate::shared::Shared,
+    pub shared: Arc<crate::shared::Shared>,
     pub notes: crate::notes::Notes,
     /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
     pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
     /// A remote Bot's memory fetched for the chat a connection's start makes (bot::prefetch: (conn, its text)).
     pub prefetched: Option<(u64, String)>,
+    /// The files a connection's request gives its pictures as, by the connection (pictures::copied).
+    pub copied: BTreeMap<u64, crate::pictures::Copied>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -558,6 +560,7 @@ impl Server {
             lists_changes: Some(true),
             takes_once: Some(true),
             takes_files: Some(true),
+            agent_pages: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
             models: Some(self.listed_models()),
             host: Some(self.host.clone()),
@@ -996,6 +999,11 @@ pub(crate) fn claude(session: &str, msg: &Value) -> wire::Claude {
     }
 }
 
+/// A message of the host's own in a chat, as its watchers are sent it.
+pub(crate) fn own(session: &str, said: &crate::agentmsg::out::Out) -> wire::Claude {
+    claude(session, &said.line())
+}
+
 enum Dispatch {
     Continue,
     Join(wire::Join),
@@ -1228,6 +1236,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::Subscribe(subscribe) => {
             let archived = subscribe.archived == Some(true);
             let changes = subscribe.changes == Some(true);
+            let parts = changes && subscribe.parts == Some(true);
             let connection = server.connections.get_mut(&conn).unwrap();
             let first = !connection.subscribed;
             let head_changed = first && connection.head.is_some();
@@ -1273,32 +1282,38 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
                     listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
                     type Visible = Option<HashMap<String, crate::outbox::View>>;
-                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>, visible: Visible| {
+                    let answer = |(info, visible): &(Arc<wire::Info>, Visible), chats: &Arc<Vec<wire::Session>>| {
+                        let visible = visible.clone();
                         let shown = Shown { info: info.clone(), chats: chats.clone(), archived, visible };
-                        (Outgoing::from(wire::Sessions { req: req.clone(), ..shown.whole() }).to_json(), shown)
+                        let whole = wire::Sessions { req: req.clone(), ..shown.whole() };
+                        let lines = if parts { in_parts(whole) } else { vec![whole] };
+                        (lines.into_iter().map(|part| line_of(Outgoing::from(part).to_json())).collect::<Vec<_>>(), shown)
                     };
-                    let mut listing = Arc::new(listing);
+                    // (the same as the last published: that one, shared with every head that's been told it, not a copy
+                    // for each to keep)
+                    let listing = if listing == *seen { seen.clone() } else { Arc::new(listing) };
                     let visible = may_see(&host.lock().unwrap(), &listing);
-                    let mut answered = answer(&shown_info, &listing, visible);
-                    // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
-                    // since (this head among those it told) answered with that, never this older one after it; and
-                    // only what the rules let it see now, whatever they let it as this was made)
-                    let mut server = host.lock().unwrap();
-                    let info = server.last_info.as_ref().unwrap_or(&info);
-                    let now_info = crate::selfupdate::info_shown(&server, conn, info);
-                    let newer = !Arc::ptr_eq(&server.last_sessions, &seen);
-                    if newer {
-                        listing = server.last_sessions.clone();
+                    let view = |server: &Server, listing: &Arc<Vec<wire::Session>>| {
+                        let info = server.last_info.as_ref().unwrap_or(&info);
+                        (crate::selfupdate::info_shown(server, conn, info), may_see(server, listing))
+                    };
+                    let ((lines, shown), mut server, unpublished) = crate::subscribed::settled(
+                        || host.lock().unwrap(),
+                        (|server: &Server| server.last_sessions.clone(), view),
+                        (listing, seen, (shown_info, visible)),
+                        answer,
+                    );
+                    // (not kept as the last published: every other subscribe going on took it for a newer one, and made
+                    // its whole answer again under the lock. The next look tells every app instead, this one too should
+                    // the chats be back as they were by then)
+                    server.dirty |= unpublished;
+                    let mut lines = lines.into_iter();
+                    if let Some(first) = lines.next() {
+                        let _ = tx.send_whole(first, changes.then_some(shown));
                     }
-                    let now_visible = may_see(&server, &listing);
-                    if newer || now_info != shown_info || now_visible != answered.1.visible {
-                        answered = answer(&now_info, &listing, now_visible);
+                    for part in lines {
+                        let _ = tx.send_whole(part, None);
                     }
-                    if !newer {
-                        server.last_sessions = listing;
-                    }
-                    let (line, shown) = answered;
-                    let _ = if changes { tx.send_whole(line, shown) } else { tx.send(line) };
                 }
             };
             match tokio::runtime::Handle::try_current() {
@@ -1383,15 +1398,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             return Dispatch::Stop;
         }
         Request::Link(_) | Request::Unlink(_) | Request::Activate(_) | Request::Deactivate(_) => {
+            let answerer = server.connections[&conn].tx.answerer();
             drop(server);
-            return {
-                let result = Mesh::change(host, conn, &request);
-                host.lock().unwrap().send(conn, result);
-                Dispatch::Continue
-            };
+            let _ = answerer.send(Mesh::change(host, conn, &request));
+            return Dispatch::Continue;
         }
         Request::UsageAlertDismiss(d) => Some(Outgoing::from(crate::usagealerts::dismiss(&mut server, d, req.clone()))),
-        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
+        Request::SearchChats(asked) => crate::search::op(&server, conn, asked),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
             let level = if autofix.on.is_none() { Level::BaudeRead } else { Level::BaudeWrite };
@@ -1402,20 +1415,20 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
         }
         Request::Deciders(asked) => {
-            crate::deciders::op(host, &server, conn, asked);
+            crate::deciders::op(host, server.connections[&conn].tx.answerer(), asked);
             None
         }
         Request::Decide(asked) => {
-            crate::deciders::decide(host, conn, asked);
+            crate::deciders::decide(host, server.connections[&conn].tx.answerer(), asked);
             None
         }
         Request::Fixes(f) => {
-            crate::fixes::fixes(host, conn, f, &server.checkout);
+            crate::fixes::fixes(server.connections[&conn].tx.answerer(), f, &server.checkout);
             None
         }
         Request::Feedback(f) => {
             let name = server.name().to_owned();
-            crate::fixes::feedback(host, conn, f, &server.checkout, &server.dir, &name);
+            crate::fixes::feedback(server.connections[&conn].tx.answerer(), f, &server.checkout, &server.dir, &name);
             None
         }
         _ if crate::notes::takes(&request) => {
@@ -1470,7 +1483,7 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
     let (Some(bot), Some(call)) = (asked.bot.clone().filter(|b| !b.id.is_empty()), asked.call.clone()) else {
         return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
-    let host = crate::tasks::host_of(server)?;
+    let answerer = server.connections.get(&conn)?.tx.answerer();
     let checkout = server.checkout.clone();
     tokio::spawn(async move {
         let got =
@@ -1481,7 +1494,7 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
             Ok(result) => wire::MultiplexReply { req, result: Some(result), ..Default::default() }.into(),
             Err(e) => failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        let _ = answerer.send(answer);
     });
     None
 }
@@ -1600,6 +1613,9 @@ where
 {
     let mut input = LineReader::new(BufReader::new(input));
     let (tx, mut outgoing) = crate::outbox::channel();
+    let answerer = tx.answerer();
+    // (one of this machine's own apps', acting for no chat and no task: no access rule is asked of it)
+    let mut own = origin.is_none();
     let conn = {
         let mut server = host.lock().unwrap();
         let id = server.token();
@@ -1655,9 +1671,27 @@ where
                 {
                     crate::bot::prefetch(&host, conn, &request).await;
                 }
+                if matches!(message["op"].as_str(), Some("inbox_raise" | "inbox_revise" | "task_report"))
+                    && let Ok(request) = Request::decode(&message)
+                {
+                    crate::pictures::copied(&host, conn, &request).await;
+                }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
+                if own && crate::chats::read(&host, &answerer, &message) {
+                    crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
+                    continue;
+                }
+                own &= op != "hello" || message["as"].is_null() && message["task"].is_null();
                 let mut next = dispatch(&host, conn, message);
-                host.lock().unwrap().prefetched = None;
+                // (what was fetched or copied for it above let go of: only these requests have any)
+                if matches!(op.as_str(), "start" | "inbox_raise" | "inbox_revise" | "task_report") {
+                    let done = {
+                        let mut server = host.lock().unwrap();
+                        server.prefetched = None;
+                        server.copied.remove(&conn)
+                    };
+                    drop(done); // (its files removed off the lock)
+                }
                 while let Dispatch::Restore(msg, Restoring { sid, cwd, transcript }) = next {
                     // (this connection waits; the others and the lock don't)
                     let at = cwd.clone();
@@ -1672,9 +1706,9 @@ where
                 }
                 if let Dispatch::Attach(piece, req) = next {
                     let asks = piece.asks();
-                    let (to, answered) = (host.clone(), tokio::task::spawn_blocking(move || piece.answer(req)));
+                    let (answerer, answered) = (answerer.clone(), tokio::task::spawn_blocking(move || piece.answer(req)));
                     let answered = async move {
-                        if let Ok(answer) = answered.await { to.lock().unwrap().send(conn, answer); }
+                        if let Ok(answer) = answered.await { let _ = answerer.send(answer); }
                     };
                     if asks { tokio::spawn(answered); } else { answered.await; }
                     next = Dispatch::Continue;
@@ -1871,10 +1905,11 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         presences: Default::default(),
         sessions,
         inbox,
-        shared: crate::shared::Shared::default(),
+        shared: Arc::default(),
         notes: crate::notes::Notes::new(),
         peeked: std::collections::HashMap::new(),
         prefetched: None,
+        copied: BTreeMap::new(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
@@ -1931,6 +1966,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     // (queues a restart cut short: sent as at a turn's end)
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
+    crate::pictures::clear(&options.state);
     let files = options.state.clone();
     tokio::task::spawn_blocking(move || {
         for place in crate::attached::places(&files) {

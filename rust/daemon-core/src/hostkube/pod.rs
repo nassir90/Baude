@@ -3,14 +3,9 @@
 //! (a field that isn't what Kubernetes says it is: as if it weren't there), as kubectl's JSON is another program's.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
 
-use super::{
-    kubeconfig::kube_seconds_at,
-    kubedata::kube_status_tone,
-    py,
-};
-use crate::{given, wording::say};
+use super::{kubeconfig::kube_seconds_at, kubedata::kube_status_tone, objects::Text};
+use crate::{given, lookup::full_time, wording::say};
 
 const KUBE_RESTARTED_RECENTLY_S: f64 = 3600.0;
 
@@ -37,6 +32,7 @@ struct Meta {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Spec {
+    node_name: Text,
     #[serde(deserialize_with = "given::every")]
     init_containers: Vec<Named>,
     #[serde(deserialize_with = "given::every")]
@@ -117,10 +113,21 @@ impl State {
 }
 
 impl Pod {
-    /// A pod as kubectl gave it (its JSON: another program's), read as far as Baude reads it.
-    // (an object of kubectl's, any JSON)
-    pub(crate) fn of(raw: &Value) -> Self {
-        Pod::deserialize(raw).unwrap_or_default()
+    /// The node it runs on.
+    pub(super) fn node(&self) -> &Text {
+        &self.spec.node_name
+    }
+
+    /// How many of its containers are ready, and how many it has.
+    pub(super) fn ready(&self) -> (i64, i64) {
+        let seen = &self.status.container_statuses;
+        let all = if self.spec.containers.is_empty() { seen.len() } else { self.spec.containers.len() };
+        (seen.iter().filter(|c| c.ready).count() as i64, all as i64)
+    }
+
+    /// How often its containers were started again.
+    pub(super) fn restarts(&self) -> i64 {
+        self.status.container_statuses.iter().filter_map(|c| c.restart_count).sum()
     }
 
     /// Its status as Freelens says it.
@@ -179,7 +186,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
     };
     let restarts = cs.restart_count.filter(|n| *n != 0);
     let times = |look: String| match restarts {
-        Some(n) => say("kube.with_restarts", &[("look", json!(look)), ("n", json!(n))]),
+        Some(n) => say("kube.with_restarts", &[("look", look.into()), ("n", n.into())]),
         None => look,
     };
     let state = &cs.state;
@@ -193,7 +200,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
                 "restarted",
                 times(say(
                     "kube.running_restarted",
-                    &[("ago", json!(baude_units::age(ended))), ("at", json!(py::full_time(now - ended)))],
+                    &[("ago", baude_units::age(ended).into()), ("at", full_time((now - ended).floor()).into())],
                 )),
             );
         }
@@ -209,8 +216,8 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
         return (
             "bad",
             times(match code {
-                Some(code) => say("kube.terminated_code", &[("reason", json!(reason)), ("code", json!(code))]),
-                None => say("kube.terminated", &[("reason", json!(reason))]),
+                Some(code) => say("kube.terminated_code", &[("reason", reason.into()), ("code", code.into())]),
+                None => say("kube.terminated", &[("reason", reason.into())]),
             }),
         );
     }
@@ -221,7 +228,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
         times(if reason.is_empty() {
             say("kube.waiting", &[])
         } else {
-            say("kube.waiting_for", &[("reason", json!(reason))])
+            say("kube.waiting_for", &[("reason", reason.into())])
         }),
     )
 }
@@ -229,9 +236,11 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use crate::hostkube::objects::Object;
 
-    fn pod(v: Value) -> Pod {
-        Pod::of(&v)
+    fn pod(v: serde_json::Value) -> Pod {
+        serde_json::from_value::<Object>(v).unwrap().read()
     }
 
     #[test]

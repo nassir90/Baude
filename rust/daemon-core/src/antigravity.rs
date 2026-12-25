@@ -1446,7 +1446,7 @@ impl AgyWire {
     fn applied(&self) -> Applied {
         Applied {
             fast_mode: None,
-            model: self.model.clone(),
+            model: Some(self.model.clone()),
             effort: None,
         }
     }
@@ -1973,7 +1973,7 @@ impl AgyWire {
                         "Antigravity usage could not be saved: {}",
                         crate::accounts::said(&e)
                     );
-                    crate::agentmsg::out::emit(io, Out::Stderr { text });
+                    crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text });
                 }
             }
             _ => {}
@@ -2199,6 +2199,7 @@ impl Wire for AgyWire {
                 crate::agentmsg::out::emit(
                     io,
                     Out::Stderr {
+                        subtype: None,
                         text: line.trim().to_owned(),
                     },
                 );

@@ -1,0 +1,7 @@
+{
+ "id": "796-quit-dictating",
+ "rows": [],
+ "feature": "Quitting while dictating closes the app without a crash (BaudeInternal#796)",
+ "check": "Given dictation on in a chat's box, partway through a sentence, when the app is quit (⌘Q, or ☰ → Quit Baude), then it ends without a crash or a crash report, every time; and opened again, the chat's draft has the words that were in the box. It ends without a crash too when a speech model finishes loading while the app is already quitting, and when macOS ends the app while it's in the middle of something.",
+ "gpui": "rust/scenes/dictation-restart.sh, CASES=\"quit-on quit-late-off quit-held-off\" RUNS=6: none says it failed"
+}

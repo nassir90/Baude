@@ -19,6 +19,7 @@ use crate::{
     agent_access::{self, Writer},
     meta::SessionMeta,
     agent::{self, Agent, Event},
+    agentmsg::{Held, input::{ToAgent, Wanted}, out::{Answer, Applied, Decision, Out, RpcId}},
     bot,
     mesh::{clean_sender, relay_sender},
     server::{Server, denied, req_of},
@@ -41,12 +42,8 @@ impl From<io::Error> for Failure {
 }
 
 /// The key a permission an agent asked for is held by: its request id, text as it is, a number (Codex's) as its digits.
-pub(crate) fn ask_key(rid: &Value) -> Option<String> {
-    match rid {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
+pub(crate) fn ask_key(rid: &Option<RpcId>) -> Option<String> {
+    rid.as_ref().map(RpcId::key)
 }
 
 fn invalid(message: impl Into<String>) -> Failure {
@@ -278,6 +275,25 @@ pub(crate) fn take_input(
     result.map_err(failure_said)
 }
 
+/// take_input's text, or, where the chat's subscription is out, kept in its queue till it's back, as writer's: whether
+/// it waits there.
+pub(crate) fn take_or_wait(
+    server: &mut Server,
+    sid: &str,
+    id: String,
+    text: &str,
+    sender: Option<wire::Sender>,
+    writer: Writer,
+) -> Result<bool, String> {
+    if server.sessions.get(sid).is_some_and(|s| queue_paused(&server.dir, s)) {
+        let mut session = server.sessions.remove(sid).unwrap();
+        let kept = put_off(server, &mut session, id, text, sender, writer);
+        server.sessions.insert(sid.to_owned(), session);
+        return kept.map(|()| true).map_err(|issue| os_text(&issue, None));
+    }
+    take_input(server, sid, ToAgent::user(id, text).line(), sender).map(|()| false)
+}
+
 /// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
 pub(crate) fn start_from_host(server: &mut Server, s: &wire::Start) -> Result<(), String> {
     let msg = serde_json::to_value(s).unwrap_or_default();
@@ -339,8 +355,8 @@ pub(crate) fn cancel_incompatible_mode(server: &Server, session: &mut Session) -
     if session.meta.next_permission_mode.as_deref() == Some(BYPASS) && !local_claude(session.meta.model.as_deref()) {
         session.meta.next_permission_mode = None;
         let note = crate::wording::say("chat_header.mode_cancelled", &[]);
-        server.session_event(session, crate::server::claude(session.session_id(),
-            &json!({"type":"_stderr","subtype":"mode_cancelled","text":note})), false, None);
+        server.session_event(session, crate::server::own(session.session_id(),
+            &Out::Stderr { subtype: Some("mode_cancelled"), text: note }), false, None);
         return true;
     }
     false
@@ -365,10 +381,8 @@ pub(crate) fn cancel_routes(session: &mut Session, mut reply: impl FnMut(u64, wi
     apply_safer_mode(session);
     session.pending_modes.clear();
     for (conn, request_id) in std::mem::take(&mut session.routes).into_values() {
-        reply(conn, crate::server::claude(session.session_id(), &json!({
-            "type":"control_response","response":{"request_id":request_id,"subtype":"error",
-                "error":crate::wording::say("host_errors.agent_replaced", &[])}
-        })));
+        reply(conn, crate::server::own(session.session_id(),
+            &Out::refused(request_id, crate::wording::say("host_errors.agent_replaced", &[]))));
     }
 }
 
@@ -425,13 +439,12 @@ fn allow_waiting(session: &mut Session) -> bool {
     let waiting: Vec<String> = session
         .asks
         .iter()
-        .filter(|(_, ask)| ask["request"]["tool_name"] != "AskUserQuestion")
+        .filter(|(_, ask)| !ask.question())
         .map(|(rid, _)| rid.clone())
         .collect();
     for rid in &waiting {
         if let Some(ask) = session.asks.remove(rid) {
-            let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
-            proc.send(control(&ask["request_id"], json!({"behavior":"allow","updatedInput":input})));
+            proc.send(Out::decided(ask.id, ask.asked.allowed()).line());
         }
         session.ask_due.remove(rid);
     }
@@ -686,6 +699,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         Some(c) => {
             let mut m = std::mem::take(&mut patched);
             m["spawned_by"] = json!(c.sid);
+            m.as_object_mut().unwrap().remove("_sender");
             if sent_by(server, conn, &m).is_none() {
                 m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c.name),
                     "host": server.id(), "host_name": server.name(), "session": c.sid, "task": c.task, "run": c.run});
@@ -709,6 +723,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     }
     let sid = new_id();
     let prompt = s.prompt.clone().unwrap_or_default();
+    let forked = origin.is_some();
     let parent = origin.or_else(|| spawned_by.as_deref().and_then(|p| server.sessions.get(p)));
     // (a chat another started works as that one would, as anything it does its parent could have done: its mode
     // unless it asks for another, no stronger than its parent's; its parent's always-allowed tools; its folder
@@ -735,9 +750,13 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     } else {
         requested
     };
-    let profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
+    let mut profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
         ["claude", "codex", "antigravity"].into_iter().map(|p| (p.to_owned(), String::new())).collect()
     });
+    if !forked && let Some(p) = parent {
+        // (picked for the chat that starts it, in the turn that does; a fork's conversation is still with the ones before)
+        profiles.extend(p.meta.profiles_next.clone());
+    }
     let number = |n: &Option<serde_json::Number>| n.as_ref().and_then(serde_json::Number::as_f64);
     let mut meta = SessionMeta {
         id: sid.clone(),
@@ -1047,14 +1066,14 @@ fn session_request(
                     session
                         .asks
                         .values()
-                        .filter_map(|v| {
-                            v.as_object()
+                        .filter_map(|held| {
+                            held.line.as_object()
                                 .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                         })
                         .collect(),
                 ),
                 writes: Some(writes),
-                login: Some(crate::accounts::attached(server, conn, session.session_id())),
+                login: Some(crate::accounts::attached(server, conn, session)),
                 draft: Some(
                     session
                         .meta
@@ -1215,8 +1234,8 @@ fn session_request(
                 && let Some(proc) = session.process.as_ref().filter(|p| !p.stopping)
             {
                 let key = format!("srv_{}", server.token());
-                proc.send(json!({"type":"control_request","request_id":key,
-                    "request":{"subtype":"rename_session","title":title}}));
+                let request = Wanted::RenameSession { title: title.clone() };
+                proc.send(ToAgent::ControlRequest { request_id: key.clone(), request }.line());
                 let due = Instant::now() + Duration::from_secs(RENAME_S);
                 session.renames.insert(key, (conn, msg.clone(), title, due));
                 return Ok(None);
@@ -1255,53 +1274,11 @@ fn session_request(
                 ..Default::default()
             })
         }
-        Request::ChatSize(_) => {
-            // Worked out from its transcript as it is, off the host's lock: never kept. (Its transcript looked for
-            // there too: a stat, or a search of every project's folder for one never found yet.)
-            let finder = session.transcript_finder(&server.dir);
-            let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
-                return Ok(None);
-            };
-            let request = msg.clone();
-            tokio::task::spawn_blocking(move || {
-                let path = finder.find();
-                let answer = match chat_size(path.as_deref()) {
-                    Ok((bytes, messages, images)) => Outgoing::from(wire::ChatSizeReply {
-                        req: crate::server::req_of(&request),
-                        session: sid,
-                        bytes: (bytes as i64).into(),
-                        messages: (messages as i64).into(),
-                        images: (images as i64).into(),
-                        ..Default::default()
-                    }),
-                    Err(issue) => fail_out(req_of(&request), os_text(&issue, None)),
-                };
-                crate::server::send_on(&tx, answer);
-            });
-            return Ok(None);
-        }
-        // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
-        Request::Transcript(asked) => {
-            let finder = session.transcript_finder(&server.dir);
-            let (offset, limit) = (int(&asked.offset), int(&asked.limit));
-            return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(finder.find().as_deref(), offset, limit);
-                out.req = req;
-                out.session = sid;
-                Outgoing::from(out)
-            }));
-        }
-        Request::Subagents(asked) => {
-            let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
-            let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
-            let (name, metas) = (asked.name.clone(), asked.metas == Some(true));
-            return Ok(off_lock_reply(server, conn, move || {
-                let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit);
-                out.req = req;
-                out.session = sid;
-                Outgoing::from(out)
-            }));
+        // (read off the host's lock: only where it is found under it. One of this machine's own apps' takes no lock at
+        // all: chats::read)
+        Request::ChatSize(_) | Request::Transcript(_) | Request::Subagents(_) => {
+            let Some(answer) = crate::chats::transcript_op(&session.meta, &server.dir, request) else { return Ok(None) };
+            return Ok(off_lock_reply(server, conn, answer));
         }
         Request::Seen(seen) => {
             let who = crate::access::reader(server, conn);
@@ -1921,12 +1898,24 @@ fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
 }
 
 fn needs_launch(server: &Server, session: &Session) -> bool {
+    if session.process.as_ref().is_none_or(|proc| proc.stopping) || crate::policy::outgrown(server, session) {
+        return true;
+    }
     // (one with less round it than it may have now isn't waited for)
     let sandbox = crate::policy::policy(server, session).sandbox;
     let changed = session.tools_changed || session.contained.is_some_and(|had| had != sandbox);
-    session.process.as_ref().is_none_or(|proc| proc.stopping)
-        || crate::policy::outgrown(server, session)
-        || (changed && !bot::at_work(server, session, 0))
+    !owes_turn(session)
+        && (changed && !bot::at_work(server, session, 0)
+            || !session.busy && (session.login_changed || crate::accounts::unsettled(&session.meta)))
+}
+
+/// How long an agent has, once its turn's over, to begin one on a message sent at that turn: none begun, it took the
+/// message into the turn.
+const FOLLOWS_S: f64 = 10.0;
+
+/// Whether an agent between turns may still have a message of the chat's to answer: another started now would lose it.
+pub(crate) fn owes_turn(session: &Session) -> bool {
+    !session.busy && session.followed_at.is_some_and(|at| now() - at < FOLLOWS_S)
 }
 
 fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
@@ -1940,7 +1929,10 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         if let Some(proc) = &mut session.process {
             proc.stop(true, true);
         }
+        // (what its background work asks goes with it)
+        asks_gone(server, session);
     }
+    crate::accounts::settle(server, session).map_err(invalid)?;
     apply_safer_mode(session);
     if cancel_incompatible_mode(server, session) {
         session.save(&server.dir)?;
@@ -1957,7 +1949,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             let sid = session.session_id().to_owned();
             server.session_event(
                 session,
-                crate::server::claude(&sid, &json!({"type":"_tasks_ended","task_ids":ended})),
+                crate::server::own(&sid, &Out::TasksEnded { task_ids: ended }),
                 true,
                 None,
             );
@@ -2023,15 +2015,15 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     });
     session.tools_changed = false;
     session.contained = Some(contained);
+    session.login_changed = false;
+    session.followed_at = None;
+    session.queue_due = false;
+    crate::accounts::agent_started(server, session);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
     server.dirty = true;
     Ok(())
-}
-
-pub(crate) fn control(request_id: &Value, response: Value) -> Value {
-    json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
 }
 
 /// Rebuild the entire agent response, retaining only its original prompt ID.
@@ -2041,24 +2033,22 @@ fn restricted_denial(session: &Session, said: &crate::agentmsg::HeadSaid, value:
     }
     let pending = session.asks.get(&ask_key(&said.response.request_id)?)?;
     // A denial with text is the protocol for a free-form answer.
-    if pending["request"]["tool_name"] == "AskUserQuestion"
+    if pending.question()
         && value["response"]["response"].get("message")
             .is_some_and(|text| !text.is_null() && text.as_str() != Some(""))
     {
         return None;
     }
-    Some(control(&pending["request_id"], json!({
-        "behavior": "deny", "message": crate::wording::say("agent_access.denied_tool", &[])
-    })))
+    let message = crate::wording::say("agent_access.denied_tool", &[]);
+    Some(Out::decided(pending.id.clone(), Decision::Deny { message }).line())
 }
 
 #[cfg(test)]
 pub(crate) fn member_denial(request_id: &Value) -> Value {
     let mut session = Session::default();
-    session.asks.insert(ask_key(request_id).unwrap(), json!({
-        "request_id":request_id, "request":{"tool_name":"Bash"}
-    }));
-    let raw = control(request_id, json!({"behavior":"deny","message":"member supplied text"}));
+    let held = Held::of(json!({"request_id":request_id, "request":{"tool_name":"Bash"}}));
+    let raw = Out::decided(held.id.clone(), Decision::Deny { message: "member supplied text".into() }).line();
+    session.asks.insert(ask_key(&held.id).unwrap(), held);
     restricted_denial(&session, &crate::agentmsg::HeadSaid::of(&raw), &raw).unwrap()
 }
 
@@ -2096,6 +2086,8 @@ fn input(
     start: bool,
 ) -> Result<(), Failure> {
     let sid = session.session_id().to_owned();
+    // (who it's from, as the host itself says: a queue it sends, a task's start. A head's own word for it isn't taken)
+    let named = msg.get("_sender").filter(|_| start || conn == 0);
     // (what's read of it, read once: value itself is what's passed on, edited where it is)
     let said = crate::agentmsg::HeadSaid::of(&value);
     // Direct and held sends use the acting connection. The host's own
@@ -2147,9 +2139,7 @@ fn input(
                 &json!({"type":role,"uuid":uuid,"message":message})), true, None);
             session.process.as_ref().unwrap().send(value.clone());
             if role == "user" {
-                if std::mem::take(&mut session.meta.draft) && session.meta.prompt.as_deref().is_none_or(str::is_empty) {
-                    session.meta.prompt = Some(text.into());
-                }
+                written_in(&mut session.meta, || text.into());
                 reuse(session);
                 session.meta.said = Some(now());
                 session.save(&server.dir)?;
@@ -2168,15 +2158,22 @@ fn input(
                 crate::attached::documents_as_files(&place, server.name(), &sid, &mut value["message"]["content"])
                     .map_err(|why| invalid(&why))?;
             }
-            if !start && conn != 0 && queue_paused(&server.dir, session) {
-                // Both ordinary and held sends wait for the subscription.
+            // (what the host gives a chat itself is held back by what gives it: conn 0 here is a queue being sent)
+            if (start || conn != 0) && queue_paused(&server.dir, session) {
+                // One that isn't kept may be gone before it's back, with nobody told: refused, saying why.
+                if start && session.meta.ephemeral {
+                    return Err(invalid(out_said(&session.meta)));
+                }
+                // Ordinary and held sends, and a start's own message, wait for the subscription.
                 desktop_ready(server, session)?;
-                keep_queued(server, conn, msg, session, &value)?;
+                keep_queued(server, conn, msg, named, session, &value)?;
                 return Ok(());
             }
             let at_turn = session.busy;
             desktop_ready(server, session)?;
             ensure(server, session)?;
+            // (behind one its agent's still to answer: owes_turn)
+            let owed = owes_turn(session);
             if let Some(given) = &given {
                 took(&mut session.meta, given);
             }
@@ -2186,27 +2183,10 @@ fn input(
             meta.cut = None;
             meta.resume_at = None;
             // A start's own prompt leaves its draft mark as it is; written in, it's a chat.
-            if !start
-                && std::mem::take(&mut meta.draft)
-                && meta.prompt.as_deref().is_none_or(str::is_empty)
-            {
-                // (Claude Code's content, read where it lies: not copied)
-                let content = &value["message"]["content"];
-                let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
-                    content
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|b| b["type"] == "text")
-                        .filter_map(|b| b["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                session.meta.prompt = Some(prompt);
-                session.meta.bot_child_reused = true;
+            if !start {
+                written_in(meta, || said_text(&value["message"]["content"], "\n"));
             }
-            let sender = msg
-                .get("_sender")
+            let sender = named
                 .cloned()
                 .unwrap_or_else(|| serde_json::to_value(sender_of(server, conn, msg)).unwrap_or_default());
             let speaks = sender["kind"] == "operator";
@@ -2249,12 +2229,12 @@ fn input(
             session.process.as_ref().unwrap().send(value.clone());
             // (a chat whose transcript the host keeps: kept in it, or held till it's taken in: hostkept.rs)
             crate::hostkept::sent(server, session, &value, start, at_turn);
-            if at_turn && !session.keeps_transcript() {
+            if (at_turn || owed) && !session.keeps_transcript() {
                 session.sent_at_turn = true; // (claude's own to take into the turn, or after it)
             }
             // (told those attached at once, held or not: BaudeInternal#694)
             if !start {
-                server.session_event(session, crate::server::claude(&sid, &json!({"type":"_said","uuid":uuid,"message":value["message"]})), true, Some(conn));
+                server.session_event(session, crate::server::own(&sid, &Out::Said { uuid: uuid.clone(), message: value["message"].clone() }), true, Some(conn));
             }
             reuse(session);
             session.busy = true;
@@ -2274,23 +2254,23 @@ fn input(
             // command in its place, nor a rule for later.
             if conn != 0 && allows && server.level(conn) < Level::HostWrite {
                 let held = &session.asks[&rid];
-                let mut input = held["request"]["input"].clone();
+                let mut input = held.input();
                 let answers = &value["response"]["response"]["updatedInput"]["answers"];
-                if held["request"]["tool_name"] == "AskUserQuestion" && input.is_object() && answers.is_object() {
+                if held.question() && input.is_object() && answers.is_object() {
                     input["answers"] = answers.clone();
                 }
-                value = control(&held["request_id"], json!({"behavior": "allow", "updatedInput": input}));
+                value = Out::decided(held.id.clone(), Decision::Allow { updated_input: input }).line();
             }
             if said.response.response.behavior.as_deref() == Some("allow") && said.response.response.updated_input.is_none() {
                 let Some(held) = session.asks.get(&rid) else {
                     return Err(invalid("That permission is no longer waiting"));
                 };
-                value["response"]["response"]["updatedInput"] = held["request"]["input"].clone();
+                value["response"]["response"]["updatedInput"] = held.input();
             }
             if session
                 .asks
                 .remove(&rid)
-                .is_some_and(|held| held["request"]["tool_name"] == "AskUserQuestion")
+                .is_some_and(|held| held.question())
             {
                 crate::inbox::question_closed(server, &sid, &rid, true);
             }
@@ -2318,7 +2298,7 @@ fn input(
                     result["current_permission_mode"] = json!(session.meta.mode);
                     server.send(
                         conn,
-                        crate::server::claude(&sid, &control(&rid,result)),
+                        crate::server::own(&sid, &Out::answer(rid, Answer::Given(result))),
                     );
                 } else {
                     let can_start = agent::claude().is_some();
@@ -2350,16 +2330,14 @@ fn input(
                 match moved {
                     Ok(()) => {
                         server.dirty = true;
-                        server.send(conn, crate::server::claude(&sid, &control(&rid, json!({}))));
+                        server.send(conn, crate::server::own(&sid, &Out::answer(rid, Answer::Empty {})));
                         // (heads waiting on its initialize: the new program started for them)
                         if !session.init.is_empty() {
                             ensure(server, session)?;
                         }
                     }
                     Err(error) => {
-                        server.send(conn, crate::server::claude(&sid, &json!({"type":"control_response","response":{
-                            "subtype":"error","request_id":rid,"error":error
-                        }})));
+                        server.send(conn, crate::server::own(&sid, &Out::refused(rid, error)));
                     }
                 }
                 return Ok(());
@@ -2410,6 +2388,10 @@ fn input(
                 );
             }
             session.save(&server.dir)?;
+            if kind == "set_model" {
+                // (another program's model: on another subscription)
+                crate::accounts::tell(server, session);
+            }
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
                 ensure(server, session)?;
@@ -2421,22 +2403,21 @@ fn input(
                 for rid in waiting {
                     let Some(held) = session.asks.remove(&rid) else { continue };
                     session.ask_due.remove(&rid);
-                    if held["request"]["tool_name"] == "AskUserQuestion" {
+                    if held.question() {
                         crate::inbox::question_closed(server, &sid, &rid, false);
                     }
-                    let request_id = if held["request_id"].is_null() { json!(rid) } else { held["request_id"].clone() };
                     if let Some(proc) = &session.process {
-                        proc.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request_id,
-                            "response":{"behavior":"deny","message":"The user stopped this turn."}}}));
+                        let denied = Decision::Deny { message: "The user stopped this turn.".into() };
+                        proc.send(Out::decided(held.id.or(Some(RpcId::Text(rid))), denied).line());
                     }
                 }
                 server.dirty = true;
             }
-            if kind == "get_context_usage" && session.meta.context_usage.is_some() {
+            if kind == "get_context_usage" && let Some(usage) = &session.meta.context_usage {
                 // What it last said, categories too: the listing has its count only.
                 server.send(
                     conn,
-                    crate::server::claude(&sid, &control(&rid,json!(session.meta.context_usage))),
+                    crate::server::own(&sid, &Out::answer(rid, Answer::Context(Box::new(usage.clone())))),
                 );
             } else if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
                 // (the turn has INTERRUPT_GRACE to end; pressed again meanwhile, it isn't put off)
@@ -2461,26 +2442,23 @@ fn input(
                 }
             } else {
                 let result = match kind {
-                    "get_settings" => {
-                        json!({"applied":{"model":session.meta.model,"effort":session.meta.effort,"fastMode":session.meta.fast}})
-                    }
-                    "interrupt" => json!({"running":false}),
-                    "get_context_usage" => session.meta.context_usage.as_ref().map_or_else(
-                        // (Codex's: said by it as it goes, none yet)
-                        || {
-                            if program(session.meta.model.as_deref()) == "codex" {
-                                json!({"showWithoutLimit":true})
-                            } else {
-                                json!({})
-                            }
+                    "get_settings" => Answer::Settings {
+                        applied: Applied {
+                            model: session.meta.model.clone(),
+                            effort: session.meta.effort.clone(),
+                            fast_mode: Some(session.meta.fast),
                         },
-                        |usage| json!(usage),
-                    ),
-                    _ => json!({}),
+                    },
+                    "interrupt" => Answer::Running { running: false },
+                    // (Codex's: said by it as it goes, none yet)
+                    "get_context_usage" if program(session.meta.model.as_deref()) == "codex" => {
+                        Answer::NoContext { show_without_limit: true }
+                    }
+                    _ => Answer::Empty {},
                 };
                 server.send(
                     conn,
-                    crate::server::claude(&sid, &control(&rid,result)),
+                    crate::server::own(&sid, &Out::answer(rid, result)),
                 );
             }
             server.dirty = true;
@@ -2544,7 +2522,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         }
                     }
                     for (conn, theirs) in session.init.drain(..) {
-                        msg["response"]["request_id"] = theirs;
+                        msg["response"]["request_id"] = json!(theirs);
                         server.send(conn, crate::server::claude(&sid, &msg));
                     }
                 } else if session.renames.contains_key(rid) {
@@ -2577,32 +2555,31 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             session.busy = false;
                             session.interrupted = None;
                         }
-                        msg["response"]["request_id"] = theirs;
+                        msg["response"]["request_id"] = json!(theirs);
                         server.send(conn, crate::server::claude(&sid, &msg));
                     }
                 }
             } else if kind == "control_request" {
                 // (its number said back as it came: a string or a number)
-                let rid = &msg["request_id"];
-                let request = said.request.unwrap_or_default();
+                let held = Held::of(msg.clone());
+                let request = &held.asked;
                 if request.subtype.as_deref() != Some("can_use_tool") {
-                    proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
-                        "error":format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]))}}));
+                    let error = format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]));
+                    proc.send(Out::refused(held.id, error).line());
                 } else if request.tool_name.as_deref().is_some_and(|tool| {
                     let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
                     session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session.meta, tool, input)
                         || crate::attached::places(&server.dir).iter().any(|place| crate::attached::reads(place, &sid, tool, input))
                 }) {
-                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
-                        None => json!({}),
-                        Some(given) => given.clone().unwrap_or(Value::Null),
-                    }})));
-                } else if let Some(rid) = ask_key(rid) {
+                    proc.send(Out::decided(held.id, held.asked.allowed()).line());
+                } else if let Some(rid) = ask_key(&held.id) {
                     let rid = rid.as_str();
-                    session.asks.insert(rid.to_owned(), msg.clone());
-                    if request.tool_name.as_deref() == Some("AskUserQuestion") {
+                    let question = held.question();
+                    let input = held.input();
+                    session.asks.insert(rid.to_owned(), held);
+                    if question {
                         // (its questions in the Inbox too)
-                        let input = request.input.clone().flatten().and_then(|i| crate::given::read_as(&i).ok()).unwrap_or_default();
+                        let input = crate::given::read_as(&input).unwrap_or_default();
                         crate::inbox::question(server, &session, rid, &input);
                     }
                     if let Some(wait) = ask_timeout(&session) {
@@ -2766,17 +2743,33 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             .kept
                             .get_mut(&sid)
                             .is_some_and(|k| std::mem::take(&mut k.followed));
+                    session.followed_at = followed.then(now);
                     crate::bot::child_finished(server, &mut session, followed);
                     let held = std::mem::take(&mut session.queue_held);
                     session.queue_left = held && queued(&session);
+                    // (an account picked meanwhile: this agent's done, and gone before the chat's carried there, so all
+                    // it wrote is. One with work of its own going on is left to that till the chat's next message.)
+                    if crate::accounts::unsettled(&session.meta)
+                        && !owes_turn(&session)
+                        && !crate::bot::at_work(server, &session, 0)
+                        && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
+                    {
+                        proc.stop(true, true);
+                    }
                     if !held
                         && !session.busy
                         && !server.stopped
                         && session.deleting.is_none()
-                        && session.process.as_ref().is_some_and(|p| !p.stopping)
+                        && !session.meta.archived
                         && queued(&session)
                     {
-                        wait_or_send(server, &mut session);
+                        let going = session.process.as_ref().is_some_and(|p| !p.stopping);
+                        if going && !(owes_turn(&session) && crate::accounts::unsettled(&session.meta)) {
+                            wait_or_send(server, &mut session);
+                        } else {
+                            // (as its agent's gone, or has answered what it was sent at the turn: waits_paused)
+                            session.queue_due = true;
+                        }
                     }
                 }
             }
@@ -2824,7 +2817,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             if restarting && !ended.is_empty() && !server.stopped {
                 server.session_event(
                     &session,
-                    crate::server::claude(&sid, &json!({"type":"_tasks_ended","task_ids":ended})),
+                    crate::server::own(&sid, &Out::TasksEnded { task_ids: ended }),
                     true,
                     None,
                 );
@@ -2838,9 +2831,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             for (conn, theirs) in session.init.drain(..) {
                 server.send(
                     conn,
-                    crate::server::claude(&sid, &json!({"type":"control_response","response":{
-                        "subtype":"error","request_id":theirs,"error":error
-                    }})),
+                    crate::server::own(&sid, &Out::refused(theirs, error.clone())),
                 );
             }
             // An idle exit must not claim another writer's growth.
@@ -2858,7 +2849,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 };
                 server.session_event(&session, exited, true, None);
             }
-            if at_turn && !server.stopped && session.deleting.is_none() {
+            let due = std::mem::take(&mut session.queue_due);
+            if (at_turn || due) && !server.stopped && session.deleting.is_none() {
                 // (its turn over, stopped outright: what was queued at it sent now)
                 let held = std::mem::take(&mut session.queue_held);
                 session.queue_left = held && queued(&session);
@@ -2900,7 +2892,7 @@ fn note_written(dir: &Path, session: &mut Session) {
 }
 
 /// A chat's size from its transcript as it is now: (bytes, messages, images).
-fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
+pub(crate) fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
     fn images(content: &Value) -> u64 {
         content
             .as_array()
@@ -2922,7 +2914,7 @@ fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
             continue;
         };
         let kind = d["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) || truthy(&d["turnCompanion"]) {
+        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) || truthy(&d["turnCompanion"]) || truthy(&d["isCompactSummary"]) {
             continue;
         }
         let content = &d["message"]["content"];
@@ -3102,7 +3094,7 @@ fn ask_context(server: &mut Server, session: &mut Session) {
     if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
         session.context_pending = false;
         session.context_route = Some(key.clone());
-        proc.send(json!({"type":"control_request","request_id":key,"request":{"subtype":"get_context_usage"}}));
+        proc.send(ToAgent::ControlRequest { request_id: key, request: Wanted::GetContextUsage }.line());
     }
 }
 
@@ -3223,38 +3215,89 @@ fn said_by(sender: &Value, owner: Option<&str>, content: &Value) -> Value {
     json!(blocks)
 }
 
-/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
-/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
-// value is the user message in the agent's own stream protocol, including any attachment blocks.
-fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
-    let said = crate::agentmsg::HeadSaid::of(value);
-    let content = value["message"]["content"].clone();
-    let text = match &content {
+/// A message's words: its text, or its text blocks' with `between` them.
+// (content: Claude Code's message content as a head sent it, any JSON)
+fn said_text(content: &Value, between: &str) -> String {
+    match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
             .filter_map(|b| b["text"].as_str())
             .collect::<Vec<_>>()
-            .join("\n\n"),
+            .join(between),
         _ => String::new(),
-    };
+    }
+}
+
+/// A new chat written in for the first time, its message sent or waiting in its queue: a chat of its own from now on,
+/// listed and kept, titled by what was said. Nothing for one that's been written in.
+fn written_in(meta: &mut crate::meta::SessionMeta, said: impl FnOnce() -> String) {
+    if std::mem::take(&mut meta.draft) && meta.prompt.as_deref().is_none_or(str::is_empty) {
+        meta.prompt = Some(said());
+        meta.bot_child_reused = true;
+    }
+}
+
+/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled or used up), the queue
+/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
+// value is the user message in the agent's own stream protocol, including any attachment blocks.
+fn keep_queued(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    named: Option<&Value>,
+    session: &mut Session,
+    value: &Value,
+) -> io::Result<()> {
+    let said = crate::agentmsg::HeadSaid::of(value);
+    let content = value["message"]["content"].clone();
+    let text = said_text(&content, "\n\n");
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
-    let ChatQueue { mut turns, upto, .. } = queue(session);
     let id = given.map_or_else(new_id, str::to_owned);
-    let sender = sender_of(server, conn, msg);
-    turns.push(wire::QueuedMessage {
+    let named = named.filter(|s| s.is_object()).map(crate::state::from_json);
+    let turn = wire::QueuedMessage {
         id,
         text,
         content: queued_content(&content),
         at: Some(Some(crate::state::number(now()))),
-        sender: sender.map(Some),
-    });
-    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))?;
-    session.meta.queue_paused = true;
-    session.save(&server.dir)?;
+        sender: named.or_else(|| sender_of(server, conn, msg)).map(Some),
+    };
+    push_queued(server, session, turn, true, Writer::from_connection(server, conn))?;
     server.dirty = true;
     Ok(())
+}
+
+/// What the host itself gives a chat that can't take it now (a turn's going, or its subscription is out), put at the end
+/// of its queue.
+pub(crate) fn put_off(
+    server: &Server,
+    session: &mut Session,
+    id: String,
+    text: &str,
+    sender: Option<wire::Sender>,
+    writer: Writer,
+) -> io::Result<()> {
+    let turn = wire::QueuedMessage {
+        id,
+        text: text.to_owned(),
+        content: wire::QueuedMessageContent::String(text.to_owned()),
+        at: Some(Some(crate::state::number(now()))),
+        sender: sender.map(Some),
+    };
+    let out = queue_paused(&server.dir, session);
+    push_queued(server, session, turn, out, writer)
+}
+
+/// turn put at the end of the chat's queue; out: which waits for its subscription, the two saved in one (a message
+/// refused is never one kept as well).
+fn push_queued(server: &Server, session: &mut Session, turn: wire::QueuedMessage, out: bool, writer: Writer) -> io::Result<()> {
+    let ChatQueue { mut turns, upto, .. } = queue(session);
+    turns.push(turn);
+    let was = session.meta.queue_paused;
+    session.meta.queue_paused |= out;
+    write_queue(server, session, &turns, upto.flatten().as_deref(), None, writer)
+        .inspect_err(|_| session.meta.queue_paused = was)
 }
 
 /// A chat's queue as it is (empty if it has none).
@@ -3337,16 +3380,16 @@ fn queue_change(
     }
     let was_upto = was.upto.clone().flatten();
     let upto = send_now.as_deref().or(was_upto.as_deref());
+    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
+    if paused {
+        // (what's queued waits for the subscription: send_ready, as it's back)
+        session.meta.queue_paused = true;
+    }
     if was.turns != turns || was_upto.as_deref() != upto {
         write_queue(server, session, &turns, upto, None, Writer::from_connection(server, conn))?;
         server.dirty = true;
     } else if noted {
         session.save(&server.dir)?;
-    }
-    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
-    if paused {
-        // (what's queued waits for the subscription: send_ready, as it's back)
-        session.meta.queue_paused = true;
     }
     // (a send-now while a turn's going, to a program that takes a message mid-turn: given to the turn now, not
     // waiting for it to end; never an interrupt, which stops the tool call the agent's in and tells it to wait)
@@ -3405,7 +3448,17 @@ fn write_queue(
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
     let parsed = ChatQueue { turns: turns.to_vec(), upto: Some(upto.map(str::to_owned)), rev: rev.into() };
     session.meta.queue = Some(parsed.clone());
+    // (a new chat's first message: written in, whether it waits here or goes at once, BaudeInternal#787)
+    let new = session.meta.draft.then(|| (session.meta.prompt.clone(), session.meta.bot_child_reused));
+    if let Some(first) = turns.first() {
+        written_in(&mut session.meta, || first.text.clone());
+    }
     if let Err(issue) = session.save(&server.dir) {
+        if let Some((prompt, reused)) = new {
+            session.meta.draft = true;
+            session.meta.prompt = prompt;
+            session.meta.bot_child_reused = reused;
+        }
         session.meta.queue = before;
         session.meta.queue_writers = previous;
         return Err(issue);
@@ -3534,45 +3587,31 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
     out
 }
 
-/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
-#[cfg(unix)]
+/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most. Blocks its thread, one
+/// of the runtime's for that.
 fn watch_frame(path: &Path) -> Option<wire::PeekReplyBrowser> {
-    use std::io::{BufRead, BufReader, Write};
-    let end = Instant::now() + PEEK_WAIT;
-    let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
-    sock.set_write_timeout(Some(PEEK_WAIT)).ok()?;
-    let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
-    sock.write_all(format!("{ask}\n").as_bytes()).ok()?;
-    let mut reader = BufReader::new(sock);
-    let mut read = 0usize;
-    let mut line = Vec::new();
-    while read < 8 << 20 {
-        let left = end
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())?;
-        reader.get_ref().set_read_timeout(Some(left)).ok()?;
-        line.clear();
-        let n = reader.read_until(b'\n', &mut line).ok()?;
-        if n == 0 {
-            return None;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let first = async {
+        let mut sock = crate::platform::connect_local(path).await.ok()?;
+        let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
+        sock.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
+        let mut reader = BufReader::new(sock.take(8 << 20));
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).await.ok()? > 0 {
+            if let Ok(said) = serde_json::from_slice::<Value>(&line)
+                && let Some(jpeg) = said["jpeg"].as_str()
+            {
+                return Some(wire::PeekReplyBrowser {
+                    jpeg: jpeg.to_owned(),
+                    w: said["w"].as_i64().map(Into::into),
+                    h: said["h"].as_i64().map(Into::into),
+                });
+            }
+            line.clear();
         }
-        read += n;
-        if let Ok(said) = serde_json::from_slice::<Value>(&line)
-            && let Some(jpeg) = said["jpeg"].as_str()
-        {
-            return Some(wire::PeekReplyBrowser {
-                jpeg: jpeg.to_owned(),
-                w: said["w"].as_i64().map(Into::into),
-                h: said["h"].as_i64().map(Into::into),
-            });
-        }
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn watch_frame(_path: &Path) -> Option<wire::PeekReplyBrowser> {
-    None
+        None
+    };
+    tokio::runtime::Handle::current().block_on(async { tokio::time::timeout(PEEK_WAIT, first).await.ok().flatten() })
 }
 
 /// Emission's tools' names, as an agent calls them.
@@ -3661,12 +3700,21 @@ pub(crate) fn subscription_off(meta: &crate::meta::SessionMeta) -> bool {
 }
 
 /// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
-/// (send_ready), every head's banner saying so.
-fn queue_paused(dir: &Path, session: &Session) -> bool {
+/// (send_ready), every head's banner saying so. What the host itself has for it waits too.
+pub(crate) fn queue_paused(dir: &Path, session: &Session) -> bool {
     crate::accounts::subscription(&session.meta).is_some_and(|key| {
         baude_accounts::disabled(&key)
             || crate::hostresume::exhausted(dir, &key, session.meta.model.as_deref()).is_some()
     })
+}
+
+/// Why a chat whose subscription is out was sent nothing.
+fn out_said(meta: &crate::meta::SessionMeta) -> String {
+    let (account, _, disabled) = crate::accounts::listed(meta);
+    let name = account.map(|a| a.name).filter(|n| !n.is_empty())
+        .unwrap_or_else(|| crate::wording::say("subscriptions.cli_default", &[]));
+    let said = if disabled { "subscriptions.disabled_chat" } else { "subscriptions.exhausted_chat_open" };
+    crate::wording::say(said, &[("name", name.into())])
 }
 
 /// Its queue sent now, or kept for its subscription to be back.
@@ -3682,7 +3730,8 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
 /// The idle watch also notices mode and access changes. Recheck only
 /// queues previously held for access, leaving deliberately stopped turns alone.
 fn waits_paused(server: &Server, s: &Session) -> bool {
-    if (!s.meta.queue_paused && s.queue_access_held.is_empty()) || s.busy || s.deleting.is_some()
+    let due = s.queue_due && !owes_turn(s) && s.process.as_ref().is_some_and(|p| !p.stopping);
+    if (!s.meta.queue_paused && s.queue_access_held.is_empty() && !due) || s.busy || s.deleting.is_some()
         || s.queue_left || s.queue_held || s.meta.archived
     {
         return false;
@@ -3690,7 +3739,7 @@ fn waits_paused(server: &Server, s: &Session) -> bool {
     // A permitted message restored after a failed launch is not a reason
     // to retry. Wait for a previously held writer to regain access.
     s.meta.queue.as_ref().is_some_and(|q| q.turns.iter().any(|t| {
-        (s.meta.queue_paused || s.queue_access_held.contains(&t.id))
+        (due || s.meta.queue_paused || s.queue_access_held.contains(&t.id))
             && agent_access::queue_access(server, s, &t.id).is_ok()
     }))
 }
@@ -3837,7 +3886,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             0,
             &json!({"_sender": run[0].sender.clone().flatten()}),
             session,
-            json!({"type":"user","uuid":uuid,"message":{"role":"user","content":content}}),
+            ToAgent::user(uuid, content).line(),
             false,
         );
         if result.is_err() {
@@ -3863,7 +3912,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
 }
 
 /// A request's integer, as i64 (None: not given, or past i64).
-fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
+pub(crate) fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
     given.as_ref().and_then(baude_wire::Integer::as_i64)
 }
 
@@ -3925,7 +3974,7 @@ fn ask_timeout(session: &Session) -> Option<Duration> {
 fn asks_gone(server: &mut Server, session: &mut Session) {
     let sid = session.session_id().to_owned();
     for (rid, held) in std::mem::take(&mut session.asks) {
-        if held["request"]["tool_name"] == "AskUserQuestion" {
+        if held.question() {
             crate::inbox::question_closed(server, &sid, &rid, false);
         }
     }
@@ -3942,12 +3991,11 @@ fn someone_answers(attached: bool, left: Option<Instant>, now: Instant) -> bool 
 }
 
 /// An ask nobody answered in time, answered as its chat's ask_default says: allowed as asked, or refused saying why.
-fn unanswered(ask: &Value, allow: bool, wait: Duration) -> Value {
-    let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
+fn unanswered(ask: &Held, allow: bool, wait: Duration) -> Decision {
     if allow {
-        json!({"behavior":"allow","updatedInput":input})
+        ask.asked.allowed()
     } else {
-        json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())})
+        Decision::Deny { message: format!("Nobody answered within {} s.", wait.as_secs_f64()) }
     }
 }
 
@@ -3978,10 +4026,11 @@ pub(crate) fn resolve_asks(
                 return true;
             }
             if let Some(ask) = session.asks.remove(rid) {
-                if ask["request"]["tool_name"] == "AskUserQuestion" {
+                if ask.question() {
                     closed.push((sid.clone(), rid.clone()));
                 }
-                proc.send(control(&ask["request_id"], unanswered(&ask, allow, wait)));
+                let decision = unanswered(&ask, allow, wait);
+                proc.send(Out::decided(ask.id, decision).line());
                 changed = true;
             }
             false
@@ -4019,6 +4068,34 @@ mod tests {
         }
     }
 
+    /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,
+    /// or nothing's there.
+    #[test]
+    fn a_peek_is_the_first_picture_sent() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.sock");
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut emission = crate::platform::LocalListener::bind(&path).unwrap();
+            let peek = |path: &Path| {
+                let path = path.to_owned();
+                tokio::task::spawn_blocking(move || watch_frame(&path))
+            };
+            let asked = peek(&path);
+            let mut client = BufReader::new(emission.accept().await.unwrap());
+            let mut ask = String::new();
+            client.read_line(&mut ask).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&ask).unwrap()["op"], "watch");
+            client.write_all(b"{\"state\":{}}\n{\"jpeg\":\"abc\",\"w\":240,\"h\":150}\n").await.unwrap();
+            let got = asked.await.unwrap().unwrap();
+            assert_eq!((got.jpeg.as_str(), got.w, got.h), ("abc", Some(240.into()), Some(150.into())));
+            let asked = peek(&path);
+            drop(emission.accept().await.unwrap());
+            assert!(asked.await.unwrap().is_none());
+            assert!(peek(&dir.path().join("none.sock")).await.unwrap().is_none());
+        });
+    }
+
     #[test]
     fn permission_mode_idle_stopping_and_pending_gate() {
         let mut session = Session::default();
@@ -4043,7 +4120,7 @@ mod tests {
         session.meta.mode = Some("default".into());
         let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
         session.process = Some(agent::Agent::proxied(1, input));
-        session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+        session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
         request_mode(&mut session.pending_modes, "one".into(), "bypassPermissions".into(), true);
         assert!(!finish_mode(&mut session, "one", false, Some("denied by policy")));
         assert!(session.meta.next_permission_mode.is_none());
@@ -4077,7 +4154,7 @@ mod tests {
     #[test]
     fn permission_mode_replacement_replies_to_each_waiting_route() {
         let mut session = Session::default();
-        session.routes.insert("route".into(), (22, json!("mode-request")));
+        session.routes.insert("route".into(), (22, Some(RpcId::Text("mode-request".into()))));
         request_mode(&mut session.pending_modes, "route".into(), "bypassPermissions".into(), true);
         let mut replies = Vec::new();
         cancel_routes(&mut session, |conn, frame| replies.push((conn, frame)));
@@ -4095,8 +4172,8 @@ mod tests {
         session.meta.mode = Some("default".into());
         let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
         session.process = Some(agent::Agent::proxied(1, input));
-        session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
-        session.asks.insert("question".into(), json!({"request_id":"question","request":{"tool_name":"AskUserQuestion"}}));
+        session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
+        session.asks.insert("question".into(), Held::of(json!({"request_id":"question","request":{"tool_name":"AskUserQuestion"}})));
         request_mode(&mut session.pending_modes, "one".into(), "bypassPermissions".into(), true);
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(!finish_mode(&mut session, "other", true, None));
@@ -4127,7 +4204,7 @@ mod tests {
             session.process = Some(agent::Agent::proxied(1, input));
             session.meta.mode = Some(if saved { "default" } else { BYPASS }.into());
             session.meta.next_permission_mode = saved.then(|| BYPASS.into());
-            session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+            session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
             prepare_mode(&mut session, "plan".into());
             request_mode(&mut session.pending_modes, "plan".into(), "plan".into(), false);
             assert_eq!(session.meta.next_permission_mode.as_deref(), Some("plan"));
@@ -4148,7 +4225,7 @@ mod tests {
             let mut session = Session::default();
             let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
             session.process = Some(agent::Agent::proxied(1, input));
-            session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+            session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
             request_mode(&mut session.pending_modes, "old".into(), "bypassPermissions".into(), true);
             request_mode(&mut session.pending_modes, "new".into(), "plan".into(), true);
             let order = if newer_first { ["new", "old"] } else { ["old", "new"] };
@@ -4248,10 +4325,10 @@ pub(crate) fn interrupts_overdue(server: &mut crate::server::Server) {
         };
         let note = crate::wording::say("chat_notes.interrupt_overdue", &[("program", name.into())]);
         let session = &server.sessions[&sid];
-        server.session_event(session, crate::server::claude(&sid, &json!({"type": "_stderr", "text": note})), false, None);
+        server.session_event(session, crate::server::own(&sid, &Out::Stderr { subtype: None, text: note }), false, None);
         server.session_event(
             session,
-            crate::server::claude(&sid, &json!({"type": "result", "subtype": "interrupted", "is_error": false})),
+            crate::server::own(&sid, &Out::Interrupted { subtype: "interrupted", is_error: false }),
             false,
             None,
         );
@@ -4344,10 +4421,10 @@ mod unanswered_asks {
     #[test]
     fn an_ask_nobody_answers_in_time_is_answered_as_its_default_says() {
         // (P123: ask_timeout and ask_default)
-        let ask = json!({"request_id": "r1", "request": {"tool_name": "Bash", "input": {"command": "ls"}}});
+        let ask = Held::of(json!({"request_id": "r1", "request": {"tool_name": "Bash", "input": {"command": "ls"}}}));
         let wait = Duration::from_secs(90);
-        assert_eq!(unanswered(&ask, true, wait), json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
-        assert_eq!(unanswered(&ask, false, wait), json!({"behavior": "deny", "message": "Nobody answered within 90 s."}));
+        assert_eq!(json!(unanswered(&ask, true, wait)), json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
+        assert_eq!(json!(unanswered(&ask, false, wait)), json!({"behavior": "deny", "message": "Nobody answered within 90 s."}));
         let mut session = Session::default();
         assert_eq!(ask_timeout(&session), None, "none set: asks wait");
         session.meta.ask_timeout = Some(90.0);
@@ -4426,7 +4503,7 @@ fn desktop_guard_checks_at_delivery_and_exempts_host_turns() {
     session.busy = true;
     assert!(desktop_changed(&session).is_ok());
     session.busy = false;
-    session.asks.insert("question".into(), Value::Null);
+    session.asks.insert("question".into(), Held::default());
     assert!(desktop_changed(&session).is_ok());
 
 }

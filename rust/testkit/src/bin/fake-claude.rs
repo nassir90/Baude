@@ -12,8 +12,15 @@
 //! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
 //!   left running;
+//! - "SUBAGENTS" starts three subagents in the background, the first of which starts one of its own, and ends its turn:
+//!   each works for FAKE_AGENTS_S (30), a step each FAKE_STEP_S, its transcript kept as claude keeps one; the third
+//!   ends after its first step;
+//! - "COMPACT" compacts the conversation, FAKE_COMPACT_S long (1), its mark and summary kept in its transcript;
 //! - "SHELLS" leaves three commands running in the background, then two end, one of them failed;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
+//!
+//! `auth login` is a sign-in: a page (example.org's, never opened by it) and a code asked for, "right" the right one;
+//! `auth status` says whether its config folder had one.
 //!
 //! Every line it receives goes to FAKE_CLAUDE_LOG, after a START line. FAKE_CLAUDE_SESSION_IDS takes the id it's
 //! given (--session-id, --resume; a fork gets its own); FAKE_CLAUDE_TRANSCRIPTS keeps transcripts in
@@ -140,7 +147,12 @@ impl Fake {
             }
             Some(kind @ ("assistant" | "user")) => {
                 let kind = kind.to_owned();
-                self.keep(&kind, &obj["message"], &[("uuid", obj["uuid"].clone())]);
+                let mut extra = vec![("uuid", obj["uuid"].clone())];
+                // (a compaction's summary, streamed as a synthetic message)
+                if obj["isSynthetic"] == true {
+                    extra.push(("isCompactSummary", json!(true)));
+                }
+                self.keep(&kind, &obj["message"], &extra);
             }
             Some("result") if !self.said_text.is_empty() => {
                 self.keep(
@@ -572,6 +584,27 @@ impl Fake {
         self.result(&done);
     }
 
+    /// "COMPACT": the conversation compacted, as claude tells it, live and in the transcript.
+    fn compact(&mut self, n: u64) {
+        let s = self.session.clone();
+        let long = env::var("FAKE_COMPACT_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.);
+        self.out(json!({"type": "system", "subtype": "status", "status": "compacting", "session_id": s}));
+        std::thread::sleep(Duration::from_secs_f64(long));
+        self.out(json!({"type": "system", "subtype": "status", "status": null, "compact_result": "success", "session_id": s}));
+        let id = json!(uuid::Uuid::new_v4().to_string());
+        self.out(json!({"type": "system", "subtype": "compact_boundary", "uuid": id, "session_id": s,
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 167_000, "post_tokens": 18_000, "duration_ms": 41_000}}));
+        self.keep("system", &Value::Null, &[("subtype", json!("compact_boundary")), ("uuid", id),
+            ("compactMetadata", json!({"trigger": "auto", "preTokens": 167_000, "postTokens": 18_000, "durationMs": 41_000}))]);
+        let steps: Vec<String> = (1..=12).map(|i| format!("{i}. Went over part {i} of the notes, and wrote down what it settled.")).collect();
+        let summary = format!("This session is being continued from a previous conversation that ran out of context. The notes were read from the start.\n\n## What was done\n\n{}\n\n## What's left\n\n- The open questions at the end\n<system-reminder><tools-used-before-summary>Read, Grep</tools-used-before-summary></system-reminder>", steps.join("\n"));
+        // (as blocks: how claude streams the summary of a compaction it did itself. /compact's is a string)
+        let content = json!([{"type": "text", "text": summary}]);
+        self.out(json!({"type": "user", "isSynthetic": true, "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s, "message": {"role": "user", "content": content}}));
+        self.say("Carrying on from the notes.", &format!("compact{n}"));
+        self.result("compacted");
+    }
+
     /// "SHELLS": three commands left running in the background (run_in_background) as the turn ends, each writing to a
     /// file; then one completes and one fails, as claude tells it, live and in the transcript.
     fn shells(&mut self, n: u64) {
@@ -608,6 +641,85 @@ impl Fake {
                 "summary": summary, "output_file": file.display().to_string(), "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s}));
             let told = format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>{}</output-file>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>", file.display());
             self.keep("user", &json!({"role": "user", "content": told}), &[]);
+        }
+    }
+
+    /// A line of a subagent's transcript (or its meta.json, whole), where claude keeps them.
+    fn keep_agent(&self, agent: &str, kind: &str, content: Value) {
+        let Some(folder) = Self::kept_in().map(|f| f.join(&self.session).join("subagents")) else { return };
+        let _ = fs::create_dir_all(&folder);
+        if kind == "meta" {
+            let _ = fs::write(folder.join(format!("agent-{agent}.meta.json")), content.to_string());
+            return;
+        }
+        let role = if kind == "assistant" { "assistant" } else { "user" };
+        let line = json!({"parentUuid": null, "isSidechain": true, "agentId": agent, "type": kind, "uuid": uuid::Uuid::new_v4().to_string(),
+            "timestamp": now_stamp(), "sessionId": self.session,
+            "message": {"id": uuid::Uuid::new_v4().to_string(), "model": "fake", "role": role, "content": content}});
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(folder.join(format!("agent-{agent}.jsonl"))) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    fn subagents(&mut self, n: u64) {
+        let secs = |name: &str, or: f64| env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let (lasts, step_s) = (secs("FAKE_AGENTS_S", 30.0), secs("FAKE_STEP_S", 2.0));
+        let s = self.session.clone();
+        // (what each is for, its kind, the one that started it, and what it looks at, step by step)
+        let agents = [
+            ("Trace the login redirect", "Explore", None, ["src/login/session.rs", "src/login/token.rs", "tests/login.rs"]),
+            ("Check the settings format", "Explore", None, ["src/settings/format.rs", "src/settings/load.rs", "README.md"]),
+            ("Read the deploy notes", "general-purpose", None, ["deploy/compose.yaml", "README.md", "README.md"]),
+            ("Find where the token is refreshed", "Explore", Some(0), ["src/login/token.rs", "src/login/session.rs", "src/main.rs"]),
+        ];
+        let call = |i: usize| format!("agent{n}_{i}");
+        let task = |i: usize| format!("a{n}{i}");
+        for (i, (what, kind, parent, _)) in agents.iter().enumerate() {
+            let prompt = format!("{what}, and say what you find in a few lines.");
+            self.out(json!({"type": "assistant", "parent_tool_use_id": parent.map(call), "session_id": s, "message": {"id": format!("{}m", call(i)),
+                "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": call(i), "name": "Agent",
+                "input": {"description": what, "prompt": prompt, "subagent_type": kind, "run_in_background": true}}]}}));
+            self.out(json!({"type": "system", "subtype": "task_started", "task_id": task(i), "tool_use_id": call(i), "task_type": "local_agent",
+                "description": what, "subagent_type": kind, "is_backgrounded": true, "session_id": s}));
+            let mut meta = json!({"agentType": kind, "description": what, "toolUseId": call(i), "spawnDepth": 1});
+            if let Some(p) = parent {
+                meta["parentAgentId"] = json!(task(*p));
+            }
+            self.keep_agent(&task(i), "meta", meta);
+            self.keep_agent(&task(i), "user", json!(prompt));
+            // (FAKE_AGENT_DID: what the first has done already, that many steps of 5 KB)
+            for k in 0..if i == 0 { secs("FAKE_AGENT_DID", 0.0) as usize } else { 0 } {
+                let (file, tool) = (agents[i].3[k % 3], format!("{}_did{k}", call(i)));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "text", "text": format!("Looked at `{file}`, {k} so far.")}]));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "tool_use", "id": tool, "name": "Read", "input": {"file_path": file}}]));
+                self.keep_agent(&task(i), "user", json!([{"type": "tool_result", "tool_use_id": tool, "content": format!("{k}\tlet next = token();\n").repeat(200)}]));
+            }
+            self.out(json!({"type": "user", "parent_tool_use_id": parent.map(call), "session_id": s, "message": {"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": call(i), "is_error": false, "content": format!("Async agent launched successfully.\nagentId: {} (internal ID)", task(i))}]}}));
+        }
+        self.say("Four subagents are looking into it.", &format!("agents{n}"));
+        self.result("looking into it");
+        let began = Instant::now();
+        let mut step = 0;
+        while began.elapsed().as_secs_f64() < lasts {
+            for (i, (what, kind, _, files)) in agents.iter().enumerate() {
+                let file = files[step % files.len()];
+                if i == 2 && step > 0 {
+                    continue;
+                }
+                let tool = format!("{}_{step}", call(i));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "text", "text": format!("Reading `{file}` next.")}]));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "tool_use", "id": tool, "name": "Read", "input": {"file_path": file}}]));
+                self.keep_agent(&task(i), "user", json!([{"type": "tool_result", "tool_use_id": tool, "content": format!("1\t// {file}\n2\tfn main() {{}}")}]));
+                if i == 2 {
+                    self.keep_agent(&task(i), "assistant", json!([{"type": "text", "text": "The notes cover **one** service, started by `docker compose up`."}]));
+                    self.keep_agent(&task(i), "meta", json!({"agentType": kind, "description": what, "toolUseId": call(i), "spawnDepth": 1, "finished": true}));
+                    self.out(json!({"type": "system", "subtype": "task_notification", "task_id": task(i), "tool_use_id": call(i), "status": "completed",
+                        "summary": format!("Agent \"{what}\" completed"), "session_id": s}));
+                }
+            }
+            step += 1;
+            std::thread::sleep(Duration::from_secs_f64(step_s));
         }
     }
 
@@ -669,7 +781,41 @@ fn models() -> Value {
     ])
 }
 
+/// What a sign-in here leaves in its config folder, for `auth status` to find.
+fn signed_in() -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&env::var_os("CLAUDE_CONFIG_DIR")?).join("fake-signed-in"))
+}
+
+/// `auth status --json`: signed in where `auth login` was gone through, in the same config folder.
+fn auth_status() {
+    let logged_in = signed_in().is_some_and(|f| f.exists());
+    println!("{}", json!({"loggedIn": logged_in, "email": logged_in.then_some("juniper@example.org")}));
+}
+
+/// `auth login`: a page to open, then the code it shows asked for till it's "right".
+fn auth_login() {
+    println!("Opening browser to sign in…");
+    println!("If the browser didn't open, visit: https://example.org/sign-in");
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        if line.trim() == "right" {
+            if let Some(f) = signed_in() {
+                std::fs::write(f, "").expect("the config folder takes a file");
+            }
+            println!("Login successful.");
+            return;
+        }
+        println!("Invalid code. Please make sure the full code was copied.");
+    }
+    std::process::exit(1);
+}
+
 fn main() {
+    if env::args().skip(1).take(2).eq(["auth", "login"]) {
+        return auth_login();
+    }
+    if env::args().skip(1).take(2).eq(["auth", "status"]) {
+        return auth_status();
+    }
     let mut session = "fake-session-0001".to_owned();
     let mut forked_from = None;
     if env::var_os("FAKE_CLAUDE_SESSION_IDS").is_some() {
@@ -788,6 +934,10 @@ fn main() {
             fake.ask_question(turns);
         } else if text.to_lowercase().contains("search the web") {
             fake.web_search(turns);
+        } else if text.contains("SUBAGENTS") {
+            fake.subagents(turns);
+        } else if text.contains("COMPACT") {
+            fake.compact(turns);
         } else if text.contains("SHELLS") {
             fake.shells(turns);
         } else if text.contains("BACKGROUND") {

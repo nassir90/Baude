@@ -372,6 +372,7 @@ pub(crate) fn move_fresh(server: &mut Server, session: &mut Session, model: &str
         .save(&server.dir)
         .map_err(|e| crate::state::os_text(&e, Some(&session_file(&server.dir, session.session_id()))))?;
     let_go(server, session);
+    crate::accounts::tell(server, session); // (on another program's subscription)
     eprintln!("baude-server: moved {} onto {model}", session.session_id());
     Ok(())
 }
@@ -409,6 +410,7 @@ fn rotate_onto(
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, session.session_id())))?;
     let_go(server, session);
+    crate::accounts::tell(server, session); // (on another program's subscription)
     eprintln!("baude-server: moved {} onto {name}", session.session_id());
     Ok(thread)
 }
@@ -480,7 +482,7 @@ mod tests {
         s.busy = true;
         assert!(can_rotate(&s, true, false).is_err(), "at a turn, even anyway");
         s.busy = false;
-        s.asks.insert("r1".into(), serde_json::json!({}));
+        s.asks.insert("r1".into(), Default::default());
         assert!(can_rotate(&s, false, false).is_err(), "an ask open");
         s.asks.clear();
         assert!(can_rotate(&s, false, true).is_err(), "a task's ask waits on it");

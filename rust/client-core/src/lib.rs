@@ -8,9 +8,15 @@ pub mod app_list;
 pub mod counters;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+// (what looks at a window's thread is macOS's alone)
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod freezes;
 pub mod encoded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod app_start;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_update;
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,7 +44,6 @@ pub mod wedged;
 pub mod code_context;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code_view;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod codex_relay;
 pub mod composer;
 pub mod markdown_box;
@@ -57,6 +62,8 @@ pub mod mac_input;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
 pub mod dots;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod opening;
 pub mod follow;
 pub mod keys;
 pub mod kube_contexts;
@@ -127,8 +134,11 @@ pub mod meta;
 pub mod meta_access;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
+pub mod meta_talk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_models;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod meta_themes;
 pub mod meta_settings;
 pub mod models;
 pub mod provider_picker;
@@ -141,6 +151,7 @@ pub mod panes;
 pub mod queue;
 pub mod held;
 pub mod reach;
+pub mod reader;
 pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsent;
@@ -174,6 +185,8 @@ pub mod transcript_report;
 pub mod transcript_search;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsaved_pages;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 pub mod when;
 
 pub use baude_wire as wire;

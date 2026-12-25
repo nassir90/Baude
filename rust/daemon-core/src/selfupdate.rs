@@ -242,6 +242,7 @@ fn builds(root: &Path) -> bool {
         .join(if release { "release" } else { "debug" })
         .join(format!("baude-daemon{}", std::env::consts::EXE_SUFFIX));
     if built.is_file() {
+        baude_children::checked(&built);
         *RESTART_EXE.lock().unwrap() = Some(built);
     }
     true

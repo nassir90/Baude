@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::filelines::FileLines;
+use crate::agentmsg::out::RpcId;
 use crate::atomic;
 
 pub(crate) fn home() -> PathBuf {
@@ -400,15 +401,15 @@ pub(crate) struct Session {
     /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
     /// (sessions::interrupts_overdue).
     pub interrupted: Option<Instant>,
-    pub asks: BTreeMap<String, Value>,
+    pub asks: BTreeMap<String, crate::agentmsg::Held>,
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
     pub answerer_left: Option<Instant>,
     /// Live permission changes in submission order, independent of whether the
     /// requesting window remains connected to receive the answer.
     pub pending_modes: Vec<crate::sessions::PendingMode>,
-    pub routes: BTreeMap<String, (u64, Value)>,
-    pub init: Vec<(u64, Value)>,
+    pub routes: BTreeMap<String, (u64, Option<RpcId>)>,
+    pub init: Vec<(u64, Option<RpcId>)>,
     pub attached: bool,
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
@@ -419,6 +420,13 @@ pub(crate) struct Session {
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
     pub sent_at_turn: bool,
+    /// When a turn ended with such a follow-up sent at it: that's its agent's still, for a moment (sessions::owes_turn).
+    pub followed_at: Option<f64>,
+    /// A turn ended as its agent was being stopped, with messages queued: sent once that's gone.
+    pub queue_due: bool,
+    /// What its agent was refused for, its sign-in, is made good: another agent started with its next message, whatever
+    /// this one still runs.
+    pub login_changed: bool,
     /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
     pub remote_bot_memory: Option<String>,
     /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,
@@ -479,22 +487,18 @@ impl Session {
         write_json_indented(&session_file(dir, self.session_id()), &self.meta)
     }
 
+    /// Whether its agent has been given anything: not a new chat, nor one whose first message still waits in its queue.
+    pub(crate) fn begun(&self, dir: &Path) -> bool {
+        !self.meta.draft && (self.busy || self.transcript(dir).is_some())
+    }
+
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
         self.transcript_finder(dir).find()
     }
 
     /// Where to look for its transcript, taken under the lock and looked for (find) off it.
     pub(crate) fn transcript_finder(&self, dir: &Path) -> TranscriptFinder {
-        if self.keeps_transcript() {
-            let path = dir
-                .join("transcripts")
-                .join(format!("{}.jsonl", self.session_id()));
-            return TranscriptFinder::Kept(path);
-        }
-        TranscriptFinder::Agent {
-            path: self.meta.path.as_ref().map(PathBuf::from),
-            cli_id: self.meta.agent_id().to_owned(),
-        }
+        TranscriptFinder::of(&self.meta, dir)
     }
 
     /// Its title as the listing gives it: its own, its transcript's, else its prompt's words.
@@ -580,7 +584,7 @@ impl Session {
     /// Bash and PowerShell calls running, oldest first; a call waiting on its own permission ask hasn't started.
     pub fn running_commands(&self) -> Vec<wire::Command> {
         let asked: Vec<&str> =
-            self.asks.values().filter_map(|ask| ask["request"]["tool_use_id"].as_str()).collect();
+            self.asks.values().filter_map(|ask| ask.asked.tool_use_id.as_deref()).collect();
         self.track.commands(&asked)
     }
 
@@ -628,10 +632,10 @@ impl Session {
         let asks = self
             .asks
             .iter()
-            .map(|(rid, msg)| wire::Ask {
+            .map(|(rid, ask)| wire::Ask {
                 request_id: rid.clone(),
-                tool: Some(msg["request"]["tool_name"].as_str().map(str::to_owned)),
-                input: Some(match shown(&msg["request"]["input"], 0) {
+                tool: Some(ask.asked.tool_name.clone()),
+                input: Some(match shown(&ask.input(), 0) {
                     Value::Object(map) => Some(map.into_iter().collect()),
                     _ => None,
                 }),
@@ -648,6 +652,7 @@ impl Session {
             state,
             commands: self.running_commands(),
             running_tasks: self.track.running_tasks(),
+            running_subagents: self.track.running_subagents(),
             peeks,
             doing,
             acting: self.acting && working,
@@ -673,6 +678,7 @@ pub(crate) struct ListingSnapshot {
     state: wire::SessionState,
     commands: Vec<wire::Command>,
     running_tasks: Vec<String>,
+    running_subagents: Vec<wire::Subagent>,
     peeks: Vec<wire::SessionPeeksItem>,
     doing: Vec<wire::SessionDoingItem>,
     acting: bool,
@@ -731,6 +737,7 @@ impl ListingSnapshot {
             subagents: Some(number(info.subagents_mtime as f64)),
             commands: Some(self.commands),
             running_tasks: Some(self.running_tasks),
+            running_subagents: Some(self.running_subagents),
             cut: Some(meta.cut.map(number)),
             bot: Some(bot_name.map(|name| wire::BotListing {
                 name: name.to_owned(),
@@ -960,6 +967,14 @@ pub(crate) enum TranscriptFinder {
 }
 
 impl TranscriptFinder {
+    pub(crate) fn of(chat: &crate::meta::SessionMeta, dir: &Path) -> Self {
+        // (one that runs on another program than Claude's: kept by the host itself)
+        if chat.model.as_deref().is_some_and(|model| model.contains('/')) {
+            return Self::Kept(dir.join("transcripts").join(format!("{}.jsonl", chat.id)));
+        }
+        Self::Agent { path: chat.path.as_ref().map(PathBuf::from), cli_id: chat.agent_id().to_owned() }
+    }
+
     pub(crate) fn find(self) -> Option<PathBuf> {
         match self {
             TranscriptFinder::Kept(path) => path.is_file().then_some(path),
@@ -1235,6 +1250,24 @@ fn clean_prompt(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[test]
+fn a_page_from_part_way_through_a_line_says_where_the_line_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.jsonl");
+    // (a short line, a picture's far longer than a look back, a short one)
+    let picture = 700_000;
+    fs::write(&path, format!("one\n{}\nlast\n", "p".repeat(picture))).unwrap();
+    let line = |offset: i64| read_lines(Some(&path), Some(offset), Some(1000), false).line.and_then(|n| n.as_i64());
+    let last = 4 + picture as i64 + 1;
+    assert_eq!([0, 2, 4, 5, last - 1, last, last + 2].map(line), [None, Some(0), None, Some(4), Some(4), None, Some(last)]);
+    let page = read_lines(Some(&path), Some(last - 10), Some(1000), false);
+    assert_eq!((page.offset, page.next), (Some((last - 10).into()), page.size));
+    // (a piece of the picture, no more than it's asked)
+    let piece = read_lines(Some(&path), Some(100), Some(50), true);
+    assert_eq!((piece.next, piece.data), (Some(150.into()), Some(STANDARD.encode("p".repeat(50)))));
+}
+
+#[cfg(test)]
 mod title_tests {
     use super::*;
 
@@ -1319,29 +1352,53 @@ fn chunk_limit(limit: Option<i64>) -> u64 {
         .clamp(4096, 16 << 20) as u64
 }
 
-pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>) -> wire::TranscriptReply {
+/// Where the line at offset starts: offset itself, if it's a line's start.
+fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
+    let mut end = offset;
+    let mut block = Vec::new();
+    while end > 0 {
+        // (a short look first: most lines are)
+        let start = end.saturating_sub(if end == offset { 4 << 10 } else { 256 << 10 });
+        file.seek(SeekFrom::Start(start))?;
+        block.clear();
+        file.take(end - start).read_to_end(&mut block)?;
+        if let Some(at) = block.iter().rposition(|b| *b == b'\n') {
+            return Ok(start + at as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>, exact: bool) -> wire::TranscriptReply {
     let read = || -> io::Result<wire::TranscriptReply> {
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
         let size = file.metadata()?.len();
         let offset = match offset {
-            Some(n) if n < 0 => return Err(io::Error::other("negative offset")),
+            // (that much of its end)
+            Some(n) if n < 0 => size.saturating_sub(n.unsigned_abs()),
             given => given.map(|n| n as u64).filter(|at| *at <= size).unwrap_or(0),
         };
+        let line = line_start(&mut file, offset)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
-        let chunk = chunk_limit(limit);
+        // (exact: a piece of a line, as short as it's asked)
+        let chunk = if exact { limit.map_or(1 << 20, |n| n.clamp(1, 16 << 20) as u64) } else { chunk_limit(limit) };
         loop {
             let start = data.len();
             (&mut file).take(chunk).read_to_end(&mut data)?;
-            if data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
+            if exact || data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
                 break;
             }
         }
-        data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        if !exact {
+            data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        }
         Ok(wire::TranscriptReply {
             offset: Some((offset as i64).into()),
             next: Some(((offset + data.len() as u64) as i64).into()),
             size: Some((size as i64).into()),
+            line: (line < offset).then(|| (line as i64).into()),
             data: Some(STANDARD.encode(data)),
             ..Default::default()
         })
@@ -1353,6 +1410,52 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
         data: Some(String::new()),
         ..Default::default()
     })
+}
+
+/// The transcript of the subagent of the session whose own is at path, by its file's name.
+pub(crate) fn subagent_file(path: &Path, name: &str) -> Option<PathBuf> {
+    // (a name alone, so it can't lead out of the folder)
+    (name.ends_with(".jsonl") && !name.starts_with('.') && Path::new(name).file_name() == Some(name.as_ref()) && !name.contains('\\'))
+        .then(|| subagent_dir(path).join(name))
+        .filter(|file| file.is_file())
+}
+
+/// What the lines of a subagent's transcript that start before before come to.
+fn done_before(file: &Path, before: u64) -> io::Result<baude_agentdone::Done> {
+    use std::io::BufRead;
+    let mut done = baude_agentdone::Done::default();
+    let (mut file, mut line, mut at) = (io::BufReader::with_capacity(256 << 10, File::open(file)?), Vec::new(), 0);
+    while at < before {
+        line.clear();
+        match file.read_until(b'\n', &mut line)? {
+            0 => break,
+            n => at += n as u64,
+        }
+        done.line(&line);
+    }
+    Ok(done)
+}
+
+/// A subagents asked with before: what the file's lines before there come to, in place of any of them.
+pub(crate) fn count_subagent(path: Option<&Path>, name: &str, before: u64) -> wire::SubagentsReply {
+    let counted = path.and_then(|path| {
+        let file = subagent_file(path, name)?;
+        let stat = fs::metadata(&file).ok()?;
+        let done = done_before(&file, before).ok()?;
+        Some(wire::SubagentFile {
+            name: Some(name.to_owned()),
+            size: Some((stat.len() as i64).into()),
+            mtime: Some(i64::try_from(mtime_ns(&stat)).ok().map(Into::into)),
+            done: Some(wire::SubagentDone {
+                tool_uses: Some((done.tool_uses as i64).into()),
+                total_tokens: Some((done.total_tokens as i64).into()),
+                first: done.first.map(Into::into),
+                last: done.last.map(Into::into),
+            }),
+            ..Default::default()
+        })
+    });
+    wire::SubagentsReply { files: Some(counted.into_iter().collect()), more: Some(false), ..Default::default() }
 }
 
 /// only: the one file asked for, by name (None: all of them). metas: only the meta.json files, those that have changed.
@@ -1399,12 +1502,14 @@ pub(crate) fn read_subagents(
             offset: Some((offset as i64).into()),
             next: Some((offset as i64).into()),
             data: Some(String::new()),
+            done: None,
         };
         if changed && lines {
             let got = read_lines(
                 Some(&file),
                 Some(if offset < size { offset as i64 } else { 0 }),
                 Some(room),
+                false,
             );
             let got_offset = got.offset.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
             let got_next = got.next.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1613,7 +1718,29 @@ mod subagent_files {
         };
         assert_eq!(metas(&BTreeMap::new()), [("agent-1.meta.json".to_owned(), STANDARD.encode("{\"name\":\"x\"}"))]);
         assert!(metas(&have).is_empty());
+        // (its transcript as a chat's is: the end of it, whole lines and where they start; only a file of its folder)
+        let file = subagent_file(&transcript, "agent-1.jsonl").unwrap();
+        let end = read_lines(Some(&file), Some(-9), Some(9), false);
+        let at = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| n.as_i64());
+        assert_eq!((at(&end.offset), at(&end.next), at(&end.size)), (Some(7), Some(16), Some(16)));
+        let all = read_lines(Some(&file), Some(-9000), Some(9000), false);
+        assert_eq!((at(&all.offset), at(&all.next)), (Some(0), Some(16)));
+        for none in ["agent-2.jsonl", "../../chat.jsonl", ".hidden.jsonl", "agent-1.meta.json", ""] {
+            assert!(subagent_file(&transcript, none).is_none(), "{none}");
+        }
+        // (what the lines before there say it's done)
+        let said = |tokens: u64, second: u32| format!("{{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T10:00:{second:02}.000Z\",\"message\":{{\"usage\":{{\"output_tokens\":{tokens}}},\"content\":[{{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{{}}}}]}}}}\n");
+        let lines = [said(5, 1), said(7, 3), said(9, 8)];
+        fs::write(subs.join("agent-1.jsonl"), lines.concat()).unwrap();
+        let counted = |before: usize| {
+            let done = count_subagent(Some(&transcript), "agent-1.jsonl", before as u64).files.unwrap().remove(0).done.unwrap();
+            (at(&done.tool_uses), at(&done.total_tokens), at(&done.last).zip(at(&done.first)).map(|(last, first)| last - first))
+        };
+        assert_eq!(counted(0), (Some(0), Some(0), None));
+        assert_eq!(counted(lines[0].len() + lines[1].len()), (Some(2), Some(7), Some(2000)));
+        assert_eq!(counted(1 << 20), (Some(3), Some(9), Some(7000)));
         // (a chat with none: none)
+        assert!(count_subagent(None, "agent-1.jsonl", 9).files.unwrap().is_empty());
         assert!(read_subagents(None, None, false, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
     }
 }

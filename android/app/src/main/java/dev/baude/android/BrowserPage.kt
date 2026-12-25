@@ -125,6 +125,8 @@ class Watch(
     val status = mutableStateOf("connecting") // (connecting, watching, failed, stopped)
     val why = mutableStateOf<String?>(null)
     @Volatile var size = IntSize(1080, 1600)
+    /** The page gives no picture, its host there all the same: its browser's driven meanwhile (BaudeInternal#791). */
+    val blind = mutableStateOf(false)
     val round = mutableIntStateOf(0) // (one more each watch's first state: the page fitted again for each)
     @Volatile private var fresh = false
     @Volatile var woken = false // (started though it'd be a blank page: an address typed, #484)
@@ -134,6 +136,9 @@ class Watch(
     // The writer queue exists before hello completes. Only the up callback
     // starts a watch on a new connection, even if a retry timer fires first.
     private var ready: Long? = null
+    // A failed watch's host says why, then that it's ended: that end is still to come, and isn't the next watch's.
+    private var endDue = false
+    private var wanted = false // (looked at again as soon as the watch that's failing is over)
     private fun ready(c: Connection) = conn === c && c.state == "up" && ready == c.handshake
     private val retryWatch = Runnable {
         if (retry.pending) conn?.let {
@@ -146,12 +151,30 @@ class Watch(
     private fun retryCapture(reason: String? = retry.reason): Boolean {
         if (reason == null) return false
         retry.failed(reason)?.let { later.postDelayed(retryWatch, it) }
+        blind.value = conn?.let(::ready) == true
+        if (wanted) again()
         return true
+    }
+
+    /** Something was done in the browser (another tab picked, the page read again): looked at again now, not once the
+     * wait since the last failure is over. */
+    fun again() {
+        val c = conn?.takeIf(::ready) ?: return
+        if (retry.reason == null) return
+        // (its host takes one watch a connection: the one going on, or not said to be over yet, first)
+        if (!retry.pending || endDue) { wanted = true; return }
+        later.removeCallbacks(retryWatch)
+        retry.resume()
+        wanted = false
+        ask(c)
     }
 
     private fun resetRetry() {
         later.removeCallbacks(retryWatch)
         retry.clear()
+        blind.value = false
+        endDue = false
+        wanted = false
     }
 
     /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
@@ -184,9 +207,13 @@ class Watch(
                 later.removeCallbacks(retryWatch)
                 retry.resume()
                 if (retry.reason == null) status.value = "connecting"
+                blind.value = retry.reason != null
+                endDue = false
+                wanted = false
                 ask(c)
             } else {
                 ready = null
+                blind.value = false
                 if (c.state != "down" || status.value != "watching") return@connect
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
@@ -214,6 +241,7 @@ class Watch(
         if (msg.optInt("req", -1) != REQ) return
         when (msg.optString("op")) {
             Op.EMISSION_WATCHING -> Mesh.post {
+                if (conn === c) endDue = false
                 if (conn === c && retry.reason == null) { status.value = "watching"; why.value = null }
             }
             Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
@@ -235,6 +263,11 @@ class Watch(
                 val current = ready
                 later.postDelayed({ if (ready(c) && ready == current && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
             } else Mesh.post {
+                if (conn === c && endDue) {
+                    endDue = false
+                    if (wanted) again()
+                    return@post
+                }
                 if (conn === c && !retryCapture() && status.value != "failed") status.value = "stopped"
             }
             Op.EMISSION_FRAME -> {
@@ -252,6 +285,7 @@ class Watch(
                     Mesh.post {
                         if (conn === c) {
                             status.value = "failed"
+                            endDue = true
                             retryCapture(e)
                             why.value = retry.reason
                             shape.value = null
@@ -302,7 +336,7 @@ internal fun scrolledOn(last: JSONObject?, c: JSONObject): Boolean {
 }
 
 /** The browser's calls (the emission op's), sent one at a time in turn, each answered before the next (Asks). */
-private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (String) -> Unit) {
+private class Calls(val hostId: String, val bot: Msg.BotRef?, val went: (String) -> Unit, val failed: (String) -> Unit) {
     var exits by mutableStateOf(emptyList<HostItem>())
     var chosen by mutableStateOf("")
     private val queue = ArrayDeque<JSONObject>()
@@ -329,14 +363,15 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (Strin
                 if (nodes != null) {
                     exits = (0 until nodes.length()).mapNotNull { i ->
                         val entry = nodes.optJSONArray(i) ?: return@mapNotNull null
-                        HostItem(entry.optString(0), if (i == 0) "Profile host" else entry.optString(1), Adwaita.NetworkServer)
+                        HostItem(entry.optString(0), if (i == 0) Wording.Emission.profileHost else entry.optString(1), Adwaita.NetworkServer)
                     }
                     chosen = result.optString("exit_node")
                 } else if (op == "exit_nodes") exits = emptyList()
             }
-            if (error != null && op != "exit_nodes") failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
-                Wording.BotBrowser.cantConnect else c.optString("op").let {
-                    if (it == "resize") "Couldn't resize the page." else Wording.BotBrowser.couldntDo(op = it) })
+            // (a page not fitted to the screen isn't said, as Baude's browser pane doesn't)
+            if (error != null && op != "exit_nodes" && op != "resize") failed(if (error in setOf(Wording.Hosts.notThere, Wording.Hosts.gone, "not connected"))
+                Wording.BotBrowser.cantConnect else Wording.BotBrowser.couldntDo(op = op))
+            else if (error == null) went(op)
             next()
         }
     }
@@ -346,12 +381,13 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (Strin
  * from here (a tap clicks, a drag scrolls, the keyboard types into the page), with back, forward, reload, the address,
  * a new tab, its tabs and what its pages ask; Read-only keeps it from being driven. */
 @Composable
-fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profile: Msg.BotRef? = null) {
+fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profile: Msg.BotRef? = null,
+                connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection? = Mesh::watch) {
     var owner by remember(hostId, sid, profile?.id) { mutableStateOf(hostId) }
     var shared by remember(hostId, sid, profile?.id) { mutableStateOf(false) }
     val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) }
     androidx.compose.runtime.key(owner, shared, bot.id, sid) {
-        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { "Chat" }) { node, default ->
+        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { Wording.Chats.chat }, connect) { node, default ->
             owner = node
             shared = default
         }
@@ -360,13 +396,14 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
 
 @Composable
 private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.BotRef?, chatName: String,
+                        connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection?,
                         select: (String, Boolean) -> Unit) {
     val c = LocalBaude.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val watch = remember(hostId, sid) { Watch(hostId, bot) }
+    val watch = remember(hostId, sid) { Watch(hostId, bot, connect) }
     var said by remember { mutableStateOf<String?>(null) }
-    val calls = remember(hostId, sid) { Calls(hostId, bot) { said = it } }
+    val calls = remember(hostId, sid) { Calls(hostId, bot, { if (it in NAVIGATES) watch.again() }) { said = it } }
     val prefs = ctx.getSharedPreferences("browser", Context.MODE_PRIVATE)
     var readOnly by remember(sid) { mutableStateOf(prefs.getBoolean("ro:$sid", false)) }
     var picture by remember { mutableStateOf(IntSize.Zero) }
@@ -388,8 +425,9 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
     val tab = state?.selected?.ifBlank { null }
     val now = state?.now
     val agent = state?.agent == true
-    LaunchedEffect(agent, readOnly, picture, watch.round.intValue) { // (the page made the picture's size, while the
-        if (!agent || picture.width == 0) return@LaunchedEffect          // Bot's own browser's watched: each watch's own)
+    val blind = watch.blind.value // (a page that gives no picture may not answer either: what's asked next would wait on it)
+    LaunchedEffect(agent, readOnly, picture, watch.round.intValue, blind) { // (the page made the picture's size, while the
+        if (!agent || picture.width == 0 || blind) return@LaunchedEffect // Bot's own browser's watched: each watch's own)
         delay(300)
         if (readOnly) calls.call(JSONObject().put("op", "resize").put("restore", true))
         else calls.call(JSONObject().put("op", "resize").put("width", (picture.width / density.density).roundToInt()
@@ -403,7 +441,7 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
         calls.call(o)
     }
     val acting = s?.acting == true && s.state == "working"
-    val on = !readOnly && !phoned && watch.status.value == "watching"
+    val on = !readOnly && !phoned && (watch.status.value == "watching" || blind)
     LaunchedEffect(on, watch.round.intValue) {
         if (on && bot == null) calls.call(JSONObject().put("op", "exit_nodes"))
     }
@@ -423,15 +461,15 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
                 Modifier.weight(1f), enabled = on || idle)
             Box {
                 var open by remember { mutableStateOf(false) }
-                IconButton(Adwaita.WebBrowser, "Profile · " + Mesh.label(hostId)) { open = true }
+                IconButton(Adwaita.WebBrowser, Wording.Emission.profileOn(host = Mesh.label(hostId))) { open = true }
                 Popover(open, { open = false }) {
                     val nodes = Mesh.reached("emission_watch")
                     val items = nodes.flatMap { (id, label) ->
                         listOf(HostItem("chat/$id", "$chatName · $label", Adwaita.NetworkServer),
-                            HostItem("default/$id", "Default · $label", Adwaita.NetworkServer))
+                            HostItem("default/$id", Wording.Emission.defaultOn(host = label), Adwaita.NetworkServer))
                     }
                     val picked = if (bot == null) "default/$hostId" else "chat/$hostId"
-                    Text("Profile", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    Text(Wording.Emission.profile, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(items, setOf(picked), several = false) { key, _ ->
                         open = false
                         select(key.substringAfter('/'), key.startsWith("default/"))
@@ -440,10 +478,10 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
             }
             if (calls.exits.isNotEmpty()) Box {
                 var open by remember { mutableStateOf(false) }
-                val selected = calls.exits.find { it.key == calls.chosen }?.name.orEmpty()
-                IconButton(Adwaita.NetworkServer, "Exit Node · $selected", enabled = on) { open = true }
+                val selected = calls.exits.find { it.key == calls.chosen }?.name
+                IconButton(Adwaita.NetworkServer, selected?.let { Wording.Emission.exitNodeNamed(name = it) } ?: Wording.Emission.exitNode, enabled = on) { open = true }
                 Popover(open, { open = false }) {
-                    Text("Exit Node", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    Text(Wording.Emission.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(calls.exits, setOf(calls.chosen), several = false) { key, _ ->
                         open = false
                         calls.call(JSONObject().put("op", "exit_node").put("node", key))
@@ -451,7 +489,7 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
                 }
             }
             IconButton(Adwaita.ListAdd, Wording.Browser.newTab, enabled = on) { call(JSONObject().put("op", "new_tab").put("url", "about:blank")) }
-            IconButton(Adwaita.InputKeyboard, "Type into the page", enabled = on,
+            IconButton(Adwaita.InputKeyboard, Wording.BotBrowser.typeInto, enabled = on,
                 background = if (typing) c.fg.copy(alpha = 0.10f) else null) { typing = !typing }
             IconButton(if (readOnly) Adwaita.ChangesPrevent else Adwaita.ChangesAllow, Wording.BotBrowser.readOnly,
                 background = if (readOnly) c.fg.copy(alpha = 0.10f) else null) {
@@ -514,6 +552,9 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
         said?.let { Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) }
     }
 }
+
+/** What changes the page in front, or which one it is. */
+private val NAVIGATES = setOf("navigate", "select_tab", "close_tab", "new_tab")
 
 /** Where a point on the picture is on the page, in its CSS pixels (as the pane works it out: the frame letterboxed in
  * the picture, then the page's own size over the frame's); null outside the frame. */
@@ -588,7 +629,7 @@ private fun TypeRow(enabled: Boolean, call: (JSONObject) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
             .padding(horizontal = 8.dp, vertical = 7.dp)) {
-            if (text.isEmpty()) Text("Type into the page", style = Type.body, color = c.dim)
+            if (text.isEmpty()) Text(Wording.BotBrowser.typeInto, style = Type.body, color = c.dim)
             BasicTextField(text, { now ->
                 val same = text.commonPrefixWith(now).length // (a correction: what changed taken back, then typed)
                 repeat(text.length - same) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
@@ -601,8 +642,8 @@ private fun TypeRow(enabled: Boolean, call: (JSONObject) -> Unit) {
                 keyboardActions = KeyboardActions(onSend = { call(JSONObject().put("op", "key").put("keys", "Enter")); text = "" }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus))
         }
-        IconButton(Adwaita.EditClear, "Backspace", enabled = enabled) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
-        IconButton(Adwaita.Return, "Enter", enabled = enabled) {
+        IconButton(Adwaita.EditClear, Wording.PhoneKeys.backspace, enabled = enabled) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
+        IconButton(Adwaita.Return, Wording.PhoneKeys.enter, enabled = enabled) {
             call(JSONObject().put("op", "key").put("keys", "Enter")); text = "" }
     }
 }

@@ -98,7 +98,7 @@ pub fn new_input_changed<T>(
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
     let shown = shown(text);
-    let base = page_looks::styler(empty);
+    let base = page_looks::styler(empty.clone());
     let ranges = changed.clone();
     let styler: gpui_kit::input::Styler = std::rc::Rc::new(move |text, cx| {
         let mut out = base(text, cx);
@@ -111,6 +111,7 @@ pub fn new_input_changed<T>(
             .searchable(true)
             .outer_scroll(scroll)
             .page_layout(page_looks::layout)
+            .page_cells(page_looks::cell_words(empty))
             // (a table with a change in it is shown as it's written)
             .page_changes(move |input| ranges(&input.value()))
             .styled(styler)

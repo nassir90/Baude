@@ -49,7 +49,9 @@ pub(super) struct PictureProbe {
 ///
 /// All text in TextView (including the CodeBlock) used this for text rendering.
 pub(super) struct Inline {
-    cell: Option<(Range<usize>, super::TableCells)>,
+    cell: Option<super::CellAt>,
+    /// What of its cell's words isn't in its text, in order.
+    cuts: Vec<Range<usize>>,
     probes: Vec<PictureProbe>,
     id: ElementId,
     text: SharedString,
@@ -120,10 +122,16 @@ pub(crate) struct TableCell {
     pub range: Range<usize>,
     pub text: gpui::SharedString,
     pub layout: TextLayout,
+    cuts: Vec<Range<usize>>,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
 }
 
 impl TableCell {
+    /// Where a byte of the text drawn is in the cell's words.
+    pub(crate) fn written(&self, shown: usize) -> usize {
+        self.cuts.iter().fold(shown, |at, cut| if at >= cut.start { at + cut.len() } else { at })
+    }
+
     pub(crate) fn follows(&self, position: Point<Pixels>) -> bool {
         self.layout.bounds().contains(&position)
             && Inline::link_for_position(&self.layout, &self.links, position).is_some()
@@ -142,6 +150,7 @@ impl Inline {
             id: id.into(),
             links: Rc::new(links),
             cell: None,
+            cuts: Vec::new(),
             ends: false,
             probes: Vec::new(),
             highlights,
@@ -165,8 +174,8 @@ impl Inline {
         self
     }
 
-    pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
-        self.cell = cell;
+    pub(super) fn cell_layout(mut self, cell: Option<super::CellAt>, cuts: Vec<Range<usize>>) -> Self {
+        (self.cell, self.cuts) = (cell, cuts);
         self
     }
 
@@ -640,9 +649,9 @@ impl Element for Inline {
             state.first_line_end = first_line_end(self.styled_text.layout(), &self.text);
         }
 
-        if let Some((range, cells)) = &self.cell {
-            cells.borrow_mut().push(TableCell {
-                range: range.clone(), text: self.text.clone(),
+        if let Some(cell) = &self.cell {
+            cell.cells.borrow_mut().push(TableCell {
+                range: cell.range.clone(), text: self.text.clone(), cuts: self.cuts.clone(),
                 layout: self.styled_text.layout().clone(), links: self.links.clone(),
             });
         }

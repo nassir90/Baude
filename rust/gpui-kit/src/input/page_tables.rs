@@ -151,6 +151,7 @@ impl InputState {
                     if index >= text.len() {
                         return None;
                     }
+                    let index = cell.written(index);
                     let (run, start) = table
                         .spans
                         .get(&range.start)?
@@ -234,6 +235,7 @@ impl InputState {
             .search_panel
             .as_ref()
             .and_then(|panel| panel.read(cx).matcher().map(|m| m.matched_ranges.clone()));
+        let words = self.page_cells.clone();
         let wrapper = &mut self.text_wrapper;
         for table in &mut wrapper.tables {
             let overlaps = |range: &Range<usize>| {
@@ -280,6 +282,7 @@ impl InputState {
                     hovered: table.bounds.get().is_some_and(|b| b.contains(&window.mouse_position())),
                     cells: table.cells.clone(),
                     wrapped: table.wrapped.clone(),
+                    words: words.clone(),
                     edit: std::rc::Rc::new(move |row, window, cx| {
                         let _ = edit.update(cx, |state, cx| {
                             // The alignment line sits between the header and first data row.

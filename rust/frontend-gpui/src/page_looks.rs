@@ -10,6 +10,7 @@ use client_core::markdown_page::{self as page, LineKind, Look};
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
 use gpui_kit::ActiveTheme;
 use gpui_kit::input::{LineMark, PageLine, Styler};
+use gpui_kit::text::CellWord;
 pub use gpui_kit::text::{code_shade, heading, heading_scale};
 
 /// The pages a page links to that have nothing on them yet, by name: their links are grey.
@@ -174,6 +175,23 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
             out
         })
         .collect()
+}
+
+/// A table's cell's [[pages]] and @names, as they're drawn in the page's lines: no brackets, empty's links grey.
+pub fn cell_words(empty: EmptyLinks) -> impl Fn(&str, &App) -> Vec<CellWord> {
+    move |text, cx| {
+        let Some(line) = page::line_looks(text, &|name| !empty.borrow().contains(name)).into_iter().next() else { return Vec::new() };
+        page::links(text)
+            .into_iter()
+            .filter(|(_, to)| !matches!(to, page::LinkTo::Uri(_)))
+            .filter_map(|(range, _)| {
+                let (shown, look) = line.spans.iter().find(|(r, look)| {
+                    range.start <= r.start && r.end <= range.end && matches!(look, Look::Link | Look::NewLink | Look::Ref)
+                })?;
+                Some(CellWord { range, shown: shown.clone(), look: style(*look, cx) })
+            })
+            .collect()
+    }
 }
 
 /// A page's box's words styled, empty's links grey.

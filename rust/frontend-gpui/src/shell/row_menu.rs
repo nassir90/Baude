@@ -195,10 +195,10 @@ impl Shell {
         .detach();
     }
 
-    fn host_label(&self, key: &str) -> String {
+    pub(super) fn host_label(&self, key: &str) -> String {
         self.network
-            .read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
-            .unwrap_or_else(|| key.to_owned())
+            .read(|app| app.hosts.name_of(key).map(str::to_owned))
+            .unwrap_or_else(|| say("hosts.this_chats", &[]))
     }
 
     /// Rotate, or Demote: asked of the host; one it refuses as its Bot's still running something in the background,

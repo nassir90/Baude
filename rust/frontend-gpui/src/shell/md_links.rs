@@ -122,7 +122,7 @@ fn not_opened(shell: &super::Shell, linked: &Linked, why: &str) -> String {
         Linked::Here { .. } => shell.frame.local.clone().unwrap_or_default(),
         Linked::Remote { host, .. } => host.clone(),
     };
-    let name = shell.network.read(|app| app.hosts.remotes.get(&host).and_then(|r| r.label().map(str::to_owned))).unwrap_or(host);
+    let name = shell.network.read(|app| app.hosts.name_of(&host).map(str::to_owned)).unwrap_or_else(|| say("hosts.this_chats", &[]));
     say("html_links.not_opened", &[("path", linked.path().to_string_lossy().as_ref().into()), ("host", name.as_str().into()), ("why", why.into())])
 }
 

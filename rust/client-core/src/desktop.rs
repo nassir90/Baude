@@ -1189,15 +1189,13 @@ mod tests {
 
     #[test]
     fn waiting_for_prefers_a_bots_name_without_renaming_its_task() {
-        let state = serde_json::from_value(serde_json::json!({
-            "by":"head", "paused":false, "blockers":[
-                {"kind":"chat","session":"bot","name":"Old thread title"},
-                {"kind":"task","session":"bot","name":"Morning report"},
-                {"kind":"chat","session":"ordinary","name":"A chat"}
-            ]
-        })).unwrap();
-        let rows = crate::restart::blockers(Some(&state), &[], "local", |id| {
-            (id == "bot").then(|| ("Juniper".into(), Some(("local".into(), id.into(), "Juniper".into()))))
+        let blockers: Vec<baude_wire::types::RestartBlocker> = serde_json::from_value(serde_json::json!([
+            {"kind":"chat","session":"bot","name":"Old thread title"},
+            {"kind":"task","session":"bot","name":"Morning report"},
+            {"kind":"chat","session":"ordinary","name":"A chat"}
+        ])).unwrap();
+        let rows = crate::restart_status::blockers(&blockers, |id| {
+            (id == "bot").then(|| ("local".into(), id.into(), "Juniper".into()))
         });
         assert_eq!(rows[0].title, "Juniper");
         assert_eq!(rows[1].title, "Morning report");

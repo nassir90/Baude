@@ -163,24 +163,46 @@ fn pick_target<'a>(
     Err(format!("No chat is called {target}. The last used: {}", said(&near)))
 }
 
+/// Whose voice settings a box's voice goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chooser {
+    Bot,
+    Meta,
+    /// Those of every chat with none of its own.
+    Default,
+}
+
+/// The settings a Bot or Meta would have of its own, and whose they'd be. None: any other chat, on the default.
+fn own(default: &std::path::Path, bot: Option<&HostItem>, meta: bool) -> Option<(Chooser, PathBuf)> {
+    if meta {
+        return Some((Chooser::Meta, default.with_file_name("voice-meta")));
+    }
+    let item = bot?;
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    Some((Chooser::Bot, default.with_file_name("voice-bots").join(hex(&item.host)).join(hex(&item.id))))
+}
+
 pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result<PathBuf> {
     let default = crate::network::default_home()?.with_file_name("voice-default");
-    let file = if meta {
-        default.with_file_name("voice-meta")
-    } else if let Some(item) = bot {
-        let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-        default
-            .with_file_name("voice-bots")
-            .join(hex(&item.host))
-            .join(hex(&item.id))
-    } else {
-        return Ok(default);
-    };
-    Ok(if write || file.is_file() {
-        file
-    } else {
-        default
+    Ok(match own(&default, bot, meta) {
+        Some((_, file)) if write || file.is_file() => file,
+        _ => default,
     })
+}
+
+/// Whose settings `preference` reads for it.
+pub fn chooser(bot: Option<&HostItem>, meta: bool) -> io::Result<Chooser> {
+    let default = crate::network::default_home()?.with_file_name("voice-default");
+    Ok(own(&default, bot, meta).filter(|(_, file)| file.is_file()).map_or(Chooser::Default, |(whose, _)| whose))
+}
+
+#[test]
+fn a_bots_settings_and_metas_are_their_own() {
+    let default = std::path::Path::new("/data/voice-default");
+    let bot = HostItem { host: "h".into(), id: "b".into() };
+    assert_eq!(own(default, None, false), None);
+    assert_eq!(own(default, Some(&bot), false), Some((Chooser::Bot, "/data/voice-bots/68/62".into())));
+    assert_eq!(own(default, Some(&bot), true), Some((Chooser::Meta, "/data/voice-meta".into())));
 }
 
 #[test]

@@ -567,6 +567,16 @@
         "hosts.restart_on",
         "hosts.restart_blockers",
         "hosts.restart_nothing",
+        "hosts.restart_heading",
+        "hosts.force_stops",
+        "hosts.force_cuts",
+        "hosts.restart_left",
+        "hosts.restart_older_lists",
+        "hosts.restart_hidden",
+        "hosts.restart_refused",
+        "hosts.restart_asking",
+        "hosts.restart_older",
+        "hosts.restart_unanswered",
         "hosts.see_thread",
         "shared_settings.restart",
         "hosts.force_restart",
@@ -575,7 +585,7 @@
       "actions": [
         {
           "by": "click Details",
-          "does": "Opens \"Waiting For\": a row for each chat running a command (a terminal icon, the chat's title, or its Bot's name), each task running (a play icon, the task's name; one waiting for input, the hourglass in the warning colour, its tooltip saying so), each agent run for a chat on another host (a gear icon, the model) and each terminal someone's attached to (a keyboard icon, its title), each row with a See Thread button, or \"Nothing running\"; the restart is paused while it's open. The rows are one rounded list ending at its last row, a rule only between rows. On desktop each row is one line: a title too long is cut with … and shown in full in its tooltip. Restart (suggested) lets go of the pause, and the daemon restarts once nothing is running; Force Restart (destructive) restarts it now, what's running stopped, turns cut short and their queued follow-ups sent again once it's back. Closing it lets go of the pause (only while the restart is still pending). See Thread closes it and shows that chat, run page or terminal, the restart still paused, and the toast back reading \"Daemon restart paused\"; dismissing that toast, or the window closing, lets go of it. On the phone the pause is sent again as its connection comes back while it's open, and let go of as it leaves the screen without See Thread."
+          "does": "Opens the restart dialog, \"Restart <host>\" (on the phone, \"Waiting For\"), the same one ☰ → Mesh's Restart… opens for any host, read from that host itself (the wire's restart_status), every 2 seconds while it's open. On desktop, over the rows, dim: the version waiting, that Force Restart stops what's listed, how many of those listed are terminals nobody has open (a restart doesn't wait for them, and ends them), and how many chats' turns it cuts short; something the asker's access rules there don't let them see has a row without its name; a host whose access rules don't let the asker restart it says so and offers neither Restart nor Force Restart; one on code older than the question lists what its info says a restart waits for and says what it can't tell, or, with none waiting there, that it can't say what's running, not that nothing is; Cancel closes it. A row for each chat running a command (a terminal icon, the chat's title, or its Bot's name), each task running (a play icon, the task's name; one waiting for input, the hourglass in the warning colour, its tooltip saying so), each agent run for a chat on another host (a gear icon, the model) and each terminal someone's attached to (a keyboard icon, its title), or \"Nothing running\"; See Thread on each row that has a chat this app can open (Record opens none); on the phone the restart is paused while it's open (the desktop apps don't pause it yet). The rows are one rounded list ending at its last row, a rule only between rows. On desktop each row is one line: a title too long is cut with … and shown in full in its tooltip. Restart (suggested) lets go of the pause, and the daemon restarts once nothing is running; Force Restart (destructive) restarts it now, what's running stopped, turns cut short and their queued follow-ups sent again once it's back. Closing it lets go of the pause (only while the restart is still pending). See Thread closes it and shows that chat, run page or terminal, the restart still paused, and the toast back reading \"Daemon restart paused\"; dismissing that toast, or the window closing, lets go of it. On the phone the pause is sent again as its connection comes back while it's open, and let go of as it leaves the screen without See Thread."
         },
         {
           "by": "dismiss (or 10 s go by)",

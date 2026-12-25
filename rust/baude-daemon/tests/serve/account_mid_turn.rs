@@ -93,6 +93,20 @@ fn turning_off_the_picked_one_leaves_the_turn_going() {
 }
 
 #[test]
+fn one_removed_before_the_turns_over_isnt_swapped_for_the_old_one() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let (mut open, sid) = at_work(&lab, "wait here");
+    put_on(&lab, &sid, &work);
+    let done = lab.head().ask(json!({"op":"accounts","what":"remove","id":work}));
+    assert!(done["error"].is_null(), "{done}");
+    over(&lab, &mut open);
+    let refused = lab.head().ask(message(&sid, SECOND, "and the lids"));
+    assert!(refused["error"].is_string(), "{refused}");
+    assert_eq!(listed(&lab, &sid)["account_gone"], true);
+}
+
+#[test]
 fn one_picked_back_changes_nothing() {
     let lab = Lab::new();
     let work = another(&lab);

@@ -170,7 +170,7 @@ pub fn card_of(login: &ChatLogin, host: Option<&str>, account: Option<&Account>)
             let token = account.is_some_and(|a| a.kind == AccountKind::Token);
             card.title = say(if token { "subscriptions.token_saved" } else { "sign_in.signed_in" }, &[]);
             let who = login.who.clone().flatten().map(|w| say("sign_in.as_who", &[("who", w.as_str().into())]));
-            card.body = Some((who.unwrap_or_default(), None, String::new()));
+            card.body = who.map(|w| (w, None, String::new()));
             card.done = true;
         }
         ChatLoginState::Failed => {

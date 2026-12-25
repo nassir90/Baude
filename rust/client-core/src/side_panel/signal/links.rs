@@ -233,19 +233,35 @@ struct Part {
     shapes: Vec<(usize, usize)>,
 }
 
+/// What a line's in, before a code block that starts in it: quotes, a list's item or two.
+static FENCE_IN: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*").unwrap());
+
+/// The marks that start or end a code block, if line does with them: ``` or ~~~, or more of them.
+fn fence(line: &str) -> Option<&str> {
+    let mark = line.chars().next().filter(|c| "`~".contains(*c))?;
+    let (marks, after) = line.split_at(line.len() - line.trim_start_matches(mark).len());
+    (marks.len() >= 3 && !(mark == '`' && after.contains('`'))).then_some(marks)
+}
+
 pub fn scan(md: &str) -> Scan {
     let mut parts = Vec::new();
     let mut at = 0;
-    let mut in_fence = false;
+    // (its marks, and whether it's in a quote: it ends with that)
+    let mut in_fence: Option<(&str, bool)> = None;
     for line in md.split_inclusive('\n') {
         let mut start = at;
         at += line.len();
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            in_fence = !in_fence;
+        let quoted = line.trim_start().starts_with('>');
+        if let Some((opened, _)) = in_fence.filter(|(_, in_quote)| quoted || !in_quote) {
+            let t = line.trim_matches(|c: char| c == '>' || c.is_whitespace());
+            if t.starts_with(opened) && fence(t) == Some(t) {
+                in_fence = None;
+            }
             continue;
         }
-        if in_fence {
+        in_fence = fence(FENCE_IN.find(line).map_or(line, |m| &line[m.end()..])).map(|marks| (marks, quoted));
+        if in_fence.is_some() {
             continue;
         }
         for (part, code) in names::code_split(line) {
@@ -442,6 +458,16 @@ mod tests {
             Ref::new("SVC_RUNNER_KEY", "env", "pending"),
         );
         st
+    }
+
+    #[test]
+    fn code_is_left_alone_wherever_its_written_and_whats_after_it_isnt() {
+        let names = |md: &str| links(&state(), md).len();
+        assert_eq!(names("1. ```sh\n   STALE_AFTER `STALE_AFTER`\n   ```\n\n`STALE_AFTER`"), 1);
+        assert_eq!(names("> ```\n> `STALE_AFTER`\n> ```\n> `STALE_AFTER`"), 1);
+        assert_eq!(names("> - ```\n>   `STALE_AFTER`\n\n`STALE_AFTER`"), 1);
+        assert_eq!(names("````\n```\n`STALE_AFTER`\n````\n`STALE_AFTER`"), 1);
+        assert_eq!(names("```a``` `STALE_AFTER`"), 1);
     }
 
     #[test]

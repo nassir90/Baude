@@ -47,7 +47,7 @@
     },
     {
       "name": "Restart Baude",
-      "shows": "Menu item \"Restart Baude\" (Record's: \"Restart Record\"), just above Restart Daemon. No confirmation.",
+      "shows": "Menu item \"Restart Baude\" (Record's: \"Restart Record\"), just above Restart Daemon. With a newer version in place, both open the same dialog first (Baude's Update to <version> opens it too, with Later): heading \"Update Baude\", the current build, the new version with the apps it includes, what's new, a red panel when its checksum couldn't be checked, and the buttons \"Restart without updating\" and \"Restart & Update\" (disabled when it couldn't be). The keys are its own while it's open; Esc closes it with nothing restarted. No newer version: no confirmation.",
       "copy": [
         "code_apart.restart_app"
       ],

@@ -229,9 +229,9 @@ impl Shell {
         let app: &mut gpui::App = cx;
         app.spawn(async move |cx| {
             let (older, info) = cx.background_executor().spawn(async move {
-                (code_apart::older(app_update::running_build(), &info), info)
+                (code_apart::older(client_core::app_update::running_build(), &info), info)
             }).await;
-            let wait = APART.with_borrow_mut(|w| w.looked(app_update::running_build(), &info, older));
+            let wait = APART.with_borrow_mut(|w| w.looked(client_core::app_update::running_build(), &info, older));
             if let Some(wait) = wait {
                 cx.background_executor().timer(wait).await;
                 let _ = cx.update(|cx| cx.refresh_windows());

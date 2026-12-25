@@ -214,7 +214,8 @@ mod tests {
                     div().relative().w_full().child(summary_heading("head", true, String::new(), 14., cx)).child(div().h(px(3000.)))
                         .child(note_open("summary".into(), index, String::new())),
                 ).into_any_element(),
-                _ => div().w_full().h(px(900.)).into_any_element(),
+                // (taller than the window: the chat scrolls all the way past its summary)
+                _ => div().w_full().h(px(3000.)).into_any_element(),
             }).flex_1().min_h_0().w_full();
             let folded = self.folded.clone();
             pinned(list.into_any_element(), gpui::white(), 14., move |open, _, _| folded.borrow_mut().push(open.index)).size_full()

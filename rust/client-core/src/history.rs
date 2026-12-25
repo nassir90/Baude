@@ -231,8 +231,9 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     };
     for block in blocks {
         match block.as_ref() {
-            // (an ask of the person's, and Meta's open_form, whose form is in its place under it: never in a run)
-            ChatBlock::Tool(t) if !crate::inboxask::ASKS_PERSON.contains(&t.name.as_str()) && !matches!(t.name.rsplit("__").next(), Some("open_form" | "Artifact")) => {
+            // (an ask of the person's, Meta's open_form, whose form is in its place under it, and what published an
+            // artifact, its title in its place: never in a run)
+            ChatBlock::Tool(t) if !crate::inboxask::ASKS_PERSON.contains(&t.name.as_str()) && t.name.rsplit("__").next() != Some("open_form") && !in_artifacts_place(t) => {
                 run.push(std::sync::Arc::clone(block))
             }
             _ => {
@@ -243,6 +244,15 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     }
     flush(&mut run, &mut out);
     out
+}
+
+/// Whether a call is told of by what it published: Claude's Artifact, and a Sites call once its Site is up (its calls
+/// before that are in runs like any other).
+fn in_artifacts_place(t: &ToolCall) -> bool {
+    use crate::side_panel::artifacts::{Artifacts, SiteTitles, publishes};
+    publishes(&t.name)
+        && (t.name.rsplit("__").next() == Some("Artifact")
+            || !t.failed && Artifacts::publication(&t.name, &t.input, t.output.as_deref().unwrap_or_default(), false, &SiteTitles::default()).is_some())
 }
 
 /// What a run's line says: "5 tool calls, 1 failed, 1 interrupted".
@@ -962,6 +972,7 @@ pub type Publications = std::sync::Arc<BTreeMap<usize, (Option<String>, crate::s
 pub struct ChatHistory {
     /// Publication block -> (tool id for a tool result, metadata). Shared with the visible rows.
     pub publications: Publications,
+    sites: crate::side_panel::artifacts::SiteTitles,
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
     seen: BTreeSet<String>,
@@ -1275,7 +1286,7 @@ impl ChatHistory {
         if !cold && !rebuild && !prior.ptr_eq(&std::sync::Arc::downgrade(&self.publications)) {
             // A newly published title can change the height of an earlier reply.
             for (i, block) in self.blocks.iter().enumerate() {
-                if matches!(block, ChatBlock::Reply(text) if text.contains("claude.ai/")) {
+                if matches!(block, ChatBlock::Reply(text) if crate::side_panel::artifacts::may_link(text)) {
                     self.touched.insert(i);
                 }
             }
@@ -1796,8 +1807,8 @@ impl ChatHistory {
             self.cost = Some(cost);
         }
         if row.kind == "frame-link" {
-            use crate::side_panel::artifacts::{Artifact, url_re};
-            if let Some(url) = row.frame_url.filter(|s| url_re().find(s).is_some_and(|m| m.as_str() == s)) {
+            use crate::side_panel::artifacts::{Artifact, address};
+            if let Some(url) = row.frame_url.as_deref().and_then(address).map(str::to_owned) {
                 let info = Artifact { url: url.clone(), title: row.title, ..Default::default() };
                 let text = say("artifacts.published", &[("title", info.title().into())]);
                 std::sync::Arc::make_mut(&mut self.publications).insert(self.blocks.len(), (None, info));
@@ -2025,6 +2036,7 @@ impl ChatHistory {
                     .as_deref()
                     .filter(|n| !n.is_empty())
                     .unwrap_or("Tool");
+                self.sites.called(name, &block.input);
                 self.tools.insert(id.to_owned(), self.blocks.len());
                 self.open.push(self.blocks.len());
                 self.blocks
@@ -2057,9 +2069,9 @@ impl ChatHistory {
                     tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
                     tool.background = tool.output.as_deref().filter(|_| !tool.failed).and_then(started).map(|(task, output_file)| Background { task, output_file, over: false });
-                    if !tool.failed && tool.name.rsplit("__").next() == Some("Artifact")
+                    if !tool.failed
                         && let Some(info) = crate::side_panel::artifacts::Artifacts::publication(
-                            &tool.input, tool.output.as_deref().unwrap_or_default(), false,
+                            &tool.name, &tool.input, tool.output.as_deref().unwrap_or_default(), false, &self.sites,
                         )
                     {
                         std::sync::Arc::make_mut(&mut self.publications).insert(*index, (Some(tool.id.clone()), info));
@@ -2445,6 +2457,34 @@ mod tests {
         assert!(matches!(&history.blocks[1], ChatBlock::Note(n) if n.text == "Published Dashboard ↗" && n.artifact_url.is_some()));
         history.rewind(None);
         assert!(history.publications.is_empty());
+    }
+
+    #[test]
+    fn a_site_is_published_in_its_calls_place_once_its_up() {
+        let call = |id: &str, action: &str, input: &str| {
+            format!(r#"{{"type":"assistant","uuid":"c{id}","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"mcp__codex_apps__sites.{action}","input":{input}}}]}}}}"#)
+        };
+        let result = |id: &str, text: &str| {
+            format!(r#"{{"type":"user","uuid":"r{id}","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":[{{"type":"text","text":"{text}"}}]}}]}}}}"#)
+        };
+        let rows = [
+            call("1", "create_site", r#"{"title":"Garden planner","slug":"garden-planner-12"}"#),
+            result("1", "Site created."),
+            call("2", "save_version_and_deploy_private", "{}"),
+            result("2", "Deployment pending."),
+            call("3", "get_deployment_status", "{}"),
+            result("3", "Site URL: https://garden-planner-12.example-0001.chatgpt.site"),
+        ];
+        let chunk = page(0, &rows.each_ref().map(String::as_str));
+        let mut transcript = Transcript::default();
+        transcript.size = chunk.next;
+        transcript.chunks.insert(0, chunk);
+        let history = ChatHistory::read(&transcript);
+        assert_eq!(history.publications.iter().map(|(at, p)| (*at, p.1.title())).collect::<Vec<_>>(), [(2, "Garden planner".to_owned())]);
+        let blocks: Vec<_> = history.blocks.iter().cloned().map(std::sync::Arc::new).collect();
+        let shown = grouped(&blocks, &[]);
+        assert!(matches!(shown[0].as_ref(), ChatBlock::Tools(run) if run.calls().count() == 2));
+        assert!(matches!(shown[1].as_ref(), ChatBlock::Tool(t) if t.id == "3"));
     }
 
     #[test]

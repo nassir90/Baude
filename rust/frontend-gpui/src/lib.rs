@@ -80,6 +80,8 @@ pub mod ref_list;
 #[cfg(feature = "gpui")]
 pub mod reading_place;
 #[cfg(feature = "gpui")]
+pub mod wheel_glide;
+#[cfg(feature = "gpui")]
 pub mod menu_ui;
 #[cfg(feature = "gpui")]
 pub mod missing;

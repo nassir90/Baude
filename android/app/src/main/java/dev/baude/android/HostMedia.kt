@@ -41,6 +41,19 @@ class HostFile internal constructor(val hostId: String, val path: String, privat
     /** The whole of it here already. */
     val whole: Boolean get() = done.isFile
 
+    /** What of it is here while the rest's still to come, each stretch as shares (0 to 1) of its bytes: none, all of it. */
+    fun here(): List<Pair<Float, Float>> = synchronized(this) {
+        if (size <= 0 || done.isFile) return emptyList()
+        val out = ArrayList<Pair<Float, Float>>()
+        var from = have.nextSetBit(0)
+        while (from >= 0) {
+            val to = have.nextClearBit(from)
+            out.add((from * PART.toLong()).toFloat() / size to minOf(1f, (to * PART.toLong()).toFloat() / size))
+            from = have.nextSetBit(to)
+        }
+        out
+    }
+
     /** Part n asked for, if it isn't here nor coming. */
     private fun ask(n: Int): CompletableFuture<Unit> = synchronized(this) {
         if (done.isFile) return HERE

@@ -67,6 +67,11 @@ class MediaPlay(private val file: HostFile) {
         private set
     var muted by mutableStateOf(false)
         private set
+    /** What of it is here, as shares of it (HostFile.here): as its bar's drawn. */
+    var here by mutableStateOf(emptyList<Pair<Float, Float>>())
+        private set
+    /** It's opened, so parts of it come, or its place moves. */
+    val open: Boolean get() = state == State.LOADING || state == State.READY
     private var player: MediaPlayer? = null
     private var source: HostSource? = null
     private var surface: Surface? = null
@@ -117,7 +122,18 @@ class MediaPlay(private val file: HostFile) {
     }
 
     /** Where it's got to, read (asked as its bar is drawn). */
-    fun tick() { if (playing) player?.let { at = it.currentPosition } }
+    fun tick() {
+        if (playing) player?.let { at = it.currentPosition }
+        here = file.here()
+    }
+
+    /** Ticked for as long as it's open: often as it plays, now and then while it's stopped (what was asked for comes). */
+    suspend fun follow() {
+        while (open) {
+            tick()
+            delay(if (playing) 100 else 300)
+        }
+    }
 
     private fun open() {
         close(keep = true)
@@ -174,7 +190,7 @@ class MediaPlay(private val file: HostFile) {
 fun rememberPlay(file: HostFile): MediaPlay {
     val play = remember(file) { MediaPlay(file) }
     DisposableEffect(play) { onDispose { play.close() } }
-    LaunchedEffect(play, play.playing) { while (play.playing) { play.tick(); delay(100) } }
+    LaunchedEffect(play, play.open) { play.follow() }
     return play
 }
 
@@ -267,6 +283,7 @@ fun PlayBar(play: MediaPlay, name: String, ink: Color, accent: Color, length: In
                 val line = 4.dp.toPx()
                 val y = (size.height - line) / 2
                 drawRoundRect(ink.copy(alpha = 0.3f), Offset(0f, y), Size(size.width, line), CornerRadius(line / 2))
+                for ((from, to) in play.here) drawRoundRect(ink.copy(alpha = 0.45f), Offset(size.width * from, y), Size(size.width * (to - from), line), CornerRadius(line / 2))
                 drawRoundRect(accent, Offset(0f, y), Size(size.width * got, line), CornerRadius(line / 2))
                 drawCircle(accent, 6.dp.toPx(), Offset(size.width * got, size.height / 2))
             }
@@ -299,6 +316,6 @@ object Sounds {
 fun soundOf(file: HostFile): MediaPlay {
     val play = remember(file) { Sounds.of(file) }
     DisposableEffect(play) { onDispose { Sounds.unseen(file) } }
-    LaunchedEffect(play, play.playing) { while (play.playing) { play.tick(); delay(100) } }
+    LaunchedEffect(play, play.open) { play.follow() }
     return play
 }

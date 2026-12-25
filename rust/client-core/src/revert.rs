@@ -47,7 +47,7 @@ pub async fn rewind(network: &Network, chat: &HostItem, uuid: &str) -> Result<()
     let request = ControlRequest::RewindConversation { target_message_uuid: uuid.to_owned(), interrupt_if_running: true };
     let asked = client.control(&chat.id, &request).await.map_err(|e| e.to_string())?;
     for _ in 0..200 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        crate::rt::sleep(std::time::Duration::from_millis(100)).await;
         let live = network.read(|app| {
             app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().find_map(|m| rewound(m, &asked))
         });
@@ -76,7 +76,7 @@ pub async fn read_on(network: &Network, chat: &HostItem, what: &str) {
         if read.is_err() || said == Some(true) {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        crate::rt::sleep(std::time::Duration::from_millis(200)).await;
     }
 }
 

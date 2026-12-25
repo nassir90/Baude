@@ -3346,51 +3346,8 @@ impl Shell {
 
     /// open_asked_runs for a chat's asks: the blocks it shows, and the list they're in.
     fn open_asked(&mut self, asks: tool_cards::Asks, shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>, list: gpui::ListState) {
-        use client_core::tool_view;
-        if asks.list.is_empty() && self.opened_to_ask.is_empty() {
-            return;
-        }
-        let mut asking = std::collections::HashSet::new();
-        // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
-        let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (ix, block) in shown.iter().enumerate() {
-            // (a run's calls, its own fold opened for one that asks; or a call on its own)
-            let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
-                client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
-                client_core::history::ChatBlock::Tool(t) => (None, vec![t]),
-                _ => continue,
-            };
-            let mut changed = false;
-            for t in calls {
-                rows.insert(t.id.clone(), ix);
-                let permission = tool_view::ask_for(t, &asks.list).is_some();
-                if (permission || tool_view::question_ask_for(t, &asks.list).is_some())
-                    && let Some(key) = &run_key
-                {
-                    changed |= self.disclosed.insert((key.clone(), false));
-                }
-                // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
-                // folded again once it's answered unless you'd opened it)
-                if permission && t.name != "AskUserQuestion" && !tool_view::input_redundant(t) {
-                    asking.insert(t.id.clone());
-                    if !self.opened_to_ask.contains_key(&t.id) {
-                        let ours = self.disclosed.insert((t.id.clone(), false));
-                        self.opened_to_ask.insert(t.id.clone(), ours);
-                        changed |= ours;
-                    }
-                }
-            }
-            if changed {
-                list.remeasure_items(ix..ix + 1);
-            }
-        }
-        // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
-        let answered: Vec<(String, usize)> =
-            self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
-        for (id, ix) in answered {
-            if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
-                list.remeasure_items(ix..ix + 1);
-            }
+        for ix in client_core::tool_view::open_asked(&shown, &asks.list, &mut self.disclosed, &mut self.opened_to_ask) {
+            list.remeasure_items(ix..ix + 1);
         }
     }
 

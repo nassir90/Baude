@@ -7,6 +7,7 @@
 //!
 //! axe-core is fetched once from npm (a pinned version, checked against its hash) into the target folder.
 
+mod cards;
 mod cdp;
 mod rig;
 
@@ -183,8 +184,12 @@ async fn main() -> ExitCode {
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
+    let (mut web, mut only_cards) = (None, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            // (another build of the page, to picture beside this one; only the chat's cards walked)
+            "--web" => web = args.next().map(PathBuf::from),
+            "--cards" => only_cards = true,
             "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
             "--long" => {
                 long_turns = args
@@ -197,7 +202,7 @@ async fn main() -> ExitCode {
     }
     std::fs::create_dir_all(&out).expect("the output folder");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let web = manifest.join("../dist");
+    let web = web.unwrap_or_else(|| manifest.join("../dist"));
     if !web.join("baude_bg.wasm").exists() {
         eprintln!("build Baude for the Web first: web/build.sh");
         return ExitCode::FAILURE;
@@ -305,6 +310,12 @@ async fn main() -> ExitCode {
                     walk.check("sessions-search").await;
                 }
                 let _ = chrome.eval(&format!("({search})('')")).await;
+            }
+            if only_cards {
+                cards::walk(&mut walk, &rig, mobile).await;
+                walk.problems("cards");
+                failures.extend(walk.failures);
+                continue;
             }
             // The Inbox: the fixture asks, Queued and Dismissed, Pending's chat waiting on Bash.
             let _ = chrome.eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Inbox'))?.click()").await;
@@ -534,12 +545,13 @@ async fn main() -> ExitCode {
                     .await;
                 walk.shot("chat-command").await;
             }
-            // The long chat: how long until all of it is drawn, and how smooth scrolling it is.
             if mobile {
                 let _ = chrome
                     .eval("document.querySelector('.headerbar .start button')?.click()")
                     .await;
             }
+            cards::walk(&mut walk, &rig, mobile).await;
+            // The long chat: how long until all of it is drawn, and how smooth scrolling it is.
             let started = Instant::now();
             let _ = chrome.eval(&click_text("Long chat")).await;
             let expected = long_turns * 3;

@@ -1652,13 +1652,7 @@ impl Shell {
             .map(|ask| {
                 let tool = ask.tool.clone().flatten().unwrap_or_default();
                 let label = if tool.is_empty() { say("asks.a_tool", &[]) } else { history::tool_label(&tool) };
-                let input = ask.input.clone().flatten().unwrap_or_default();
-                let what = input
-                    .get("description")
-                    .or_else(|| input.get("title"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| serde_json::to_string(&input).unwrap_or_default());
+                let what = tool_view::ask_line(ask);
                 let answered = asks.answered.contains(&ask.request_id);
                 let button = |id: &str, word: String, how: AskHow, look: Option<bool>| {
                     let (shell, chat, request) = (cx.entity().downgrade(), chat.clone(), ask.request_id.clone());
@@ -1684,7 +1678,7 @@ impl Shell {
                             .border_color(theme.warning)
                             .bg(theme.list)
                             .child(div().font_weight(FontWeight::BOLD).child(label))
-                            .when(!what.is_empty() && what != "{}", |el| {
+                            .when(!what.is_empty(), |el| {
                                 el.child(div().text_color(theme.muted_foreground).line_clamp(6).child(what))
                             })
                             .child(

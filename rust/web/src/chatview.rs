@@ -5,31 +5,70 @@
 //! A long chat streams in without being drawn again: blocks that have settled keep their DOM, only the ones
 //! still streaming at the end are replaced, and the list is drawn in runs so a change re-diffs one run.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use client_core::{
     copy::say,
-    history::{ChatBlock, ChatHistory},
+    history::{ChatBlock, ChatHistory, Note, ToolCall, grouped},
     resend::SentTo,
     state::HostItem,
 };
 use leptos::prelude::*;
 
-use crate::{app::shell, markdownview::Markdown, toolcards::ToolCard};
+use crate::{
+    app::shell,
+    imageviews::Pictures,
+    markdownview::{Markdown, safe_link},
+    toolcards::{Cards, RunCard, ToolCard, cards},
+};
 
 /// A block drawn, under a key that changes only when the block does; equal by its key alone, so telling what
 /// changed costs a number's compare, not the text's.
 #[derive(Clone)]
-struct Drawn(u64, Arc<ChatBlock>);
+pub struct Drawn {
+    pub key: u64,
+    pub block: Arc<ChatBlock>,
+}
 
 impl PartialEq for Drawn {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        self.key == other.key
     }
 }
 
-/// Blocks are drawn in runs of this many: a message streaming in redraws only its run's list, not the chat's.
+impl Drawn {
+    pub fn tool(&self) -> Option<ToolCall> {
+        match self.block.as_ref() {
+            ChatBlock::Tool(tool) => Some(tool.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// What the transcript's column holds: a block, or two or more calls in a row folded into one line, which keeps its
+/// DOM (and what's open in it) as calls join it and finish.
+#[derive(Clone)]
+enum Item {
+    One(Drawn),
+    Run { key: u64, id: String, calls: ArcRwSignal<Vec<Drawn>> },
+}
+
+impl Item {
+    fn key(&self) -> u64 {
+        match self {
+            Self::One(drawn) => drawn.key,
+            Self::Run { key, .. } => *key,
+        }
+    }
+}
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+/// The column's items are drawn in runs of this many: a message streaming in redraws only its run's list, not the chat's.
 const RUN: usize = 64;
 
 #[derive(Default)]
@@ -40,6 +79,9 @@ struct Kept {
     /// How many of the blocks had settled at the last update: those never change till a rebuild.
     settled: usize,
     drawn: Vec<Drawn>,
+    /// The blocks as they're shown, runs of calls folded (history::grouped), and the column's items for them.
+    shown: Vec<Arc<ChatBlock>>,
+    items: Vec<Item>,
     next_key: u64,
 }
 
@@ -57,7 +99,9 @@ pub fn ChatPane() -> impl IntoView {
         chat
     });
     let kept = StoredValue::new(Kept::default());
-    let blocks = RwSignal::new(Vec::<Drawn>::new());
+    let blocks = RwSignal::new(Vec::<Item>::new());
+    let cards = Cards::new(&shell);
+    provide_context(cards);
     {
         let shell = shell.clone();
         Effect::new(move |_| {
@@ -70,7 +114,33 @@ pub fn ChatPane() -> impl IntoView {
                     .unwrap_or(false)
             });
             if updated {
-                blocks.set(kept.with_value(|kept| kept.drawn.clone()));
+                blocks.set(kept.with_value(|kept| kept.items.clone()));
+                cards.published.set(kept.with_value(|kept| {
+                    let of = |(id, info): &(Option<String>, client_core::side_panel::artifacts::Artifact)| Some((id.clone()?, (info.title(), info.url.clone())));
+                    kept.history.publications.values().filter_map(of).collect()
+                }));
+            }
+        });
+    }
+    // (what its agent asks, opened where it's asked, and the asks no call shown waits on)
+    Effect::new(move |_| {
+        blocks.track();
+        cards.asks.with(|asks| kept.with_value(|kept| cards.take_asks(&kept.shown, asks)));
+    });
+    let unplaced = Memo::new(move |_| {
+        blocks.track();
+        cards.asks.with(|asks| kept.with_value(|kept| client_core::tool_view::unplaced_asks(&kept.shown, asks).into_iter().cloned().collect::<Vec<_>>()))
+    });
+    {
+        let shell = shell.clone();
+        Effect::new(move |_| {
+            blocks.track();
+            let cut = cards.chat.get().and_then(|c| shell.read(|app| {
+                let session = app.session(&c)?;
+                Some(kept.with_value(|kept| kept.history.cut_tasks(session)))
+            })).unwrap_or_default();
+            if cards.cut.with_untracked(|was| *was != cut) {
+                cards.cut.set(cut);
             }
         });
     }
@@ -111,15 +181,16 @@ pub fn ChatPane() -> impl IntoView {
                         <crate::outgoing::Unsent messages=unsent/>
                     </div>
                 </div>
+                <crate::askcards::Unplaced asks=unplaced/>
                 <ChatComposer/>
             </Show>
         </section>
     }
 }
 
-/// One run of RUN blocks, redrawn only when a block in it changes.
+/// One run of RUN items, redrawn only when an item in it changes.
 #[component]
-fn Run(run: usize, blocks: RwSignal<Vec<Drawn>>) -> impl IntoView {
+fn Run(run: usize, blocks: RwSignal<Vec<Item>>) -> impl IntoView {
     let part = Memo::new(move |_| {
         blocks.with(|blocks| {
             let start = (run * RUN).min(blocks.len());
@@ -129,7 +200,10 @@ fn Run(run: usize, blocks: RwSignal<Vec<Drawn>>) -> impl IntoView {
     // (a run of its own box, so the browser lays out and paints only the runs in view)
     view! {
         <div class="run">
-            <For each=move || part.get() key=|drawn| drawn.0 children=|drawn| draw_block(&drawn.1)/>
+            <For each=move || part.get() key=Item::key children=|item| match item {
+                Item::One(drawn) => draw_block(&drawn.block),
+                Item::Run { id, calls, .. } => view! { <RunCard id=id calls=calls/> }.into_any(),
+            }/>
         </div>
     }
 }
@@ -163,11 +237,12 @@ fn take_in(
     }
     let history = &kept.history;
     // Blocks that had settled keep their keys (and their DOM) unless the transcript was read again from the start.
-    // A tool call still waiting on its result isn't settled: its result fills it in later, so it's drawn again then.
+    // A call still waiting on its result, or gone on in the background, isn't settled: what it comes to fills it in
+    // later. Those after it that haven't changed keep theirs all the same.
     let waiting = kept
         .drawn
         .iter()
-        .position(|Drawn(_, block)| matches!(block.as_ref(), ChatBlock::Tool(tool) if tool.output.is_none()))
+        .position(|d| matches!(d.block.as_ref(), ChatBlock::Tool(tool) if tool.output.is_none() || tool.in_background()))
         .unwrap_or(usize::MAX);
     let keep = if history.rebuilds != kept.rebuilds {
         0
@@ -179,24 +254,108 @@ fn take_in(
     };
     kept.rebuilds = history.rebuilds;
     kept.settled = history.settled();
-    kept.drawn.truncate(keep);
-    for block in &history.blocks[keep..] {
-        kept.next_key += 1;
-        kept.drawn
-            .push(Drawn(kept.next_key, Arc::new(block.clone())));
+    let before = kept.drawn.split_off(keep);
+    for (n, block) in history.blocks[keep..].iter().enumerate() {
+        let same = before.get(n).filter(|was| was.block.as_ref() == block).cloned();
+        kept.drawn.push(same.unwrap_or_else(|| {
+            kept.next_key += 1;
+            Drawn { key: kept.next_key, block: Arc::new(block.clone()) }
+        }));
     }
+    fold(kept);
     true
 }
 
-/// Pictures sent to the chat.
-fn sent(pictures: &[client_core::history::ToolImage]) -> Vec<impl IntoView + use<>> {
-    pictures
-        .iter()
-        .map(|p| {
-            let src = format!("data:{};base64,{}", p.media_type, STANDARD.encode(&p.data[..]));
-            view! { <img src=src alt=""/> }
+/// The column's items for the blocks drawn: a run that was there keeps its item, given its calls as they are now.
+fn fold(kept: &mut Kept) {
+    let blocks: Vec<_> = kept.drawn.iter().map(|d| d.block.clone()).collect();
+    kept.shown = grouped(&blocks, &kept.shown);
+    let mut runs: HashMap<String, Item> = std::mem::take(&mut kept.items)
+        .into_iter()
+        .filter_map(|item| match &item {
+            Item::Run { id, .. } => Some((id.clone(), item)),
+            Item::One(_) => None,
         })
-        .collect()
+        .collect();
+    let mut drawn = kept.drawn.iter().cloned();
+    for block in &kept.shown {
+        let ChatBlock::Tools(run) = block.as_ref() else {
+            kept.items.extend(drawn.next().map(Item::One));
+            continue;
+        };
+        let now: Vec<Drawn> = drawn.by_ref().take(run.0.len()).collect();
+        let id = client_core::tool_view::run_key(run);
+        let item = match runs.remove(&id) {
+            Some(item) => {
+                if let Item::Run { calls, .. } = &item
+                    && calls.with_untracked(|was| *was != now)
+                {
+                    calls.set(now);
+                }
+                item
+            }
+            None => {
+                kept.next_key += 1;
+                Item::Run { key: kept.next_key, id, calls: ArcRwSignal::new(now) }
+            }
+        };
+        kept.items.push(item);
+    }
+}
+
+/// A line of Claude Code's own: a link to what was published, or, Claude not trusting the chat's folder, Trust This
+/// Folder beside it, and once it's trusted, that said instead.
+#[component]
+fn NoteLine(note: Note) -> impl IntoView {
+    let (shell, cards) = (shell(), cards());
+    let said = note.text.clone();
+    if let Some(url) = note.artifact_url.filter(|url| safe_link(url)) {
+        return view! {
+            <div class="message sysnote"><a href=url target="_blank" rel="noopener noreferrer">{said}</a></div>
+        }
+        .into_any();
+    }
+    let Some(ask) = note.trust else {
+        return view! { <div class="message sysnote">{said}</div> }.into_any();
+    };
+    let host = cards.chat.get_untracked().map(|c| c.host).unwrap_or_default();
+    let key = (host, ask.folder.clone());
+    let about = format!("trust:{}:{}", key.0, key.1);
+    let state = {
+        let key = key.clone();
+        Memo::new(move |_| cards.trusted.with(|t| t.get(&key).copied()))
+    };
+    let trust = {
+        let about = about.clone();
+        move |_| {
+            let Some(chat) = cards.chat.get_untracked() else { return };
+            let Some(client) = shell.network.client(&chat.host) else { return };
+            cards.trouble.update(|t| { t.remove(&about); });
+            cards.trusted.update(|t| { t.insert(key.clone(), false); });
+            let (key, ask, about) = (key.clone(), ask.clone(), about.clone());
+            leptos::task::spawn_local(async move {
+                match client.trust_folder(&chat.id, &ask.folder, &ask.config).await {
+                    Ok(()) => cards.trusted.update(|t| { t.insert(key, true); }),
+                    Err(why) => {
+                        cards.trusted.update(|t| { t.remove(&key); });
+                        cards.tell(about, why.to_string());
+                    }
+                }
+            });
+        }
+    };
+    let trust = StoredValue::new(trust);
+    view! {
+        <div class="message sysnote">
+            <span>{move || if state.get() == Some(true) { say("chat_notes.trusted_next", &[]) } else { said.clone() }}</span>
+            <Show when=move || state.get() != Some(true)>
+                <button type="button" class="flat note-button" disabled=move || state.get() == Some(false)
+                    on:click=move |e| trust.with_value(|t| t(e))>{say("chat_notes.trust", &[])}</button>
+            </Show>
+            {cards.trouble_line(about)}
+        </div>
+    }
+    .into_any()
 }
 
 fn draw_block(block: &ChatBlock) -> AnyView {
@@ -204,7 +363,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
         ChatBlock::StartPrompt { text, images } => view! {
             <div class="message start-prompt">
                 <div class="dim caption">{say("chat_turns.started_with_prompt", &[])}</div>
-                {(!images.is_empty()).then(|| view! { <div class="sent-pictures">{sent(images)}</div> })}
+                {(!images.is_empty()).then(|| view! { <div class="sent-pictures"><Pictures pictures=images.clone() alt=""/></div> })}
                 <Markdown source=text.clone()/>
                 <hr/>
             </div>
@@ -240,26 +399,14 @@ fn draw_block(block: &ChatBlock) -> AnyView {
                 None => view! { <div class="message error api-error">{text.clone()}</div> }.into_any(),
             }
         }
-        ChatBlock::Note(note) => {
-            let said = note.text.clone();
-            match note.artifact_url.clone().filter(|url| crate::markdownview::safe_link(url)) {
-                Some(url) => view! {
-                    <div class="message sysnote"><a href=url target="_blank" rel="noopener noreferrer">{said}</a></div>
-                }
-                .into_any(),
-                None => view! { <div class="message sysnote">{said}</div> }.into_any(),
-            }
-        }
-        ChatBlock::Pictures(pictures) => view! { <div class="message user sent-pictures">{sent(pictures)}</div> }.into_any(),
+        ChatBlock::Note(note) => view! { <NoteLine note=note.clone()/> }.into_any(),
+        ChatBlock::Pictures(pictures) => view! { <div class="message user sent-pictures"><Pictures pictures=pictures.clone() alt=""/></div> }.into_any(),
         ChatBlock::Interrupted => view! {
             <div class="message sysnote">{client_core::copy::say("chat_notes.interrupted", &[])}</div>
         }
         .into_any(),
-        ChatBlock::Tools(tools) => {
-            let line = client_core::history::run_line(tools);
-            let cards: Vec<_> = tools.calls().map(|t| view! { <ToolCard tool=t.clone()/> }).collect();
-            view! { <div class="message tool-group"><details><summary>{line}</summary>{cards}</details></div> }.into_any()
-        }
+        // (folded by the column: RunCard)
+        ChatBlock::Tools(_) => ().into_any(),
         ChatBlock::Fold { title, text } => view! {
             <div class="message"><details><summary class="sysnote">{title.clone()}</summary><Markdown source=text.clone()/></details></div>
         }

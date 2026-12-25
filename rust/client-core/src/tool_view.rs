@@ -638,6 +638,70 @@ pub fn unplaced_asks<'a>(
     asks.iter().filter(|a| !placed.contains(&a.request_id.as_str())).collect()
 }
 
+/// What an ask shown on its own is for: its description or title, else its input as JSON ("" for none).
+pub fn ask_line(ask: &crate::wire::types::Ask) -> String {
+    let Some(input) = ask.input.as_ref().and_then(Option::as_ref).filter(|i| !i.is_empty()) else { return String::new() };
+    let said = input.get("description").or_else(|| input.get("title")).and_then(Value::as_str);
+    said.map_or_else(|| serde_json::to_string(input).unwrap_or_default(), str::to_owned)
+}
+
+/// What's open in the chat's cards: (a call's id or a run's key, its output rather than its input).
+pub type Disclosed = BTreeSet<(String, bool)>;
+
+/// Opens what a call asking the person waits on, as its ask comes: the run it's in, left open once it's answered; and
+/// what it would run, to judge it, once (closed again by you, it stays closed), folded again when it's answered unless
+/// you'd opened it. `opened`: the calls opened so, each by this (true) or by you before. Gives the blocks that changed.
+pub fn open_asked(
+    blocks: &[std::sync::Arc<crate::history::ChatBlock>],
+    asks: &[crate::wire::types::Ask],
+    disclosed: &mut Disclosed,
+    opened: &mut std::collections::HashMap<String, bool>,
+) -> BTreeSet<usize> {
+    use crate::history::ChatBlock;
+    let mut changed = BTreeSet::new();
+    if asks.is_empty() && opened.is_empty() {
+        return changed;
+    }
+    // (the calls shown, by id, and their blocks: only theirs are folded again, another chat's left as they are)
+    let mut rows = std::collections::HashMap::new();
+    let mut asking = BTreeSet::new();
+    for (ix, block) in blocks.iter().enumerate() {
+        let (run, calls): (Option<String>, Vec<&ToolCall>) = match block.as_ref() {
+            ChatBlock::Tools(run) => (Some(run_key(run)), run.calls().collect()),
+            ChatBlock::Tool(t) => (None, vec![t]),
+            _ => continue,
+        };
+        for t in calls {
+            rows.insert(t.id.as_str(), ix);
+            let permission = ask_for(t, asks).is_some();
+            if (permission || question_ask_for(t, asks).is_some())
+                && let Some(key) = &run
+                && disclosed.insert((key.clone(), false))
+            {
+                changed.insert(ix);
+            }
+            if permission && !input_redundant(t) {
+                asking.insert(t.id.as_str());
+                if !opened.contains_key(&t.id) {
+                    let ours = disclosed.insert((t.id.clone(), false));
+                    opened.insert(t.id.clone(), ours);
+                    if ours {
+                        changed.insert(ix);
+                    }
+                }
+            }
+        }
+    }
+    opened.retain(|id, ours| {
+        let Some(ix) = rows.get(id.as_str()).filter(|_| !asking.contains(id.as_str())) else { return true };
+        if *ours && disclosed.remove(&(id.clone(), false)) {
+            changed.insert(*ix);
+        }
+        false
+    });
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,6 +837,39 @@ mod tests {
         assert_eq!(ask_for(calls[1], &asks).unwrap().request_id, "m");
         assert_eq!(tool_label(&calls[1].name), "Mesh / Call operation");
         assert!(unplaced_asks(&shown, &asks).is_empty());
+    }
+
+    #[test]
+    fn a_call_that_asks_is_opened_once_and_folded_when_answered() {
+        use crate::history::{ChatBlock, grouped};
+        use std::sync::Arc;
+        let running = |id: &str| {
+            let input = serde_json::json!({"command": format!("run {id}")});
+            Arc::new(ChatBlock::Tool(ToolCall { id: id.into(), ended: false, ..call("Bash", input) }))
+        };
+        let shown = grouped(&[running("a"), running("b")], &[]);
+        let asks: Vec<crate::wire::types::Ask> =
+            serde_json::from_value(serde_json::json!([{"request_id": "r", "tool": "Bash", "input": {"command": "run b"}}])).unwrap();
+        let (mut disclosed, mut opened) = (Disclosed::new(), std::collections::HashMap::new());
+        let run = ("run:a".to_owned(), false);
+        let b = ("b".to_owned(), false);
+        assert_eq!(open_asked(&shown, &asks, &mut disclosed, &mut opened).len(), 1);
+        assert_eq!(disclosed, Disclosed::from([run.clone(), b.clone()]));
+        // (closed by you, it stays closed)
+        disclosed.remove(&b);
+        assert!(open_asked(&shown, &asks, &mut disclosed, &mut opened).is_empty());
+        assert!(!disclosed.contains(&b));
+        disclosed.insert(b.clone());
+        // (another chat's blocks shown meanwhile: this one's left as it is)
+        open_asked(&[], &[], &mut disclosed, &mut opened);
+        assert!(disclosed.contains(&b));
+        open_asked(&shown, &[], &mut disclosed, &mut opened);
+        assert_eq!(disclosed, Disclosed::from([run.clone()]));
+        // (opened by you before it asked: left open after)
+        disclosed.insert(b.clone());
+        open_asked(&shown, &asks, &mut disclosed, &mut opened);
+        open_asked(&shown, &[], &mut disclosed, &mut opened);
+        assert_eq!(disclosed, Disclosed::from([run, b]));
     }
 
     #[test]

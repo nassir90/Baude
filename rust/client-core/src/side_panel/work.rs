@@ -15,7 +15,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{
     Integer,
     types::{
-        File, ReadFile, ReadFileOp, Session, Subagents as SubagentsRequest,
+        Session, Subagents as SubagentsRequest,
         SubagentsOp, SubagentsReply,
     },
 };
@@ -1272,46 +1272,13 @@ impl Part {
     }
 }
 
-/// The last 6000 bytes of a process's output, through its host (read_file), else from this machine.
+/// The last 6000 bytes of a process's output, through its host (told::output_tail), else from this machine.
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
-    const LIMIT: u64 = 6000;
-    if let Some(client) = client {
-        let read = async |offset: u64, limit: u64| -> Result<File, Error> {
-            let ask = ReadFile {
-                op: ReadFileOp::Value,
-                req: None,
-                trace: None,
-                path: Some(path.to_owned()),
-                limit: Some(Integer::from(limit as i64)),
-                offset: Some(Integer::from(offset as i64)),
-                session: Some(session.to_owned()),
-            };
-            client.call(&ask).await
-        };
-        if let Ok(first) = read(0, 1).await
-            && first.error.is_none()
-        {
-            let size = first
-                .size
-                .as_ref()
-                .and_then(|n| n.as_i64())
-                .unwrap_or(0)
-                .max(0) as u64;
-            let from = size.saturating_sub(LIMIT);
-            if let Ok(reply) = read(from, LIMIT).await {
-                let data = STANDARD
-                    .decode(reply.data.as_deref().unwrap_or(""))
-                    .unwrap_or_default();
-                let text = String::from_utf8_lossy(&data).into_owned();
-                return if from > 0 {
-                    format!("… {text}")
-                } else {
-                    text
-                };
-            }
-        }
-    }
-    local_tail(path, LIMIT)
+    let told = match client {
+        Some(client) => super::told::output_tail(client, session, path).await,
+        None => None,
+    };
+    told.unwrap_or_else(|| local_tail(path, super::told::TAIL))
 }
 
 fn local_tail(path: &str, limit: u64) -> String {

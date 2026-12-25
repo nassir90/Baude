@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap};
 
-use client_core::{copy::say, wire::types::InboxPicture};
+use client_core::{copy::say, history::ToolImage, wire::types::InboxPicture};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{app::shell, widgets::IconButton};
@@ -86,6 +86,7 @@ pub fn AskPicture(source: PictureSource, name: String, alt: String) -> impl Into
         .unwrap_or_else(|| "16 / 10".into());
     let large = RwSignal::new(false);
     let label = alt.clone();
+    let count = source.pictures.len();
     let start = source
         .pictures
         .iter()
@@ -113,34 +114,48 @@ pub fn AskPicture(source: PictureSource, name: String, alt: String) -> impl Into
             }}
         </span>
         <Show when=move || large.get()>
-            <Lightbox source=source.clone() start=start on_close=move || large.set(false)/>
+            {
+                let source = source.clone();
+                let at = move |n: usize| {
+                    let p = source.pictures.get(n)?.clone();
+                    let (url, _) = media(&source, &p.name);
+                    Some(Large { url: url.into(), video: p.mime.starts_with("video/"), alt: p.name })
+                };
+                view! { <Lightbox count=count at=at start=start on_close=move || large.set(false)/> }
+            }
         </Show>
     }
 }
 
-/// The large view: one of an ask's pictures or videos at a time, ← and → (or its arrows)
-/// stepping through them, Escape or a click away closing it.
+/// One picture or video in the large view: its URL once it's come.
+struct Large {
+    url: Signal<Option<String>>,
+    video: bool,
+    alt: String,
+}
+
+/// The large view: one of `count` pictures or videos at a time (`at`), ← and → (or its arrows) stepping through them,
+/// Escape or a click away closing it.
 #[component]
 fn Lightbox(
-    source: PictureSource,
+    count: usize,
+    at: impl Fn(usize) -> Option<Large> + Send + Sync + 'static,
     start: usize,
     on_close: impl Fn() + Clone + Send + Sync + 'static,
 ) -> impl IntoView {
-    let count = source.pictures.len().max(1);
-    let at = RwSignal::new(start);
+    let count = count.max(1);
+    let showing = RwSignal::new(start);
     let close = on_close.clone();
     let step =
-        move |by: isize| at.update(|a| *a = (*a as isize + by).rem_euclid(count as isize) as usize);
+        move |by: isize| showing.update(|a| *a = (*a as isize + by).rem_euclid(count as isize) as usize);
     let shown = move || {
-        let p = source.pictures.get(at.get())?.clone();
-        let (url, _) = media(&source, &p.name);
-        let video = p.mime.starts_with("video/");
+        let Large { url, video, alt } = at(showing.get())?;
         Some(move || {
             let src = url.get().unwrap_or_default();
             if video {
                 view! { <video src=src controls=true autoplay=true r#loop=true playsinline=true on:click=|e| e.stop_propagation()></video> }.into_any()
             } else {
-                view! { <img src=src alt=p.name.clone() on:click=|e| e.stop_propagation()/> }
+                view! { <img src=src alt=alt.clone() on:click=|e| e.stop_propagation()/> }
                     .into_any()
             }
         })
@@ -172,6 +187,39 @@ fn Lightbox(
             })}
             <IconButton icon="window-close-symbolic" tip=say("common.close", &[]) class="lightbox-close" on_click=on_close/>
         </div>
+    }
+}
+
+/// The pictures a transcript carries (a tool's result's, or sent with a message), each opened large by a click among
+/// them; `alt` names them.
+#[component]
+pub fn Pictures(pictures: Vec<ToolImage>, #[prop(into)] alt: String) -> impl IntoView {
+    // (their URLs let go of with them: a long chat's pictures aren't held for the page's life)
+    let urls: Vec<Option<String>> = pictures.iter().map(|p| object_url(&p.media_type, &p.data)).collect();
+    let made = urls.clone();
+    on_cleanup(move || {
+        for url in made.iter().flatten() {
+            let _ = web_sys::Url::revoke_object_url(url);
+        }
+    });
+    let large = RwSignal::new(None::<usize>);
+    let label = if alt.is_empty() { say("inbox.picture", &[]) } else { alt };
+    let buttons = urls.iter().enumerate().filter_map(|(n, url)| {
+        let (src, label) = (url.clone()?, label.clone());
+        Some(view! {
+            <button type="button" class="picture-button" title=label.clone() aria-label=label on:click=move |_| large.set(Some(n))>
+                <img src=src alt=""/>
+            </button>
+        })
+    }).collect_view();
+    view! {
+        {buttons}
+        {move || large.get().map(|start| {
+            let (urls, label) = (urls.clone(), label.clone());
+            let count = urls.len();
+            let at = move |n: usize| Some(Large { url: Signal::stored(urls.get(n)?.clone()), video: false, alt: label.clone() });
+            view! { <Lightbox count=count at=at start=start on_close=move || large.set(None)/> }
+        })}
     }
 }
 

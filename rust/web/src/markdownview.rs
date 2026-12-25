@@ -2,13 +2,12 @@
 //! emphasis, built as DOM elements, never as HTML text, so a transcript can't put markup or script on the page.
 //! Raw HTML in the source is shown as the text it is.
 
-use client_core::copy::say;
 use leptos::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::{
+    codebox::code_box,
     imageviews::{AskPicture, PictureSource},
-    widgets::IconButton,
 };
 
 enum Node {
@@ -159,7 +158,7 @@ fn draw_one(node: Node, top: usize) -> AnyView {
                 }
             }
             Element::Quote => view! { <blockquote>{draw(children, top)}</blockquote> }.into_any(),
-            Element::CodeBlock(lang) => code_block(&lang, text_of(&children)).into_any(),
+            Element::CodeBlock(lang) => code_box(&lang, text_of(&children), true).into_any(),
             Element::List(Some(start)) => {
                 view! { <ol start=start>{draw(children, top)}</ol> }.into_any()
             }
@@ -192,32 +191,6 @@ fn draw_one(node: Node, top: usize) -> AnyView {
             Element::Cell => view! { <td>{draw(children, top)}</td> }.into_any(),
             Element::Other => draw(children, top).into_any(),
         },
-    }
-}
-
-/// A block of code: monospace, scrolling sideways, its language and a copy button in its
-/// corner.
-pub fn code_block(language: &str, code: String) -> impl IntoView {
-    let language = (!language.is_empty()).then(|| language.to_owned());
-    let label = language.clone();
-    let text = code.clone();
-    let copy = move || {
-        if let Some(window) = web_sys::window() {
-            let written = window.navigator().clipboard().write_text(&text);
-            // (refused when the page isn't focused: nothing to say, as on the desktop)
-            leptos::task::spawn_local(async move {
-                let _ = wasm_bindgen_futures::JsFuture::from(written).await;
-            });
-        }
-    };
-    view! {
-        <div class="code-wrap">
-            <pre class="code-block" aria-label=label tabindex="0"><code>{code}</code></pre>
-            <div class="code-tools">
-                {language.map(|language| view! { <span class="code-language" aria-hidden="true">{language}</span> })}
-                <IconButton icon="edit-copy-symbolic" tip=say("common.copy", &[]) on_click=copy/>
-            </div>
-        </div>
     }
 }
 

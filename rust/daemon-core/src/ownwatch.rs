@@ -5,6 +5,9 @@
 //! - each wire op's handling: counted and timed (kind "op");
 //! - the server's lock: how long each place that takes it waited for it and held it (kind "function");
 //! - while line profiling's on (Unix): where this code spends its CPU, sampled, as profile rows every PROFILE_S.
+//!
+//! A released build carries no line tables (macOS leaves them in the build's object files, Linux's are stripped), but
+//! its symbol table names every function: a frame there is its function alone (BaudeInternal#821).
 
 use std::{
     collections::HashMap,
@@ -99,22 +102,76 @@ fn function(name: &str) -> String {
     }
 }
 
-/// This code's frames of the current stack, outermost first: (file, line, function).
-fn stack() -> Vec<(String, u32, String)> {
+/// Whether a function is this code's, by its name alone: its crate is one of rust/'s (its own, its type's or its
+/// trait's: `<daemon_core::server::Server>::op`, `<alloc::vec::Vec<u8> as baude_wire::Told>::tell`).
+fn our_function(name: &str) -> bool {
+    let crate_is_ours = |path: &str| {
+        let path = path.trim_start_matches(['<', '&', '*', '(', '[']);
+        let path = ["mut ", "const ", "dyn "].iter().fold(path, |p, word| p.strip_prefix(word).unwrap_or(p));
+        path.split_once("::").is_some_and(|(krate, _)| krate == "daemon_core" || krate.starts_with("baude_"))
+    };
+    crate_is_ours(name) || of_trait(name).is_some_and(crate_is_ours)
+}
+
+/// The trait of `<type as trait>::function`, its name on: the ` as ` that's in no type's own <>.
+fn of_trait(name: &str) -> Option<&str> {
+    let mut depth = 0;
+    for (i, c) in name.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if !name[..i].ends_with('-') => depth -= 1, // (not a -> of a fn type)
+            ' ' if depth == 1 => {
+                if let Some(of) = name[i..].strip_prefix(" as ") {
+                    return Some(of);
+                }
+            }
+            _ => {}
+        }
+        if depth == 0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// A frame of this code's: its file and line where the build says them, and its function.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Frame {
+    at: Option<(String, u32)>,
+    function: String,
+}
+
+impl Frame {
+    /// None: not this code's. One with no file or line is by its function's name.
+    fn of(file: Option<&Path>, line: Option<u32>, name: &str) -> Option<Self> {
+        let function = function(name);
+        match (file, line) {
+            (Some(file), Some(line)) => Some(Self { at: Some((ours(file)?, line)), function }),
+            _ => our_function(&function).then_some(Self { at: None, function }),
+        }
+    }
+}
+
+/// As an error's stack has it: "file:line function", or the function alone.
+impl std::fmt::Display for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some((file, line)) = &self.at {
+            write!(f, "{file}:{line} ")?;
+        }
+        f.write_str(&self.function)
+    }
+}
+
+/// This code's frames of the current stack, outermost first.
+fn stack() -> Vec<Frame> {
     let mut out = Vec::new();
     for frame in backtrace::Backtrace::new().frames() {
         for sym in frame.symbols() {
-            let (Some(file), Some(line)) = (sym.filename(), sym.lineno()) else {
-                continue;
-            };
-            if let Some(file) = ours(file) {
-                let name = sym
-                    .name()
-                    .map(|n| function(&format!("{n:#}")))
-                    .unwrap_or_default();
-                if !name.starts_with("daemon_core::ownwatch::") {
-                    out.push((file, line, name));
-                }
+            let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
+            if let Some(frame) = Frame::of(sym.filename(), sym.lineno(), &name)
+                && !frame.function.starts_with("daemon_core::ownwatch::")
+            {
+                out.push(frame);
             }
         }
     }
@@ -166,24 +223,27 @@ fn panic_error(info: &std::panic::PanicHookInfo<'_>) -> wire::TelemetryError {
     };
     let frames = stack();
     // (where it panicked: the place it names if that's this code's, else the innermost of this code's frames)
-    let at = info
-        .location()
-        .and_then(|l| ours(Path::new(l.file())).map(|f| (f, l.line())))
-        .map(|(file, line)| {
-            let name = frames
+    let place = info.location().and_then(|l| ours(Path::new(l.file())).map(|f| (f, l.line())));
+    let at = match place {
+        Some((file, line)) => {
+            // (its function: the innermost in that file, or the innermost at all in a build that doesn't say files)
+            let function = frames
                 .iter()
                 .rev()
-                .find(|(f, _, _)| *f == file)
-                .map(|(_, _, n)| n.clone());
-            (file, line, name.unwrap_or_default())
-        })
-        .or_else(|| frames.last().cloned());
+                .find(|f| f.at.as_ref().is_none_or(|(of, _)| *of == file))
+                .map(|f| f.function.clone())
+                .unwrap_or_default();
+            Some(Frame { at: Some((file, line)), function })
+        }
+        None => frames.last().cloned(),
+    };
     let thread = std::thread::current()
         .name()
         .unwrap_or("unnamed")
         .to_owned();
     let fingerprint = match &at {
-        Some((file, _, name)) => format!("{kind_name}:panic@{file}:{name}"),
+        Some(Frame { at: Some((file, _)), function }) => format!("{kind_name}:panic@{file}:{function}"),
+        Some(Frame { at: None, function }) => format!("{kind_name}:panic@{function}"),
         None => format!("{kind_name}:panic"),
     };
     let mut err = crate::telemetry::own_error(kind, "panic", format!("{message} (thread {thread})"), fingerprint);
@@ -193,15 +253,13 @@ fn panic_error(info: &std::panic::PanicHookInfo<'_>) -> wire::TelemetryError {
             .rev()
             .take(STACK_MAX)
             .rev()
-            .map(|(f, l, n)| format!("{f}:{l} {n}"))
+            .map(Frame::to_string)
             .collect(),
     );
-    let (file, line, function) = match at {
-        Some((file, line, name)) => (Some(file), Some(i64::from(line).into()), Some(name)),
-        None => (None, None, None),
-    };
+    let (place, function) = at.map_or((None, None), |f| (f.at, Some(f.function)));
+    let (file, line) = place.unzip();
     err.file = Some(file);
-    err.line = Some(line);
+    err.line = Some(line.map(|l| i64::from(l).into()));
     err.function = Some(function);
     err
 }
@@ -465,24 +523,33 @@ pub(crate) fn profile(_t: &Arc<Telemetry>) {}
 #[cfg(not(unix))]
 pub(crate) fn stop_profiling() {}
 
-/// The samples since from as a profile row: each line of this code's (once a sample, with what it called), by how
-/// many samples it was in (hits) and their CPU time (seconds); the most time first.
+/// The samples since from as a profile row.
 #[cfg(unix)]
-fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<baude_wire::types::TelemetryProfile> {
+fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<wire::TelemetryProfile> {
     let report = guard.report().build().ok()?;
+    row_of(
+        report.data.iter().map(|(frames, count)| {
+            let ours = frames
+                .frames
+                .iter()
+                .flatten()
+                .filter_map(|sym| Frame::of(sym.filename.as_deref(), sym.lineno, &sym.name()));
+            (ours, *count as i64)
+        }),
+        from,
+    )
+}
+
+/// Samples (each its frames of this code's, and how many were the same) as a profile row: each line, or each function
+/// where the build says no lines, once a sample, with what it called; by how many samples it was in (hits) and their
+/// CPU time (seconds), the most time first.
+#[cfg(unix)]
+fn row_of<F: Iterator<Item = Frame>>(samples: impl Iterator<Item = (F, i64)>, from: f64) -> Option<wire::TelemetryProfile> {
     let per_sample = 1.0 / f64::from(PROFILE_HZ);
-    let mut lines: HashMap<(String, u32, String), i64> = HashMap::new();
-    for (frames, count) in &report.data {
-        let mut seen = std::collections::HashSet::new();
-        for sym in frames.frames.iter().flatten() {
-            let (Some(file), Some(line)) = (sym.filename.as_deref(), sym.lineno) else {
-                continue;
-            };
-            let Some(file) = ours(file) else { continue };
-            let key = (file, line, function(&sym.name()));
-            if seen.insert(key.clone()) {
-                *lines.entry(key).or_default() += *count as i64;
-            }
+    let mut lines: HashMap<Frame, i64> = HashMap::new();
+    for (frames, count) in samples {
+        for frame in frames.collect::<std::collections::HashSet<_>>() {
+            *lines.entry(frame).or_default() += count;
         }
     }
     if lines.is_empty() {
@@ -491,7 +558,6 @@ fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<baude_wire
     let mut lines: Vec<_> = lines.into_iter().collect();
     lines.sort_by_key(|l| std::cmp::Reverse(l.1));
     lines.truncate(LINES_MAX);
-    use baude_wire::types as wire;
     let number = crate::state::number;
     Some(wire::TelemetryProfile {
         at: number(crate::state::now()),
@@ -499,13 +565,16 @@ fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<baude_wire
         app: wire::TelemetryProfileApp::Host,
         lines: lines
             .into_iter()
-            .map(|((file, line, function), hits)| wire::TelemetryLine {
-                file,
-                line: i64::from(line).into(),
-                function,
-                code: Some(None),
-                hits: hits.into(),
-                seconds: number((hits as f64 * per_sample * 1e6).round() / 1e6),
+            .map(|(Frame { at, function }, hits)| {
+                let (file, line) = at.unwrap_or_default(); // (none: "" and 0, as TelemetryLine says)
+                wire::TelemetryLine {
+                    file,
+                    line: i64::from(line).into(),
+                    function,
+                    code: Some(None),
+                    hits: hits.into(),
+                    seconds: number((hits as f64 * per_sample * 1e6).round() / 1e6),
+                }
             })
             .collect(),
         picked: Some(vec![]),
@@ -548,6 +617,95 @@ mod tests {
             None
         );
         assert_eq!(ours(Path::new("daemon-core/src/../src/server.rs")).as_deref(), Some("rust/daemon-core/src/server.rs"));
+    }
+
+    #[test]
+    fn this_codes_functions_are_known_by_name() {
+        for ours in [
+            "daemon_core::server::dispatch",
+            "baude_daemon::main::{closure#0}",
+            "<daemon_core::server::Server>::dispatch",
+            "<&mut daemon_core::pipe::Reader as std::io::Read>::read",
+            "<alloc::vec::Vec<u8> as baude_wire::Told>::tell",
+            "<fn(u8) -> alloc::vec::Vec<u8> as baude_wire::Told>::tell",
+        ] {
+            assert!(our_function(ours), "{ours}");
+        }
+        for others in [
+            "",
+            "main",
+            "_pthread_start",
+            "core::ptr::drop_in_place::<daemon_core::server::Server>",
+            "<alloc::vec::Vec<baude_wire::types::Chat> as core::clone::Clone>::clone",
+            "<tokio::runtime::Runtime>::block_on::<daemon_core::run::{closure#0}>",
+            "<core::option::Option<<baude_wire::A as serde::B>::C> as serde::D>::e",
+        ] {
+            assert!(!our_function(others), "{others}");
+        }
+    }
+
+    /// The daemon's crates are the ones our_function knows (its names are the workspace's to change).
+    #[test]
+    fn the_workspaces_crates_are_named_as_our_function_has_it() {
+        let toml = std::fs::read_to_string(root().join("rust/daemon-core/Cargo.toml")).unwrap();
+        let ours: Vec<_> = toml
+            .lines()
+            .filter(|l| l.contains("workspace = true"))
+            .filter_map(|l| l.split(['.', ' ', '=']).next())
+            .collect();
+        let workspace = std::fs::read_to_string(root().join("rust/Cargo.toml")).unwrap();
+        for name in ours.iter().filter(|n| workspace.contains(&format!("\n{n} = {{ path = "))) {
+            assert!(our_function(&format!("{}::f", name.replace('-', "_"))), "{name}");
+        }
+    }
+
+    /// BaudeInternal#821: a released build says no files or lines.
+    #[test]
+    fn a_frame_without_a_line_is_its_function() {
+        let frame = Frame::of(None, None, "daemon_core::git::status").unwrap();
+        assert_eq!(frame.to_string(), "daemon_core::git::status");
+        assert_eq!(Frame::of(None, None, "tokio::runtime::park"), None);
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git.rs");
+        let lined = Frame::of(Some(&here), Some(7), "daemon_core::git::status").unwrap();
+        assert_eq!(lined.to_string(), "rust/daemon-core/src/git.rs:7 daemon_core::git::status");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn samples_without_lines_are_kept_by_function() {
+        let f = |name: &str| Frame::of(None, None, name).unwrap();
+        let (run, git, usage) = (f("daemon_core::run"), f("daemon_core::git::status"), f("daemon_core::usage::read"));
+        // (one that calls itself is in its sample once)
+        let samples = [(vec![git.clone(), git, run.clone()], 6), (vec![usage, run], 3)];
+        let row = row_of(samples.into_iter().map(|(f, n)| (f.into_iter(), n)), 1.0).unwrap();
+        let got: Vec<_> = row.lines.iter().map(|l| (l.file.as_str(), l.function.as_str(), l.hits.as_i64().unwrap())).collect();
+        assert_eq!(got, [("", "daemon_core::run", 9), ("", "daemon_core::git::status", 6), ("", "daemon_core::usage::read", 3)]);
+        assert!(row.lines.iter().all(|l| l.line.as_i64() == Some(0)));
+        assert!(row_of(std::iter::empty::<(std::vec::IntoIter<Frame>, i64)>(), 1.0).is_none());
+    }
+
+    /// This process sampled as it works: its function's in the row, with its line if this build says lines, else by
+    /// name. By itself (--ignored): the timer's signal is the whole process's, other tests' too.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run alone: it samples the whole process"]
+    fn a_busy_function_is_in_the_profile() {
+        #[inline(never)]
+        fn busy_for_the_profile(until: Instant) -> u64 {
+            let mut n = 0u64;
+            while Instant::now() < until {
+                n = std::hint::black_box(n.wrapping_mul(31).wrapping_add(7));
+            }
+            n
+        }
+        let guard = pprof::ProfilerGuardBuilder::default().frequency(PROFILE_HZ).build().unwrap();
+        std::hint::black_box(busy_for_the_profile(Instant::now() + Duration::from_secs(2)));
+        let row = profile_row(&guard, 1.0).expect("a row");
+        let line = row.lines.iter().find(|l| l.function.ends_with("busy_for_the_profile")).unwrap_or_else(|| panic!("{:?}", row.lines));
+        println!("{}:{:?} {} {:?} hits", line.file, line.line, line.function, line.hits);
+        assert!(line.hits.as_i64().unwrap() > 50, "{:?}", line.hits);
+        assert_eq!(line.file.is_empty(), line.line.as_i64() == Some(0));
+        assert!(row.lines.iter().all(|l| l.file.is_empty() || l.file.starts_with("rust/")));
     }
 
     /// The panic hook is global: the tests that set it or need it, one at a time.

@@ -45,8 +45,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -643,36 +645,39 @@ private fun RestartSnackbar(restarts: List<Pair<String, Msg.RestartState>>, modi
 /** How long a pending restart's snackbar stays. */
 private const val RESTART_SNACK_MS = 10_000L
 
-/** What a host's pending restart waits for: each chat running a command, each task's
- * run, each agent run there for a chat elsewhere, each terminal there someone's attached to; the restart held while
- * it's shown (restart pause: every app says it's paused), and again once its connection's back. Restart: it restarts
+/** A host's restart, as it says itself (restartOf, the desktop's same dialog): the version waiting, what a restart
+ * waits for or one forced would stop (each chat running a command, each task's run, each agent run there for a chat
+ * elsewhere, each terminal there), and how many chats' turns it cuts short. A pending restart's held while it's shown (restart pause: every app says it's paused), and again once its connection's back. Restart: it restarts
  * once nothing's running; Force Restart: now, what's running stopped. Closed, or gone from the screen otherwise, the
  * pause is let go of (restart free, only while it's still pending: never a restart of its own). See Thread on a row:
  * see(it), the restart held meanwhile (its snackbar says it's paused; Details, this again). */
 @Composable
-fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState? = null,
+fun RestartBlockers(hostId: String, done: () -> Unit,
                     see: ((Msg.RestartBlocker) -> Unit)? = null) {
     val c = LocalBaude.current
     Mesh.tick.value
     val conn = Mesh.conn(hostId)
     val up = conn?.state == "up"
     var held by remember { mutableStateOf(true) } // (false once it's answered, or left to look at a row)
-    LaunchedEffect(hostId, up) { if (up) conn?.request(Msg.Restart(`do` = "pause").json()) {} }
+    val pending = conn?.info?.restart != null
+    LaunchedEffect(hostId, up, pending) { if (up && pending) conn?.request(Msg.Restart(`do` = "pause").json()) {} }
     androidx.compose.runtime.DisposableEffect(hostId) {
         onDispose { if (held && conn?.info?.restart != null) conn.request(Msg.Restart(`do` = "free").json()) {} }
     }
-    val blockers = (conn?.info?.restart ?: initial)?.blockers.orEmpty()
+    val host = Mesh.label(hostId)
+    val said = restartSaid(restartOf(hostId), conn?.info?.restart, host, up)
     fun answer(now: Boolean) {
         held = false
         conn?.request(Msg.Restart(`do` = if (now) "now" else "free").json()) {}
         done()
     }
     AlertDialog(onDismissRequest = { done() }, // (gone from the screen: let go of, above)
-        title = { Text(Wording.Hosts.restartBlockers) },
+        title = { Text(Wording.Hosts.restartHeading(host = host)) },
         text = {
-            Column {
-                if (blockers.isEmpty()) Text(Wording.Hosts.restartNothing, style = Type.body, color = c.dim)
-                for (b in blockers) Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (line in said.lines) Text(line, style = Type.body, color = c.dim, modifier = Modifier.padding(bottom = 8.dp))
+                if (said.rows?.isEmpty() == true) Text(Wording.Hosts.restartNothing, style = Type.body, color = c.dim)
+                for (b in said.rows.orEmpty()) Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     val source = b.host?.ifBlank { null } ?: hostId
                     val s = b.session?.let { Mesh.session(source, it) }
@@ -695,16 +700,18 @@ fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState?
                         else -> Adwaita.UtilitiesTerminal
                         }
                     }, null, tint = if (b.waiting == true) c.warning else c.fg, modifier = Modifier.size(16.dp.icon))
-                    val label = (if (s?.bot != null) chatName(s) else null) ?: b.name?.ifBlank { null } ?: b.what.orEmpty()
-                    Text(label, style = Type.body, color = c.fg, maxLines = 1,
+                    Text(blockerTitle(hostId, b), style = Type.body, color = c.fg, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (see != null && (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty()))
                         Button(Wording.Hosts.seeThread) { held = false; done(); see(b) }
                 }
             }
         },
-        confirmButton = { Button(Wording.SharedSettings.restart, suggested = true) { answer(false) } },
-        dismissButton = { Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
+        confirmButton = {
+            if (said.can) Button(Wording.SharedSettings.restart, suggested = true) { answer(false) }
+            else Button(Wording.Common.cancel) { done() }
+        },
+        dismissButton = { if (said.can) Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
 }
 
 /** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups,

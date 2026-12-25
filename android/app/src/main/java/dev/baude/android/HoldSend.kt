@@ -2,7 +2,6 @@ package dev.baude.android
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,8 +28,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -89,7 +92,6 @@ internal fun HoldSend(
     icon: androidx.compose.ui.graphics.vector.ImageVector = Adwaita.Return,
     tap: () -> Unit = { input.submit() },
 ) {
-    input.active?.let { return DictatingChip(it) }
     val click by androidx.compose.runtime.rememberUpdatedState(tap)
     val onPress by androidx.compose.runtime.rememberUpdatedState(pressed)
     fun tierOf(ms: Long) = Hold.of(ms).let { if (it == Hold.Call && !canCall) Hold.Configure else it }
@@ -150,34 +152,59 @@ internal fun HoldSend(
     }
 }
 
-/** Pause and Stop keep the draft. Only Send submits it. */
+/** The dictation's microphone, where the box's own button is at rest, as the desktop's: dim till it's open, then in the
+ * accent. A tap turns it off and keeps the draft; held, it's paused, and a tap goes on. */
 @Composable
-internal fun DictatingChip(d: Dictation, draftOnly: Boolean = false) {
+internal fun DictatingMic(d: Dictation) {
     val c = LocalBaude.current
-    Row(Modifier.height(Gap.composerButton).clip(RoundedCornerShape(8.dp)).background(c.accentBg.copy(alpha = 0.14f)),
-        verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.fillMaxHeight().clickable(onClickLabel = if (d.paused) "Resume dictation" else "Pause dictation") {
-            d.togglePause()
-        }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(if (d.paused) Adwaita.MediaPlaybackStart else Adwaita.AudioInputMicrophone,
-                null, tint = c.accent, modifier = Modifier.size(18.dp.icon))
-            Text(if (d.paused) "Resume" else "Pause", style = Type.caption, color = c.accent, maxLines = 1)
+    val ink = if (d.receiving) c.accent else c.dim
+    BoxButton(Adwaita.AudioInputMicrophone, if (d.paused) "Resume dictation" else "Stop dictating",
+        ink, (if (d.receiving) c.accentBg else c.dim).copy(alpha = 0.14f),
+        hold = if (d.paused) "Stop dictating" to { d.stop() } else "Pause dictation" to { d.togglePause() }) {
+        if (d.paused) d.togglePause() else d.stop()
+    }
+}
+
+/** One of a box's square buttons, with something else on holding it. */
+@Composable
+internal fun BoxButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, ink: Color, fill: Color,
+                       enabled: Boolean = true, hold: Pair<String, () -> Unit>? = null, tap: () -> Unit) {
+    val click by androidx.compose.runtime.rememberUpdatedState(tap)
+    val held by androidx.compose.runtime.rememberUpdatedState(hold)
+    Box(Modifier.size(Gap.composerButton).clip(RoundedCornerShape(8.dp)).background(fill).alpha(if (enabled) 1f else 0.4f)
+        .semantics {
+            contentDescription = label
+            onClick(label) { if (enabled) click(); enabled }
+            hold?.let { (name, _) -> onLongClick(name) { if (enabled) held?.second?.invoke(); enabled } }
         }
-        if (!draftOnly) {
-            Box(Modifier.size(Gap.composerButton)
-                .semantics {
-                    contentDescription = Wording.Common.send
-                    onClick(Wording.Common.send) { d.submit(); true }
-                    onLongClick("Send now") { d.submit(true); true }
-                }
-                .pointerInput(d) { detectTapGestures(onTap = { d.submit() }, onLongPress = { d.submit(true) }) },
-                contentAlignment = Alignment.Center) {
-                Icon(Adwaita.Return, null, tint = c.accent, modifier = Modifier.size(18.dp.icon))
-            }
-        }
-        Box(Modifier.size(Gap.composerButton).clickable { d.cancel() }, contentAlignment = Alignment.Center) {
-            Icon(Adwaita.WindowClose, "Stop dictating", tint = c.accent, modifier = Modifier.size(14.dp.icon))
-        }
+        .pointerInput(enabled) {
+            if (enabled) detectTapGestures(onTap = { click() }, onLongPress = { held?.second?.invoke() })
+        }, contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp.icon))
+    }
+}
+
+/** A box's buttons, always [places] wide to the text beside them, whatever voice is doing: a held key's chip opens over
+ * the text's end, never moving it (BaudeInternal#806). spill: how far over it, in px. */
+@Composable
+internal fun BoxButtons(places: Int, spill: (Int) -> Unit, content: @Composable () -> Unit) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val room = Gap.composerButton * places + 4.dp * (places - 1)
+    Box(Modifier.width(room).height(Gap.composerButton), contentAlignment = Alignment.CenterEnd) {
+        Row(Modifier.wrapContentWidth(Alignment.End, unbounded = true)
+            .onSizeChanged { spill((it.width - with(density) { room.roundToPx() }).coerceAtLeast(0)) },
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) { content() }
+    }
+}
+
+/** The text beside [BoxButtons], not drawn where a held key's chip is over it. */
+internal fun Modifier.under(spill: () -> Int, centred: Boolean = false) = drawWithContent {
+    val over = spill()
+    if (over == 0) return@drawWithContent drawContent()
+    val tall = Gap.composerButton.toPx()
+    val top = if (centred) (size.height - tall) / 2 else size.height - tall
+    // (the gap between the buttons and the text, kept beside the chip too)
+    clipRect(size.width - over, top, size.width + 4.dp.toPx(), top + tall, androidx.compose.ui.graphics.ClipOp.Difference) {
+        this@drawWithContent.drawContent()
     }
 }

@@ -111,6 +111,7 @@ internal fun rememberVoiceInput(
     }
     val through = Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: settings?.hostId.orEmpty()
     fun start(action: Hold) {
+        input.active?.flush()
         if (action == Hold.Dictate) Dictation(input).start()
         else if (action == Hold.Call && settings != null && follows) Voice.start(ctx, settings, through)
         restoreFocus()

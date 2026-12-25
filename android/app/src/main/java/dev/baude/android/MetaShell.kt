@@ -98,6 +98,7 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
     val reply = Meta.chat.lines.lastOrNull { it.kind == "bot" }?.text
     var more by remember { mutableStateOf(false) }
     var text by MetaShell.draft
+    var spill by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var pulled by remember { mutableFloatStateOf(0f) } // (px: dragged, up negative)
     val far = with(LocalDensity.current) { 96.dp.toPx() }
     val focus = remember { FocusRequester() }
@@ -153,7 +154,7 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
             .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Adwaita.Meta, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
-                Box(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f).under({ spill }, centred = true)) {
                     val sent = MetaShell.sent.value
                     if (text.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (working && sent != null) sent else Wording.MetaShell.ask, style = Type.body, color = c.dim,
@@ -170,10 +171,12 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
                             } else false
                         })
                 }
-                if (voice.active == null) HoldSend(voice, enabled = text.isNotBlank() && Meta.host.value != null,
-                    tint = c.fg, fill = c.fg.copy(alpha = 0.10f))
+                BoxButtons(1, { spill = it }) {
+                    voice.active?.takeIf { it.listening }?.let { return@BoxButtons DictatingMic(it) }
+                    HoldSend(voice, enabled = text.isNotBlank() && Meta.host.value != null && voice.active?.sending != true,
+                        tint = c.fg, fill = c.fg.copy(alpha = 0.10f))
+                }
             }
-            voice.active?.let { Box(Modifier.align(Alignment.End)) { DictatingChip(it) } }
         }
     }
 }

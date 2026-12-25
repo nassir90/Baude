@@ -9,9 +9,8 @@ import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
@@ -86,6 +85,8 @@ object Voice {
 /** A call: its WebView's peer, its host's connection (a watch of its own, as a log's follow), what it says it's doing. */
 class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: String) {
     var state by mutableStateOf(Wording.BotBrowser.connecting)
+    /** It can hear you: no longer opening the microphone, or connecting (a host's own names for those: baude-voice's Connection). */
+    val receiving get() = state !in setOf(Wording.BotBrowser.connecting, "microphone", "signing_in", "starting", "connecting", "reconnecting")
     /** Your words as they're heard. */
     var heard by mutableStateOf("")
     /** Your turn so far, not yet sent. */
@@ -343,19 +344,13 @@ fun VoiceHost() {
     }
 }
 
-/** Under the box while voice is on: what it's doing, or your words as they're heard. */
+/** Your words as they're heard in a call, in its chat's empty box as the desktop's are, never in your draft: the last of
+ * them on one line, so the box stays where it is however much is said. */
 @androidx.compose.runtime.Composable
-fun VoiceStatus(chat: Chat) {
-    val c = LocalBaude.current
-    val call = Voice.call?.takeIf { it.chat === chat } ?: return
-    val turn = listOf(call.pending, call.heard).filter { it.isNotBlank() }.joinToString(" ")
-    androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-        val line = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Font.captionLine.toDp() }
-        androidx.compose.material3.Text(turn.ifBlank { call.state.takeUnless { it == "Listening" }.orEmpty() },
-            style = Type.caption, color = c.dim, modifier = androidx.compose.ui.Modifier.weight(1f)
-                .heightIn(max = line * 2).verticalScroll(rememberScrollState(), enabled = false, reverseScrolling = true))
-        IconButton(Adwaita.WindowClose, Wording.Voice.stopTip, side = Gap.composerButton) { Voice.stop() }
-    }
+internal fun CallCaption(call: VoiceCall) {
+    val turn = listOf(call.pending, call.heard).filter { it.isNotBlank() }.joinToString(" ").replace('\n', ' ')
+    if (turn.isEmpty()) return
+    androidx.compose.material3.Text(turn, style = Type.body, color = LocalBaude.current.dim, maxLines = 1, softWrap = false,
+        modifier = androidx.compose.ui.Modifier.padding(horizontal = 6.dp)
+            .horizontalScroll(rememberScrollState(), enabled = false, reverseScrolling = true))
 }

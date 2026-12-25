@@ -148,6 +148,33 @@ class VoiceInputTest {
         assertEquals(listOf("hello" to false), sent)
     }
 
+    @Test fun stoppingKeepsTheLastWordsAndCanStillBeSent() {
+        val input = input("notes")
+        val d = Dictation(input)
+        d.start()
+        assertFalse(d.receiving)
+        d.onReadyForSpeech(null)
+        assertTrue(d.receiving)
+        d.onResults(words("first."))
+        assertTrue("on from one phrase to the next", d.receiving)
+        d.stop()
+        assertFalse(d.receiving)
+        assertFalse(d.listening)
+        assertFalse(d.sending)
+        d.onPartialResults(words("last"))
+        d.submit()
+        assertTrue(d.sending)
+        d.onResults(words("last words."))
+        advance()
+        assertEquals(listOf("notes first. last words." to false), sent)
+        assertNull(Dictating.now)
+        Dictation(input).start()
+        input.active!!.stop()
+        advance()
+        assertNull(Dictating.now)
+        assertEquals("stopping sends nothing", 1, sent.size)
+    }
+
     @Test fun physicalShiftSpaceOnlyJumpsOnAHold() {
         val chat = input("text")
         fun key(action: Int, elapsed: Long) = chat.sendShortcut(android.view.KeyEvent(

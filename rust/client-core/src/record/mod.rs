@@ -5,6 +5,7 @@
 pub mod bookmarks;
 pub mod export;
 pub mod hosted;
+pub mod kept_window;
 pub mod listen;
 pub mod markdown;
 pub mod meta;
@@ -23,6 +24,11 @@ pub const RIGHT_PAGES: [crate::side_panel::Page; 2] =
 
 pub fn right_index(key: &str) -> usize {
     RIGHT_PAGES.iter().position(|page| page.key() == key).map_or(0, |i| i + 1)
+}
+
+/// The page at that place, by key (Meta's, the first: "meta").
+pub fn right_key(index: usize) -> &'static str {
+    index.checked_sub(1).and_then(|i| RIGHT_PAGES.get(i)).map_or("meta", |page| page.key())
 }
 
 /// Resolve a menu against the same editor or transcript, even if its tab moved.
@@ -60,6 +66,7 @@ fn tab_menu_stays_with_its_target_and_meta_opens_first() {
     assert_eq!(right_index(""), 0);
     assert_eq!(right_index("files"), 1);
     assert_eq!(right_index("git"), 2);
+    assert_eq!([0, 1, 2, 3].map(right_key), ["meta", "files", "git", "meta"]);
 }
 
 pub const APP_ID: &str = "dev.baude.Record";

@@ -1109,7 +1109,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         val ctx = androidx.compose.ui.platform.LocalContext.current
                         val pick = androidx.activity.compose.rememberLauncherForActivityResult(
                             androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                            take(ctx, uris) { it?.let(files::add) } // (images and PDFs with what's written, as a chat's box: #468)
                         }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
                             incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->

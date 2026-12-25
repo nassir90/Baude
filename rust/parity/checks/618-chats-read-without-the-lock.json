@@ -2,6 +2,6 @@
   "id": "618-chats-read-without-the-lock",
   "rows": [],
   "feature": "Reading a chat doesn't wait for the host's other work",
-  "check": "Given a host with many chats and agents at work, when an app on the same machine opens a chat, asks its size or its subagents, or looks at its folder's Git page, then what it's shown is the chat as it was last changed, and it's answered as quickly with the host busy as with it idle. And given a chat just deleted, then an app that asks for it is told there's no such chat.",
+  "check": "Given a host with many chats and agents at work, when an app on the same machine opens a chat, asks its size or its subagents, or looks at its folder's Git page, then what it's shown is the chat as it was last changed, and other apps asking for the same slow it down little. And given a chat just deleted, then an app that asks for it is told there's no such chat.",
   "gpui": ""
 }

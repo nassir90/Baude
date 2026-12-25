@@ -1,6 +1,7 @@
 //! What the host keeps of each chat (its meta), published as the lock over its state is let go of: what only reads
-//! that takes no lock (BaudeInternal#618). A reader has the chats as they were when something last wrote to one; the
-//! answer to a write is sent under the lock, so whoever has it finds what it wrote.
+//! that takes no lock (BaudeInternal#618). A reader has the chats as they were when the lock was last let go of. What's
+//! sent from the host's own thread is written out only after that, so an app told of its change finds it. What's sent
+//! from another thread that still holds the lock may be heard just before.
 
 use std::{
     collections::BTreeMap,
@@ -150,16 +151,23 @@ mod tests {
         (id.to_owned(), session)
     }
 
+    // (one test: whether one was written is the process's, not each Chats')
     #[test]
-    fn what_was_written_is_there_once_published_and_what_a_reader_has_doesnt_change() {
+    fn whats_written_is_there_once_published_and_the_rest_is_shared() {
         let chats = Chats::default();
         let mut sessions: BTreeMap<_, _> = ["b", "a", "c"].map(session).into();
         chats.publish(&sessions);
+        assert!(Arc::ptr_eq(&chats.get("a").unwrap(), sessions["a"].meta.shared()), "copied, not shared");
         let before = chats.get("b").unwrap();
         sessions.get_mut("b").unwrap().meta.title = Some("New".into());
         assert_eq!(chats.get("b").unwrap().title, None, "not till it's published");
         chats.publish(&sessions);
+        // (what a reader has doesn't change)
         assert_eq!((chats.get("b").unwrap().title.as_deref(), before.title.as_deref()), (Some("New"), None));
+        let was = chats.all();
+        written();
+        chats.publish(&sessions);
+        assert!(Arc::ptr_eq(&was, &chats.all()), "published again though nothing changed");
         // (one gone, one new)
         sessions.remove("a");
         chats.publish(&sessions);
@@ -167,17 +175,5 @@ mod tests {
         sessions.extend([session("d")]);
         chats.publish(&sessions);
         assert_eq!(["b", "c", "d"].map(|id| chats.get(id).unwrap().id.clone()), ["b", "c", "d"]);
-    }
-
-    #[test]
-    fn chats_no_one_wrote_to_are_shared_not_copied() {
-        let chats = Chats::default();
-        let sessions: BTreeMap<_, _> = ["a", "b"].map(session).into();
-        chats.publish(&sessions);
-        assert!(Arc::ptr_eq(&chats.get("a").unwrap(), sessions["a"].meta.shared()));
-        let was = chats.0.load_full();
-        written();
-        chats.publish(&sessions);
-        assert!(Arc::ptr_eq(&was, &chats.0.load_full()), "published again though nothing changed");
     }
 }

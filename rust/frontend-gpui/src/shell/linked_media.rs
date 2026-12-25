@@ -1235,7 +1235,7 @@ impl Shell {
             } else if let Some(url) = ask.strip_prefix("linked-picture-menu:") {
                 let (shell, url) = (cx.weak_entity(), url.to_owned());
                 window.defer(cx, move |window, cx| {
-                    md_links::picture_menu(&shell, &url, gpui::point(px(480.), px(560.)), window, cx);
+                    md_links::picture_menu(&shell, &url, gpui::point(px(480.), px(880.)), window, cx);
                 });
                 true
             } else if let Some(path) = ask.strip_prefix("linked-menu:") {

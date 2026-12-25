@@ -32,6 +32,7 @@ mod signin;
 mod split;
 mod style;
 mod toolcards;
+mod transcript;
 mod widgets;
 
 use wasm_bindgen::prelude::wasm_bindgen;

@@ -17,10 +17,10 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     app::{Shell, shell},
     askcards::{AskRow, Form},
-    chatview::Drawn,
     codebox::{code_box, diff_box, read_box},
     imageviews::Pictures,
     markdownview::{Markdown, safe_link},
+    transcript::Drawn,
 };
 
 /// What the open chat's cards share: which are open, what waits on the person, and what was said of each here. By a
@@ -87,6 +87,11 @@ impl Cards {
             written: RwSignal::default(),
             trusted: RwSignal::default(),
         }
+    }
+
+    /// These, with nothing asked in them: another transcript of the chat's (a subagent's), asked of you in the chat.
+    pub fn unasked(self) -> Self {
+        Self { asks: Memo::new(|_| Vec::new()), ..self }
     }
 
     /// What's asked, opened where it's asked; an answer given here kept only while its ask's still there.

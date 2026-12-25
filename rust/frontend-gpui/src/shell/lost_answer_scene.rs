@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Window};
+use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 
 use client_core::history::ChatBlock;
 
@@ -21,23 +21,46 @@ use super::Shell;
 
 const WORDS: &str = "Buy oat milk";
 const BEHIND: &str = "And bread";
+/// What a slow machine may take over what a step usually does.
+const MORE: Duration = Duration::from_secs(30);
+
+/// How long it's to stay so, for what comes after it (sent again, shown twice) to be seen.
+const HELD: Duration = Duration::from_secs(3);
+
+/// At least this long let go by, then on till it's been ok for HELD (or MORE): what's so then is the caller's to check.
+async fn till(owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, least: u64, mut ok: impl FnMut(&mut Shell, &mut Context<Shell>) -> bool) {
+    let (from, least) = (Instant::now(), Duration::from_millis(least));
+    let mut since = None;
+    loop {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        let past = from.elapsed();
+        since = owner.update(cx, &mut ok).unwrap_or(true).then(|| since.unwrap_or(past));
+        if past >= least + MORE || past >= least && since.is_some_and(|since| past - since >= HELD) {
+            return;
+        }
+    }
+}
 
 impl Shell {
     pub(super) fn scene_lost_answer(&mut self, case: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
+            let _undone = frontend_gpui::snapshot::Undone::new();
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
             if case == "again-cancelled" {
-                wait(cx, 14000).await;
-                let (there, drawn) = owner.update(cx, |s, cx| {
+                let look = |s: &mut Shell, cx: &mut Context<Shell>| {
                     (s.view.selected_chat.as_ref().is_some_and(|c| s.network.client(&c.host).is_some()), s.scene_drawn(cx))
-                }).unwrap();
+                };
+                till(&owner, cx, 14000, |s, cx| { let (there, drawn) = look(s, cx); there && !drawn.is_empty() }).await;
+                let (there, drawn) = owner.update(cx, look).unwrap();
                 assert!(there, "its host's back");
                 assert!(!drawn.is_empty() && !drawn.iter().any(|t| t.contains(WORDS)), "{drawn:?}");
                 return eprintln!("lost-answer again-cancelled passed: {drawn:?}");
             }
             if case == "again" {
                 let (from, mut last) = (Instant::now(), None);
-                while from.elapsed() < Duration::from_secs(16) {
+                let want = (String::new(), 1, 1, None);
+                let (least, mut changed) = (Duration::from_secs(16), from);
+                while from.elapsed() < least || (last.as_ref() != Some(&want) || changed.elapsed() < HELD) && from.elapsed() < least + MORE {
                     let now = owner.update(cx, |s, cx| {
                         let drawn = s.scene_drawn(cx);
                         // (after what was there before, once that's come)
@@ -49,11 +72,11 @@ impl Shell {
                     }).unwrap();
                     if last.as_ref() != Some(&now) {
                         eprintln!("lost-answer again: {} ms: box {:?}, shown {} and {} times, {:?}", from.elapsed().as_millis(), now.0, now.1, now.2, now.3);
-                        last = Some(now);
+                        (last, changed) = (Some(now), Instant::now());
                     }
                     wait(cx, 50).await;
                 }
-                assert_eq!(last.unwrap(), (String::new(), 1, 1, None));
+                assert_eq!(last.unwrap(), want);
                 return eprintln!("lost-answer again passed");
             }
             if case == "removed" {
@@ -74,15 +97,15 @@ impl Shell {
                 };
                 // (a window closed on them first, the app going on: BaudeInternal#762's review)
                 let closed = owner.update(cx, |s, cx| { let host = away(s, "closed", cx); s.send_unsent(); host }).unwrap();
-                wait(cx, 500).await;
+                till(&owner, cx, 500, |_, _| files() == 3).await;
                 let kept = files();
                 let _ = owner.update(cx, |s, _| s.network.remove(&closed));
-                wait(cx, 500).await;
+                till(&owner, cx, 500, |_, _| files() == 0).await;
                 eprintln!("lost-answer removed: a window closed first: {kept} files, and {} once its host's removed", files());
                 assert_eq!((kept, files()), (3, 0));
                 let host = owner.update(cx, |s, cx| away(s, "host", cx)).unwrap();
-                wait(cx, 500).await;
                 let look = |s: &mut Shell, _: &mut Context<Shell>| (s.outbox.iter().count(), s.network.read(|app| app.unanswered.len()));
+                till(&owner, cx, 500, |s, cx| (look(s, cx), files()) == ((2, 2), 1)).await;
                 let before = owner.update(cx, look).unwrap();
                 eprintln!("lost-answer removed: {} on their way, {} unconfirmed, {} files", before.0, before.1, files());
                 assert_eq!((before, files()), ((2, 2), 1));
@@ -91,7 +114,7 @@ impl Shell {
                     let at = s.area.overlays.len() - 1;
                     s.alert_answered(at, "remove", cx);
                 });
-                wait(cx, 1000).await;
+                till(&owner, cx, 1000, |s, cx| (look(s, cx), files()) == ((0, 0), 0)).await;
                 let after = owner.update(cx, look).unwrap();
                 let left = files();
                 // (as the app quits)
@@ -119,7 +142,7 @@ impl Shell {
                     let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new(), cancelled: false, after: None };
                     s.resume_unanswered(vec![kept], cx);
                 });
-                wait(cx, 3000).await;
+                till(&owner, cx, 3000, |s, cx| s.composer.read(cx).value().as_ref() == WORDS).await;
                 let boxed = owner.update(cx, |s, cx| s.composer.read(cx).value().to_string()).unwrap();
                 assert_eq!(boxed, WORDS);
                 return eprintln!("lost-answer closed passed: its words are in the chat's box");
@@ -195,12 +218,23 @@ impl Shell {
                 (boxed, shown, said)
             };
             let (mut last, mut away, mut confirmed) = (None, false, None);
-            while sent.elapsed() < Duration::from_secs(if case == "joined" { 26 } else { 12 }) {
+            let least = Duration::from_secs(if case == "joined" { 26 } else { 12 });
+            let deleted = case == "deleted";
+            let unsent = |s: &mut Shell, _: &mut Context<Shell>| s.outbox.iter().filter(|m| !m.arrived()).count();
+            let mut changed = sent;
+            loop {
+                // (over once it's confirmed, and stays so; on a slow machine that may be after least)
+                let over = away != deleted
+                    && last.as_ref().is_some_and(|(_, shown, said): &(String, usize, Option<String>)| *shown == usize::from(!deleted) && said.is_none())
+                    && owner.update(cx, unsent).unwrap() == 0;
+                if sent.elapsed() >= least + MORE || over && sent.elapsed() >= least && changed.elapsed() >= HELD {
+                    break;
+                }
                 let now = owner.update(cx, look).unwrap();
                 if last.as_ref() != Some(&now) {
                     eprintln!("lost-answer {case}: {} ms: box {:?}, shown {} times, {:?}", sent.elapsed().as_millis(), now.0, now.1, now.2);
                     assert_eq!(now.0, "", "back in the box");
-                    last = Some(now.clone());
+                    (last, changed) = (Some(now.clone()), Instant::now());
                 }
                 if now.2.is_some() && !away {
                     away = true;
@@ -226,7 +260,7 @@ impl Shell {
                         wait(cx, 300).await;
                         let now = owner.update(cx, look).unwrap();
                         eprintln!("lost-answer {case}: cancelled: box {:?}, shown {} times", now.0, now.1);
-                        wait(cx, 9000).await;
+                        till(&owner, cx, 9000, |s, _| s.view.selected_chat.as_ref().is_some_and(|c| s.network.client(&c.host).is_some())).await;
                         let now = owner.update(cx, look).unwrap();
                         let queued = owner.update(cx, |s, _| s.network.read(|app| client_core::queue::queued(app, s.view.selected_chat.as_ref().unwrap()))).unwrap();
                         assert!(owner.update(cx, |s, _| s.view.selected_chat.as_ref().is_some_and(|c| s.network.client(&c.host).is_some())).unwrap(), "its host's back");
@@ -255,10 +289,9 @@ impl Shell {
                 wait(cx, 50).await;
             }
             let (_, shown, said) = last.unwrap();
-            let deleted = case == "deleted";
             assert!(away != deleted, "its answer wasn't lost");
             assert_eq!((shown, said), (usize::from(!deleted), None));
-            assert_eq!(owner.update(cx, |s, _| s.outbox.iter().filter(|m| !m.arrived()).count()).unwrap(), 0);
+            assert_eq!(owner.update(cx, unsent).unwrap(), 0);
             eprintln!("lost-answer {case} passed: confirmed {} ms after it was sent", confirmed.unwrap_or_default());
         }).detach();
     }

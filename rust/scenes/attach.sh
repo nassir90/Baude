@@ -9,7 +9,8 @@
 #   rust/scenes/attach.sh FILE [HOST] [RATE]     HOST: Desk (the far one) or Studio; SHOTS=DIR: the window drawn there at
 #   each step; DARK=1; CUT=SECONDS: the link goes quiet that long after 3 s; STATE=DIR: Desk's state kept there (a small
 #   disk's folder, say); CANCEL=1: Cancel pressed under it on its way, and it sent again; KEEP=DIR: the logs copied there; OLD=1: Desk
-#   answers as a host that takes no files does; BOT=1: the chat's a Bot's
+#   answers as a host that takes no files does; BOT=1: the chat's a Bot's; ASK=1: not sent, but shown: the chat's agent
+#   raises an ask with it as its picture (its own ask_user tool, on HOST), and the app opens the ask: a video or a picture
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
 # runtime-shaders), and python3. Make a file with ffmpeg; never one of a person's.
@@ -61,7 +62,29 @@ for h in desk studio; do
     echo '{"folders": {"f": ""}, "chats": [{"key": "tea", "folder": "f", "title": "Room plan", '"${BOT:+\"bot\": \"Juniper\", }"'"prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/$h.json"
     (as "$h" "$target/seed-scenes" "$box/$h/run/host.sock" "$box/$h.json") >/dev/null 2>"$box/seed.log" || cat "$box/seed.log"
 done
-args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "send-file:$to:$file")
+if [ -n "${ASK:-}" ]; then
+    asks=$(echo "$to" | tr 'A-Z' 'a-z')
+    (as "$asks" BAUDE_SESSION="$(ls "$box/$asks/server/sessions" | sed -n 's/\.json$//p' | head -1)" "$python" - "$daemon" "$box/$asks/run/host.sock" "$file" <<'P'
+import json, os, resource, subprocess, sys, time
+daemon, socket, file = sys.argv[1:]
+tools = subprocess.Popen([daemon, "chat-tools", "--socket", socket], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def call(n, method, **params):
+    tools.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n"); tools.stdin.flush()
+    while (said := json.loads(tools.stdout.readline())).get("id") != n: pass
+    return said
+call(1, "initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "scene", "version": "1"})
+name = os.path.basename(file)
+began = time.time()
+said = call(2, "tools/call", name="ask_user", arguments={"title": "The room", "body": f"Is this the room?\n\n![The room]({name})",
+    "buttons": ["Yes", "No"], "pictures": [{"name": name, "path": file}]})
+got = said.get("result") or said
+print(f"ask: raised in {(time.time() - began) * 1000:.0f} ms, error {bool(got.get('isError'))}:", " ".join(c.get("text", "") for c in got.get("content", []))[:200].replace("\n", " "))
+tools.stdin.close(); tools.wait()
+print(f"ask: the tool's own memory at most {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // (1 << 20 if sys.platform == 'darwin' else 1 << 10)} MB")
+P
+    )
+fi
+args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "$([ -n "${ASK:-}" ] && echo ask-file:shown || echo "send-file:$to:$file")")
 [ -n "${DARK:-}" ] && args+=(--dark) || args+=(--light)
 [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && SHOTS=$(cd "$SHOTS" && pwd)
 (cd "$box" && as studio BAUDE_SSH=false BAUDE_SCENE_SENT="$box/sent" ${CANCEL:+BAUDE_SCENE_CANCEL=1} ${SHOTS:+BAUDE_SCENE_SHOTS="$SHOTS"} \
@@ -84,6 +107,15 @@ mb() { echo "$((${1:-0} / 1024))"; }
 echo "$(basename "$file") ($(wc -c <"$file" | tr -d ' ') bytes) to $to at $rate bytes a second"
 grep -E "^attach|panicked" "$box/app.log" || tail -5 "$box/app.log" "$box/studio.log"
 echo "memory, MB before and at most: app $(mb "${first[0]:-0}") $(mb "${most[0]}"), Studio's daemon $(mb "${first[1]:-0}") $(mb "${most[1]}"), Desk's $(mb "${first[2]:-0}") $(mb "${most[2]}")"
+if [ -n "${ASK:-}" ]; then
+    # (its host's copy; a video's drawn from a looping GIF of its first 20 s, a picture from its own bytes)
+    asks=$box/$(echo "$to" | tr 'A-Z' 'a-z')/server/inbox/pictures
+    find "$asks" -type f -print0 | xargs -0 -n1 cmp -s "$file" && echo "ask: its host has the same file"
+    echo "ask: $(cat "$box/back" 2>/dev/null || echo 0) bytes came over the link; $(ls "$box/$(echo "$to" | tr 'A-Z' 'a-z')/server/incoming" 2>/dev/null | wc -l | tr -d ' ') copies left behind"
+    drawn=$(find "$box/studio" -name "$(basename "$file")*" -size +0 | head -3); echo "$drawn" | sed "s|$box/||"
+    [ -n "$drawn" ] && ! grep -q "never came" "$box/app.log" && echo "attach passed" && exit 0
+    echo "attach FAILED"; exit 1
+fi
 "$python" - "$file" "$box/$(echo "$to" | tr 'A-Z' 'a-z')/fake.log" "$box/$(echo "$to" | tr 'A-Z' 'a-z')" <<'P'
 import hashlib, json, os, re, sys
 file, log, host = sys.argv[1:]

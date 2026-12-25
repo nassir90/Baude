@@ -375,7 +375,7 @@ pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
 
 /// A colour that means something (added, removed, a pull request's state) as it reads on this ground: itself on the
 /// near-white and near-black ones it's picked for, moved toward the theme's ink on one between (IceWM's grey).
-pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
+pub fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
     use crate::accent::color;
     crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
 }

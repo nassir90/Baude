@@ -121,31 +121,31 @@ class HomeRowsTest {
         assertEquals("the Bot's as the chat's", a, b)
     }
 
-    /** At its top, the list stays there as a chat moves over the one that was first; scrolled down, it isn't moved. */
+    /** At its top, the list stays there as a Bot moves over the one that was first; scrolled down, it isn't moved. */
     @Test fun whatsNowFirstIsInSight() {
         Mesh.hosts.add(Host(id = "h1", name = "studio", user = "dev", address = "studio.example"))
         HomePrefs.host.value = "h1"
         HomePrefs.by.value = "folder"
         HomeScroll.reset()
-        fun chats(newest: Int) = (1..40).map { Msg.Session(id = "c$it", title = "Chat $it", cwd = "/garden", state = "idle",
+        fun bots(newest: Int) = (1..40).map { Msg.Session(id = "c$it", cwd = "/garden", state = "idle", bot = Msg.BotListing(name = "Bot $it"),
             said = if (it == newest) 1000 else 100 - it, updated = if (it == newest) 1000 else 100 - it) }
-        Mesh.sessions["h1"] = chats(newest = 1)
+        Mesh.sessions["h1"] = bots(newest = 1)
         fun home() { activity.setContent { BaudeTheme { Home(open = { _, _ -> }, feedback = {}) } }; drawn(activity.window.decorView) }
         home()
-        assertTrue("${words()}", "Chat 1" in words())
-        Mesh.sessions["h1"] = chats(newest = 30)
+        assertTrue("${words()}", "Bot 1" in words())
+        Mesh.sessions["h1"] = bots(newest = 30)
         drawn(activity.window.decorView)
-        assertTrue("${words()}", "Chat 30" in words())
+        assertTrue("${words()}", "Bot 30" in words())
         activity.setContent {} // (a chat opened over it, and written in)
         settle()
-        Mesh.sessions["h1"] = chats(newest = 35)
+        Mesh.sessions["h1"] = bots(newest = 35)
         home()
-        assertTrue("${words()}", "Chat 35" in words())
+        assertTrue("${words()}", "Bot 35" in words())
         HomeScroll.list.requestScrollToItem(20)
         drawn(activity.window.decorView)
-        Mesh.sessions["h1"] = chats(newest = 38)
+        Mesh.sessions["h1"] = bots(newest = 38)
         drawn(activity.window.decorView)
-        assertFalse("where it was scrolled to: ${words()}", "Chat 38" in words())
+        assertFalse("where it was scrolled to: ${words()}", "Bot 38" in words())
     }
 
     /** The chat's own strip: what home says of its host; one not known by the name home has picked isn't called by it. */

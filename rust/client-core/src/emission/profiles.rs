@@ -448,6 +448,13 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Tried again till it's so, as a window tries for the home socket: a program another test is starting holds a place
+    /// let go of here a moment longer.
+    #[cfg(unix)]
+    fn in_time(mut ok: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
+    }
+
     /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
     /// does till its input ends.
     #[cfg(unix)]
@@ -504,9 +511,13 @@ mod tests {
         end(third);
         drop(ours);
         assert!(!path.exists());
-        let (fourth, has) = start();
-        assert!(has && reached());
-        end(fourth);
+        let mut fourth = None;
+        assert!(in_time(|| {
+            let (child, has) = start();
+            if has { fourth = Some(child) } else { end(child) }
+            has
+        }) && reached());
+        end(fourth.unwrap());
     }
 
     #[cfg(unix)]
@@ -518,10 +529,9 @@ mod tests {
         let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
         let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
         let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
-        // (kept again till it's ours, as a window does: a program another test starts holds the place let go of a moment)
-        let taken = |ours: &mut Option<AtHome>| (0..500).any(|_| {
+        let taken = |ours: &mut Option<AtHome>| in_time(|| {
             keep(ours);
-            ours.is_some() || { std::thread::sleep(std::time::Duration::from_millis(10)); false }
+            ours.is_some()
         });
         let first = older();
         keep(&mut ours);

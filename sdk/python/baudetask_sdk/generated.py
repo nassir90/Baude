@@ -746,8 +746,8 @@ class InboxPicture(Obj):
 
 
 class InboxPictureData(Obj):
-    """A picture or video given with an ask (inbox_raise, inbox_revise) or a task's report: its bytes, or a file on the
-    host itself to copy it from.
+    """A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes,
+    or a file on the host itself to copy it from.
 
         name (string): Its name, as the body and buttons use it (letters, digits, . _ -).
         mime (string or None): What it is (found from its bytes, if none).

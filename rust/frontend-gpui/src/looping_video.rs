@@ -494,7 +494,7 @@ pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Du
         }
     }
     match refused {
-        Some(why) if !any => Err(format!("{}: {why}", video.path().display())),
+        Some(why) if !any => Err(format!("{}: {why}", video.display())),
         _ => Ok(length),
     }
 }

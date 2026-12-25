@@ -141,7 +141,6 @@ impl Shell {
                 // (no ask to open: raising it was refused)
                 let none = began.elapsed().as_secs() > 20 && owner.update(cx, |s, _| s.inbox_inputs.open_first).unwrap_or(true);
                 if none || began.elapsed() > MOST {
-                    eprintln!("attach: ask's video never came");
                     break;
                 }
             }
@@ -157,6 +156,9 @@ impl Shell {
                         let _ = image.save(dir.join("ask.png"));
                     }
                 });
+            }
+            if owner.update(cx, |s, _| s.inbox_inputs.ready.is_empty()).unwrap_or(true) {
+                eprintln!("attach: ask's video never came");
             }
             eprintln!("attach done");
             let _ = cx.update(|_, cx| cx.quit());

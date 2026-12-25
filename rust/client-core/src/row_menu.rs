@@ -24,6 +24,8 @@ use crate::{
 pub struct TrashDetails {
     title: Option<String>,
     codex: bool,
+    /// Earlier copies of the conversation listed as this one, which go with it.
+    copies: i64,
 }
 
 impl TrashDetails {
@@ -32,7 +34,7 @@ impl TrashDetails {
             .or_else(|| chat.title.clone().flatten());
         let codex = chat.model.as_ref().and_then(Option::as_deref)
             .is_some_and(|model| crate::models::program(model) == "codex");
-        Self { title: Some(title.unwrap_or_default()), codex }
+        Self { title: Some(title.unwrap_or_default()), codex, copies: chat.copies.as_ref().and_then(|n| n.as_i64()).unwrap_or(0) }
     }
 
     pub fn prompt(&self, fallback: &str, host: Option<&str>) -> (String, String) {
@@ -42,7 +44,10 @@ impl TrashDetails {
         };
         let title = self.title.as_deref().unwrap_or(fallback);
         let title = if title.trim().is_empty() { say("trash.this_session", &[]) } else { title.to_owned() };
-        let mut body = say("trash.body", &[("where", place.as_str().into())]);
+        let mut body = match self.copies {
+            0 => say("trash.body", &[("where", place.as_str().into())]),
+            n => say("trash.body_copies", &[("n", n.into()), ("where", place.as_str().into())]),
+        };
         if self.codex {
             body.push(' ');
             body.push_str(&say("trash.codex_copy", &[]));
@@ -487,6 +492,9 @@ mod tests {
         assert!(heading.contains(&say("trash.this_session", &[])));
         assert!(body.contains(&say("trash.yours", &[])));
         assert!(!body.contains(&say("trash.codex_copy", &[])));
+        chat.copies = Some(2.into());
+        let (_, body) = TrashDetails::from_session(&chat).prompt("", None);
+        assert_eq!(body, say("trash.body_copies", &[("n", 2.into()), ("where", say("trash.yours", &[]).into())]));
         assert!(TrashDetails::default().prompt("Named chat", None).0.contains("Named chat"));
     }
 

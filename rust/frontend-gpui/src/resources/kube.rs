@@ -50,6 +50,8 @@ pub struct KubeScene {
     then: Option<String>,
     workload: Option<(String, String)>,
     namespace: Option<String>,
+    /// The context list opened, this typed in its search.
+    list: Option<String>,
 }
 
 impl KubeScene {
@@ -1145,6 +1147,12 @@ pub trait KubeOps: ResCore {
                 self.res_note(Which::Kube, &say("kube.no_page", &[("kind", resource.into()), ("name", name.into())]), cx);
             }
         }
+        let k = self.views_mut().kube.as_mut()?;
+        if !k.contexts.is_empty() && let Some(words) = k.scene.as_mut().and_then(|s| s.list.take()) {
+            k.open_list = Some(KubeList::Context);
+            self.res_list_opened(&say("kube.find_context", &[]), window, cx);
+            self.res_host_search().clone().update(cx, |s, cx| s.set_value(words, window, cx));
+        }
         let k = self.views().kube.as_ref()?;
         let host = k.host_name.clone();
         let names: Vec<String> = k.contexts.iter().map(|c| c.name.clone()).collect();
@@ -1357,8 +1365,12 @@ impl KubeView {
     }
 }
 
-/// The scene's asks from `kube[:<context>[,<page resource>[,<then>]]]`'s argument.
+/// The scene's asks from `kube[:<context>[,<page resource>[,<then>]]]`'s argument; `kube:contexts[:Q]`: the context
+/// list opened, Q typed in its search.
 pub fn scene_ask(arg: Option<&str>) -> KubeScene {
+    if let Some(words) = arg.and_then(|a| a.strip_prefix("contexts")) {
+        return KubeScene { list: Some(words.trim_start_matches(':').to_owned()), ..Default::default() };
+    }
     let mut parts = arg.unwrap_or_default().split(',').map(str::to_owned);
     KubeScene { context: parts.next().filter(|c| !c.is_empty()), page: parts.next().filter(|p| !p.is_empty()), then: parts.next(), ..Default::default() }
 }

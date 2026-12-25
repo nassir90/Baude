@@ -149,9 +149,8 @@ pub(super) struct InboxInputs {
     forward_note: Option<Entity<InputState>>,
     /// The inbox-ask:attached scene: a picture and a PDF put on the opened ask's box.
     pub(super) attach_scene: bool,
-    /// The inbox-ask:forward scene: the opened ask's Forward… opened once it's drawn, its first Bot picked.
+    /// The inbox-ask:forward scene: the opened ask's Forward… opened once it's drawn, its first Bot lit.
     pub(super) forward_scene: bool,
-    /// The Bot picked in Forward… (its host, its session): what Forward sends it to.
     /// The proposal each ask's form was last filled from: filled once as it comes, what's typed after it kept.
     filled_from: BTreeMap<String, String>,
 }
@@ -1387,6 +1386,7 @@ impl Shell {
             let note = self.inbox_inputs.forward_note.get_or_insert_with(|| {
                 cx.new(|cx| InputState::new(window, cx).placeholder(say("inbox.forward_note_hint", &[])))
             }).clone();
+            use frontend_gpui::pick_list::{PickList, PickRow};
             // (a click lights a Bot, its message typed before it's sent; Enter or a double click sends)
             let bots = self.network.read(inboxask::forward_bots);
             let rows: Vec<PickRow> = bots.iter().map(|bot| {
@@ -1401,7 +1401,7 @@ impl Shell {
             let shell = cx.entity().downgrade();
             let forward = {
                 let (shell, host, ask_id) = (shell.clone(), ask.host.clone(), id.clone());
-                Rc::new(move |key: &str, window: &mut Window, cx: &mut gpui::App| {
+                std::rc::Rc::new(move |key: &str, window: &mut Window, cx: &mut gpui::App| {
                     let Some(bot) = bots.iter().find(|b| b.key() == key).cloned() else { return };
                     let _ = shell.update(cx, |this, cx| this.forward_ask(&host, &ask_id, bot, window, cx));
                 })

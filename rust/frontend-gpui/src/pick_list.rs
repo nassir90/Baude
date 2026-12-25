@@ -331,7 +331,12 @@ pub fn mark(icon: &str, ink: Ink) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{lit_at, stepped, words};
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px};
+    use gpui_kit::input::InputState;
+
+    use super::{Ink, PickList, PickRow, lit_at, stepped, words};
 
     const ROWS: &[(&str, bool)] = &[("a", false), ("b", true), ("c", false), ("d", true), ("e", true)];
 
@@ -362,5 +367,104 @@ mod tests {
     #[test]
     fn a_search_is_its_words_in_any_case() {
         assert_eq!(words("  Opus  5 "), ["opus", "5"]);
+    }
+
+    /// A window holding a list over a search, what it picked and how often it was closed.
+    struct Holder {
+        search: Entity<InputState>,
+        searched: bool,
+        foot: bool,
+        picked: Rc<RefCell<Vec<String>>>,
+        closed: Rc<RefCell<usize>>,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let fg = gpui::black();
+            let row = |key: &str, group: Option<&str>, ticked, barred| PickRow {
+                group: group.map(str::to_owned),
+                ticked,
+                barred,
+                ..PickRow::new(key, key.to_owned())
+            };
+            let rows = vec![
+                row("opus", Some("Claude"), false, false),
+                row("sonnet", Some("Claude"), true, false),
+                row("gpt", Some("GPT"), false, true),
+                row("qwen", Some("Qwen"), false, false),
+                row("own", None, false, false),
+            ];
+            let (picked, closed) = (self.picked.clone(), self.closed.clone());
+            let list = PickList::new("test", &self.search, rows, Ink { fg, dim: fg }, "none", move |key, _, _| {
+                picked.borrow_mut().push(key.to_owned());
+            })
+            .searched(self.searched)
+            .on_close(move |_, _| *closed.borrow_mut() += 1);
+            let list = if self.foot { list.foot(|_, _, _| div().into_any_element()) } else { list };
+            div().size_full().child(list)
+        }
+    }
+
+    type Opened<'a> = (Entity<Holder>, Rc<RefCell<Vec<String>>>, Rc<RefCell<usize>>, &'a mut VisualTestContext);
+
+    fn open(cx: &mut TestAppContext, searched: bool, foot: bool) -> Opened<'_> {
+        cx.update(gpui_kit::init);
+        let (picked, closed) = (Rc::<RefCell<Vec<String>>>::default(), Rc::<RefCell<usize>>::default());
+        let mut held = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let search = cx.new(|cx| InputState::new(window, cx));
+            search.update(cx, |s, cx| s.focus(window, cx));
+            let holder = cx.new(|cx: &mut Context<Holder>| {
+                cx.observe(&search, |_, _, cx| cx.notify()).detach();
+                Holder { search, searched, foot, picked: picked.clone(), closed: closed.clone() }
+            });
+            held = Some(holder.clone());
+            gpui_kit::Root::new(holder, window, cx)
+        });
+        let holder = held.unwrap();
+        cx.simulate_resize(gpui::size(px(400.), px(600.)));
+        cx.run_until_parked();
+        (holder, picked, closed, cx)
+    }
+
+    #[gpui::test]
+    fn the_keys_move_the_light_pick_and_close(cx: &mut TestAppContext) {
+        let (holder, picked, closed, cx) = open(cx, true, false);
+        let mut pressed = |keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            std::mem::take(&mut *picked.borrow_mut())
+        };
+        assert_eq!(pressed("enter"), ["sonnet"], "it opens on the one ticked");
+        assert_eq!(pressed("down enter"), ["qwen"], "past the one that can't be picked");
+        assert_eq!(pressed("up up up enter"), ["opus"], "and stops at the top");
+        assert_eq!(pressed("pagedown enter"), ["own"]);
+        assert_eq!(pressed("q w enter"), ["qwen"], "typing lights the first match");
+        assert_eq!(pressed("z enter"), Vec::<String>::new(), "none found, none picked");
+        assert_eq!(pressed("escape"), Vec::<String>::new());
+        assert_eq!(*closed.borrow(), 1);
+        assert_eq!(holder.read_with(cx, |h, cx| h.search.read(cx).value().to_string()), "qwz");
+    }
+
+    #[gpui::test]
+    fn with_no_search_the_list_has_the_keys(cx: &mut TestAppContext) {
+        let (_, picked, closed, cx) = open(cx, false, false);
+        cx.simulate_keystrokes("down enter escape");
+        assert_eq!((picked.borrow().as_slice(), *closed.borrow()), (["qwen".to_owned()].as_slice(), 1));
+    }
+
+    #[gpui::test]
+    fn a_click_picks_but_only_lights_over_a_foot(cx: &mut TestAppContext) {
+        // (under the search: 32 and 4, Claude's name, then its first row)
+        let first = gpui::point(px(60.), px(36. + 26. + 2. + 16.));
+        let (_, picked, _, cx2) = open(cx, true, false);
+        cx2.simulate_click(first, gpui::Modifiers::default());
+        assert_eq!(picked.borrow().as_slice(), ["opus"]);
+        let (_, picked, _, cx) = open(cx, true, true);
+        cx.simulate_click(first, gpui::Modifiers::default());
+        assert!(picked.borrow().is_empty());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(picked.borrow().as_slice(), ["opus"]);
     }
 }

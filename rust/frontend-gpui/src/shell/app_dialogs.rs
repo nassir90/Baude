@@ -1402,7 +1402,7 @@ impl Shell {
             // (transcript-search[:QUERY]: ⌘⇧F, what's typed searched)
             "transcript-search" => self.open_transcript_search(arg.as_deref().unwrap_or_default(), window, cx),
             // (docker[:<page>[,select|logs|logs:<name>|remove|filter:<n>]]: ☰ → Docker on this machine's host)
-            // (kube[:<context>[,<page resource>[,select|logs|delete|owner]]]: ☰ → Kubernetes on this machine's host)
+            // (kube[:<context>[,<page resource>[,select|logs|delete|owner]]], kube:contexts[:Q]: ☰ → Kubernetes on this machine's host)
             "kube" => self.open_kube(None, Some(super::resources::kube::scene_ask(arg.as_deref())), window, cx),
             "docker" => self.open_docker(None, Some(super::resources::docker::scene_ask(arg.as_deref())), window, cx),
             // (the Inbox's first ask opened on its own page, once its asks are read)

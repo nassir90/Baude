@@ -130,11 +130,13 @@ pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> O
     Some(Picker { choices, picked })
 }
 
-pub fn sample() -> Picker {
-    let choices = [
-        ("local", "Ollama", "ollama/sample"),
-        ("Studio", "MLX", "agent/studio/sample"),
-    ]
+/// A model on two hosts, for a scene; apple: Apple's own.
+pub fn sample(apple: bool) -> Picker {
+    let choices = if apple {
+        [("local", "Apple", "apple"), ("Studio", "Apple", "agent/studio/apple")]
+    } else {
+        [("local", "Ollama", "ollama/sample"), ("Studio", "MLX", "agent/studio/sample")]
+    }
     .map(|(h, p, v)| Choice {
         host: h.into(),
         provider: p.into(),
@@ -215,6 +217,25 @@ mod tests {
             1
         );
         assert!(picker(&info, "local", None, "opus").is_none());
-        assert!(picker(&info, "local", None, "apple").is_none());
+    }
+
+    #[test]
+    fn apples_model_lists_the_hosts_that_have_it() {
+        let apple = |version: &str| serde_json::json!({"id":"apple","name":"Apple","models":[
+            {"value":"apple","displayName":"Apple Foundation Model","version":version}]});
+        let info = |others: serde_json::Value| -> Info {
+            serde_json::from_value(serde_json::json!({"id":"here","providers":[apple("3")],"mesh":{"members":others}})).unwrap()
+        };
+        // (on its own: one choice, which the header shows greyed)
+        let alone = picker(&info(serde_json::json!([])), "local", None, "apple").unwrap();
+        assert_eq!((alone.choices.len(), alone.face().as_str()), (1, "local / Apple"));
+        let several = info(serde_json::json!([
+            {"id":"studio","name":"Studio","providers":[apple("3")]},
+            {"id":"older","name":"Older","providers":[apple("2")]}
+        ]));
+        let found = picker(&several, "local", None, "apple").unwrap();
+        let values: Vec<_> = found.choices.iter().map(|c| (c.host.as_str(), c.value.as_str())).collect();
+        assert_eq!(values, [("local", "apple"), ("Studio", "agent/studio/apple")]);
+        assert_eq!(picker(&several, "local", None, "agent/studio/apple").unwrap().picked, 1);
     }
 }

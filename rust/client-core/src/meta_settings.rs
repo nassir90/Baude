@@ -130,7 +130,7 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                         .display_name
                         .clone()
                         .unwrap_or_else(|| value.to_owned()),
-                    slug: model.resolved_model.clone().or_else(|| model.id.clone()),
+                    slug: model.id.clone(),
                     efforts: vec![],
                     provider: Some((pid.to_owned(), name.clone(), pname.to_owned())),
                 });

@@ -330,18 +330,17 @@ impl ModelChoices {
     /// The key of a host's own model of value among these (what's shown picked for a chat on it): its digest's where
     /// several of its name are told apart; the value where it's alone.
     pub fn key_on(&self, app: &AppState, host: &str, value: &str) -> String {
-        let digest = app
+        let own = app
             .hosts
             .remotes
             .get(host)
             .and_then(|r| r.info.as_ref())
-            .map(|info| host_models(info))
-            .and_then(|models| models.into_iter().find(|m| m.value.eq_ignore_ascii_case(value)))
-            .and_then(|m| m.digest);
+            .and_then(|info| host_models(info).into_iter().find(|m| m.value.eq_ignore_ascii_case(value)))
+            .and_then(|m| ModelChoice::from_raw(&m));
         self.models
             .iter()
             .filter(|m| m.value.eq_ignore_ascii_case(value))
-            .find(|m| digest.is_none() || m.digest.is_none() || m.digest == digest)
+            .find(|m| own.as_ref().is_none_or(|own| m.same_as(own)))
             .map_or_else(|| value.to_owned(), |m| m.key.clone())
     }
 
@@ -585,7 +584,28 @@ mod tests {
         // (what differs said: a window, where the windows differ)
         let windows = ModelChoices::new(&[ollama("m", Some("sha256:1"), Some(32768)), ollama("m", Some("sha256:2"), Some(131072))]);
         assert_eq!(windows.models[0].label, "m (32k)");
-        assert_eq!(windows.models[1].label, "m (131k)");
+        assert_eq!(windows.models[1].label, "m (128k)");
+        // (one digest, loaded with another window: the same model)
+        assert_eq!(ModelChoices::new(&[ollama("m", Some("sha256:1"), Some(4096)), ollama("m", Some("sha256:1"), Some(32768))]).models.len(), 1);
+    }
+
+    #[test]
+    fn apples_model_is_one_entry_where_its_version_and_window_are() {
+        let apple = |version: Option<&str>, window: Option<i64>| RawModel {
+            value: "apple".into(),
+            display_name: Some("Apple Foundation Model".into()),
+            version: version.map(str::to_owned),
+            window,
+            ..RawModel::default()
+        };
+        // (a host that doesn't say is no other model)
+        let one = ModelChoices::new(&[apple(Some("3"), Some(32768)), apple(Some("3"), Some(32768)), apple(None, None)]);
+        assert_eq!((one.models.len(), one.models[0].label.as_str()), (1, "Apple Foundation Model"));
+        let versions = ModelChoices::new(&[apple(Some("3"), Some(32768)), apple(Some("4"), Some(32768))]);
+        let said: Vec<_> = versions.models.iter().map(|m| (m.label.as_str(), m.key.as_str())).collect();
+        assert_eq!(said, [("Apple Foundation Model (v3)", "apple@v3"), ("Apple Foundation Model (v4)", "apple@v4")]);
+        let both = ModelChoices::new(&[apple(Some("3"), Some(4096)), apple(Some("4"), Some(32768))]);
+        assert_eq!(both.models[0].label, "Apple Foundation Model (4k, v3)");
     }
 
     use super::*;

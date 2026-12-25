@@ -3532,7 +3532,8 @@ mod turn_tests {
         let then = row("assistant", "a1", "two") + "{\"type\":\"last-prompt\",\"rewound\":true,\"leafUuid\":\"a0\"}\n" + &row("user", "u2", "instead");
         let (from, size) = (first.len() as u64, (first.len() + then.len()) as u64);
         let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
-        transcript.seed_bytes(from, size, then.into_bytes());
+        // (from the end of the line before: that one's left out)
+        transcript.seed_bytes(from - 1, size, format!("\n{then}").into_bytes());
         history.update(&transcript);
         assert!(matches!(&history.blocks[..], [ChatBlock::User(u)] if u == "instead"), "{:?}", history.blocks);
         assert!(history.starts_partway());

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "One of an ask's pictures, its bytes.",
+  "description": "One of an ask's pictures, its bytes: a part of them (offset, limit), or all.",
   "properties": {
     "op": {
       "const": "inbox_picture",
@@ -29,6 +29,16 @@
     "name": {
       "type": "string",
       "description": "The picture's name."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Where in it to start (0 if none)."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes in one answer)."
     }
   },
   "required": [

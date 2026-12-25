@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The free space a file taken leaves on the disk.
-const FLOOR: u64 = 1_000_000_000;
+pub(crate) const FLOOR: u64 = 1_000_000_000;
 /// How long a transfer nothing comes of is kept for its sender to go on with.
 const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
 /// A name's longest, in bytes (a file system's own is 255, a number put in it and a temporary one's ends with it).
@@ -245,13 +245,7 @@ impl Piece {
             })?);
         }
         let now = going.as_mut().expect("begun");
-        if let Some(free) = (self.free)(folder)
-            && free < (self.size - now.have).saturating_add(self.floor)
-        {
-            let why = say_with("attachments.no_room", &[
-                ("name", self.name.as_str().into()), ("host", self.host.as_str().into()),
-                ("free", size_said(free).into()), ("size", size_said(self.size).into()), ("floor", size_said(self.floor).into()),
-            ]);
+        if let Err(why) = room((self.free)(folder), self.size, now.have, self.floor, &self.name, &self.host) {
             end(going);
             return Err(why);
         }
@@ -400,6 +394,17 @@ pub(crate) fn sweep(dir: &Path, now: SystemTime) {
     }
     // (those whose file's gone, a deleted chat's too, but for one a piece is being taken of)
     transfers().retain(|part, held| Arc::strong_count(held) > 1 || part.exists());
+}
+
+/// Whether a file can be kept (have of it here already), its disk having `free` left: floor's to stay free on it.
+pub(crate) fn room(free: Option<u64>, size: u64, have: u64, floor: u64, name: &str, host: &str) -> Result<(), String> {
+    match free {
+        Some(free) if free < (size - have).saturating_add(floor) => Err(say_with("attachments.no_room", &[
+            ("name", name.into()), ("host", host.into()),
+            ("free", size_said(free).into()), ("size", size_said(size).into()), ("floor", size_said(floor).into()),
+        ])),
+        _ => Ok(()),
+    }
 }
 
 /// A size as it's said ("1.2 GB").

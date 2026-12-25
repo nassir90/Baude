@@ -8,7 +8,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_MARKS_CASE:-}"; then
-    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark cards-dark
+    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark cards-dark items items-dark
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_MARKS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -30,11 +30,11 @@ trail=$HOME/projects/trail
 mkdir -p "$trail" "$RECORD_DATA" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude/run" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 case $case in *wrapped*) settings='{"code_wrap": true}' ;; *) settings='{}' ;; esac
 echo "$settings" > "$XDG_CONFIG_HOME/baude/settings.json"
-marks=5e0c3f7a-1111-4111-8111-000000000001 lone=5e0c3f7a-1111-4111-8111-000000000002 code=5e0c3f7a-1111-4111-8111-000000000003
-python3 - "$trail" "$CLAUDE_CONFIG_DIR" "$marks" "$lone" "$code" <<'PY'
+marks=5e0c3f7a-1111-4111-8111-000000000001 lone=5e0c3f7a-1111-4111-8111-000000000002 code=5e0c3f7a-1111-4111-8111-000000000003 items=5e0c3f7a-1111-4111-8111-000000000004
+python3 - "$trail" "$CLAUDE_CONFIG_DIR" "$marks" "$lone" "$code" "$items" <<'PY'
 import base64, json, os, re, struct, sys, zlib
 from pathlib import Path
-trail, claude, marks, lone, code = Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:6]
+trail, claude, marks, lone, code, items = Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:7]
 def png(w, h):
     rows = b"".join(b"\0" + b"".join(bytes((200 - y * 90 // h, 215 - x * 60 // w, 170)) if y < h * .6 + 20 * ((x // 40) % 2) else bytes((90, 140, 90)) for x in range(w)) for y in range(h))
     part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
@@ -51,6 +51,7 @@ summary = "This session is being continued from a previous conversation that ran
 long = "rsync --archive --compress --partial --exclude='*.tmp' --exclude='drafts/' ~/projects/trail/readings/ backup@station.example:/srv/trail/readings/2026/"
 asked = f"This stops halfway:\n\n```bash\n{long}\n```\n\nWhat's wrong with it?"
 answer = f"It has no `--timeout`, so a lost connection waits for ever. Run it with one:\n\n```bash\n# every reading since the spring, but nothing half written\n{long} --timeout=60\necho done\n```\n\n- Or keep trying until it's through:\n\n  ```python\n  while subprocess.run(['rsync', '--archive', '--partial', '--timeout=60', source, destination]).returncode != 0: time.sleep(30)\n  ```\n\n- Short lines stay as they are:\n\n  ```bash\n  ls readings\n  ```\n\n> The station's own copy:\n>\n> ```\n> 2026-06-01T10:30:00Z heron-pool rain=3.2mm battery=3.31V temperature=14.1C humidity=81% card=62% signal=-71dBm\n> ```\n\nIt picks up where it stopped."
+steps = "Three things to do at the Ford:\n\n1. Fetch the readings by hand.\n\n   The card holds a month of them, so take them before the battery's changed.\n\n   ```bash\n   cp /Volumes/CARD/readings.csv readings/ford.csv\n   ```\n\n2. Change the battery. It should read at least 3.1 V:\n\n   | Battery | Reads | Sends |\n   |---|---|---|\n   | Old | 2.9 V | no |\n   | New | 3.6 V | yes |\n\n   > Keep the old one, it can be charged again.\n\n3. Set its clock:\n   - to UTC, not to local time\n     ```bash\n     gauge clock --set now --utc\n     ```\n   - then check it\n\n   Its light blinks twice when it's done.\n\nThe next reading comes within 30 minutes."
 def rows(session, with_mark, about=None):
     n, at = [0], None
     def row(kind, **more):
@@ -74,6 +75,7 @@ folder.mkdir(parents=True)
 (folder / f"{marks}.jsonl").write_text(rows(marks, True))
 (folder / f"{lone}.jsonl").write_text(rows(lone, False))
 (folder / f"{code}.jsonl").write_text(rows(code, False, (asked, answer)))
+(folder / f"{items}.jsonl").write_text(rows(items, False, ("What's left to do at the Ford?", steps)))
 (trail / "chat.jsonl").write_text(rows(marks, True))
 (trail / "code.jsonl").write_text(rows(code, False, (asked, answer)))
 record = dict(id="log", name="Field notes", pages=dict(Home="# Notes\n"), page="Home", open=["Home"])
@@ -103,10 +105,10 @@ socket=$BAUDE_RUNTIME_DIR/host.sock id=$marks
     >"$sandbox/host.log" 2>&1 </dev/null &
 host=$!
 for _ in $(seq 100); do test -S "$socket" && break; sleep 0.1; done
-case $case in lone) id=$lone ;; code* | cards*) id=$code ;; esac
+case $case in lone) id=$lone ;; code* | cards*) id=$code ;; items*) id=$items ;; esac
 set -- --session "$id" --snapshot "$sandbox/check.png" --size 1100x800 "--$theme"
 # (the chat's top for its prompt; past its mark for its summary)
-case $case in start*) set -- "$@" --scene to-top:3 ;; code*) ;; cards*) set -- "$@" --scene tools ;; list) set -- "$@" --scene "queued:And after that:
+case $case in start*) set -- "$@" --scene to-top:3 ;; code* | items*) ;; cards*) set -- "$@" --scene tools ;; list) set -- "$@" --scene "queued:And after that:
 
 1. the Lock
 2. the Chapel" ;; lone) set -- "$@" --scene "summary:${PAST:-0}" ;; *) set -- "$@" --scene "summary:${PAST:-700}" ;; esac

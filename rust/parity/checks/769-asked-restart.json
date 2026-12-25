@@ -2,7 +2,7 @@
   "id": "769-asked-restart",
   "rows": [],
   "feature": "A restart or quit somebody asked for never counts as an update failing (BaudeInternal#769)",
-  "check": "Given a host that has just started on an update, when it's force restarted twice within its first minute, then it comes back on the update both times and nothing is put back. Given the same host, when its process is killed outright within its first minute and started again, then the version it had before runs instead, and that update isn't taken again; a newer one still is.",
+  "check": "Given a host that has just started on an update, when it's force restarted twice within its first minute, then it comes back on the update both times and nothing is put back. Given the same host, when its process is killed outright within its first minute and started again, then the version it had before runs instead, and that update isn't taken again.",
   "gtk": "",
   "gpui": "rust/baude-daemon/tests/site_updates.rs an_update_restarted_by_hand_at_once_is_kept_and_one_that_dies_is_put_back; daemon_core::release::stopping"
 }

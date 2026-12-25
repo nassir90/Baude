@@ -1755,7 +1755,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let _lock = lock(&options.state, &host)?;
     // (an update judged only by the host that holds the lock: a serve a head's connect starts while this one is still
     // loading fails the lock above first, and never rolls this one's update back)
-    if let Some(back) = crate::release::at_start(true) {
+    if let Some(back) = crate::release::at_start(&options.state) {
         drop(_lock);
         return Err(crate::platform::exec_replace(&back, std::env::args_os().skip(1)));
     }
@@ -1914,7 +1914,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     // (asked to stop, so not an update failing: noted before the agents are waited for, in case it's killed meanwhile)
-    crate::release::stopping();
+    crate::release::stopping(&options.state);
     let count = || {
         local
             .lock()

@@ -134,7 +134,7 @@ impl Host {
 
     /// Force Restart, and the host up again: on a socket of its own, the one before still there a moment as it stops.
     fn force_restart(&self) {
-        let socket = || std::fs::metadata(self.home.path().join("s")).and_then(|m| Ok((m.ino(), m.created()?))).ok();
+        let socket = || std::fs::metadata(self.home.path().join("s")).ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()));
         let before = socket();
         self.ask(&json!({"op": "restart", "do": "now", "req": 1}));
         assert!(until(20, || socket().is_some_and(|now| Some(now) != before)), "it never came back");

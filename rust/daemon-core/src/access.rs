@@ -272,7 +272,8 @@ impl Access {
         let mut access = Self { dir: dir.to_owned(), owner: None, grants: Vec::new() };
         let text = match fs::read(&path) {
             Ok(text) => text,
-            Err(issue) if issue.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            // (no rules yet: as a host from before had it)
+            Err(issue) if issue.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
             Err(issue) => {
                 eprintln!("access: {}: {issue}: nobody else has access here", path.display());
                 return (access, None);
@@ -284,7 +285,7 @@ impl Access {
         }
         // (one that's there and can't be read: nobody but this machine's owner, till it's mended or set again. As no
         // rules, it would be everybody's)
-        if !text.is_empty() && !serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|v| v.is_object()) {
+        if !serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|v| v.is_object()) {
             eprintln!("access: {} can't be read: nobody else has access here", path.display());
             return (access, None);
         }
@@ -295,7 +296,7 @@ impl Access {
             .map(|m| Grant { who: Who::Machine(m.clone()), level: rules.level(m), by: None, at: Some(now()) })
             // (one those rules left with nothing is kept as that: linking over ssh gives what isn't said)
             .collect();
-        if !text.is_empty() {
+        if path.exists() {
             let _ = crate::state::write_atomic(&dir.join("access-before-operators.json"), &text);
         }
         if let Err(issue) = access.save() {
@@ -470,8 +471,7 @@ impl Access {
         }
     }
 
-    /// A machine unlinked: what its own id was given goes too, as another could come by the id.
-    pub fn unlinked(&mut self, member: &str, by: Option<String>) {
+    fn unlinked(&mut self, member: &str, by: Option<String>) {
         let who = Who::Machine(member.to_owned());
         let Some(was) = self.grants.iter().find(|g| g.who == who).map(|g| g.level) else { return };
         match self.put(&who, None, by.clone()) {
@@ -532,6 +532,27 @@ impl Change {
             undoes: None,
         }
     }
+}
+
+/// A machine unlinked: what its own id was given goes too, on the host and in each chat, as another could come by the id.
+pub(crate) fn unlinked(server: &mut Server, conn: u64, member: &str) {
+    let by = operator_of(server, conn);
+    server.access.unlinked(member, by.clone());
+    let set = Set::Share(Who::Machine(member.to_owned()), None);
+    for session in server.sessions.values_mut().filter(|s| lent_to(s, member)) {
+        let mut own = ChatAccess::of(session);
+        let (who, was, now_) = apply(&mut own, &set, by.clone());
+        session.meta.shares = own.shares;
+        if let Err(issue) = session.save(&server.dir) {
+            eprintln!("access: {}: {issue}", session.session_id());
+        }
+        server.access.log(&Change::new(by.clone(), Some(session), who, was, now_));
+    }
+}
+
+/// Is a chat shared with a machine by its id?
+pub(crate) fn lent_to(session: &Session, member: &str) -> bool {
+    session.meta.shares.iter().any(|s| matches!(&s.who, Who::Machine(id) if id == member))
 }
 
 /// Who a connection acts for, as what it does is recorded: an operator, if one's known.
@@ -1205,7 +1226,7 @@ mod tests {
     fn rules_that_cant_be_read_are_nobodys() {
         let dir = tempfile::tempdir().unwrap();
         let known = ["m1".to_owned()];
-        for broken in ["{\"grants\": [{\"who\"", "[]", "null"] {
+        for broken in ["{\"grants\": [{\"who\"", "[]", "null", ""] {
             fs::write(dir.path().join("access.json"), broken).unwrap();
             let (access, old) = Access::load(dir.path(), &known);
             assert!(old.is_none() && access.grants.is_empty(), "{broken}");

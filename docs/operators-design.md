@@ -50,7 +50,7 @@ Every host has to agree on these, whatever it's written in.
 - **`acts: true`** in a host's `HostHello` and its record says it goes by `acting` and `most`. A tunnel that has either is
   never opened to a host that doesn't say so: it would take the chat's tools for the machine's own user.
 - **A card lasts as long as its machine's key is pinned.** Once the key is forgotten or the machine unlinked, the card goes,
-  and with an unlink the level its id was given, so nobody who comes by the id later is taken for it. A card kept for a
+  and with an unlink whatever its id was given, on the host and in chats, so nobody who comes by the id later is taken for it. A card kept for a
   machine with no pinned key is dropped at start.
 
 ### An invitation, exactly

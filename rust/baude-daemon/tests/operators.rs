@@ -186,6 +186,15 @@ fn each_has_what_they_were_given_and_no_more() {
     assert_eq!(p.can("mina", &chat).as_deref(), Some("ask"));
     let state = p.done("ada", json!({"op": "access", "req": 1}))["state"].take();
     assert_eq!(state["owner"], json!(p.ada_op));
+
+    // Sam's machine unlinked: what its own id was given goes with it, in a chat too
+    let machine = format!("machine:{}", p.lab.id("sam"));
+    p.set(json!({"who": machine, "level": "host_read"}));
+    p.set(json!({"session": chat, "who": machine, "share": "write"}));
+    p.done("ada", json!({"op": "unlink", "id": p.lab.id("sam"), "req": 1}));
+    let left = p.done("ada", json!({"op": "access", "session": chat, "req": 1}));
+    assert!(!json!([left["state"]["grants"], left["chat"]["shares"]]).to_string().contains(&machine), "{left}");
+    assert!(left["chat"]["shares"].to_string().contains(&mina), "Mina's stays: {left}");
 }
 
 #[test]

@@ -718,7 +718,9 @@ impl Mesh {
         if old && let Err(issue) = mesh.save(&server.dir) {
             eprintln!("mesh: links.json: {issue}");
         }
-        let forgot = mesh.forget_gone(&server.dir, &routes, at, |member| server.access.names(member));
+        let forgot = mesh.forget_gone(&server.dir, &routes, at, |member| {
+            server.access.names(member) || server.sessions.values().any(|s| crate::access::lent_to(s, member))
+        });
         if forgot {
             Self::let_go(server, &local);
         }
@@ -1625,9 +1627,8 @@ impl Mesh {
                 }
             }
             if op == "unlink" {
-                let by = crate::access::operator_of(&server, conn);
                 for member in &members {
-                    server.access.unlinked(member, by.clone());
+                    crate::access::unlinked(&mut server, conn, member);
                 }
                 let local = server.id().to_owned();
                 Self::let_go(&mut server, &local);

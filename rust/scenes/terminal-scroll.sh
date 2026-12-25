@@ -20,6 +20,8 @@ export XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run BAUDE_RUNTIME_
 export BAUDE_SNAPSHOT_RENDER=1 BAUDE_UPDATE=0 BAUDE_SSH=false BAUDE_NO_THEME=1 LESSHISTFILE=-
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
+# (the name in the window's bar: never this machine's)
+printf '{"pid": %d, "me": {"name": "studio"}}' $$ >"$BAUDE_RUNTIME_DIR/mesh-endpoints.json"
 cat >"$HOME/readings.sh" <<'SH'
 stations=(Weir "Old mill" "Kiln Lane" Ford Lock "Heron Pool" "Beech Wood" Chapel)
 for n in $(seq 1 120); do

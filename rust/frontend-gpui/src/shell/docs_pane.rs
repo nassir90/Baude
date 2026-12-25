@@ -697,7 +697,7 @@ impl DocsPane {
         if text == self.given_text {
             return;
         }
-        // (one not taken, the page just locked: looked at again when it isn't)
+        // (one not taken, the page not read yet or being decided on: looked at again at the next)
         if self.core.typed_from(&self.given_text, &text, Instant::now()) {
             self.given_text = text;
         }
@@ -1329,10 +1329,10 @@ mod tests {
         use client_core::wire::types::{MemoryReply, MemoryReplyOp};
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
-        let home = tempfile::tempdir().unwrap();
+        let home = home();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let _inside = runtime.enter();
-        let options = client_core::network::NetworkOptions { home: Some(home.path().to_owned()), ..Default::default() };
+        let options = client_core::network::NetworkOptions { home: Some(home.to_owned()), ..Default::default() };
         let network = Network::start(options).unwrap();
         let read = |asks: Vec<Ask>| asks.into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))).unwrap().token;
         let memory = |text: &str| Ok(DocsReply::Memory(MemoryReply {
@@ -1364,8 +1364,21 @@ mod tests {
                 assert_eq!(pane.core.tracked().kept, here);
                 assert_eq!(pane.core.tracked().written(), waiting, "another's words are there to accept or reject");
                 assert_eq!(pane.editor(window, cx).read(cx).value(), here);
+                // (nothing of it left in the file)
+                pane.core = DocsView::new();
+                pane.after(cx);
             });
         }
+    }
+
+    /// A folder for the unsaved to be kept in, never the person's: one for all, as the app looks where it is once.
+    fn home() -> &'static std::path::Path {
+        static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        HOME.get_or_init(|| {
+            let home = tempfile::tempdir().unwrap();
+            unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
+            home
+        }).path()
     }
 
     /// A pane whose window's closed with something in it its host doesn't have: tried till it has, and in the file for
@@ -1374,15 +1387,13 @@ mod tests {
     fn whats_unsaved_outlasts_its_window(cx: &mut gpui::TestAppContext) {
         // (hosts' answers wake the pane from the network's threads)
         cx.executor().allow_parking();
-        let home = tempfile::tempdir().unwrap();
-        // (the file the unsaved are kept in: here, never the person's)
-        unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
+        let home = home();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let _inside = runtime.enter();
-        let options = client_core::network::NetworkOptions { home: Some(home.path().to_owned()), ..Default::default() };
+        let options = client_core::network::NetworkOptions { home: Some(home.to_owned()), ..Default::default() };
         let network = Network::start(options).unwrap();
         let kept = || {
-            let files = std::fs::read_dir(home.path().join("baude")).into_iter().flatten().flatten().map(|f| f.path());
+            let files = std::fs::read_dir(home.join("baude")).into_iter().flatten().flatten().map(|f| f.path());
             files.filter(|f| f.extension().is_some_and(|e| e == "json")).map(|f| std::fs::read_to_string(f).unwrap()).collect::<String>()
         };
         let unsaved = serde_json::json!([{
@@ -1417,7 +1428,7 @@ mod tests {
                 });
                 drop(pane);
                 cx.run_until_parked();
-                assert!(cx.update(|cx| cx.default_global::<Closed>().0.is_empty()) && kept().is_empty());
+                assert!(cx.update(|cx| cx.default_global::<Closed>().0.is_empty()) && !kept().contains("a typed"));
             }
         }
     }

@@ -585,23 +585,40 @@ impl DocsView {
     }
 
     /// The same, from an editor that was last given given: if the page has been read again since, what was typed goes
-    /// into that, and where it's about the same lines the other's are shown as a change to it. Whether it was taken (it
-    /// isn't while the page can't be written in).
+    /// into that. A line both changed is as it's written here, with the other's shown as a change to it. Whether it was
+    /// taken: typed in a page the Bot's put in, taken away or moved meanwhile, it's held till that's decided; in one
+    /// whose host has just gone, it's saved once it's back.
     pub fn typed_from(&mut self, given: &str, text: &str, now: Instant) -> bool {
-        if given == self.tracked.kept {
-            self.typed(text, now);
-            return self.tracked.kept == text;
+        if self.target.is_none() || given == text {
+            return given == text;
         }
-        if self.target.is_none() || !self.editable || !(self.sensitive || self.saving()) {
+        if self.whole().is_some() {
+            let (on, wrote) = self.owed.take().unwrap_or_else(|| {
+                self.toasts.push(say("bot_memory.held", &[]));
+                (given.to_owned(), given.to_owned())
+            });
+            self.owed = Some((on, page::merge_over(given, text, &wrote)));
+            return true;
+        }
+        let gone = self.doc.is_none() && self.base.is_some();
+        if !self.editable || !(self.sensitive || self.saving() || gone) {
             return false;
         }
-        let written = self.tracked.written();
-        let both = together([given; 2], [text; 2], [&self.tracked.kept, &written]);
-        if both.seen != self.tracked.kept || both.text != written {
-            self.tracked = Tracked::new(&both.seen, &both.text);
-            self.reload = true;
-            self.save_soon(now);
+        let kept = self.tracked.kept.clone();
+        let seen = page::merge_over(given, text, &kept);
+        // (a page whose changes aren't kept there can't have one shown in it)
+        let shown = self.doc_base.as_ref().filter(|_| self.doc.is_some()).is_none_or(|b| b.seen.is_some());
+        let theirs = page::merge_over(given, &kept, text);
+        if seen == kept && theirs == kept {
+            return true;
         }
+        set_kept(&mut self.tracked, &seen);
+        if shown && theirs != seen && !kept.is_empty() {
+            let all = page::merge_over(&seen, &self.tracked.written(), &theirs);
+            self.tracked = Tracked::new(&seen, &all);
+        }
+        self.reload |= seen != text;
+        self.save_soon(now);
         true
     }
 
@@ -1249,11 +1266,18 @@ impl DocsView {
             }
             return self.doc_read(&page, r, now);
         }
-        let both = together([&was_seen, &was], [&kept, &written], [&seen, &text]);
-        if both.clash != [false; 2] && owed.is_none() {
+        // (the same lines written by both: what's written here kept, the host's shown as changes to it)
+        let (ours, both) = (page::merge(&was, &written, &text), page::merge(&was_seen, &kept, &seen));
+        if (ours.is_none() || both.is_none()) && owed.is_none() {
             self.toast(say("bot_memory.conflict", &[]));
         }
-        let (now_seen, now_text) = (both.seen, both.text);
+        let now_seen = both.unwrap_or_else(|| page::merge_over(&was_seen, &kept, &seen));
+        let now_text = match ours {
+            Some(text) => text,
+            // (the page isn't there any more: what's written is all there is of it)
+            None if text.is_empty() && seen.is_empty() => now_seen.clone(),
+            None => page::merge_over(&was, &text, &written),
+        };
         let saved = now_text == text && now_seen == seen;
         self.doc_read(&page, r, now);
         if !saved {
@@ -1508,30 +1532,6 @@ pub struct Unsaved {
 fn missing_error(err: &WireError) -> bool {
     let low = err.error.to_lowercase();
     low.contains("no such file") || low.contains("not found")
-}
-
-/// A page written here and there, put together: what's accepted of it, and all of it (each [accepted, all] as given),
-/// and where the two were about the same lines.
-struct Together {
-    seen: String,
-    text: String,
-    clash: [bool; 2],
-}
-
-/// on: what both were made from. About the same lines, what's written here is kept, and the other's shown as a change
-/// to it.
-fn together(on: [&str; 2], here: [&str; 2], there: [&str; 2]) -> Together {
-    let both = |n: usize| page::merge(on[n], here[n], there[n]);
-    let (seen, text) = (both(0), both(1));
-    let clash = [seen.is_none(), text.is_none()];
-    let seen = seen.unwrap_or_else(|| page::merge_over(on[0], here[0], there[0]));
-    let text = match text {
-        Some(text) => text,
-        // (the page isn't there any more: what's written is all there is of it)
-        None if there == ["", ""] => seen.clone(),
-        None => page::merge_over(on[1], there[1], here[1]),
-    };
-    Together { seen, text, clash }
 }
 
 /// tracked's kept made new (what's written in the editor).
@@ -1971,6 +1971,9 @@ mod tests {
             ("a\nb\n\nC\n", "a\nb\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\n"),
             ("a\nB\n\nC\n", "a\nB\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nB\n\nC\n"),
             ("a\nb\n\nC\n", "a\nb\n\nC\nd\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\nd\n"),
+            // (the Bot's waiting where a line's put in, with and without a clash elsewhere)
+            ("a\nb\n\nC\n", "a\nb\nX\n\nC\n", "a\nb\nb!\n\nc\n", "a\nb\nb!\n\nC\n", "a\nb\nX\nb!\n\nC\n"),
+            ("A\nb\n\nc\n", "A\nb\nX\n\nc\n", "z\nb\nb!\n\nc\n", "z\nb\nb!\n\nc\n", "A\nb\nX\nb!\n\nc\n"),
         ] {
             let mut view = DocsView::new();
             let read = view.show(target()).remove(0).token;
@@ -1989,6 +1992,32 @@ mod tests {
             let save = a_save(view.tick(now + Duration::from_secs(5)));
             assert_eq!(sent(&save), (all.replace("b!", "b!!"), here.replace("b!", "b!!")));
         }
+    }
+
+    /// A key typed just as the page is locked: held till what the Bot did with it whole is decided, or, its host gone,
+    /// saved once it's back.
+    #[test]
+    fn whats_typed_as_the_page_locks_isnt_lost() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(5);
+        let mut view = page_shown(doc("a\n", "1"), now);
+        let read = view.load_doc("Notes").token;
+        view.took(read, whole("", "a\n", BotDocsReplyChange::Removed), now);
+        assert!(view.typed_from("a\n", "a!\n", now) && view.typed_from("a!\n", "a!!\n", now));
+        assert_eq!(view.take_toasts().len(), 1);
+        assert_eq!(view.tracked().kept, "a\n");
+        let decision = a_save(view.decide(false, true, now));
+        view.took(decision.token, doc("a\n", "8"), now);
+        assert_eq!(sent(&a_save(view.tick(later))).0, "a!!\n");
+
+        let mut view = DocsView::new();
+        let read = view.show(target()).remove(0).token;
+        view.took(read, memory("a\n", "a\n", 1), now);
+        let read = view.read_memory().token;
+        view.took(read, Err("gone".into()), now);
+        assert!(!view.sensitive && view.typed_from("a\n", "a!\n", now));
+        assert_eq!(view.unsaved()[0].text, "a!\n");
+        assert_eq!(sent(&a_save(view.tick(later))).0, "a!\n");
     }
 
     /// The memory saved with the agent's writing put in, its reply lost: saved again, the agent's is still in it.
@@ -2206,7 +2235,7 @@ mod tests {
     }
 
     /// Whatever the order things happen in (written, the Bot writing, adding or taking the page away, replies late or
-    /// lost, pages left and come back to, changes decided, the app quit), every word a person or the Bot wrote is on the
+    /// lost, typed before what's read is drawn, another device writing, pages left and come back to, changes decided, the app quit), every word a person or the Bot wrote is on the
     /// host in the end, but those a decision took away.
     #[test]
     fn nothing_written_is_lost_whatever_the_order() {
@@ -2218,11 +2247,13 @@ mod tests {
             let mut view = DocsView::new();
             let mut asks = view.show(target());
             let mut log = Vec::new();
+            // (what the editor was last given, of which page, and whether it could be written in then)
+            let mut given = (String::new(), String::new(), false);
             for step in 0..60 {
                 let ending = step >= 40;
                 now += Duration::from_millis(if ending { 21_000 } else { 400 });
                 asks.extend(view.tick(now));
-                let what = if ending { 0 } else { sim.roll(16) };
+                let what = if ending { 0 } else { sim.roll(18) };
                 match what {
                     // (answered, or the reply lost, or never there)
                     0..=5 => {
@@ -2238,10 +2269,18 @@ mod tests {
                         }
                     }
                     6..=9 => {
-                        let kept = view.tracked().kept.clone();
-                        let text = sim.write(&kept, "p");
-                        view.typed(&text, now);
-                        if view.tracked().kept != text {
+                        // (drawn since the page was last read, or not yet)
+                        if given.0 != view.shown_page() || sim.roll(3) > 0 {
+                            let open = view.editable && (view.sensitive || view.saving());
+                            given = (view.shown_page().to_owned(), view.tracked().kept.clone(), open);
+                        }
+                        if !given.2 {
+                            continue;
+                        }
+                        let text = sim.write(&given.1, "p");
+                        if view.typed_from(&given.1, &text, now) {
+                            given.1 = text;
+                        } else {
                             sim.words.pop(); // (not to be written in now)
                         }
                         log.push(format!("typed {:?}", view.tracked()));
@@ -2251,11 +2290,24 @@ mod tests {
                         let text = sim.pages[n].0.clone();
                         match text {
                             // (taken away whole, when nothing in it's only there)
-                            Some(text) if n == 1 && sim.roll(5) == 0 && Some(&text) == sim.pages[1].1.as_ref() => sim.pages[1].0 = None,
+                            Some(text) if n == 1 && sim.roll(5) == 0 && Some(&text) == sim.pages[1].1.as_ref() => {
+                                // (another device's in it are the Bot's to take away)
+                                sim.words.retain(|w| !w.starts_with('d') || !text.contains(w.as_str()));
+                                sim.pages[1].0 = None;
+                            }
                             text => sim.pages[n].0 = Some(sim.write(&text.unwrap_or_default(), "b")),
                         }
                         sim.pages[n].2 += 1;
                         log.push(format!("bot {n} {:?}", sim.pages[n]));
+                    }
+                    // (another device, in a page with nothing waiting)
+                    16..=17 => {
+                        let n = sim.roll(2);
+                        if let (Some(text), true) = (sim.pages[n].0.clone(), sim.pages[n].0 == sim.pages[n].1) {
+                            let text = Some(sim.write(&text, "d"));
+                            sim.pages[n] = (text.clone(), text, sim.pages[n].2 + 1);
+                            log.push(format!("device {n} {:?}", sim.pages[n]));
+                        }
                     }
                     12 => {
                         let to = if view.shown_page() == HOME { "Notes" } else { HOME };

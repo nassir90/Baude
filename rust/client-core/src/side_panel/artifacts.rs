@@ -93,31 +93,34 @@ fn is_site(url: &str) -> bool {
     !url.starts_with("https://claude.ai/")
 }
 
-/// The artifacts' addresses in text, and where each is. A Site's is its host's alone, whichever of its pages is linked:
-/// a Site is one artifact.
+/// The artifacts' addresses in text, and where each is. A Site's is its host's alone, whichever of its pages is linked (a
+/// Site is one artifact): where it is takes in the slash that closes its front page's, and no page's name.
 pub fn links(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
-    url_re()
-        .find_iter(text)
-        // (another site's address that only starts as a Site's: x.chatgpt.site.example.com, x.chatgpt.site@example.com)
-        .filter(|m| !is_site(m.as_str()) || !goes_on(&text[m.end()..]))
-        .map(|m| (m.range(), m.as_str()))
+    url_re().find_iter(text).filter_map(|m| {
+        let (mut range, rest) = (m.range(), &text[m.end()..]);
+        if is_site(m.as_str()) {
+            // (another site's address that only starts as a Site's: x.chatgpt.site.example.com, x.chatgpt.site@example.com)
+            if !rest.starts_with(['/', '?', '#']) && !ends(rest) {
+                return None;
+            }
+            if rest.strip_prefix('/').is_some_and(ends) {
+                range.end += 1;
+            }
+        }
+        Some((range, m.as_str()))
+    })
 }
 
-/// Whether what follows a host's name is more of the address's host.
-fn goes_on(rest: &str) -> bool {
-    let mut chars = rest.chars();
-    match chars.next() {
-        Some('.') => chars.next().is_some_and(char::is_alphanumeric),
-        Some(c) => c.is_alphanumeric() || matches!(c, '-' | '_' | '@' | ':') && chars.next().is_some_and(char::is_alphanumeric),
-        None => false,
-    }
+/// Whether an address in prose ends before rest: only punctuation left of its word, or something no address goes on with.
+fn ends(rest: &str) -> bool {
+    rest.chars()
+        .find(|c| !".:!?_".contains(*c))
+        .is_none_or(|c| !c.is_ascii_alphanumeric() && !"/#-@&=+$%~\\".contains(c))
 }
 
 /// The artifact url is the address of, whole: none for a page within a Site.
 pub fn address(url: &str) -> Option<&str> {
-    let (range, found) = links(url).next()?;
-    let rest = &url[range.end..];
-    (range.start == 0 && (rest.is_empty() || rest == "/" && is_site(found))).then_some(found)
+    links(url).next().filter(|(range, _)| *range == (0..url.len())).map(|(_, found)| found)
 }
 
 /// What a link to an artifact whose title isn't known reads as.
@@ -242,7 +245,7 @@ impl Artifacts {
             if !self.list.iter().any(|a| a.url == url) {
                 self.add(Artifact {
                     url: url.to_owned(),
-                    title: Some(unnamed(url)),
+                    title: Some(self.sites.of(url).unwrap_or_else(|| unnamed(url))),
                     ..Artifact::default()
                 });
             }
@@ -437,7 +440,14 @@ mod tests {
     #[test]
     fn only_a_sites_own_address_is_one() {
         assert_eq!(address(&format!("{GARDEN}/")), Some(GARDEN));
-        assert_eq!(address(&format!("{GARDEN}/beds.html")), None);
+        for page in ["/beds.html", "/@ana", "/?week=2", "#beds"] {
+            let page = format!("{GARDEN}{page}");
+            assert_eq!(address(&page), None);
+            assert_eq!(links(&page).map(|l| l.1).collect::<Vec<_>>(), [GARDEN]);
+        }
+        for prose in ["**{}/**", "({}).", "{}で公開", "[{}](x)"] {
+            assert_eq!(links(&prose.replace("{}", GARDEN)).map(|l| l.1).collect::<Vec<_>>(), [GARDEN], "{prose}");
+        }
         assert_eq!(links("https://a.chatgpt-team.site/x").next().map(|l| l.1), Some("https://a.chatgpt-team.site"));
         for no in [
             "https://chatgpt.site",
@@ -445,6 +455,8 @@ mod tests {
             "https://a.chatgpt.site.example.com",
             "https://a.chatgpt.site@example.com",
             "https://a.chatgpt.site:x@example.com",
+            "https://a.chatgpt.site:@example.com",
+            "https://a.chatgpt.site&x@example.com",
             "https://a.chatgpt.sites",
             "https://example.com/a.chatgpt.site",
         ] {

@@ -40,7 +40,7 @@ fun findAgentId(text: String): String? = AGENT_ID.find(text)?.groupValues?.get(1
 /** A Claude artifact's address, or a ChatGPT Site's: its host's alone, whichever of its pages is linked (a Site is one
  * artifact), and no other site's that only starts as one (client-core's artifacts.rs has the same). */
 val ARTIFACT_URL = Regex("""https://(?:claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+|""" +
-    """(?:[a-z0-9-]+\.)+chatgpt(?:-team)?\.site(?![A-Za-z0-9]|[._@:-][A-Za-z0-9]))""")
+    """(?:[a-z0-9-]+\.)+chatgpt(?:-team)?\.site(?=[/?#]|[.:!_]*(?:$|[^A-Za-z0-9.:!_@&=+$%~\\-])))""")
 
 private fun isSite(url: String) = !url.startsWith("https://claude.ai/")
 
@@ -65,7 +65,9 @@ fun siteMade(use: JSONObject): Pair<String, String>? {
     return input.optString("slug").ifBlank { return null } to input.optString("title").ifBlank { return null }
 }
 
-fun siteSlug(url: String): String = url.removePrefix("https://").substringBefore('.')
+/** A Site's title by those of the ones the chat made (by slug); null for a Claude artifact. */
+fun siteTitle(titles: Map<String, String>, url: String): String? =
+    if (isSite(url)) titles[url.removePrefix("https://").substringBefore('.')] else null
 
 /** The Site a Sites call says is up ("Site URL: <address>", its title under it where its host passed it on). */
 private fun site(text: String): Artifact? {

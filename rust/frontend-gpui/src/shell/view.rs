@@ -3780,7 +3780,7 @@ pub(super) fn keep_faces(network: &client_core::network::Network, pictures: &std
 /// (what it is, till that's known), a link with words of its own as them, each with ↗.
 fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Publications) -> std::borrow::Cow<'a, str> {
     use client_core::side_panel::artifacts::{address, links, may_link, unnamed};
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
     if !may_link(text) {
         return text.into();
     }
@@ -3804,23 +3804,26 @@ fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Public
         next = range.end;
     };
     let mut skip = 0usize;
-    // (the artifact's link being read: its address, and where its own words are)
-    let mut link: Option<(String, Option<std::ops::Range<usize>>)> = None;
+    // (the artifact's link being read: its address, whether its words name it too ("[words]", its address elsewhere), and
+    // where its own words are)
+    let mut link: Option<(String, bool, Option<std::ops::Range<usize>>)> = None;
     for (event, range) in Parser::new(text).into_offset_iter() {
-        if let (Some((_, words)), false) = (&mut link, matches!(event, Event::End(TagEnd::Link))) {
+        if let (Some((_, _, words)), false) = (&mut link, matches!(event, Event::End(TagEnd::Link))) {
             *words = Some(words.as_ref().map_or(range.start, |w| w.start)..range.end.max(words.as_ref().map_or(0, |w| w.end)));
         }
         match event {
-            Event::Start(Tag::Link { dest_url, .. }) => {
+            Event::Start(Tag::Link { dest_url, link_type, .. }) => {
                 if skip == 0 {
-                    link = address(&dest_url).map(|url| (url.to_owned(), None));
+                    let named = matches!(link_type, LinkType::Shortcut | LinkType::Collapsed);
+                    link = address(&dest_url).map(|url| (url.to_owned(), named, None));
                 }
                 skip += 1;
             }
             Event::End(TagEnd::Link) => {
                 skip = skip.saturating_sub(1);
-                if let Some((url, words)) = link.take() {
+                if let Some((url, named, words)) = link.take() {
                     match words.filter(|w| address(&text[w.clone()]) != Some(&url)) {
+                        Some(words) if named => replace(range, &format!("[{} ↗]({url})", &text[words])),
                         Some(words) => replace(words.end..words.end, " ↗"),
                         None => replace(range, &titled(&url)),
                     }
@@ -3829,14 +3832,10 @@ fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Public
             Event::Start(Tag::Image { .. } | Tag::CodeBlock(_)) => skip += 1,
             Event::End(TagEnd::Image | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
             Event::Text(_) if skip == 0 => {
-                for (at, url) in links(&text[range.clone()]) {
-                    let start = range.start + at.start;
-                    let mut end = range.start + at.end;
-                    // (a Site's address with its closing slash, no page after it)
-                    let root = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || "/?#%_-~.".contains(c)) || rest.starts_with('.') && !rest[1..].starts_with(char::is_alphanumeric);
-                    if text[end..].strip_prefix('/').is_some_and(root) && address(&text[start..=end]).is_some() {
-                        end += 1;
-                    }
+                // (read to its line's end: an address may go on past an underscore, which ends the piece)
+                let line = text[range.end..].find('\n').map_or(text.len(), |n| range.end + n);
+                for (at, url) in links(&text[range.start..line]).take_while(|(at, _)| range.start + at.start < range.end) {
+                    let (start, end) = (range.start + at.start, range.start + at.end);
                     if !text[..start].ends_with(|c: char| c.is_alphanumeric() || "/=?&".contains(c))
                         && !text[end..].starts_with(['/', '?', '#', '%'])
                     {
@@ -3867,6 +3866,9 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
     assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
     // (a link with words of its own keeps them)
     assert_eq!(artifact_links(&format!("**[See *the* week]({url})**."), &publications), format!("**[See *the* week ↗]({url})**."));
+    for named in ["[Mine]", "[Mine][]"] {
+        assert_eq!(artifact_links(&format!("{named}.\n\n[Mine]: {url}"), &publications), format!("[Mine ↗]({url}).\n\n[Mine]: {url}"));
+    }
 }
 
 #[test]
@@ -3879,7 +3881,7 @@ fn a_sites_links_read_as_an_artifacts_do() {
     let known = std::sync::Arc::new([(0, (None, known))].into());
     assert_eq!(artifact_links(&format!("{url}/, <{url}/>"), &known), format!("[Garden planner ↗]({url}), [Garden planner ↗]({url})"));
     // (a page within it is a link like any other: which page it is would be lost)
-    for as_is in [format!("{url}/beds.html"), format!("[the beds]({url}/beds.html)"), format!("`{url}`")] {
+    for as_is in [format!("{url}/beds.html"), format!("{url}/@ana"), format!("{url}/\\_ana"), format!("[the beds]({url}/beds.html)"), format!("`{url}`")] {
         assert_eq!(artifact_links(&as_is, &known), as_is);
     }
 }

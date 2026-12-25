@@ -1452,11 +1452,11 @@ object Mesh {
             else mergeSubagent(existing, a.description, a.kind, a.prompt, a.agentId.value,
                 a.status.value.takeIf { existing.status.value == "running" && it != "running" })
         }
-        chat.siteTitles.putAll(part.siteTitles)
+        for ((slug, title) in part.siteTitles) if (slug !in chat.siteTitles) chat.siteTitles[slug] = title
         for (a in part.artifacts) if (chat.artifacts.none { it.url == a.url }) chat.artifacts.add(a)
         // (one whose title's said only in what's before it)
         for ((i, a) in chat.artifacts.toList().withIndex()) if (a.title == unnamedArtifact(a.url))
-            (part.artifacts.firstOrNull { it.url == a.url }?.title ?: chat.siteTitles[siteSlug(a.url)])
+            (part.artifacts.firstOrNull { it.url == a.url }?.title ?: siteTitle(chat.siteTitles, a.url))
                 ?.let { chat.artifacts[i] = a.copy(title = it) }
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
@@ -1522,7 +1522,7 @@ object Mesh {
                 o.optString("status").ifBlank { null }?.let { a.status.value = it }
             }
             "link" -> for (url in o.optJSONArray("urls").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } })
-                if (chat.artifacts.none { it.url == url }) chat.artifacts.add(0, Artifact(url, chat.siteTitles[siteSlug(url)] ?: unnamedArtifact(url)))
+                if (chat.artifacts.none { it.url == url }) chat.artifacts.add(0, Artifact(url, siteTitle(chat.siteTitles, url) ?: unnamedArtifact(url)))
         }
     }
 
@@ -1561,7 +1561,7 @@ object Mesh {
     /** An artifact added, or what's known of one updated in its place (a known title never made "Claude artifact" or "ChatGPT Site"). */
     private fun added(chat: Chat, said: Artifact) {
         val unnamed = unnamedArtifact(said.url)
-        val a = if (said.title == unnamed) said.copy(title = chat.siteTitles[siteSlug(said.url)] ?: unnamed) else said
+        val a = if (said.title == unnamed) said.copy(title = siteTitle(chat.siteTitles, said.url) ?: unnamed) else said
         val i = chat.artifacts.indexOfFirst { it.url == a.url }
         if (i < 0) chat.artifacts.add(0, a)
         else {

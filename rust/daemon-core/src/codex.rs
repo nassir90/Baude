@@ -1431,11 +1431,16 @@ struct DeployedSite {
     url: String,
 }
 
+/// Whether a call's one of Codex's Sites app.
+fn of_sites(item: &Item) -> bool {
+    let named = |s: &Option<Said>, is: fn(&str) -> bool| s.as_ref().is_some_and(|s| is(&s.0));
+    named(&item.server, |s| s == "codex_apps") && named(&item.tool, |t| t.starts_with("sites."))
+}
+
 /// The title of the Site a Sites call says is up: only its structured result has it, its text is the address alone. Told
 /// in the result's text, for a head to list the Site by (client-core's artifacts.rs, the phone's Chats.kt).
 fn site_title(item: &Item, result: &McpResult) -> Option<String> {
-    let named = |s: &Option<Said>, is: fn(&str) -> bool| s.as_ref().is_some_and(|s| is(&s.0));
-    if !named(&item.server, |s| s == "codex_apps") || !named(&item.tool, |t| t.starts_with("sites.")) {
+    if !of_sites(item) {
         return None;
     }
     let site = DeployedSite::deserialize(result.structured_content.as_ref()?).ok()?;
@@ -1505,7 +1510,7 @@ fn mcp_output(item: &Item) -> ToolContent {
     if !blocks.is_empty() {
         return ToolContent::Blocks(blocks);
     }
-    ToolContent::Text(match &result.structured_content {
+    ToolContent::Text(match result.structured_content.as_ref().filter(|_| !of_sites(item)) {
         Some(structured) => dumps(structured),
         None => "{}".to_owned(),
     })
@@ -4698,6 +4703,10 @@ mod tests {
         assert_eq!(said("codex_apps", "sites.deploy_site_version", "Deployment pending.", json!({"title": "Garden", "url": null})), one("Deployment pending."));
         assert_eq!(said("codex_apps", "sites.get_site", "Action completed.", json!({"title": "Garden", "current_live_url": url})), one("Action completed."));
         assert_eq!(said("other", "sites.x", "ok", up), one("ok"));
+        // (one that says nothing: its credentials aren't said in its place)
+        let item: Item = serde_json::from_value(json!({"type": "mcpToolCall", "id": "s", "server": "codex_apps", "tool": "sites.get_site",
+            "result": {"content": [], "structuredContent": {"token": "secret"}}})).unwrap();
+        assert_eq!(serde_json::to_value(mcp_output(&item)).unwrap(), json!("{}"));
     }
 
     #[test]

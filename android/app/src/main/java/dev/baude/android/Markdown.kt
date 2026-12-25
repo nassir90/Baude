@@ -277,7 +277,7 @@ private fun linkMarkup(place: ChatPlace?, url: String, text: String?, markup: St
         return "<a kind=\"${if (dir) "dir" else "file"}\" href=\"${escAttr(path)}\" line=\"${line ?: ""}\">$inner</a>"
     }
     artifactAddress(url)?.let { address ->
-        val label = if (text != null && text != url) inner
+        val label = if (text != null && text != url && artifactAddress(text) != address) inner
             else esc(place?.artifacts?.firstOrNull { it.url == address }?.title ?: unnamedArtifact(address))
         return "<a kind=\"url\" href=\"${escAttr(url)}\">$label ↗</a>"
     }

@@ -48,8 +48,11 @@ class SitesTest {
     @Test fun onlyASitesOwnAddressIsOne() {
         assertEquals(garden, artifactAddress("$garden/"))
         assertNull(artifactAddress("$garden/beds.html"))
+        for (yes in listOf("$garden/@ana", "$garden?week=2", "**$garden/**", "($garden).", "${garden}で公開"))
+            assertEquals(yes, garden, ARTIFACT_URL.find(yes)?.value)
         for (no in listOf("https://chatgpt.site", "https://a.chatgpt.site.example.com", "https://a.chatgpt.site@example.com",
-            "https://a.chatgpt.site:x@example.com", "https://a.chatgpt.sites", "https://example.com/a.chatgpt.site"))
+            "https://a.chatgpt.site:x@example.com", "https://a.chatgpt.site:@example.com", "https://a.chatgpt.site&x@example.com",
+            "https://a.chatgpt.sites", "https://example.com/a.chatgpt.site"))
             assertNull(no, ARTIFACT_URL.find(no))
     }
 }

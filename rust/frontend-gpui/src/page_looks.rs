@@ -125,7 +125,10 @@ fn message_layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine
 
 /// A box a message is written in: its Markdown as the chat will show it, its markup on the caret's line only.
 pub fn message(input: InputState) -> InputState {
-    input.page_layout(message_layout).plain_tables().styled(std::rc::Rc::new(|text, cx| styles(text, page::message_looks(text), cx)))
+    input.page_layout(message_layout).plain_tables().styled(std::rc::Rc::new(|text, cx| {
+        let names = HighlightStyle { color: Some(crate::theme::accent_text(cx)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        styles(text, page::message_looks(text), names, cx)
+    }))
 }
 
 fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<PageLine> {
@@ -215,10 +218,11 @@ fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<Page
 
 /// A page's box's words styled, empty's links grey.
 pub fn styler(empty: EmptyLinks) -> Styler {
-    std::rc::Rc::new(move |text, cx| styles(text, page::line_looks(text, &|name| !empty.borrow().contains(name)), cx))
+    std::rc::Rc::new(move |text, cx| styles(text, page::line_looks(text, &|name| !empty.borrow().contains(name)), style(Look::Ref, cx), cx))
 }
 
-fn styles(text: &str, looks: Vec<page::LineLook>, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
+/// (names: how an @name is drawn: a message's in the accent's colour, a page's as its references)
+fn styles(text: &str, looks: Vec<page::LineLook>, names: HighlightStyle, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let mut at = 0;
     for (line, look) in text.split('\n').zip(looks) {
@@ -244,7 +248,8 @@ fn styles(text: &str, looks: Vec<page::LineLook>, cx: &App) -> Vec<(Range<usize>
         }
         for (range, look) in look.spans {
             if range.start >= from {
-                out.push((at + range.start..at + range.end, style(look, cx)));
+                let drawn = if look == Look::Ref { names } else { style(look, cx) };
+                out.push((at + range.start..at + range.end, drawn));
             }
         }
         at = whole.end + 1;

@@ -2619,7 +2619,7 @@ impl Record {
         }
         let Ok(text) = client_core::code_view::read(std::path::Path::new(&real)) else { return false };
         let settings = self.res_settings();
-        let (wrap, zoom) = (settings.code_wrap.unwrap_or(false), settings.code_zoom.unwrap_or(1.));
+        let (wrap, zoom) = (settings.flag(client_core::prefs::Flag::CodeWrap), settings.code_zoom.unwrap_or(1.));
         let view = cx.new(|cx| {
             let mut v = CodeView::new(wrap, zoom, window, cx);
             v.load(&real, &text, line, None, cx);
@@ -3061,6 +3061,7 @@ impl Record {
         self.metrics = self.base_metrics.with_text_scale(settings);
         self.body = self.metrics.body;
         gpui_kit::set_display_scale(settings.scale(Scale::Text) as f32, settings.scale(Scale::Icon) as f32);
+        gpui_kit::inner_scroll::set_code_wraps(settings.flag(client_core::prefs::Flag::CodeWrap));
     }
 
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
@@ -4820,7 +4821,7 @@ impl Record {
         Some(find)
     }
 
-    /// Esc in a conversation: Meta's find or its revert, else the chat read's find.
+    /// Esc in a conversation: Meta's find, its revert or its answer, else the chat read's find.
     fn escape_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_meta = self.meta.focus.contains_focused(window, cx);
         let find = if in_meta { self.meta.find.clone() } else {
@@ -4832,7 +4833,7 @@ impl Record {
             find.update(cx, |find, cx| find.close(window, cx));
             return true;
         }
-        in_meta && self.meta_cancel_revert(window, cx)
+        in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
     /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.

@@ -66,6 +66,8 @@ impl Shell {
             };
             let (began, had) = (Instant::now(), sent());
             let said = |what: &str, since: Instant, had: u64| {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000;
+                eprintln!("T {now}");
                 eprintln!("stream: {what}: {} ms, {:.1} MB sent", since.elapsed().as_millis(), sent().saturating_sub(had) as f64 / 1e6);
             };
             let _ = owner.update_in(cx, |s, window, cx| s.open_there(from, PathBuf::from(path), Vec::new(), window.window_handle(), cx));

@@ -165,6 +165,8 @@ struct InboxSelection {
     focus: Option<gpui::FocusHandle>,
     anchor: Option<Position>,
     end: Option<Position>,
+    /// What the two move by, in boxes of code scrolled sideways since.
+    asides: (gpui_kit::inner_scroll::Aside, gpui_kit::inner_scroll::Aside),
     dragging: bool,
 }
 
@@ -172,12 +174,14 @@ impl InboxSelection {
     fn clear(&mut self) {
         self.anchor = None;
         self.end = None;
+        self.asides = Default::default();
         self.dragging = false;
     }
 
     fn select_all(&mut self) {
         self.anchor = Some(gpui::point(px(-1e7), px(-1e7)));
         self.end = Some(gpui::point(px(1e7), px(1e7)));
+        self.asides = Default::default();
         self.dragging = false;
     }
 
@@ -185,7 +189,8 @@ impl InboxSelection {
         let id = window.window_handle().window_id();
         let delta = self.scroll.offset();
         let bounds = self.scroll.bounds();
-        let points = self.anchor.zip(self.end).map(|(a, b)| (a + delta, b + delta));
+        let aside = |by: &gpui_kit::inner_scroll::Aside| gpui::point(by.moved(), px(0.));
+        let points = self.anchor.zip(self.end).map(|(a, b)| (a + delta + aside(&self.asides.0), b + delta + aside(&self.asides.1)));
         gpui_kit::text::set_shared_lane(id, points.map(|_| (bounds.left(), bounds.right())));
         gpui_kit::text::set_shared_selection(id, points);
     }
@@ -200,12 +205,15 @@ impl Shell {
     fn inbox_text_down(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let sel = &mut self.inbox_inputs.selection;
         let pos = ev.position - sel.scroll.offset();
+        let aside = gpui_kit::inner_scroll::Aside::at(window.window_handle().window_id(), ev.position);
         if ev.modifiers.shift && sel.anchor.is_some() {
             sel.end = Some(pos);
+            sel.asides.1 = aside;
             if let Some(focus) = &sel.focus { window.focus(focus, cx); }
         } else {
             sel.clear();
             sel.anchor = Some(pos);
+            sel.asides.0 = aside;
         }
         sel.dragging = true;
         cx.notify();
@@ -570,6 +578,7 @@ impl Shell {
                 let pos = ev.position - sel.scroll.offset();
                 if let Some(start) = sel.anchor && (pos.x - start.x).abs() + (pos.y - start.y).abs() > px(3.) {
                     sel.end = Some(pos);
+                    sel.asides.1 = gpui_kit::inner_scroll::Aside::at(window.window_handle().window_id(), ev.position);
                     if let Some(focus) = &sel.focus { window.focus(focus, cx); }
                     cx.notify();
                 }
@@ -1548,10 +1557,7 @@ impl Shell {
                 let w = cx.new(|cx| {
                     // (several lines, wrapped at the box's width and growing with them, as the chat's box: one line
                     // ran on out of sight (BaudeInternal#679, #681))
-                    InputState::new(window, cx)
-                        .auto_grow(1, 10)
-                        .placeholder(say("inbox.reply_tip", &[]))
-                        .styled(frontend_gpui::markdown_style::styler())
+                    frontend_gpui::message_box::dress(InputState::new(window, cx), 10).placeholder(say("inbox.reply_tip", &[]))
                 });
                 // (Enter's sending is the box's: reply_box)
                 cx.subscribe_in(&w, window, move |_, _, event, _, cx| {
@@ -2156,15 +2162,15 @@ impl Shell {
             .items_end()
             .when(takes_files, |r| r.child(attach))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
-            // line via gpui_kit::input::ShiftEnter, as Meta's box)
+            // line via gpui_kit::input::ShiftEnter)
             .child(div().flex_1().min_w_0()
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| super::markdown_input::indent_message(&input, 1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| frontend_gpui::message_box::indent(&input, 1, window, cx))
                 })
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| super::markdown_input::indent_message(&input, -1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| frontend_gpui::message_box::indent(&input, -1, window, cx))
                 })
                 .capture_action({
                     let (input, item) = (write.clone(), item.clone());

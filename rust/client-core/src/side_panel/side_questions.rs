@@ -14,7 +14,7 @@ use crate::{
     connection::{Client, Error},
     copy::say,
     revert::{self, Reverting},
-    state::{HostItem, LiveMessage, Transcript},
+    state::{HostItem, LiveKind, LiveMessage, Transcript},
 };
 
 /// What a side question's first message is put after: so it answers from what it knows.
@@ -148,7 +148,7 @@ impl SideQuestion {
     /// from before either kept for Esc.
     pub fn revert(&mut self, uuid: &str) -> bool {
         let Some(asked) = self.asks.iter().skip(1).find(|a| a.uuid == uuid) else { return false };
-        let before = std::mem::replace(&mut self.draft, asked.text.clone());
+        let before = std::mem::replace(&mut self.draft, crate::markdown_box::with_bullets(&asked.text));
         revert::begin(&mut self.reverting, uuid, before);
         true
     }
@@ -296,6 +296,18 @@ pub struct ChatQuestions {
 }
 
 impl ChatQuestions {
+    /// Whether something here would be lost by the app going: words typed and not asked, or an answer still coming
+    /// (these are kept nowhere else). live: a question's session's messages, none left once its host's connection is
+    /// lost: that answer isn't coming any more.
+    pub fn unfinished(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> bool {
+        let typed = |text: &str| !text.trim().is_empty();
+        let answering = |q: &SideQuestion| {
+            let live = live(q);
+            live.iter().any(|f| f.kind != LiveKind::Said && !f.starts_new()) && q.said(&live).busy
+        };
+        typed(&self.draft) || self.list.iter().any(|q| typed(&q.draft) || answering(q))
+    }
+
     /// A new one at the top, open under its line (add_side_question); its key.
     pub fn add(&mut self, question: &str) -> u64 {
         self.next += 1;
@@ -440,6 +452,26 @@ mod tests {
         assert_eq!(btw("/btw"), Some(None));
         assert_eq!(btw("/btwx"), None);
         assert_eq!(btw("hello"), None);
+    }
+
+    #[test]
+    fn unfinished_while_typed_or_answering() {
+        let echo = || LiveMessage::from(&serde_json::json!({"type": "user", "message": {"content": "why?"}}));
+        let result = || vec![echo(), LiveMessage::from(&serde_json::json!({"type": "result", "result": "because"}))];
+        let mut list = ChatQuestions::default();
+        assert!(!list.unfinished(|_| vec![]));
+        list.draft = "wh".into();
+        assert!(list.unfinished(|_| vec![]));
+        list.draft = " \n".into();
+        let key = list.add("why?");
+        let q = list.get(key).unwrap();
+        q.session = Some(HostItem { host: "h".into(), id: "s".into() });
+        q.asks.push(Asked::new("why?".into(), 0));
+        assert!(list.unfinished(|_| vec![echo()]));
+        assert!(!list.unfinished(|_| result()));
+        assert!(!list.unfinished(|_| vec![]), "its host's connection lost");
+        list.get(key).unwrap().draft = "and then?".into();
+        assert!(list.unfinished(|_| result()));
     }
 
     #[test]

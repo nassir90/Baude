@@ -1810,6 +1810,8 @@ fn markdown_badges_keep_their_own_intrinsic_size_on_revisit() {
 // Successful local files also need a fresh permission/existence check on re-entry.
 type PictureKey = (gpui::WindowId, u64);
 thread_local!(static PICTURE_STATUS: std::cell::RefCell<HashMap<PictureKey, (crate::thumbnail::Visit, bool)>> = Default::default());
+// The local pictures allowed on this visit whose pixels are still coming. The next visit asks again.
+thread_local!(static ALLOWED: std::cell::RefCell<HashMap<PictureKey, crate::thumbnail::Visit>> = Default::default());
 
 fn resolve_picture(key: u64, source: gpui::ImageSource, local: Option<std::path::PathBuf>,
     visit: crate::thumbnail::Visit, window: &mut Window, cx: &mut App) -> crate::thumbnail::PixelsReady {
@@ -1819,7 +1821,8 @@ fn resolve_picture(key: u64, source: gpui::ImageSource, local: Option<std::path:
         return None;
     }
     let fresh = !known.is_some_and(|(same, _)| same);
-    let allowed = if fresh && let Some(path) = &local {
+    let checked = ALLOWED.with_borrow(|all| all.get(&key).is_some_and(|ticket| ticket.same(&visit)));
+    let allowed = if fresh && !checked && let Some(path) = &local {
         match window.use_asset::<AllowedPicture>(path, cx) {
             Some(ok) => ok,
             // A recheck must not hide a decoded picture or mark the new visit checked.
@@ -1829,10 +1832,21 @@ fn resolve_picture(key: u64, source: gpui::ImageSource, local: Option<std::path:
     } else { true };
     let first_local = known.is_none() && local.is_some();
     let result = if allowed && !first_local {
-        Some(crate::thumbnail::resolve(source, window, cx)?)
+        let Some(result) = crate::thumbnail::resolve(source, window, cx) else {
+            if fresh && !checked && let Some(path) = local {
+                ALLOWED.with_borrow_mut(|all| {
+                    if all.len() >= 4096 { all.retain(|_, ticket| ticket.current()); }
+                    all.insert(key, visit);
+                });
+                cx.defer(move |cx| { cx.remove_asset::<AllowedPicture>(&path); });
+            }
+            return None;
+        };
+        Some(result)
     } else { None };
     let ok = allowed && (first_local || result.as_ref().is_some_and(Result::is_ok));
     if fresh || !ok {
+        ALLOWED.with_borrow_mut(|all| all.remove(&key));
         PICTURE_STATUS.with_borrow_mut(|all| {
             if all.len() >= 4096 { all.retain(|_, (ticket, _)| ticket.current()); }
             all.insert(key, (visit, ok));
@@ -2131,5 +2145,41 @@ mod picture_tests {
         std::fs::remove_file(&path).unwrap();
         visit(true, cx);
         assert!(!status().1);
+    }
+
+    /// Its pixels are still coming as it's scrolled away, and then its file goes: the next visit asks again.
+    #[gpui::test]
+    fn picture_left_before_its_pixels_came_is_asked_about_again(cx: &mut TestAppContext) {
+        struct Slot { path: std::path::PathBuf, visit: crate::thumbnail::Visit }
+        thread_local!(static ASKED: RefCell<usize> = RefCell::new(0));
+        impl Render for Slot {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let pending = gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| {
+                    ASKED.with_borrow_mut(|n| *n += 1);
+                    None
+                }));
+                assert!(resolve_picture(1, pending, Some(self.path.clone()), self.visit.clone(), window, cx).is_none());
+                div()
+            }
+        }
+        cx.update(crate::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        std::fs::write(&path, "a picture").unwrap();
+        let (slot, cx) = cx.add_window_view(|_, _| Slot { path: path.clone(), visit: Default::default() });
+        let id = cx.update(|w, _| w.window_handle().window_id());
+        let mut visit = |cx: &mut gpui::VisualTestContext| {
+            let asked = ASKED.with_borrow(|n| *n);
+            slot.update(cx, |slot, cx| { slot.visit = Default::default(); cx.notify(); });
+            cx.run_until_parked();
+            ASKED.with_borrow(|n| *n) > asked
+        };
+        // (first seen: it's there; then its pixels are asked for, and don't come)
+        cx.run_until_parked();
+        assert!(visit(cx), "allowed, its pixels are asked for");
+        std::fs::remove_file(&path).unwrap();
+        visit(cx);
+        cx.run_until_parked();
+        assert_eq!(PICTURE_STATUS.with_borrow(|all| all.get(&(id, 1)).map(|(_, ok)| *ok)), Some(false), "it's gone");
     }
 }

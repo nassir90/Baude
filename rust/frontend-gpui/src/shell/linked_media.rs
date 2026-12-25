@@ -235,7 +235,7 @@ pub(super) fn enter(writing: Option<usize>, place: Place) {
 }
 
 /// The least lately asked for let go of, past most.
-fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: usize, asked: impl Fn(&V) -> u64) {
+pub(super) fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: usize, asked: impl Fn(&V) -> u64) {
     if map.len() <= most {
         return;
     }

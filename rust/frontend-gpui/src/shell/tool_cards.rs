@@ -227,7 +227,7 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         if opening {
             this.disclosed.insert(key);
             // (what couldn't be read before asked for again)
-            Rc::make_mut(&mut this.task_outputs).retain(|_, text| !text.is_empty());
+            std::rc::Rc::make_mut(&mut this.task_outputs).retain(|_, text| !text.is_empty());
             this.read_task_outputs(cx);
         }
         // (the list it's in: Meta's while its page is shown, else the chat's; a side panel transcript's cards are drawn

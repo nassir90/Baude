@@ -2993,7 +2993,7 @@ impl Shell {
         // (at a turn, one that turn started may not be listed yet: only those before it)
         let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
         let before = if turn {
-            self.history.blocks.iter().rposition(|b| matches!(&**b, ChatBlock::User(_))).unwrap_or(0)
+            self.history.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
         } else {
             self.history.blocks.len()
         };

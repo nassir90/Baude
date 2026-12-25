@@ -4019,8 +4019,6 @@ pub(super) fn transcript_item_beside(
         _ => None,
     };
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
-        let mono = theme.mono_font_family.clone();
-        let dim = theme.muted_foreground;
         // (how it looks is every view's: gpui_kit's TextViewStyle)
         let mut refinement = gpui::StyleRefinement::default();
         // (as tall as its lines, up to code_max; past that it scrolls inside)
@@ -4031,14 +4029,16 @@ pub(super) fn transcript_item_beside(
             .shared_selection(true)
             .links_from(super::md_links::find_in_chat).picture_lines(true)
             .style(TextViewStyle::default().code_block(refinement).over(over))
-            .code_block_actions(move |block, _, _| {
+            .code_block_actions(move |block, _, cx| {
+                // (as the theme is when it's drawn: the text keeps this from when it was first parsed, themes ago)
+                let (mono, dim) = (cx.theme().mono_font_family.clone(), cx.theme().muted_foreground);
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
                 row()
                     .gap(px(6.))
                     .text_size(px(11.))
                     .text_color(dim)
-                    .font_family(mono.clone())
+                    .font_family(mono)
                     .children(block.lang().map(|lang| div().child(lang)))
                     .child(
                         div()

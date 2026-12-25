@@ -517,21 +517,24 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
         let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
-        let (mut ours, mut keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        // (kept again till it's ours, as a window does: a program another test starts holds the place let go of a moment)
+        let taken = |ours: &mut Option<AtHome>| (0..500).any(|_| {
+            keep(ours);
+            ours.is_some() || { std::thread::sleep(std::time::Duration::from_millis(10)); false }
+        });
         let first = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached(), "it was there before");
         drop(first);
-        keep(&mut ours);
-        assert!(ours.is_some());
+        assert!(taken(&mut ours));
         // (it puts its own over ours, and takes that away as it goes)
         let second = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached());
         drop(second);
         assert!(!reached());
-        keep(&mut ours);
-        assert!(ours.is_some() && reached());
+        assert!(taken(&mut ours) && reached());
     }
 
     #[cfg(unix)]

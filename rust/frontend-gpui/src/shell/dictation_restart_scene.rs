@@ -243,7 +243,7 @@ impl Shell {
                     s.area.toasts.last().map(|t| t.text.clone()));
             });
             let name = if first { asked.shot.clone() } else { asked.shot.with_extension("second.png") };
-            let package = owner.update(cx, |s, _| s.package.clone()).expect("the theme");
+            let package = frontend_gpui::theme::load(None).expect("the theme");
             let _ = cx.update(|window, cx| {
                 // (which look a restart doesn't pass on: it follows the system's)
                 let mode = if std::env::var_os("BAUDE_SCENE_DARK").is_some() { gpui_kit::ThemeMode::Dark } else { gpui_kit::ThemeMode::Light };

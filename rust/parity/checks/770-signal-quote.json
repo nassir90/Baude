@@ -1,0 +1,7 @@
+{
+ "id": "770-signal-quote",
+ "rows": [],
+ "feature": "A quote in a reply looks the same with Signal on as with it off",
+ "check": "With Signal on, have a reply name something Signal knows, and hold: a quote of two lines with that name in it; a quote with a list, a second quote, a code block and a table in it; and a list with an item that has a quote under it, one that is only a quote, and one with a code block. Each quote has a bar at its left and fainter words, a quote in a quote has a bar of its own, and the name's link still works in it. The code shows no > marks and copies without them, the table is a table, and each item's quote or code is under its own words. With Signal off it reads the same.",
+ "gpui": "tests frontend_gpui signal_ui::bracket_tests blocks_in_a_quote_are_markdown_of_their_own"
+}

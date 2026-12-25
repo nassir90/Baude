@@ -1436,8 +1436,9 @@ impl Store {
         let mut out = Vec::new();
         let mut room = GIVEN_BYTES;
         for p in listed.iter().rev() {
+            // (one too big to be given is left out, those before it not)
             if p.size.as_i64().unwrap_or(0).max(0) as u64 > room {
-                break;
+                continue;
             }
             let Ok(data) = fs::read(self.pictures_dir(rid).join(&p.name)) else {
                 continue;

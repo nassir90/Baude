@@ -639,7 +639,7 @@ impl Told {
         let mut content = vec![Content::text(self.text)];
         content.extend(self.pictures.into_iter().map(|p| {
             let mime = p.mime.flatten().filter(|m| !m.is_empty());
-            Content::image(p.data, mime.unwrap_or_else(|| "image/png".into()))
+            Content::image(p.data.unwrap_or_default(), mime.unwrap_or_else(|| "image/png".into()))
         }));
         ToolResult::of(content, false)
     }

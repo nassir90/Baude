@@ -2417,7 +2417,7 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
     };
     // (read off the lock: a video's part, or a picture, from a disk)
     let (path, name, mime) = (server.inbox.folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
-    let count = |n: &Option<serde_json::Number>| n.as_ref().and_then(serde_json::Number::as_u64);
+    let count = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
     let (offset, limit) = (count(&p.offset).unwrap_or(0), count(&p.limit));
     let tx = server.connections[&conn].tx.clone();
     tokio::task::spawn_blocking(move || {

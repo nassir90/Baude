@@ -1567,6 +1567,10 @@ impl Shell {
             shell.scene_attach_file(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "ask-file:shown") {
+            shell.scene_ask_file(window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("stream:")) {
             shell.scene_stream(spec.to_owned(), window, cx);
         }

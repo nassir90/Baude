@@ -135,7 +135,7 @@ pub(super) struct InboxInputs {
     registered: BTreeMap<(gpui::WindowId, String, String), usize>,
     sources: BTreeMap<String, (String, String, usize, String)>,
     picture_paths: BTreeMap<(String, String, usize, String), std::path::PathBuf>,
-    ready: std::collections::BTreeSet<std::path::PathBuf>,
+    pub(super) ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
     /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what

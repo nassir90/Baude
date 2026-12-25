@@ -1,11 +1,9 @@
 //! A chat's own tools: every chat's agent has them, for what's the chat's alone: Auto-fix for
 //! its pull request, the Inbox's asks it raises itself (ask_user, revise_ask, reply_ask, withdraw_ask, read_ask), and
 //! the Shared docs. Each call is a request of the chat's host process, which does the work; an ask's pictures given as
-//! files are read here, on the chat's host, as its agent would. Each is called as mcp__chat__<tool>.
+//! files are copied by it from where they are, whatever their size. Each is called as mcp__chat__<tool>.
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-use std::{io::Read, path::PathBuf};
+use std::path::PathBuf;
 
 use baude_wire::{Integer, types as wire};
 use serde::{Deserialize, Serialize};

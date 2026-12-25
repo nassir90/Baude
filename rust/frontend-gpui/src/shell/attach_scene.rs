@@ -116,4 +116,45 @@ impl Shell {
         })
         .detach();
     }
+
+    /// `ask-file:shown` (BaudeInternal#771): the first ask in the Inbox opened, and how long its picture or video took to
+    /// be drawn; or that it never came. Run by rust/scenes/attach.sh with ASK=1.
+    pub(super) fn scene_ask_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::cycle_probe::stay_awake();
+        cx.spawn_in(window, async move |owner, cx| {
+            let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
+            wait(cx, 3000).await;
+            eprintln!("attach: chat open");
+            let began = Instant::now();
+            let _ = owner.update(cx, |s, cx| {
+                s.inbox_inputs.open_first = true;
+                s.show_inbox(cx);
+            });
+            loop {
+                wait(cx, 50).await;
+                let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                let Ok(ready) = owner.update(cx, |s, _| s.inbox_inputs.ready.len()) else { return };
+                if ready > 0 {
+                    eprintln!("attach: ask's video ready to draw: {} ms, {:.1} MB sent", began.elapsed().as_millis(), sent() as f64 / 1e6);
+                    break;
+                }
+                if began.elapsed() > MOST {
+                    eprintln!("attach: ask's video never came");
+                    break;
+                }
+            }
+            wait(cx, 2000).await;
+            if let Some(dir) = std::env::var_os("BAUDE_SCENE_SHOTS").map(PathBuf::from) {
+                let _ = cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    if let Ok(image) = frontend_gpui::snapshot::image(window) {
+                        let _ = image.save(dir.join("ask.png"));
+                    }
+                });
+            }
+            eprintln!("attach done");
+            let _ = cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
 }

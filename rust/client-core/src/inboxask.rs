@@ -397,7 +397,7 @@ impl Client {
             let data = base64::engine::general_purpose::STANDARD
                 .decode(&reply.data)
                 .map_err(|why| Error::Frame(why.to_string()))?;
-            let size = reply.size.as_ref().and_then(serde_json::Number::as_u64);
+            let size = reply.size.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
             let come = data.len() as u64;
             // (an older host sends all of it, whatever's asked for)
             let data = if size.is_none() { data.get(at as usize..).unwrap_or_default().to_vec() } else { data };

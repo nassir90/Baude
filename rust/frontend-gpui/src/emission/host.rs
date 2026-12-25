@@ -6,6 +6,7 @@
 //! nothing streamed. It's the Bot's again in a process of its own once Baude lets it go (idle out of sight, someone's
 //! Emission asking for the profile) or quits.
 
+use client_core::copy::say;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -228,10 +229,10 @@ async fn host(bot: &str, name: Option<&str>, cx: &mut AsyncApp) -> Result<(), St
         return Ok(());
     }
     if cooling(&pid) {
-        return Err("the Bot's browser was let go of a moment ago".into());
+        return Err(say("bot_browser.let_go", &[]));
     }
     if !TAKING.with_borrow_mut(|t| t.insert(pid.clone())) {
-        return Err("the Bot's browser is being taken over already".into());
+        return Err(say("bot_browser.being_taken", &[]));
     }
     let took = take_over(&pid, bot, cx).await;
     TAKING.with_borrow_mut(|t| t.remove(&pid));
@@ -256,7 +257,7 @@ async fn take_over(pid: &str, bot: &str, cx: &mut AsyncApp) -> Result<(), String
         loop {
             let probe = WINDOWS.with_borrow(|w| {
                 w.eligible(|shell| (shell.ours)(bot)).map(|shell| Arc::downgrade(&shell.lifetime))
-            }).ok_or("Baude has no window for this Bot")?;
+            }).ok_or_else(|| say("bot_browser.no_window", &[]))?;
             let p = pid.to_owned();
             let sent = cx.background_executor().spawn(async move {
                 if probe.upgrade().is_none() {
@@ -273,7 +274,7 @@ async fn take_over(pid: &str, bot: &str, cx: &mut AsyncApp) -> Result<(), String
         let since = Instant::now();
         while !lock_profile(&p) {
             if since.elapsed() > LOCK_WAIT {
-                return Err("the Bot's browser didn't let its profile go".to_owned());
+                return Err(say("bot_browser.not_let_go", &[]));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -311,7 +312,7 @@ async fn take_over(pid: &str, bot: &str, cx: &mut AsyncApp) -> Result<(), String
         stale.insert(handle.window_id());
     }
     unlock_profile(pid);
-    Err("Baude has no window to show it in".into())
+    Err(say("bot_browser.no_window_shown", &[]))
 }
 
 /// Let go of: out of what's hosted; its lock a moment on (its pages' store let go of first); the Bot's again, in an Emission of its own as its tools next ask.

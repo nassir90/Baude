@@ -22,6 +22,27 @@
     "widget_muted": "Microphone muted",
     "widget_mute": "Mute Microphone",
     "widget_unmute": "Unmute Microphone",
-    "widget_open": "Open Baude"
+    "widget_open": "Open Baude",
+    "meta_not_started": "Could not start Meta voice chat",
+    "model_changed": "Codex Realtime stopped because the chat changed models.",
+    "disconnected": "Voice disconnected. Restart voice to reconnect.",
+    "review_in_chat": "Review the request in the voice chat",
+    "no_single_ask": "No single pending request to answer",
+    "review_first": "Review the pending request first",
+    "connect_first": "Connect to a host to start a voice chat",
+    "account_voice_unsaved": "Could not save the Codex account voice",
+    "account_voice_unavailable": "Codex voice settings unavailable",
+    "tool_permission": "{$tool} needs permission. Review the request on screen.",
+    "show_controls": "Show voice controls",
+    "resume": "Resume transcription",
+    "pause": "Pause transcription",
+    "dismiss": "Dismiss",
+    "cancel": "Cancel transcription",
+    "sent_short": "Sent without its last words.",
+    "not_sent": "Not sent. No words heard.",
+    "send_and_go_on": "Send and keep dictating",
+    "mic_off": "Turn microphone off",
+    "start_choose_default": "Start voice · Hold to choose default",
+    "start_choose": "Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"
   }
 }

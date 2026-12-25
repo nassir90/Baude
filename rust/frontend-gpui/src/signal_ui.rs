@@ -1170,7 +1170,7 @@ fn names_popover_of<H: SignalHost>(
             icon_btn(
                 "pop-kube",
                 "links/k8s.svg",
-                "Open this cluster in the Kubernetes view".into(),
+                say("signal.open_cluster", &[]),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 with(|w| w.pop = None);
@@ -1187,7 +1187,7 @@ fn names_popover_of<H: SignalHost>(
                 icon_btn(
                     "pop-db",
                     "links/db.svg",
-                    "Show it in its database's schema diagram".into(),
+                    say("signal.show_in_schema", &[]),
                 )
                 .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     with(|w| w.pop = None);
@@ -1388,7 +1388,7 @@ fn open_saved_location<H: SignalHost>(shell: &mut H, root: String, loc: core::Lo
 fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<H>) {
     if as_it_was {
         shell.signal_state().toast = Some((
-            "That version of the file wasn't kept".into(),
+            say("signal.version_not_kept", &[]),
             false,
             std::time::Instant::now(),
         ));
@@ -1410,7 +1410,7 @@ fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_w
         }
         None => {
             shell.signal_state().toast = Some((
-                "The code there changed and this couldn't be found again".into(),
+                say("signal.not_found_again", &[]),
                 false,
                 std::time::Instant::now(),
             ))
@@ -2067,8 +2067,8 @@ fn card_view<H: SignalHost>(
                 let s = surface.to_owned();
                 line = line.child(
                     flat(SharedString::from(format!("was:{i}")))
-                        .label("As it was")
-                        .tooltip("Open the version that was read when it was looked up")
+                        .label(say("signal.as_it_was", &[]))
+                        .tooltip(say("signal.as_it_was_tip", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             open_place(this, &s, index, true, cx);
                             cx.notify();

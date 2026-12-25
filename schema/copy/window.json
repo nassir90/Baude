@@ -23,6 +23,8 @@
     "sidebar_tip": "Sessions sidebar (Ctrl+B)",
     "menu_tip": "Main menu",
     "record_right_tip": "Files and Git (Ctrl+Alt+B)",
-    "record_missing": "Record isn't here: looked in {$looked}"
+    "record_missing": "Record isn't here: looked in {$looked}",
+    "not_found": "@{$name}: not found",
+    "not_readable_here": "{$path}: not one to read here"
   }
 }

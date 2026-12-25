@@ -622,7 +622,7 @@ impl Model {
                         Ok(())
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                    Err("Routing unavailable on this platform".into())
+                    Err(say("emission.no_routing", &[]))
         })?;
 
         if let Some(t) = self.current() { t.web.reload(); }
@@ -1271,7 +1271,7 @@ impl Browser for Model {
     fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
         let view = self.current().and_then(|tab| tab.web.view());
         Box::pin(async move {
-            let view = view.ok_or("Open a tab before reading this profile")?;
+            let view = view.ok_or_else(|| say("emission.open_to_read", &[]))?;
             view.cookies().map_err(|error| error.to_string()).map(|cookies| {
                 cookies.into_iter().map(|cookie| client_core::emission::protocol::Cookie {
                     name: cookie.name().to_owned(),
@@ -1290,7 +1290,7 @@ impl Browser for Model {
     fn add_cookies(&self, cookies: Vec<client_core::emission::protocol::Cookie>) -> Fut<Result<usize, String>> {
         let view = self.current().and_then(|tab| tab.web.view());
         Box::pin(async move {
-            let view = view.ok_or("Open a tab before importing this profile")?;
+            let view = view.ok_or_else(|| say("emission.open_to_import", &[]))?;
             let mut added = 0;
             for cookie in cookies {
                 let mut builder = wry::cookie::Cookie::build((cookie.name, cookie.value))
@@ -1300,7 +1300,7 @@ impl Browser for Model {
                     .http_only(cookie.http_only);
                 if let Some(expires) = cookie.expires {
                     let date = wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires)
-                        .map_err(|_| "Cookie expiry is outside the supported range")?;
+                        .map_err(|_| say("emission.cookie_expiry", &[]))?;
                     builder = builder.expires(date);
                 }
                 if let Some(policy) = cookie.same_site {
@@ -1308,7 +1308,7 @@ impl Browser for Model {
                         "strict" => wry::cookie::SameSite::Strict,
                         "lax" => wry::cookie::SameSite::Lax,
                         "none" => wry::cookie::SameSite::None,
-                        _ => return Err("Unrecognized cookie SameSite policy".into()),
+                        _ => return Err(say("emission.cookie_same_site", &[])),
                     };
                     builder = builder.same_site(policy);
                 }
@@ -2260,7 +2260,7 @@ impl EmissionView {
         }
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         if !lock_profile(&pid) {
-            return Err("Emission profile in use".into());
+            return Err(say("emission.profile_in_use", &[]));
         }
         Ok(Self::host_in(profile, pid, false, url, window, cx))
     }

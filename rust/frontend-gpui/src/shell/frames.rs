@@ -1,5 +1,6 @@
 //! Native frame windows keep each pane alive independently of chat selection.
 #[allow(unused_imports)]
+use client_core::copy::say;
 use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
@@ -75,7 +76,7 @@ impl Resources {
         self.version += 1;
         self.page = page;
         let version = self.version;
-        self.lines = vec!["Loading…".into()];
+        self.lines = vec![say("frames.loading", &[])];
         let query = self.runtime.spawn(client_core::frame::resources(
             self.client.clone(),
             self.docker,
@@ -111,7 +112,7 @@ impl Resources {
                             )
                         }
                         if lines.len() == 1 {
-                            lines.push("No resources".into())
+                            lines.push(say("frames.no_resources", &[]))
                         }
                         lines
                     }
@@ -145,7 +146,7 @@ impl Frame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let shell = self.owner.upgrade().ok_or("Baude window closed")?;
+        let shell = self.owner.upgrade().ok_or_else(|| say("frames.window_closed", &[]))?;
         match kind {
             "browser" => {
                 let index = self.panes.len();
@@ -272,7 +273,7 @@ impl Render for Frame {
                 let terminal = t.clone();
                 bar = bar
                     .child(div().flex_1())
-                    .child(format!("Terminal {}", self.active + 1))
+                    .child(say("frames.terminal_n", &[("n", (self.active + 1).to_string().into())]))
                     .child(
                         div()
                             .id("new-terminal-tab")
@@ -519,12 +520,12 @@ impl Shell {
             }
             "quad" => return self.toggle_quad(None, window, cx),
             "browser" | "docker" | "kubernetes" | "terminal" => {}
-            _ => return Err("Unknown frame view".into()),
+            _ => return Err(say("frames.unknown_view", &[])),
         }
         let host = host
             .or_else(|| self.host_for_new())
             .or_else(|| self.frame.local.clone())
-            .ok_or("Choose a host first")?;
+            .ok_or_else(|| say("frames.choose_host", &[]))?;
         let owner = cx.entity().downgrade();
         let preview_meta = self
             .side
@@ -615,8 +616,16 @@ impl Shell {
         Ok(())
     }
     /// ⌘P's kinds: what a new pane shows.
-    const PANE_KINDS: [(&'static str, &'static str); 5] =
-        [("chat", "Chat"), ("terminal", "Terminal"), ("browser", "Browser"), ("kubernetes", "Kubernetes"), ("docker", "Docker")];
+    fn pane_kinds() -> [(&'static str, String); 5] {
+        let named = |kind: &'static str, key: &str| (kind, say(key, &[]));
+        [
+            named("chat", "frames.chat"),
+            named("terminal", "frames.terminal"),
+            named("browser", "frames.browser"),
+            ("kubernetes", "Kubernetes".to_owned()),
+            ("docker", "Docker".to_owned()),
+        ]
+    }
 
     /// A key in ⌘P's picker: ↑ ↓ through the kinds, Enter the one picked, its first letter that one, Esc away.
     pub(super) fn pane_picker_key(&mut self, key: &str, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -625,7 +634,7 @@ impl Shell {
             return false;
         }
         let Some(at) = self.pane_picker else { return false };
-        let n = Self::PANE_KINDS.len();
+        let n = Self::pane_kinds().len();
         match key {
             "up" => self.pane_picker = Some((at + n - 1) % n),
             "down" => self.pane_picker = Some((at + 1) % n),
@@ -635,7 +644,7 @@ impl Shell {
                 self.focus_box = true;
             }
             letter if letter.chars().count() == 1 => {
-                let Some(i) = Self::PANE_KINDS.iter().position(|(_, t)| t.to_lowercase().starts_with(letter)) else { return true };
+                let Some(i) = Self::pane_kinds().iter().position(|(_, t)| t.to_lowercase().starts_with(letter)) else { return true };
                 self.pane_pick(i, window, cx);
             }
             _ => return false,
@@ -648,7 +657,7 @@ impl Shell {
     /// window, in a frame of their own).
     fn pane_pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.pane_picker = None;
-        let (kind, _) = Self::PANE_KINDS[i];
+        let (kind, _) = Self::pane_kinds()[i];
         // (the box given the cursor again, as the picker goes; not where the new pane has it)
         self.focus_box = !matches!(kind, "terminal" | "browser");
         let done = match kind {
@@ -672,7 +681,7 @@ impl Shell {
         let at = self.pane_picker.unwrap_or(0);
         let theme = cx.theme().clone();
         let mut menu = column().p(px(6.)).gap(px(2.)).w(px(220.)).rounded_lg().bg(theme.popover).shadow_lg();
-        for (i, (_, title)) in Self::PANE_KINDS.iter().enumerate() {
+        for (i, (_, title)) in Self::pane_kinds().iter().enumerate() {
             menu = menu.child(
                 div()
                     .id(("pane-kind", i))
@@ -708,10 +717,10 @@ impl Shell {
             .w(px(250.))
             .rounded_lg()
             .bg(cx.theme().popover)
-            .child("New Frame");
+            .child(say("frames.new_frame", &[]));
         for (kind, title) in [
             ("chat", "Baude"),
-            ("quad", "Toggle chat, browser and two terminals"),
+            ("quad", say("frames.quad", &[])),
             // (another chat beside this one, in a pane of its own: the window's own chat to start with, its title
             // picking another)
             ("split-chat", "Chat"),

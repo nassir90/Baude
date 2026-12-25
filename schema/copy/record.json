@@ -45,6 +45,17 @@
     "side_tip": "Notebooks and pages ({$shortcut})",
     "theme_next_start": "Record takes it from its next start",
     "edit_moved_on": "What it changes isn't on the page as it was: nothing's changed",
-    "made": "Made {$name}"
+    "made": "Made {$name}",
+    "books": "Notebooks",
+    "book": "Notebook",
+    "home_kept": "Home can't be renamed",
+    "page_taken": "There's a page called “{$clash}” already",
+    "page_empty": "nothing in it yet",
+    "sub_page": "Sub-page",
+    "page": "Page",
+    "new_sub_page": "New sub-page",
+    "sub_page_of": "of {$page}",
+    "page_count": ".input {$n :number} .match $n one {{{$n} page}} * {{{$n} pages}}",
+    "no_page_named": "No page named that yet"
   }
 }

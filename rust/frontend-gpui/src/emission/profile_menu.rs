@@ -140,8 +140,8 @@ impl EmissionView {
     /// unless it's empty or another profile's.
     fn ask_name(
         &mut self,
-        heading: &'static str,
-        body: &'static str,
+        heading: String,
+        body: String,
         verb: String,
         start: String,
         then: impl Fn(&mut EmissionView, String, &mut Window, &mut Context<EmissionView>) + 'static,
@@ -155,7 +155,7 @@ impl EmissionView {
         window.open_dialog(cx, move |dialog, _, cx| {
             let (field, input, me, then, restore) = (input.clone(), input.clone(), me.clone(), then.clone(), restore.clone());
             dialog
-                .title(heading)
+                .title(heading.clone())
                 .width(px(380.))
                 .confirm()
                 .button_props(gpui_kit::dialog::DialogButtonProps::default().ok_text(verb.clone()).cancel_text(say("common.cancel", &[])))
@@ -166,7 +166,7 @@ impl EmissionView {
                         return false;
                     }
                     if profile_id(&name).is_some() {
-                        say_to(window, cx, say("emission.name_taken", &[]), &say("emission.name_taken_body", &[("name", name.to_string().into())]));
+                        say_to(window, cx, &say("emission.name_taken", &[]), &say("emission.name_taken_body", &[("name", name.to_string().into())]));
                         return false;
                     }
                     if let Some(me) = me.upgrade() {
@@ -178,7 +178,7 @@ impl EmissionView {
                 .child(
                     gpui_kit::v_flex()
                         .gap(px(10.))
-                        .child(body)
+                        .child(body.clone())
                         .child(crate::fields::search_field(Input::new(&field), cx)),
                 )
         });
@@ -228,7 +228,7 @@ impl EmissionView {
         let asked = window.prompt(
             PromptLevel::Warning,
             &say("emission.remove_ask", &[("name", name.to_string().into())]),
-            Some(say("emission.remove_body", &[])),
+            Some(&say("emission.remove_body", &[])),
             &[cancel.as_str(), remove.as_str()],
             cx,
         );
@@ -257,11 +257,11 @@ impl EmissionView {
         cx.spawn_in(window, async move |_, cx| {
             let got = read.await;
             let _ = cx.update(|window, cx| match got {
-                Err(why) => say_to(window, cx, say("emission.copy_unread", &[]), &why),
+                Err(why) => say_to(window, cx, &say("emission.copy_unread", &[]), &why),
                 Ok(cookies) => {
                     let sites = sites_of(&cookies);
                     if sites.is_empty() {
-                        return say_to(window, cx, say("emission.copy_none", &[]), say("emission.copy_none_body", &[]));
+                        return say_to(window, cx, &say("emission.copy_none", &[]), &say("emission.copy_none_body", &[]));
                     }
                     let profile = model.profile.borrow().clone();
                     let copy = cx.new(|_| CopyView { bots, bot: 0, sites, chosen: vec![], cookies });
@@ -329,8 +329,8 @@ impl CopyView {
             .spawn(cx, async move |cx| {
                 let got = task.await;
                 let _ = cx.update(|window, cx| match got {
-                    Ok(_) => say_to(window, cx, say("emission.copied", &[]), &say("emission.copied_body", &[("name", name.to_string().into()), ("sites", sites.to_string().into())])),
-                    Err(why) => say_to(window, cx, say("emission.not_copied", &[]), &why),
+                    Ok(_) => say_to(window, cx, &say("emission.copied", &[]), &say("emission.copied_body", &[("name", name.to_string().into()), ("sites", sites.to_string().into())])),
+                    Err(why) => say_to(window, cx, &say("emission.not_copied", &[]), &why),
                 });
             })
             .detach();

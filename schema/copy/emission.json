@@ -128,6 +128,13 @@
     "not_removed": "Couldn't remove “{$name}”",
     "not_removed_body": "{$why}. It's kept: open it again from the profile menu, and its pages come back.",
     "bot_not_started": "couldn't start the Bot's browser: {$why}",
-    "bot_start_failed": "the Bot's browser didn't start (its log: {$log})"
+    "bot_start_failed": "the Bot's browser didn't start (its log: {$log})",
+    "open_to_read": "Open a tab before reading this profile",
+    "open_to_import": "Open a tab before importing this profile",
+    "cookie_expiry": "Cookie expiry is outside the supported range",
+    "cookie_same_site": "Unrecognized cookie SameSite policy",
+    "profile_in_use": "Emission profile in use",
+    "no_routing": "Routing unavailable on this platform",
+    "pdf_unavailable": "Document unavailable"
   }
 }

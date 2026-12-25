@@ -10,6 +10,7 @@
     "theme_faint": "its text can't be told from its background",
     "code_font": "Code Font",
     "restart": "Restart",
-    "code_font_next_start": "{$font} from {$app}'s next start"
+    "code_font_next_start": "{$font} from {$app}'s next start",
+    "system": "System"
   }
 }

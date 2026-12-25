@@ -1181,7 +1181,7 @@ impl Pane {
         self.runtime.spawn(async move {
             let got = answer
                 .await
-                .unwrap_or_else(|_| Err("the server's gone".into()));
+                .unwrap_or_else(|_| Err(say("hosts.gone", &[])));
             let _ = events.send(Event::Answered {
                 generation,
                 op,

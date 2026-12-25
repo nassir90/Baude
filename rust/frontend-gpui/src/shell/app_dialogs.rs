@@ -1232,7 +1232,7 @@ impl Shell {
                     let line = parts.next().and_then(|l| l.parse::<usize>().ok());
                     let find = parts.next().map(str::to_owned).filter(|f| !f.is_empty());
                     if !self.show_code(&path, line, window, cx) {
-                        self.toast(format!("{path}: not one to read here"), cx);
+                        self.toast(say("window.not_readable_here", &[("path", path.to_string().into())]), cx);
                         continue;
                     }
                     if let Some(q) = find

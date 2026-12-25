@@ -11,6 +11,10 @@
     "all_verified": "Every app opens",
     "broken_apps": "{$apps} won't open: Repair puts them right",
     "repair": "Repair",
-    "repaired": "Every app opens again"
+    "repaired": "Every app opens again",
+    "launcher_not_installed": "launcher was not installed",
+    "launcher_added": "added to {$place}: {$path}",
+    "launcher_removed": "removed from {$place}",
+    "launcher_failed": "launcher: {$why}"
   }
 }

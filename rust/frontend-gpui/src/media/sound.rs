@@ -1,5 +1,6 @@
 //! A sound file played (rodio: MP3, M4A, AAC, WAV, FLAC, Ogg Vorbis, on every system), and its shape drawn before it is.
 
+use client_core::copy::say;
 use std::{
     fs::File,
     io::BufReader,
@@ -128,7 +129,7 @@ fn speakers() -> Result<Arc<Speakers>, String> {
             }
         })
         .map_err(|e| e.to_string())?;
-    let mixer = said.recv_timeout(most).map_err(|_| "the speakers didn't open".to_owned())??;
+    let mixer = said.recv_timeout(most).map_err(|_| say("media.no_speakers", &[]))??;
     let made = Arc::new(Speakers { mixer, _open: open });
     *out = Arc::downgrade(&made);
     Ok(made)

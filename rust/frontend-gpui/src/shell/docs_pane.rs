@@ -343,7 +343,7 @@ impl DocsPane {
             let token = ask.token;
             let task = self.runtime.spawn(async move {
                 let Some(client) = client else {
-                    return Err("the server isn't there".into());
+                    return Err(say("hosts.not_there", &[]));
                 };
                 request.send(&client).await
             });
@@ -562,7 +562,7 @@ impl DocsPane {
             }
             LinkTo::Uri(uri) if uri.contains("://") => cx.open_url(&uri),
             LinkTo::Uri(name) | LinkTo::Ref(name) | LinkTo::Page(name) => {
-                self.toast = Some((format!("@{name}: not found"), Instant::now()));
+                self.toast = Some((say("window.not_found", &[("name", name.to_string().into())]), Instant::now()));
             }
         }
         cx.notify();

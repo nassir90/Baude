@@ -1,5 +1,6 @@
 //! The media viewer owns only the disclosure and its search field. Capture,
 //! destination and all card actions belong to the same voice session as the OS panel.
+use client_core::copy::say;
 use super::*;
 use crate::shell::voice_widget;
 
@@ -88,7 +89,7 @@ impl Shell {
                 }))
                 .into_any_element());
         }
-        let tip = "Show voice controls";
+        let tip = say("voice.show_controls", &[]);
         let mic = button().occlude().role(gpui::Role::Button).aria_label(tip)
             .children(gpui_kit::scene::named("voice-mic"))
             .child(prefs_kit::icon("adwaita/audio-input-microphone-symbolic.svg", 16.).text_color(gpui::white()))

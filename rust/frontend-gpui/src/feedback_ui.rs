@@ -403,7 +403,7 @@ pub fn take_capture<H: FeedbackHost>(this: &mut H, window: &mut Window, cx: &mut
                 this.feedback_show(Some(Shown::Marks), cx);
                 cx.notify();
             }
-            None => this.feedback_toast("Couldn't capture the window".into(), None, 4, cx),
+            None => this.feedback_toast(say("feedback.not_captured", &[]), None, 4, cx),
         });
     })
     .detach();

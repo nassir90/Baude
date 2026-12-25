@@ -54,6 +54,11 @@ impl Login {
 }
 
 impl Shell {
+    /// Whether a sign-in started from a chat here is at its page or waits for its code.
+    pub(super) fn signing_in(&self) -> bool {
+        self.login.running.as_ref().is_some_and(|r| !r.card.done && !r.card.again)
+    }
+
     /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it.
     pub(super) fn login_start(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {

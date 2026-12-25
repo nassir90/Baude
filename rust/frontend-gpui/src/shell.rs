@@ -1657,7 +1657,11 @@ impl Shell {
             async {}
         })
         .detach();
-        // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
+        // (the restart-watch scene: the rebuild watch on in a scene too, rust/scenes/restart-waits.sh's)
+        if launch.scene.iter().any(|s| s == "restart-watch") {
+            shell.watch_rebuilds(window, cx);
+        }
+        // (not under a screenshot or a scene: a build landing mid-run would restart it)
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
             // (not a window made for one view moved out of another: a chat isn't its to open)

@@ -2,7 +2,6 @@
 //! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
-#[allow(unused_imports)]
 use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::composer_corner::{self, Corner, HOLD_WORDS};
 #[allow(unused_imports)]

@@ -1,6 +1,5 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
-#[allow(unused_imports)]
 use super::lightbox::{LargeView as _, LargeViewHost as _};
 use super::linked_media::InView as _;
 use super::*;

@@ -221,7 +221,7 @@ fn toolbar_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
 /// The large view's state.
 pub struct Lightbox<P = ()> {
     /// The window it's over (the Baude window, or a frame's with a chat in it): drawn in it alone, its keys that one's.
-    window: gpui::AnyWindowHandle,
+    pub window: gpui::AnyWindowHandle,
     /// Opened from a dialog (a Markdown file's): drawn over it. Else under any that opens later.
     over_dialog: bool,
     /// The app's own, gone with the view.

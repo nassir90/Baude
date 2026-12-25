@@ -215,10 +215,14 @@ enum View {
 pub fn show_view<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) {
     if let Some(view) = shell.signal_state().view.take() {
         use crate::resources::{databases::DatabasesOps, kube::KubeOps};
-        let host = shell.signal_chat().map(|chat| chat.host).or_else(|| shell.res_local());
+        let here = shell.res_local();
         match view {
-            View::Cluster(scene) => shell.open_kube(host, Some(scene), window, cx),
-            View::Diagram(target) => shell.open_diagram(host, false, Some(target), window, cx),
+            // (a card's clusters are this machine's, a chat's tables its host's)
+            View::Cluster(scene) => shell.open_kube(here, Some(scene), window, cx),
+            View::Diagram(target) => {
+                let host = shell.signal_chat().map(|chat| chat.host).or(here);
+                shell.open_diagram(host, false, Some(target), window, cx);
+            }
         }
     }
 }

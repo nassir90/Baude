@@ -128,7 +128,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         }
         Node::Text(val) => {
             text = val.value.clone();
-            paragraph.push_str(&val.value)
+            paragraph.push(InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default())]).source(span));
         }
         Node::Emphasis(val) => {
             text = styled(paragraph, &val.children, TextMark::default().italic(), cx);
@@ -142,7 +142,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::InlineCode(val) => {
             text = val.value.clone();
             paragraph.push(
-                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().code())]),
+                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().code())]).source(span),
             );
         }
         Node::Link(val) => {
@@ -217,6 +217,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
                 url: "".into(),
                 title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
+                ..Default::default()
             };
 
             text = styled(paragraph, &link.children, TextMark { link: Some(link_mark), ..Default::default() }, cx);
@@ -383,6 +384,7 @@ fn ast_to_node(
                     url: def.url.clone().into(),
                     identifier: Some(def.identifier.clone().into()),
                     title: def.title.clone().map(Into::into),
+                    ..Default::default()
                 },
             );
 

@@ -82,9 +82,7 @@ pub fn open_in_editor(editor: Option<&str>, path: &str, line: Option<u32>, cx: &
                 .stderr(std::process::Stdio::null())
                 .spawn();
             match started {
-                Ok(mut child) => {
-                    std::thread::spawn(move || child.wait());
-                }
+                Ok(child) => baude_children::leave(child),
                 Err(error) => {
                     eprintln!("baude: the editor ({}) didn't start: {error}", cmd[0]);
                     cx.open_with_system(std::path::Path::new(path));

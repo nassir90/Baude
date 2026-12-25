@@ -964,10 +964,7 @@ fn start_fix(w: &Where, key: &Key, reply_text: Option<&str>) -> Result<(), Strin
         s.pid = Some(child.id());
         s.error = None;
     })?;
-    std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-    });
+    baude_children::leave(child);
     Ok(())
 }
 

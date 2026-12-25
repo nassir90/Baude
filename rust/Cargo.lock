@@ -1062,6 +1062,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-children"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "baude-clears"
 version = "0.1.0"
 
@@ -1069,6 +1076,7 @@ version = "0.1.0"
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
+ "baude-children",
  "baude-git",
  "baude-kube",
  "baude-mcp",
@@ -1956,6 +1964,7 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "baude-bundled-themes",
+ "baude-children",
  "baude-clears",
  "baude-mcp",
  "baude-notesync",
@@ -2741,6 +2750,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-bundled-themes",
+ "baude-children",
  "baude-clears",
  "baude-glossary",
  "baude-mcp",
@@ -3871,6 +3881,7 @@ dependencies = [
  "allsorts",
  "anyhow",
  "baude-bundled-themes",
+ "baude-children",
  "baude-scene",
  "baude-theme",
  "baude-voice",
@@ -10656,6 +10667,7 @@ dependencies = [
 name = "record"
 version = "0.1.0"
 dependencies = [
+ "baude-children",
  "baude-nouns",
  "baude-scene",
  "baude-theme",

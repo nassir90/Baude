@@ -479,7 +479,7 @@ pub fn launch(path: &str, reveal: bool) {
         };
         Command::new("xdg-open").arg(target).spawn()
     };
-    let _ = cmd;
+    let _ = cmd.map(baude_children::leave);
 }
 
 /// The header's title and its caption (the folder it's in, with ~): the root's in the tree, the gallery's folder in

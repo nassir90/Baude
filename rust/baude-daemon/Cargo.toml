@@ -17,6 +17,7 @@ integrations = [
 ]
 
 [dependencies]
+baude-children.workspace = true
 daemon-core.workspace = true
 tokio.workspace = true
 serde_json.workspace = true

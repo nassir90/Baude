@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
@@ -405,17 +405,11 @@ struct Inbox {
 
 /// One language server, running (LspServer): its stdin, what it's answered, what it's working on.
 pub struct Server {
-    child: Child,
+    _child: baude_children::Kept,
     stdin: Mutex<ChildStdin>,
     inbox: Arc<(Mutex<Inbox>, Condvar)>,
     next: Mutex<i64>,
     opened: Mutex<BTreeSet<String>>,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-    }
 }
 
 fn write_msg<T: Serialize>(w: &mut impl Write, msg: &T) -> std::io::Result<()> {
@@ -440,7 +434,7 @@ impl Server {
         let stdout = child.stdout.take()?;
         let inbox: Arc<(Mutex<Inbox>, Condvar)> = Arc::default();
         let server = Server {
-            child,
+            _child: baude_children::Kept::new(child),
             stdin: Mutex::new(stdin),
             inbox: inbox.clone(),
             next: Mutex::new(1),

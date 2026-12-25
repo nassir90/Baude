@@ -118,26 +118,44 @@ impl Model {
         self.refresh();
     }
 
-    /// Covered: the tab in front's picture taken (asked for while it's still in sight), then the page put out of
-    /// sight, the picture shown in its place once it's in; a picture come back for a tab no longer in front, or once
-    /// uncovered, let go of.
+    /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place;
+    /// without it, if it's not in within FREEZE_MS (what's over the page mustn't wait for it), and it's shown once it
+    /// is. A picture come back for a tab no longer in front, or once uncovered, let go of.
     fn freeze(&self) {
+        /// Long enough for a page's picture as a rule: hidden before it, every menu and tooltip had the page blink.
+        const FREEZE_MS: u64 = 120;
         let Some(tab) = self.current() else { return };
-        let Some(view) = tab.web.view() else { return };
-        let shot = tab.web.snapshot();
-        let _ = view.set_visible(false);
+        if tab.web.view().is_none() {
+            return;
+        }
         self.frozen.borrow_mut().take();
-        let (me, id) = (self.weak.clone(), tab.id.clone());
+        let turn = self.freezes.get() + 1;
+        self.freezes.set(turn);
+        let (shot, me, id) = (tab.web.snapshot(), self.weak.clone(), tab.id.clone());
         let Some(cx) = self.cx.borrow().clone() else { return };
-        cx.spawn(async move |_| {
-            let picture = shot.await.ok();
-            let Some(me) = me.upgrade() else { return };
-            let front = me.current().is_some_and(|t| t.id == id);
-            if !me.covered.get() || !front {
-                return;
+        cx.spawn(async move |cx| {
+            // (still covered, by the same turn, the same tab in front: its page out of sight, the picture there)
+            let yields = |picture: Option<_>| {
+                let Some(me) = me.upgrade().filter(|me| me.covered.get() && me.freezes.get() == turn) else { return false };
+                let Some(tab) = me.current().filter(|t| t.id == id) else { return false };
+                *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
+                if let Some(view) = tab.web.view() {
+                    let _ = view.set_visible(false);
+                }
+                me.refresh();
+                true
+            };
+            let late = cx.background_executor().timer(Duration::from_millis(FREEZE_MS));
+            match futures::future::select(shot, late).await {
+                futures::future::Either::Left((picture, _)) => {
+                    yields(picture.ok());
+                }
+                futures::future::Either::Right((_, shot)) => {
+                    if yields(None) {
+                        yields(shot.await.ok());
+                    }
+                }
             }
-            *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
-            me.refresh();
         })
         .detach();
     }
@@ -170,6 +188,8 @@ pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
     hidden: Cell<bool>,
+    /// How many times something's covered it: a picture asked for in an earlier one isn't this one's.
+    freezes: Cell<u32>,
     /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
     /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
     unseen: Cell<bool>,
@@ -636,6 +656,7 @@ impl Model {
             hidden: Cell::new(false),
             covered: Cell::new(false),
             unseen: Cell::new(false),
+            freezes: Cell::new(0),
             clicked: Rc::default(),
             listener: RefCell::default(),
             controller: RefCell::default(),

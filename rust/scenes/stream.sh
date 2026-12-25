@@ -40,7 +40,7 @@ done
 links='{"Show me the garden films": "Here they are:\n\n'"$names"'"}'
 echo 192.0.2.1 >"$box/network"
 old=
-[ -n "${OLD:-}" ] && old=$'| perl -pe \'BEGIN { $| = 1 } s/,\\\\?"offset\\\\?":\\s*\\d+//\''
+[ -n "${OLD:-}" ] && old=$'| perl -pe \'BEGIN { $| = 1 } s/,\\\\?"offset\\\\?":\\s*\\d+// if /"truncated\\\\?":/\''
 cat >"$box/ssh" <<S
 #!/bin/sh
 while [ "\$1" != -- ]; do shift; done

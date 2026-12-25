@@ -26,6 +26,8 @@ const AT_ONCE: usize = 4;
 const AHEAD: u64 = 32 * 1024 * 1024;
 /// Held at a time.
 const MOST: u64 = 64 * 1024 * 1024;
+/// A look at it (peek) takes this much at most: past that, what's looked for isn't to be had for little.
+const LOOK: u64 = 24 * 1024 * 1024;
 /// No part of it come for this long, its host's taken for lost.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// None of it come for this long, its host was away.
@@ -95,6 +97,9 @@ struct State {
     size: u64,
     /// Fetched ahead of where it's read.
     ahead: u64,
+    /// Fetched so far, those let go of too, and how much may be.
+    fetched: u64,
+    budget: u64,
     /// The parts here, by their place in it, each with when it was last read.
     parts: BTreeMap<u64, (Arc<[u8]>, u64)>,
     coming: HashSet<u64>,
@@ -183,6 +188,7 @@ impl State {
             self.back = Some(Instant::now());
         }
         (self.last, self.quiet) = (Instant::now(), Instant::now());
+        self.fetched += bytes.len() as u64;
         self.count += 1;
         self.parts.insert(n, (Arc::from(bytes), self.count));
         while self.parts.len() as u64 * PART > MOST {
@@ -227,7 +233,8 @@ impl Stream {
     }
 
     /// open, for a look at a little of it (a video's first frame): only the parts read are fetched, and the one after;
-    /// a host that's away isn't waited for.
+    /// a host that's away isn't waited for,
+    /// and past LOOK of it no more comes.
     pub async fn peek(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
         Self::open_within(Duration::ZERO, PART, source, path, host).await
     }
@@ -243,6 +250,8 @@ impl Stream {
         let mut state = State {
             size: first.size,
             ahead,
+            fetched: 0,
+            budget: if ahead < AHEAD { LOOK } else { u64::MAX },
             parts: BTreeMap::new(),
             coming: HashSet::new(),
             heads: BTreeMap::new(),
@@ -290,6 +299,12 @@ impl Stream {
     pub fn lost(&self) -> Option<String> {
         let state = self.shared.state();
         (!state.coming.is_empty() && state.last.elapsed() > PATIENCE).then(|| self.shared.lost())
+    }
+
+    /// Whether its host's been away (a GAP) while some of it was wanted, back since or not.
+    pub fn was_away(&self) -> bool {
+        let state = self.shared.state();
+        state.back.is_some() || !state.coming.is_empty() && state.quiet.elapsed() > GAP
     }
 
     /// When it last came again, after a stretch (GAP) of being asked for with none of it coming.
@@ -381,7 +396,11 @@ async fn bring(shared: Arc<Shared>, source: Arc<dyn Source>) {
                 match got {
                     Ok(part) if part.size == state.size && part.bytes.len() as u64 == whole => {
                         state.keep(n, part.bytes);
+                        let spent = state.fetched > state.budget;
                         drop(state);
+                        if spent {
+                            return shared.fail("nothing to show in what a look at it takes".into());
+                        }
                         shared.came.notify_all();
                     }
                     got => {
@@ -572,6 +591,15 @@ mod tests {
         let mut parts = asked.lock().unwrap().clone();
         parts.sort_unstable();
         assert_eq!(parts, [0, 1, 1900, 1901]);
+        assert!(!stream.was_away());
+        // (one read on and on is stopped: a decoder that finds nothing it can read in it)
+        let all = Made::new(500 * 1024 * 1024);
+        let asked = Arc::clone(&all.asked);
+        let stream = Stream::peek(all, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        let read = tokio::task::spawn_blocking(move || io::copy(&mut reader, &mut io::sink())).await.unwrap();
+        assert!(read.is_err() && stream.failure().is_some());
+        assert!(asked.lock().unwrap().len() as u64 <= LOOK / PART + AT_ONCE as u64);
         let gone = Made::new(PART);
         gone.away.store(true, Ordering::Relaxed);
         let since = Instant::now();
@@ -591,7 +619,7 @@ mod tests {
         let here = stream.here();
         let ago = Instant::now().checked_sub(2 * PATIENCE).unwrap();
         (stream.shared.state().last, stream.shared.state().quiet) = (ago, ago);
-        assert!(stream.lost().is_some() && stream.came_back().is_none());
+        assert!(stream.lost().is_some() && stream.came_back().is_none() && stream.was_away());
         // (tried seldom now: as long after as it's been away)
         tokio::time::sleep(2 * AGAIN).await;
         away.store(false, Ordering::Relaxed);

@@ -168,15 +168,27 @@ const MAKING: usize = 3;
 /// A preview its host was away for is made again this long after, or as it's back.
 const ANEW: Duration = Duration::from_secs(30);
 
-/// A video's preview made of what little of it (stream) that takes. None: its host's away, or it's out of sight.
-async fn film(stream: Stream, tall: u32, visit: Visit) -> Option<Result<Preview, String>> {
+/// A video's first part's waited for this long.
+const OPENS: Duration = Duration::from_secs(15);
+
+/// A video's preview made of what little of it (stream) that takes, and kept. None: its host's gone (there), or it's
+/// out of sight.
+async fn film(stream: Stream, file: File, visit: Visit, there: impl Fn() -> bool) -> Option<Result<Preview, String>> {
     let read = Media::There(stream.clone());
-    let mut made = tokio::task::spawn_blocking(move || media::film(&read, tall));
+    let mut made = tokio::task::spawn_blocking(move || {
+        let made = media::film(&read, file.tall())?;
+        keep(&file, &made);
+        Ok(made)
+    });
     let mut dropped = false;
     loop {
         tokio::select! {
-            made = &mut made => return (!dropped).then(|| made.unwrap_or_else(|e| Err(e.to_string()))),
-            () = tokio::time::sleep(Duration::from_millis(250)) => if !dropped && (!visit.current() || stream.lost().is_some()) {
+            made = &mut made => {
+                let made = made.unwrap_or_else(|e| Err(e.to_string()));
+                // (the system gives up on one that's stopped coming by itself, sooner than this does)
+                return (made.is_ok() || !dropped && !stream.was_away()).then_some(made);
+            }
+            () = tokio::time::sleep(Duration::from_millis(250)) => if !dropped && (!visit.current() || !there() || stream.lost().is_some()) {
                 dropped = true;
                 stream.close();
             }
@@ -700,13 +712,22 @@ impl Shell {
                 }
                 gone = !there;
             }
-            HELD.with_borrow_mut(|h| {
-                // (unless it's being made already)
-                if !h.pending.contains_key(&key) {
-                    h.previews.remove(&key);
+            // (what's shown of it stays till it's made; unless it's being made already)
+            let again = HELD.with_borrow_mut(|h| {
+                if h.pending.contains_key(&key) {
+                    return false;
                 }
+                if !visit.current() || !h.previews.contains_key(&key) {
+                    h.previews.remove(&key);
+                    return false;
+                }
+                h.pending.insert(key, visit.clone());
+                h.wanted.push(Want::Preview(file, visit));
+                true
             });
-            let _ = weak.update(cx, |_, cx| cx.notify());
+            if again {
+                let _ = weak.update(cx, |this, cx| this.linked_work(cx));
+            }
         })
         .detach();
     }
@@ -727,18 +748,25 @@ impl Shell {
             let (of, seen) = (file.clone(), visit.clone());
             let made = weak.update(cx, |this, _| {
                 let opened = this.stream(file, true)?;
+                let (network, (host, _)) = (this.network.clone(), file.from.clone()?);
                 Some(this.runtime.spawn(async move {
-                    let made = match opened.await.map_err(|e| e.to_string()) {
-                        Ok(Ok(stream)) => film(stream, tall, seen).await,
+                    let hidden = async {
+                        while seen.current() {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    };
+                    let opened = tokio::select! {
+                        opened = opened => opened.map_err(|e| e.to_string()),
+                        () = hidden => return Ok(None),
+                        () = tokio::time::sleep(OPENS) => return Ok(None),
+                    };
+                    Ok(match opened {
+                        Ok(Ok(stream)) => film(stream, of, seen, || network.client(&host).is_some()).await,
                         Ok(Err(Trouble::Away)) => None,
                         // (a host that can't send part of one: by the rule for any other file, below)
                         Ok(Err(Trouble::Whole)) => return Err(Trouble::Whole),
                         Ok(Err(Trouble::Refused(why))) | Err(why) => Some(Err(why)),
-                    };
-                    if let Some(Ok(made)) = &made {
-                        keep(&of, made);
-                    }
-                    Ok(made)
+                    })
                 }))
             });
             match made.ok()??.await {

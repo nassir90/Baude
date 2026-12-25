@@ -225,6 +225,13 @@ pub async fn fetch(host: &str, client: &Client, session: &str, path: &Path, stam
 
 /// Those past most let go of, the least lately used first, never but.
 fn tidy(root: &Path, but: &Path, most: u64) {
+    // (one half written as the app stopped: each file's in a folder of its own once it's whole)
+    for left in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let old = |m: std::fs::Metadata| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(3600)));
+        if left.metadata().is_ok_and(old) {
+            let _ = std::fs::remove_file(left.path());
+        }
+    }
     let mut all: Vec<(SystemTime, u64, PathBuf)> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -270,6 +277,12 @@ mod tests {
         assert_eq!(preview_in(root.path(), "a", film, "1:2"), Some((b"picture".to_vec(), 61_500)));
         assert_eq!(preview_in(root.path(), "a", film, "1:3"), None);
         assert_eq!(preview_in(root.path(), "b", film, "1:2"), None);
+        // (one left half written goes, not one being written)
+        let (left, now) = (root.path().join(".tmpleft"), root.path().join(".tmpnow"));
+        std::fs::write(&now, "x").unwrap();
+        std::fs::File::create(&left).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        keep_preview_in(root.path(), "a", film, "1:4", b"again", 1).unwrap();
+        assert!(!left.exists() && now.exists());
     }
 
     #[test]

@@ -105,13 +105,13 @@ shot() {  # scene theme mode [args for the app]
     [ "$theme" != default ] && args+=(--theme "$package")
     ${run[@]+"${run[@]}"} "$bin" "${args[@]}" >"$base-gpui.log" 2>&1 </dev/null &
     local app=$!
-    # (90 s at most: no timeout(1) on macOS)
-    for _ in $(seq 180); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
+    # (90 s at most, or SHOT_S: no timeout(1) on macOS)
+    for _ in $(seq $((${SHOT_S:-90} * 2))); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
     if kill -0 "$app" 2>/dev/null; then
         # (Linux: the app's under dbus-run-session, so its children too)
         pkill -KILL -P "$app" 2>/dev/null || true
         kill -KILL "$app" 2>/dev/null || true
-        echo "$scene $theme $mode: took longer than 90 s"
+        echo "$scene $theme $mode: took longer than ${SHOT_S:-90} s"
     fi
     wait "$app" 2>/dev/null || { echo "$scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-gpui.log" || true; }
     echo "drew $scene $theme $mode"

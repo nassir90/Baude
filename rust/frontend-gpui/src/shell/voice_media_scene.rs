@@ -32,6 +32,8 @@ struct Hands<'a> {
     owner: WeakEntity<Shell>,
     composer: Entity<InputState>,
     cx: &'a mut AsyncWindowContext,
+    /// Where the viewer's card's ↵ was last seen.
+    sends_at: Option<Point<gpui::Pixels>>,
 }
 
 impl Hands<'_> {
@@ -109,10 +111,14 @@ impl Hands<'_> {
 
     /// Dictation by a scripted recogniser, its phrases ending and settling as a real one's do.
     async fn listen(&mut self) -> baude_voice::Speaker {
+        self.listen_settling(Duration::from_millis(200)).await
+    }
+
+    async fn listen_settling(&mut self, settles: Duration) -> baude_voice::Speaker {
         let mut speaker = None;
         self.until("the dictation starts", |shell, window, cx| {
             let draft = shell.composer.read(cx).value();
-            let (dictation, words) = baude_voice::Dictation::scripted(&draft, Duration::from_millis(200));
+            let (dictation, words) = baude_voice::Dictation::scripted(&draft, settles);
             shell.voice.epoch += 1;
             shell.voice.dictating_meta = false;
             shell.voice.draft_target = None;
@@ -293,6 +299,123 @@ impl Hands<'_> {
     }
 }
 
+/// What a dictated message is sent by.
+#[derive(Clone, Copy)]
+enum By {
+    /// The floating card's ↵, up while another app's in front.
+    Card,
+    Enter,
+    /// The ↵ of the card over a picture opened large.
+    Viewer,
+}
+
+impl By {
+    fn name(self) -> &'static str {
+        match self {
+            By::Card => "card",
+            By::Enter => "enter",
+            By::Viewer => "viewer",
+        }
+    }
+}
+
+impl Hands<'_> {
+    async fn press_only(&mut self, by: By) {
+        match by {
+            By::Card => {
+                let acts = self.owner.update(self.cx, |shell, cx| shell.scene_card(cx)).expect("the shell");
+                let _ = self.cx.update(|_, cx| acts.send(cx));
+            }
+            By::Enter => {
+                self.key("enter", false);
+                self.up("enter");
+            }
+            By::Viewer => {
+                let (position, button) = (self.sends_at.expect("its ↵, found first"), MouseButton::Left);
+                self.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+                self.event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
+                self.event(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
+            }
+        }
+    }
+
+    /// Where the card's ↵ is drawn now (its captions move it).
+    async fn find_send(&mut self) {
+        let at = std::cell::Cell::new(None);
+        // (off it: it has another colour under the pointer)
+        self.event(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(4.), px(4.)), ..Default::default() }));
+        self.until("the card's ↵", |_, window, cx| {
+            let Ok(image) = frontend_gpui::snapshot::image(window) else { return false };
+            let theme = gpui::Rgba::from(gpui_kit::ActiveTheme::theme(&**cx).primary);
+            let colour = [theme.r, theme.g, theme.b].map(|c| (c * 255.).round() as u8);
+            let (w, h) = image.dimensions();
+            let scale = window.scale_factor();
+            let (left, top) = (w - (60. * scale) as u32, h - (140. * scale) as u32);
+            let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);
+            for (px, py, p) in image.enumerate_pixels().filter(|(px, py, _)| *px > left && *py > top) {
+                if (0..3).all(|i| p[i].abs_diff(colour[i]) <= 6) {
+                    (n, x, y) = (n + 1, x + u64::from(px), y + u64::from(py));
+                }
+            }
+            let there = (n > 400).then(|| point(px((x / n) as f32 / scale), px((y / n) as f32 / scale)));
+            at.set(there);
+            there.is_some()
+        })
+        .await;
+        self.sends_at = at.get();
+    }
+
+    /// Sent, and how long till a message with those words is among the chat's, in ms.
+    async fn press_send(&mut self, by: By, words: &str) -> u128 {
+        if let By::Viewer = by {
+            self.find_send().await;
+        }
+        let start = Instant::now();
+        self.press_only(by).await;
+        loop {
+            let there = self.owner.update(self.cx, |shell, cx| said(shell, cx).0.iter().any(|m| m.trim().starts_with(words)));
+            if there.unwrap_or(false) {
+                return start.elapsed().as_millis();
+            }
+            if start.elapsed() > MOST {
+                fail(&format!("“{words}” sent by {}", by.name()), self.cx);
+            }
+            self.cx.background_executor().timer(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// The chat's messages since are these, in order, and no others: every word said is in one, once.
+    async fn delivered(&mut self, before: usize, messages: &[String]) {
+        let mut last = Vec::new();
+        let start = Instant::now();
+        loop {
+            let _ = self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            last = self.owner.update(self.cx, |shell, cx| {
+                let open = shell.view.selected_chat.clone();
+                let mut queued = open.map_or_else(Vec::new, |chat| shell.network.read(|app| client_core::queue::queued(app, &chat)));
+                let (sent, waiting) = shell.outgoing_shown(&queued, cx);
+                queued.extend(waiting);
+                // (as drawn: the chat's, those on their way, then those queued)
+                let drawn = shell.shown.iter().chain(sent.iter().flat_map(|m| &m.blocks)).filter_map(|b| match b.as_ref() {
+                    ChatBlock::User(text) => Some(text.to_string()),
+                    _ => None,
+                });
+                let all: Vec<String> = drawn.chain(queued.into_iter().map(|q| q.text)).map(|m| m.trim().to_owned()).collect();
+                all[before.min(all.len())..].to_vec()
+            }).unwrap_or(last);
+            // (one with a file attached never waits behind those queued, typed or said)
+            let parted = |all: &[String]| -> (Vec<String>, Vec<String>) { all.iter().cloned().partition(|m| m.contains("hotel")) };
+            if parted(&last) == parted(messages) {
+                return;
+            }
+            if start.elapsed() > MOST {
+                fail(&format!("said {messages:?}, delivered {last:?}"), self.cx);
+            }
+            self.cx.background_executor().timer(Duration::from_millis(40)).await;
+        }
+    }
+}
+
 /// The beds a copied stretch of select-edge's chat names: the first, the last, and how many, each once and in order.
 fn copied(text: &str) -> (usize, usize, usize) {
     let mut beds: Vec<usize> = text.split(['\n', ' ']).filter_map(|w| w.trim_end_matches('?').parse().ok()).collect();
@@ -373,7 +496,7 @@ impl Shell {
         let composer = self.composer.clone();
         let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
             for page in [false, true] {
                 // (the Baude window at its chat, then at another page: no matter to the box here)
@@ -447,7 +570,7 @@ impl Shell {
         let composer = self.composer.clone();
         let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             hands.until("the long chat", |shell, _, _| shell.shown.len() > 100 && shell.list.viewport_bounds().size.height > px(300.)).await;
             hands.cx.background_executor().timer(Duration::from_secs(1)).await;
             let mut view = gpui::Bounds::default();
@@ -538,7 +661,7 @@ impl Shell {
         let composer = self.composer.clone();
         let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             hands.until("the chat's cards", |shell, _, _| shell.shown.len() > 80 && shell.list.viewport_bounds().size.height > px(300.)).await;
             hands.cx.background_executor().timer(Duration::from_secs(1)).await;
             if hands.framed(main) {
@@ -631,7 +754,7 @@ impl Shell {
     pub(in crate::shell) fn scene_files_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.clone();
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             hands.until("the chat's box", |shell, _, _| shell.box_key().is_some() && !shell.shown.is_empty()).await;
             hands
                 .until("Files at the photos", |shell, _, cx| {
@@ -689,7 +812,7 @@ impl Shell {
     pub(in crate::shell) fn scene_enter_sends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.clone();
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
             let sent = |shell: &mut Shell, cx: &mut Context<Shell>, words: &str| said(shell, cx).0.iter().filter(|w| w.trim() == words).count();
             let speaker = hands.listen().await;
@@ -754,13 +877,110 @@ impl Shell {
         .detach();
     }
 
+    /// `voice:send-on` and `voice:send-on:viewer`, each with `:frame` after (#765), in the Baude window and one of its own:
+    /// what's dictated sent by the floating card's ↵ and by Enter in the box, or by the picture viewer's card, at every
+    /// kind of moment, the dictation going on through them all; and every word said in one message, once.
+    pub(in crate::shell) fn scene_send_on(&mut self, viewer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
+            hands.until("the chat's read", |shell, _, cx| !shell.shown.is_empty() && !shell.chat_busy() && !said(shell, cx).0.is_empty()).await;
+            let before = hands.owner.update(hands.cx, |shell, cx| said(shell, cx).0.len()).unwrap();
+            let speaker = hands.listen_settling(Duration::from_millis(1000)).await;
+            hands.write().await;
+            let mut messages: Vec<String> = Vec::new();
+            let mut shown = Vec::new();
+            for &by in if viewer { &[By::Viewer][..] } else { &[By::Card, By::Enter] } {
+                if let By::Viewer = by {
+                    let media = std::env::current_dir().expect("the chat's folder").join("photos/dawn.jpg");
+                    let media = linked_media::File::here(&media).expect("the scene's picture").shown();
+                    hands.until("a picture opening", |shell, window, cx| {
+                        shell.voice.scene_foreground = true;
+                        shell.open_picture(&media, None, window, cx);
+                        true
+                    }).await;
+                    hands.until("the picture open", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
+                    hands.cx.background_executor().timer(Duration::from_millis(850)).await;
+                    let size = hands.cx.update(|window, _| window.viewport_size()).unwrap();
+                    hands.click(point(size.width - px(42.), size.height - px(27.))).await;
+                    hands.until("its voice card", |s, _, _| s.viewer_card().is_some()).await;
+                }
+                let of = |words: &str| format!("{} {words}", by.name());
+                let partial = async |hands: &mut Hands<'_>, words: &str| {
+                    speaker.say(words);
+                    let heard = words.rsplit_once(' ').expect("two words").0.to_owned();
+                    hands.until(&format!("“{heard}” captioned"), |shell, _, cx| shell.composer.read(cx).value().trim().ends_with(&heard)).await;
+                };
+                // (mid-phrase: the whole of it is the message's, its last word not even captioned yet)
+                partial(&mut hands, &of("alpha bravo charlie")).await;
+                if let By::Viewer = by {
+                    let _ = hands.cx.update(|window, cx| shoot("-speaking", window, cx));
+                }
+                shown.push(hands.press_send(by, &of("alpha bravo")).await);
+                messages.push(of("alpha bravo charlie"));
+                if let By::Viewer = by {
+                    hands.cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = hands.cx.update(|window, cx| shoot("-sent", window, cx));
+                }
+                hands.until(&format!("{}: still dictating after ↵", by.name()), |shell, _, _| shell.voice.dictation.as_ref().is_some_and(|d| d.listening())).await;
+                hands.delivered(before, &messages).await;
+                // (in a pause: its words settled in the box)
+                hands.say(&speaker, &of("delta echo"), &of("delta echo")).await;
+                hands.cx.background_executor().timer(Duration::from_millis(900)).await;
+                shown.push(hands.press_send(by, &of("delta echo")).await);
+                messages.push(of("delta echo"));
+                hands.delivered(before, &messages).await;
+                // (twice in a row: one message, and nothing for the second)
+                partial(&mut hands, &of("foxtrot golf")).await;
+                shown.push(hands.press_send(by, &of("foxtrot")).await);
+                hands.cx.background_executor().timer(Duration::from_millis(60)).await;
+                hands.press_only(by).await;
+                messages.push(of("foxtrot golf"));
+                hands.delivered(before, &messages).await;
+                // (with a file attached: once, with its words)
+                if !matches!(by, By::Viewer) {
+                    let pictures = hands.owner.update(hands.cx, |shell, cx| said(shell, cx).1).unwrap();
+                    hands.attach("photos/dusk.jpg").await;
+                    partial(&mut hands, &of("hotel india")).await;
+                    shown.push(hands.press_send(by, &of("hotel")).await);
+                    messages.push(of("hotel india"));
+                    hands.delivered(before, &messages).await;
+                    hands.until("the picture sent, once", |shell, _, cx| said(shell, cx).1 == pictures + 1 && tray().is_none()).await;
+                }
+                // (again while the last has yet to be heard out, its chat not told of it: each its own, in order)
+                partial(&mut hands, &of("juliet kilo")).await;
+                shown.push(hands.press_send(by, &of("juliet")).await);
+                speaker.say(&of("lima mike"));
+                hands.cx.background_executor().timer(Duration::from_millis(20)).await;
+                if hands.owner.update(hands.cx, |shell, _| shell.outbox.iter().count()).unwrap_or(0) == 0 {
+                    fail("the one before was gone already", hands.cx);
+                }
+                hands.press_only(by).await;
+                messages.extend([of("juliet kilo"), of("lima mike")]);
+                hands.delivered(before, &messages).await;
+                hands.until("the dictation's still on, its box empty", |shell, _, cx| {
+                    shell.voice.dictation.as_ref().is_some_and(|d| d.listening()) && shell.composer.read(cx).value().is_empty()
+                }).await;
+                eprintln!("voice:send-on: {}", by.name());
+            }
+            let spoken: usize = messages.iter().map(|m| m.split(' ').count()).sum();
+            shown.sort();
+            eprintln!(
+                "voice:send-on passed: {} presses timed, {} messages, {spoken} words said and {spoken} delivered, each once; press to message drawn {}–{} ms",
+                shown.len(), messages.len(), shown[0], shown[shown.len() - 1]
+            );
+            let _ = hands.cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// `voice:frame-links` (#745), with linked-web: in a chat in a window of its own, a web picture and a file's link clicked
     /// and the link right-clicked, all in that window, the Baude window's chat being another folder's.
     pub(in crate::shell) fn scene_frame_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.clone();
         let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             let _ = hands.cx.update(|window, _| window.resize(gpui::size(px(940.), px(900.))));
             // (nothing here's opened outside: a link nobody takes would be the desktop's to open)
             hands
@@ -831,7 +1051,7 @@ impl Shell {
         let (composer, main) = (self.composer.clone(), self.window);
         let up = |window: &mut Window, cx: &mut Context<Shell>| gpui_kit::WindowExt::has_active_dialog(window, cx);
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             hands.until("the chat's box", |shell, _, _| shell.box_key().is_some()).await;
             hands.cx.background_executor().timer(Duration::from_secs(2)).await;
             hands.dictate().await;
@@ -881,7 +1101,7 @@ impl Shell {
         const PICTURE: &str = "photos/dawn.jpg";
         let composer = self.composer.clone();
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             let mut other = None;
             hands
                 .until("two chats, this one read", |shell, _, cx| {
@@ -1038,7 +1258,7 @@ impl Shell {
         let mine = format!("{}:", self.active_well());
         let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer: composer.clone(), cx };
+            let mut hands = Hands { owner, composer: composer.clone(), cx, sends_at: None };
             let framed = hands.framed(main);
             // (the chat read, its files found and their previews made: as many drawn for a while)
             let (mut last, mut since) = (0, Instant::now());
@@ -1176,7 +1396,7 @@ impl Shell {
         let media = linked_media::File::here(path.as_ref()).expect("local media fixture").shown();
         let composer = self.composer.clone();
         cx.spawn_in(window, async move |owner, cx| {
-            let mut hands = Hands { owner, composer, cx };
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
             let _ = hands.owner.update(hands.cx, |shell, _| shell.voice.scene_foreground = true);
             let speaker = hands.listen().await;
             hands.until("opening media", |shell, window, cx| {
@@ -1236,15 +1456,16 @@ impl Shell {
                 s.viewer_card().is_some()
             }).await;
             hands.click(at(37., 35.)).await;
-            hands.until("↵ sends once and ends dictation", |s, w, cx| {
+            hands.until("↵ sends once, and dictation and its card go on", |s, w, cx| {
                 let draft = s.composer.read(cx).value();
                 let d = s.voice.dictation.as_mut().unwrap();
                 assert!(matches!(d.poll_editor(&draft), Some(Ok(SpaceAction::Send { now: false }))));
                 assert!(d.poll_editor(&draft).is_none());
                 assert!(s.dictation_leaves(&draft, false, cx).is_some());
-                s.voice.dictation.is_none() && s.lightbox_focus(w).is_some()
+                s.voice.dictation.as_ref().is_some_and(|d| d.listening()) && s.viewer_card().is_some() && s.lightbox_focus(w).is_some()
             }).await;
             eprintln!("voice:viewer-mic passed for {}", media.name);
+            let _ = hands.cx.update(|_, cx| cx.quit());
         }).detach();
     }
 }

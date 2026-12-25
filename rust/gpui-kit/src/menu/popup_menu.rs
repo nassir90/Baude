@@ -274,7 +274,7 @@ impl PopupMenuItem {
 pub struct PopupMenu {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) menu_items: Vec<PopupMenuItem>,
-    /// The focus handle of Entity to handle actions.
+    /// What its actions are for, given the focus before one and as it closes (a text field's own menu).
     pub(crate) action_context: Option<FocusHandle>,
     /// What had the focus as it opened, given it back as it closes (unless action_context is).
     pub(crate) came_from: Option<FocusHandle>,
@@ -327,16 +327,6 @@ impl PopupMenu {
     ) -> Entity<Self> {
         let came_from = window.focused(cx);
         cx.new(|cx| f(Self { came_from, ..Self::new(cx) }, window, cx))
-    }
-
-    /// Set the focus handle of Entity to handle actions.
-    ///
-    /// When the menu is dismissed or before an action is triggered, the focus will be returned to this handle.
-    ///
-    /// Then the action will be dispatched to this handle.
-    pub fn action_context(mut self, handle: FocusHandle) -> Self {
-        self.action_context = Some(handle);
-        self
     }
 
     /// Set min width of the popup menu, default is 120px
@@ -1014,14 +1004,13 @@ impl PopupMenu {
         &self,
         action: Option<Box<dyn Action>>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Kbd> {
         let action = action?;
 
         match self
-            .action_context
-            .as_ref()
-            .and_then(|handle| Kbd::binding_for_action_in(action.as_ref(), handle, window))
+            .goes_back_to(cx)
+            .and_then(|handle| Kbd::binding_for_action_in(action.as_ref(), &handle, window))
         {
             Some(kbd) => Some(kbd),
             // Fallback to App level key binding

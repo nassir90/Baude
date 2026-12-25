@@ -20,9 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.createBitmap
 import dev.baude.android.screenshots.FixtureConnection
+import dev.baude.android.screenshots.drawn
 import dev.baude.android.screenshots.freshCompose
 import dev.baude.android.screenshots.parts
-import dev.baude.android.screenshots.roots
 import dev.baude.android.screenshots.settle
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -75,12 +75,6 @@ class HomeRowsTest {
             BaudeTheme { Column { for (r in rows) if (r.bot != null) BotRow(r, false) {} else SessionRow(r, emptySet(), false) {} } }
         }
         drawn(activity.window.decorView)
-    }
-
-    private fun drawn(v: View) {
-        settle()
-        roots(v).forEach { it.measureAndLayoutForTest() }
-        settle()
     }
 
     private fun words(v: View = activity.window.decorView) = parts(v).flatMap {

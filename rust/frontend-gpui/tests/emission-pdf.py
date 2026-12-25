@@ -69,7 +69,7 @@ def run(root, server, binary, out, baseline):
         d = root / var
         d.mkdir(mode=0o700)
         env[var] = str(d)
-    env.update(BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false", GDK_BACKEND="x11")
+    env.update(BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false", BAUDE_NO_DOCK="1", GDK_BACKEND="x11")
     url = f"http://127.0.0.1:{server.server_port}"
     with (out / "app.log").open("w") as log:
         proc = subprocess.Popen([binary, "--bot", "pdf-fixture", "--name", "Field notes", url + "/"], env=env, stdout=log, stderr=log)

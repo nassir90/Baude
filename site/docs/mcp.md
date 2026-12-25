@@ -1485,6 +1485,7 @@ A session's subagents' files (in the folder beside its transcript).
 | `session` | string | yes | The session's id. |
 | `name` | string |  | Only the file of this name (a SubagentFile's name: agent-….jsonl), for a page showing one subagent. None: all of them. A host that doesn't know it sends all of them. |
 | `metas` | boolean |  | Only the files that say what each subagent is (agent-….meta.json), and of them only those that have changed, for a page listing them. A host that doesn't know it sends all of them. |
+| `before` | integer |  | With name: not its lines, but what those that start before here come to (SubagentFile's done), for a page that shows its end without having read the rest. Sent only to a host whose hello says it takes it (Info's agent_pages). |
 | `have` | object |  | Where the client's copy of each is: {name: [size, mtime]}. |
 | `limit` | integer |  | All of them together, at most. |
 
@@ -1741,7 +1742,8 @@ Whole lines of a session's transcript.
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
-| `offset` | integer |  | From here. |
+| `agent` | string |  | One of its subagents' transcripts instead of its own (a SubagentFile's name: agent-….jsonl). Sent only to a host whose hello says it takes it (Info's agent_pages). |
+| `offset` | integer |  | From here. Negative: that much of its end (sent only to a host with Info's agent_pages). |
 | `limit` | integer |  | This much at most. |
 | `exact` | boolean |  | Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.) |
 
@@ -2897,6 +2899,7 @@ Whole lines of its transcript, as they are, byte for byte.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string | yes | The session's id. |
+| `agent` | string |  | The subagent's file it's of (left out for the session's own). |
 | `offset` | integer |  | Where data starts. |
 | `next` | integer |  | Where the next read starts. |
 | `size` | integer |  | The transcript's size. |
@@ -3860,6 +3863,7 @@ What a host is, as its hello says (and sessions carries).
 | `lists_changes` | boolean |  | true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it. |
 | `takes_once` | boolean |  | true: it takes an inbox_say's id, and an inbox_say, a queue's add or a start sent again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't say would refuse an inbox_say with one, may queue a message its agent has had, and start another chat. |
 | `takes_files` | boolean |  | true: it takes files sent for a chat's agent (attach_file); one that doesn't say has to be updated for that. |
+| `agent_pages` | boolean |  | true: it takes a transcript's agent and negative offset, and a subagents' before: a subagent's page opens at its end. One that doesn't say is asked for all of it, from its start. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |
@@ -4409,6 +4413,17 @@ A subagent its agent is running (one a subagent of its started too), from its Ag
 | `since` | number |  | When it started, epoch seconds. |
 | `parent` | string |  | The Agent call of the subagent that started it, if one did. |
 
+#### SubagentDone
+
+What a stretch of a subagent's transcript says it's done.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `tool_uses` | integer |  | Its tool calls. |
+| `total_tokens` | integer |  | The tokens its last reply there had in play: input, cache and output. |
+| `first` | integer |  | When its first message there was (ms since 1970). |
+| `last` | integer |  | When its last message there was (ms since 1970). |
+
 #### SubagentFile
 
 One of a session's subagents' files, from where the client's copy is.
@@ -4421,6 +4436,7 @@ One of a session's subagents' files, from where the client's copy is.
 | `offset` | integer |  | Where data starts. |
 | `next` | integer |  | Where the next read starts. |
 | `data` | string |  | What's new of it, in whole lines (a meta.json whole). |
+| `done` | SubagentDone |  | What its lines before the request's before say it's done (left out unless that was asked). |
 
 #### Tab
 

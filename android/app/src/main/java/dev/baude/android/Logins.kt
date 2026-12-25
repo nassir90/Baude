@@ -39,9 +39,12 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
     val key = java.util.UUID.randomUUID().toString()
     /** The chat's Claude account, for a chat run under one, signed in to in place of the CLI's own sign-in, on its
      * host: a folder account's by claude auth login run there with its folder, a token
-     * account's by a token from claude setup-token pasted in place of it, replacing that account's (saveToken). */
-    val account = Mesh.session(hostId, sid)?.account?.takeIf { it.provider == "claude" && it.kind in listOf("token", "folder") }
-    val token = account?.takeIf { it.kind == "token" }
+     * account's by a token from claude setup-token pasted in place of it, replacing that account's (saveToken). The one
+     * it's on now: it may be moved to another while the card's there. */
+    val account get() = Mesh.session(hostId, sid)?.account?.takeIf { it.provider == "claude" && it.kind in listOf("token", "folder") }
+    val token get() = account?.takeIf { it.kind == "token" }
+    private var on = subscriptionOf(hostId, sid) // (the subscription the chat was on as its sign-in from here began)
+    private var signing: String? = null // (the account signed in to from here, if one: else the CLI's own)
     val host = mutableStateOf(first) // (the chat's sign-in, as its host has it)
     val why: String? get() = host.value?.reason
     val stage = mutableStateOf(if (first != null || token != null) "ask" else "starting")
@@ -84,6 +87,9 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
 
     fun start() {
         conn?.stop()
+        on = subscriptionOf(hostId, sid)
+        val into = account?.id
+        signing = into
         before = host.value
         lines.clear()
         url.value = null
@@ -91,7 +97,7 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
         stage.value = "starting"
         conn = Mesh.watch(hostId, { c, m -> heard(c, m) }) { c ->
             if (c !== conn) return@watch
-            if (c.state == "up") c.send(if (account != null) Msg.Accounts(req = REQ, what = "sign_in", id = account.id, session = sid).json()
+            if (c.state == "up") c.send(if (into != null) Msg.Accounts(req = REQ, what = "sign_in", id = into, session = sid).json()
                 else Msg.Login(req = REQ, args = args, session = sid).json())
             else if (c.state == "down") end(null, Wording.HostStatus.connectionDropped)
         }
@@ -134,7 +140,7 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
     fun paste(code: String) {
         val c = conn ?: return
         if (code.isBlank()) return
-        val msg = if (account != null) Msg.Accounts(req = REQ, what = "code", code = code.trim()).json()
+        val msg = if (signing != null) Msg.Accounts(req = REQ, what = "code", code = code.trim()).json()
             else Msg.LoginCode(code = code.trim()).json()
         if (!c.send(msg)) return
         stage.value = "checking"
@@ -144,6 +150,23 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
         stop()
         back()
     }
+
+    /** Whether it's done with, its chat on another subscription: a sign-in asked for here, going on, done or cancelled,
+     * was for the one the chat was on. What's its host's to say it says itself (hostSaid), unless it's one that keeps
+     * no sign-in. */
+    fun over(chat: Chat): Boolean {
+        val now = subscriptionOf(hostId, sid) ?: return false // (not listed: nothing to go by)
+        if (hosts && chat.chrome.keepsLogin) on = now // (made as its host said so, which may be before it's listed there)
+        val was = on ?: now.also { on = it }
+        return was != now
+    }
+
+    /** Whether its host saying there's nothing to sign in for takes it out: it's there on its host's word, not one asked
+     * for here (/login) and going on, done or cancelled. */
+    val hosts: Boolean get() = conn == null && host.value != null && stage.value in setOf("ask", "elsewhere", "failed")
+
+    /** Taken out of its chat: what it was doing stopped with it. */
+    fun left() = stop()
 
     /** Cancelled: the card as it was before the sign-in from here started (a failed turn's: that it needs signing
      * in, and why), as its host says it too; a /login's, cancelled. */
@@ -183,6 +206,7 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
     fun saveToken(token: String) {
         val a = this.token ?: return
         if (token.isBlank()) return
+        on = subscriptionOf(hostId, sid)
         stage.value = "checking"
         Mesh.ask(hostId, Msg.Accounts(what = "token", id = a.id.orEmpty(), token = token.trim(), session = sid).json()) { r ->
             val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r).said else Msg.AccountsReply.from(r).error
@@ -206,6 +230,10 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
     }
 }
 
+/** The subscription a chat's on, as its host lists it: its model's program, and the account's id (null: the CLI's own). */
+private fun subscriptionOf(hostId: String, sid: String): Pair<String, String?>? =
+    Mesh.session(hostId, sid)?.let { program(it.model?.ifBlank { null }) to it.account?.id }
+
 /** The chats' sign-in cards, by their key (a "login" line's text), and each chat's own (the last made in it). */
 object Logins {
     val all = mutableStateMapOf<String, Login>()
@@ -217,8 +245,8 @@ object Logins {
     fun hostSaid(chat: Chat, l: Msg.ChatLogin?) {
         val mine = mine(chat)
         if (mine != null) {
-            if (l == null && mine.stage.value == "elsewhere") { // (another head's /login, cancelled: nothing to say)
-                leave(chat, mine)
+            if (l == null && mine.hosts) { // (another head's /login, cancelled; or the chat's moved to a subscription
+                leave(chat, mine)          // that's signed in, or its turn went well: nothing to say)
                 return
             }
             if (l?.state == "needed" && l.turn?.toLong() != mine.host.value?.turn?.toLong()) { // (another turn failed
@@ -233,6 +261,13 @@ object Logins {
         val login = Login(chat.hostId, chat.sid, l, chat.chrome.turnSent, emptyList())
         add(chat, login)
         place(chat, login)
+    }
+
+    /** The chats of a host, listed again: a card for a sign-in from here to a subscription its chat's no longer on goes. */
+    fun follow(chat: Chat) {
+        val mine = mine(chat)?.takeIf { it.over(chat) } ?: return
+        mine.left()
+        leave(chat, mine)
     }
 
     /** A turn that failed for want of signing in (why: its error), on a host that doesn't keep the chat's sign-in:
@@ -276,6 +311,7 @@ object Logins {
         if (at < 0) return
         login.standsFor?.let { chat.lines[at] = Line("error", it) } ?: chat.lines.removeAt(at)
         login.standsFor = null
+        chat.chrome.loginStandsIn = false // (no card for the next error to be drawn as)
     }
 
     /** The error line a chat's card's in place of, given after the card was made. */

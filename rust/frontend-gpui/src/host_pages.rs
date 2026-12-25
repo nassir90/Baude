@@ -24,6 +24,7 @@ use gpui::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
+use crate::link_menu::LinkMenu as _;
 use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
 
@@ -1208,6 +1209,7 @@ pub trait HostPagesOps: HostPagesHost {
                         .text_color(look.accent)
                         .cursor_pointer()
                         .child(label.clone())
+                        .link_menu(u.as_str())
                         .on_click(move |_, _, cx| cx.open_url(&u)),
                 );
             }
@@ -3205,6 +3207,7 @@ pub fn dep_row<T: HostPagesHost>(
                 .text_color(look.accent)
                 .cursor_pointer()
                 .child(say("deps.install_page", &[]))
+                .link_menu(link.as_str())
                 .on_click(move |_, _, cx| cx.open_url(&link))
                 .into_any_element(),
         ],

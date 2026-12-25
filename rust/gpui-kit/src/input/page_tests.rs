@@ -14,11 +14,12 @@ use crate::actions::SelectRight;
 
 struct Page {
     input: Entity<InputState>,
+    read_only: bool,
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(300.)).child(Input::new(&self.input).appearance(false).px_0().py_0().text_size(px(12.)).line_height(px(20.)))
+        div().w(px(300.)).child(Input::new(&self.input).disabled(self.read_only).appearance(false).px_0().py_0().text_size(px(12.)).line_height(px(20.)))
     }
 }
 
@@ -29,12 +30,20 @@ fn shown(
     cx: &mut TestAppContext,
     make: impl FnOnce(&mut Window, &mut Context<InputState>) -> InputState,
 ) -> (Entity<InputState>, &mut VisualTestContext) {
+    shown_as(false, cx, make)
+}
+
+fn shown_as(
+    read_only: bool,
+    cx: &mut TestAppContext,
+    make: impl FnOnce(&mut Window, &mut Context<InputState>) -> InputState,
+) -> (Entity<InputState>, &mut VisualTestContext) {
     cx.update(crate::init);
     let mut made = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let input = cx.new(|cx| make(window, cx));
         made = Some(input.clone());
-        let page = cx.new(|_| Page { input });
+        let page = cx.new(|_| Page { input, read_only });
         crate::Root::new(page, window, cx)
     });
     let input = made.expect("made");
@@ -732,4 +741,24 @@ fn a_message_boxs_last_row_goes_round_its_buttons(cx: &mut TestAppContext) {
     }
     set("a | b\n--|--\n1 | 2", cx);
     assert!(input.read_with(cx, |i, _| i.text_wrapper.tables.is_empty()));
+}
+
+/// A right-click asks for a link's items by the byte under it, in a box that's only read too.
+#[gpui::test]
+fn a_right_click_asks_for_what_the_link_under_it_has(cx: &mut TestAppContext) {
+    for read_only in [false, true] {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        let (input, cx) = shown_as(read_only, cx, move |window, cx| {
+            let state = InputState::new(window, cx).auto_grow(1, 10).default_value("one\ntwo");
+            state.link_items(move |at, text, _| {
+                heard.borrow_mut().push((at, text.to_owned()));
+                Vec::new()
+            })
+        });
+        let b = at(&input, cx, 5);
+        cx.simulate_mouse_down(point(b.origin.x + px(1.), b.center().y), MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(asked.take(), [(5, "one\ntwo".to_owned())], "read only: {read_only}");
+    }
 }

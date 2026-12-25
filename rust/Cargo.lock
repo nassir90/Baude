@@ -1050,6 +1050,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-agentdone"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "baude-bundled-themes"
 version = "0.1.0"
 dependencies = [
@@ -1964,6 +1973,7 @@ dependencies = [
  "aes-gcm",
  "backon",
  "base64 0.22.1",
+ "baude-agentdone",
  "baude-bundled-themes",
  "baude-children",
  "baude-clears",
@@ -2751,6 +2761,7 @@ dependencies = [
  "backtrace",
  "base64 0.22.1",
  "baude-accounts",
+ "baude-agentdone",
  "baude-bundled-themes",
  "baude-children",
  "baude-clears",

@@ -29,13 +29,26 @@ use crate::{
 
 /// How much of a file one request has.
 const PIECE: usize = 256 * 1024;
-/// The most pieces on their way at once. How many there are follows how long each takes to be answered, so a slow
-/// connection has no more than about a second of a file ahead of whatever else goes by it.
+/// The most pieces on their way at once.
 const MOST: usize = 16;
-const QUICK: Duration = Duration::from_millis(300);
-const SLOW: Duration = Duration::from_secs(1);
 /// How often a host may say it's got to somewhere else than was sent before it's given up on.
 const LOST: usize = 20;
+
+/// How many pieces to have on their way at once, by how long one took to be answered and the least one has: more till
+/// they wait for one another about half a second, so a connection's kept full however far its host is, and fewer once
+/// what else goes by it would wait behind them for seconds.
+fn pace(many: usize, took: Duration, least: Duration) -> usize {
+    let waited = took.saturating_sub(least);
+    if took > Duration::from_secs(3) && waited > least {
+        (many / 2).max(1)
+    } else if waited < Duration::from_millis(500) {
+        (many + 1).min(MOST)
+    } else if waited > Duration::from_secs(1) {
+        (many - 1).max(3.min(many))
+    } else {
+        many
+    }
+}
 
 /// A file picked to go with a message. The same one, sent again, is known by its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,7 +192,7 @@ async fn send<R: Future<Output = Result<Vec<u8>, String>>>(
     let mut hashed = Hashed::default();
     // (each piece's answer, and where it leaves the file; ended: the last piece is among them)
     let (mut going, mut ends, mut ended) = (FuturesOrdered::new(), VecDeque::new(), false);
-    let (mut many, mut lost) = (2, 0);
+    let (mut many, mut lost, mut least) = (1, 0, Duration::MAX);
     loop {
         while going.len() < many && !ended {
             while hashed.to < at {
@@ -209,7 +222,8 @@ async fn send<R: Future<Output = Result<Vec<u8>, String>>>(
         if let Some(path) = answer.path {
             return Ok(path);
         }
-        many = if took < QUICK { (many + 1).min(MOST) } else if took > SLOW { (many / 2).max(1) } else { many };
+        least = least.min(took);
+        many = pace(many, took, least);
         // (somewhere else than it was sent: what's on its way is let come, then it's gone on with from there)
         if end != Some(have(&answer)) || ended && going.is_empty() {
             let mut last = have(&answer);
@@ -291,6 +305,9 @@ mod tests {
                 while let Some(Ok(line)) = lines.next().await {
                     if line.contains(r#""op":"hello""#) {
                         lines.send(r#"{"op":"hello","server":{"id":"studio"}}"#).await.unwrap();
+                        continue;
+                    }
+                    if line.contains(r#""op":"ping""#) {
                         continue;
                     }
                     let asked: AttachFile = serde_json::from_str(&line).unwrap();
@@ -375,6 +392,32 @@ mod tests {
         let (data, got, _) = sent(PIECE * 12, vec![PIECE * 7], true).await;
         let got = got.lock().unwrap();
         assert!(got.whole && got.data == data);
+    }
+
+    /// How many are on their way once it's settled, by a link of this round trip (ms) and speed (bytes a second).
+    fn settles(trip: u64, speed: u64) -> (usize, Duration) {
+        let (mut many, mut least, mut took) = (1, Duration::MAX, Duration::ZERO);
+        for _ in 0..200 {
+            took = Duration::from_millis(trip.max(many as u64 * PIECE as u64 * 4 / 3 * 1000 / speed));
+            least = least.min(took);
+            many = pace(many, took, least);
+        }
+        (many, took)
+    }
+
+    #[test]
+    fn a_link_is_kept_full_and_a_slow_one_not_held_for_long() {
+        // (far away and fast: as many as there may be, though each takes long)
+        assert_eq!(settles(900, 100_000_000).0, MOST);
+        // (4 MB a second near by: enough to fill it, waited behind for a second at most)
+        let (many, took) = settles(20, 4_000_000);
+        assert!(many >= 4 && took <= Duration::from_secs(1), "{many} {took:?}");
+        // (100 kB a second)
+        let (many, took) = settles(50, 100_000);
+        assert!(many <= 2 && took <= Duration::from_secs(8), "{many} {took:?}");
+        // (a busy host for a while: it's gone up again after)
+        let quick = Duration::from_millis(50);
+        assert!((0..20).fold(1, |many, _| pace(many, quick, quick)) == MOST);
     }
 
     #[test]

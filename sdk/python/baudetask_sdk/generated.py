@@ -2839,6 +2839,16 @@ class File(Obj):
     """
 
 
+class FileAttached(Obj):
+    """attach_file's answer.
+
+        session (string): The chat's id.
+        id (string): The file's id.
+        have (integer): How much of it is there, in bytes: where its next piece goes.
+        path (string): Where it is on the host, once all of it is there.
+    """
+
+
 class FixesReply(Obj):
     """fixes' answer: list {repo, items, can_write, locations}, or an error (gh's, or what was asked for); shot {data};
     the rest {}.
@@ -4453,6 +4463,28 @@ class Ops(Area):
         """
         return self._call("attach", {"session": session, "live": live, "answers": answers, "app_tools": app_tools,
                                      "always_allow": always_allow, "env": env}, host, Obj)
+
+    def attach_file(self, *, session=None, id=None, name=None, size=None, offset=None, data=None, sha256=None, drop=None,
+                    host=None):
+        """attach_file (AttachFile): A file for a chat's agent, sent with a message to it: a piece at a time, in
+        order, kept in the chat's own attachments folder on its host (BaudeInternal#771). Taken from one who may
+        write to the chat, as a message is; sent only to a host whose hello says it takes them (Info's
+        takes_files). Answered with how much of it is there; the message then names its path.
+
+            session (string): The chat it's for.
+            id (string): The file's id, the client's pick (a uuid): each of its pieces has it, and one sent
+                again by it goes on from where it was.
+            name (string): Its name. The host makes a safe file name of it, and numbers one that's taken.
+            size (integer): How big all of it is, in bytes.
+            offset (integer): Where in it data goes: how much of it is there already, else nothing is written
+                and the answer says how much is.
+            data (string): This piece of it, base64. None: how much of it is there is asked.
+            sha256 (string): All of its sha256 in hex, with its last piece: it has its name only if that's what
+                came.
+            drop (boolean): true: it's not wanted after all, and what's there of it is let go of.
+        """
+        return self._call("attach_file", {"session": session, "id": id, "name": name, "size": size, "offset":
+                                        offset, "data": data, "sha256": sha256, "drop": drop}, host, Obj)
 
     def autofix(self, *, session=None, on=None, host=None):
         """autofix (Autofix): A chat's Auto-fix: on, its branch's open pull request found (gh) and followed; off; or as

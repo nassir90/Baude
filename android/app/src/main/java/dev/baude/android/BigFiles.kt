@@ -47,11 +47,8 @@ class BigFile(val id: String, val at: File, val size: Long) {
 
 object BigFiles {
     private const val PIECE = 256 * 1024
-    /** The most pieces on their way at once: how many follows how long each takes to be answered, so what else goes by
-     * the same link waits about a second at most. */
+    /** The most pieces on their way at once. */
     private const val MOST = 8
-    private const val QUICK_MS = 300L
-    private const val SLOW_MS = 1_000L
     /** How long a piece's answer is waited for: the link's taken as gone then. */
     private const val ANSWER_S = 120L
     /** How often its host may say it's got to somewhere else than was sent. */
@@ -126,6 +123,18 @@ object BigFiles {
         }
     }
 
+    /** How many pieces to have on their way at once, by how long one took to be answered and the least one has (ms):
+     * client-core's (filesend.rs's pace). */
+    private fun pace(many: Int, took: Long, least: Long): Int {
+        val waited = took - least
+        return when {
+            took > 3_000 && waited > least -> maxOf(many / 2, 1)
+            waited < 500 -> minOf(many + 1, MOST)
+            waited > 1_000 -> maxOf(many - 1, minOf(many, 3))
+            else -> many
+        }
+    }
+
     internal fun send(c: Connection, sid: String, name: String, b: BigFile, there: (String) -> Unit): JSONObject? {
         if (c.info != null && c.info?.takesFiles != true)
             return Msg.Error(error = Wording.Attachments.hostOld(host = Mesh.label(c.id), name = name)).json()
@@ -161,7 +170,8 @@ object BigFiles {
             }
             class Going(val answer: CompletableFuture<JSONObject>, val end: Long, val since: Long)
             val going = ArrayDeque<Going>()
-            var many = 2
+            var many = 1
+            var least = Long.MAX_VALUE
             var lost = 0
             var ended = false
             while (true) {
@@ -185,7 +195,8 @@ object BigFiles {
                 var has = have(r)
                 if (has.second) return null
                 val took = SystemClock.elapsedRealtime() - g.since
-                many = if (took < QUICK_MS) minOf(many + 1, MOST) else if (took > SLOW_MS) maxOf(many / 2, 1) else many
+                least = minOf(least, took)
+                many = pace(many, took, least)
                 if (has.first == g.end && !(ended && going.isEmpty())) continue
                 // (somewhere else than it was sent: what's on its way is let come, then it goes on from there)
                 while (going.isNotEmpty()) {

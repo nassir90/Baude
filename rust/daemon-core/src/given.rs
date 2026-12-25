@@ -372,6 +372,19 @@ impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
     }
 }
 
+/// A T, from a JSON object only (serde would fill a struct from an array's items too).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Object<T>(pub T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match any(d)? {
+            v @ Value::Object(_) => T::deserialize(v).map(Self).map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom("not an object")),
+        }
+    }
+}
+
 /// A list another program gave, each of its items that's a T (the rest left out; not a list: none).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(bound = "T: DeserializeOwned")]

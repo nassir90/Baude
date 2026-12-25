@@ -122,7 +122,6 @@ fn main() -> ExitCode {
     } else {
         let pid = add_profile(&launch.profile);
         clear_leftovers();
-        #[cfg(unix)]
         if !lock_profile(&pid) {
             // (another Emission has the profile: what this one was for handed to it, never a second on it)
             if hand_over(

@@ -326,8 +326,10 @@ impl Render for Shell {
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         let had = self.area.overlays.is_empty().then(|| self.dialog_took.take()).flatten();
-        if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
-            // (what an update's dialog took the keys from, if it's still here)
+        // (closed with the keys still its own)
+        let left = had.is_some() && self.overlay_focus.contains_focused(window, cx);
+        if (std::mem::take(&mut self.focus_box) || left) && self.area.overlays.is_empty() {
+            // (what a dialog took the keys from, if it's still here)
             if let Some(had) = had.filter(|had| self.root_focus.contains(had, window)) {
                 window.focus(&had, cx);
             } else if let Some(focus) = self.lightbox_focus(window) {

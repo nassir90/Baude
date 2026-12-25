@@ -18,9 +18,8 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::Deserialize;
-use serde_json::{Value, json};
 
-use crate::{state::expand, wording};
+use crate::{state::expand, wording::{self, Arg}};
 
 const RUN_KEPT: Duration = Duration::from_secs(30);
 const SYSTEM: &str = if cfg!(target_os = "macos") {
@@ -413,15 +412,15 @@ pub(crate) fn say(dep: &wire::Dep, feature: &str) -> String {
     let name = wording::say(feature, &[]);
     let depname = dep.name.as_str();
     let given = |v: &Option<Option<String>>| v.clone().flatten().filter(|t| !t.is_empty());
-    let args = |extra: (&'static str, Value)| vec![("feature", json!(name)), ("dep", json!(depname)), extra];
+    let args = |extra: (&'static str, Arg)| vec![("feature", (&name).into()), ("dep", depname.into()), extra];
     if let Some(fix) = given(&dep.fix) {
         if depname.to_lowercase().contains(&name.to_lowercase()) {
             return wording::say_with("deps.not_installed_fix", &[("dep", depname.into()), ("fix", fix.into())]);
         }
-        return wording::say("deps.needs_fix", &args(("fix", json!(fix))));
+        return wording::say("deps.needs_fix", &args(("fix", fix.into())));
     }
     if let Some(link) = given(&dep.link) {
-        return wording::say("deps.needs_link", &args(("link", json!(link))));
+        return wording::say("deps.needs_link", &args(("link", link.into())));
     }
     wording::say_with("deps.needs", &[("feature", name.into()), ("dep", depname.into())])
 }

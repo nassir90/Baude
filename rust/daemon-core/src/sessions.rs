@@ -1225,66 +1225,11 @@ fn session_request(
                 ..Default::default()
             })
         }
-        Request::ChatSize(_) => {
-            // Worked out from its transcript as it is, off the host's lock: never kept. (Its transcript looked for
-            // there too: a stat, or a search of every project's folder for one never found yet.)
-            let finder = session.transcript_finder(&server.dir);
-            let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
-                return Ok(None);
-            };
-            let request = msg.clone();
-            tokio::task::spawn_blocking(move || {
-                let path = finder.find();
-                let answer = match chat_size(path.as_deref()) {
-                    Ok((bytes, messages, images)) => Outgoing::from(wire::ChatSizeReply {
-                        req: crate::server::req_of(&request),
-                        session: sid,
-                        bytes: (bytes as i64).into(),
-                        messages: (messages as i64).into(),
-                        images: (images as i64).into(),
-                        ..Default::default()
-                    }),
-                    Err(issue) => fail_out(req_of(&request), os_text(&issue, None)),
-                };
-                crate::server::send_on(&tx, answer);
-            });
-            return Ok(None);
-        }
-        // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
-        Request::Transcript(asked) => {
-            let finder = session.transcript_finder(&server.dir);
-            let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
-            let agent = asked.agent.clone();
-            return Ok(off_lock_reply(server, conn, move || {
-                let mut path = finder.find();
-                if let Some(agent) = &agent {
-                    path = path.and_then(|path| crate::state::subagent_file(&path, agent));
-                    // (not as an empty one: what its page has would be let go of, its chat in another conversation since)
-                    if path.is_none() {
-                        return fail_out(req, format!("No subagent's transcript {agent}"));
-                    }
-                }
-                let mut out = read_lines(path.as_deref(), offset, limit, exact);
-                out.agent = agent;
-                out.req = req;
-                out.session = sid;
-                Outgoing::from(out)
-            }));
-        }
-        Request::Subagents(asked) => {
-            let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
-            let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
-            let (name, metas, before) = (asked.name.clone(), asked.metas == Some(true), int(&asked.before));
-            return Ok(off_lock_reply(server, conn, move || {
-                let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = match (&name, before) {
-                    (Some(name), Some(before)) => crate::state::count_subagent(path.as_deref(), name, before.max(0) as u64),
-                    _ => read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit),
-                };
-                out.req = req;
-                out.session = sid;
-                Outgoing::from(out)
-            }));
+        // (read off the host's lock: only where it is found under it. One of this machine's own apps' takes no lock at
+        // all: chats::read)
+        Request::ChatSize(_) | Request::Transcript(_) | Request::Subagents(_) => {
+            let Some(answer) = crate::chats::transcript_op(&session.meta, &server.dir, request) else { return Ok(None) };
+            return Ok(off_lock_reply(server, conn, answer));
         }
         Request::Seen(seen) => {
             if let Some(ended) = &session.meta.ended
@@ -2868,7 +2813,7 @@ fn note_written(dir: &Path, session: &mut Session) {
 }
 
 /// A chat's size from its transcript as it is now: (bytes, messages, images).
-fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
+pub(crate) fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
     fn images(content: &Value) -> u64 {
         content
             .as_array()
@@ -3542,45 +3487,31 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
     out
 }
 
-/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
-#[cfg(unix)]
+/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most. Blocks its thread, one
+/// of the runtime's for that.
 fn watch_frame(path: &Path) -> Option<wire::PeekReplyBrowser> {
-    use std::io::{BufRead, BufReader, Write};
-    let end = Instant::now() + PEEK_WAIT;
-    let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
-    sock.set_write_timeout(Some(PEEK_WAIT)).ok()?;
-    let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
-    sock.write_all(format!("{ask}\n").as_bytes()).ok()?;
-    let mut reader = BufReader::new(sock);
-    let mut read = 0usize;
-    let mut line = Vec::new();
-    while read < 8 << 20 {
-        let left = end
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())?;
-        reader.get_ref().set_read_timeout(Some(left)).ok()?;
-        line.clear();
-        let n = reader.read_until(b'\n', &mut line).ok()?;
-        if n == 0 {
-            return None;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let first = async {
+        let mut sock = crate::platform::connect_local(path).await.ok()?;
+        let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
+        sock.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
+        let mut reader = BufReader::new(sock.take(8 << 20));
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).await.ok()? > 0 {
+            if let Ok(said) = serde_json::from_slice::<Value>(&line)
+                && let Some(jpeg) = said["jpeg"].as_str()
+            {
+                return Some(wire::PeekReplyBrowser {
+                    jpeg: jpeg.to_owned(),
+                    w: said["w"].as_i64().map(Into::into),
+                    h: said["h"].as_i64().map(Into::into),
+                });
+            }
+            line.clear();
         }
-        read += n;
-        if let Ok(said) = serde_json::from_slice::<Value>(&line)
-            && let Some(jpeg) = said["jpeg"].as_str()
-        {
-            return Some(wire::PeekReplyBrowser {
-                jpeg: jpeg.to_owned(),
-                w: said["w"].as_i64().map(Into::into),
-                h: said["h"].as_i64().map(Into::into),
-            });
-        }
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn watch_frame(_path: &Path) -> Option<wire::PeekReplyBrowser> {
-    None
+        None
+    };
+    tokio::runtime::Handle::current().block_on(async { tokio::time::timeout(PEEK_WAIT, first).await.ok().flatten() })
 }
 
 /// Emission's tools' names, as an agent calls them.
@@ -3881,7 +3812,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
 }
 
 /// A request's integer, as i64 (None: not given, or past i64).
-fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
+pub(crate) fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
     given.as_ref().and_then(baude_wire::Integer::as_i64)
 }
 
@@ -4028,6 +3959,34 @@ pub(crate) fn resolve_asks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,
+    /// or nothing's there.
+    #[test]
+    fn a_peek_is_the_first_picture_sent() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.sock");
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut emission = crate::platform::LocalListener::bind(&path).unwrap();
+            let peek = |path: &Path| {
+                let path = path.to_owned();
+                tokio::task::spawn_blocking(move || watch_frame(&path))
+            };
+            let asked = peek(&path);
+            let mut client = BufReader::new(emission.accept().await.unwrap());
+            let mut ask = String::new();
+            client.read_line(&mut ask).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&ask).unwrap()["op"], "watch");
+            client.write_all(b"{\"state\":{}}\n{\"jpeg\":\"abc\",\"w\":240,\"h\":150}\n").await.unwrap();
+            let got = asked.await.unwrap().unwrap();
+            assert_eq!((got.jpeg.as_str(), got.w, got.h), ("abc", Some(240.into()), Some(150.into())));
+            let asked = peek(&path);
+            drop(emission.accept().await.unwrap());
+            assert!(asked.await.unwrap().is_none());
+            assert!(peek(&dir.path().join("none.sock")).await.unwrap().is_none());
+        });
+    }
 
     #[test]
     fn permission_mode_idle_stopping_and_pending_gate() {

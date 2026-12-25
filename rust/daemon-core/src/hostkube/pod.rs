@@ -3,7 +3,6 @@
 //! (a field that isn't what Kubernetes says it is: as if it weren't there), as kubectl's JSON is another program's.
 
 use serde::Deserialize;
-use serde_json::json;
 
 use super::{kubeconfig::kube_seconds_at, kubedata::kube_status_tone, objects::Text};
 use crate::{given, lookup::full_time, wording::say};
@@ -187,7 +186,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
     };
     let restarts = cs.restart_count.filter(|n| *n != 0);
     let times = |look: String| match restarts {
-        Some(n) => say("kube.with_restarts", &[("look", json!(look)), ("n", json!(n))]),
+        Some(n) => say("kube.with_restarts", &[("look", look.into()), ("n", n.into())]),
         None => look,
     };
     let state = &cs.state;
@@ -201,7 +200,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
                 "restarted",
                 times(say(
                     "kube.running_restarted",
-                    &[("ago", json!(baude_units::age(ended))), ("at", json!(full_time((now - ended).floor())))],
+                    &[("ago", baude_units::age(ended).into()), ("at", full_time((now - ended).floor()).into())],
                 )),
             );
         }
@@ -217,8 +216,8 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
         return (
             "bad",
             times(match code {
-                Some(code) => say("kube.terminated_code", &[("reason", json!(reason)), ("code", json!(code))]),
-                None => say("kube.terminated", &[("reason", json!(reason))]),
+                Some(code) => say("kube.terminated_code", &[("reason", reason.into()), ("code", code.into())]),
+                None => say("kube.terminated", &[("reason", reason.into())]),
             }),
         );
     }
@@ -229,7 +228,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
         times(if reason.is_empty() {
             say("kube.waiting", &[])
         } else {
-            say("kube.waiting_for", &[("reason", json!(reason))])
+            say("kube.waiting_for", &[("reason", reason.into())])
         }),
     )
 }
@@ -237,6 +236,7 @@ pub(crate) fn container_look(cs: Option<&ContainerStatus>, now: f64) -> (&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use crate::hostkube::objects::Object;
 
     fn pod(v: serde_json::Value) -> Pod {

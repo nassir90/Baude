@@ -18,7 +18,7 @@ use crate::{
     lookup::tilde,
     procs,
     state::{expand, real},
-    wording,
+    wording::{self, Arg},
 };
 
 const MARK: &str = "/.claude/worktrees/";
@@ -56,7 +56,7 @@ impl Gone {
 }
 
 fn say(key: &str, args: &[(&str, &str)]) -> String {
-    let args: Vec<(&str, Value)> = args.iter().map(|(k, v)| (*k, json!(v))).collect();
+    let args: Vec<(&str, Arg)> = args.iter().map(|(k, v)| (*k, (*v).into())).collect();
     wording::say(key, &args)
 }
 

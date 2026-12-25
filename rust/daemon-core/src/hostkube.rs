@@ -28,7 +28,7 @@ use std::{
 use baude_wire::types as wire;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use self::{
     kubeconfig::{self as lk, KErr, KubeContext},
@@ -1443,16 +1443,16 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
             fails += 1;
             if fails >= 3 {
                 let why = if said.is_empty() {
-                    say("kube.kubectl_exited", &[("code", json!(code))])
+                    say("kube.kubectl_exited", &[("code", code.into())])
                 } else {
                     kd::kube_diagnose(&said, None).title.to_lowercase()
                 };
                 let note = say(
                     "kube.cant_watch",
                     &[
-                        ("kind", json!(page.title.to_lowercase())),
-                        ("why", json!(why)),
-                        ("seconds", json!(kd::KUBE_REFRESH_S)),
+                        ("kind", page.title.to_lowercase().into()),
+                        ("why", why.into()),
+                        ("seconds", kd::KUBE_REFRESH_S.into()),
                     ],
                 );
                 while !tx.is_closed() {
@@ -1566,6 +1566,7 @@ pub(crate) fn follow(_host: &Host, msg: &wire::KubeFollow, tx: &Sender) {
 #[cfg(test)]
 mod pinned {
     use super::*;
+    use serde_json::json;
     use serde_json::Map;
 
     /// Objects of many kinds, as kubectl get -o json gives them.

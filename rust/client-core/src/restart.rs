@@ -712,38 +712,34 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     }
 }
 
-/// ☰ → Quit Baude's last step: every Emission running here asked to quit (Baude's own socket left alone).
-#[cfg(unix)]
+/// ☰ → Quit Baude's last step: every Emission running here asked to quit, all at once, a second at most waited for
+/// their answers. Not what this Baude serves itself (its home socket, the browsers in its own windows): they go with it.
 pub fn quit_emissions() {
-    use sha1::{Digest, Sha1};
-    use std::io::Write;
-    let Ok(runtime) = crate::connection::runtime_dir() else {
-        return;
-    };
     let data = crate::folders::data().join("baude/emission");
-    let home: String = Sha1::digest(format!("{}\0home", data.display()).as_bytes())
+    let own: Vec<String> = crate::emission::profiles::held()
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()[..20]
-        .to_owned()
-        + ".sock";
-    let Ok(entries) = std::fs::read_dir(runtime.join("emission")) else {
-        return;
+        .map(String::as_str)
+        .chain(["home"])
+        .map(|pid| baude_pipe::profile_key(&data, pid))
+        .collect();
+    #[cfg(windows)]
+    let sockets = baude_pipe::profile_pipes().unwrap_or_default().into_iter();
+    #[cfg(unix)]
+    let sockets = {
+        let Ok(entries) = crate::connection::runtime_dir().and_then(|runtime| std::fs::read_dir(runtime.join("emission"))) else {
+            return;
+        };
+        entries.flatten().map(|entry| entry.path()).filter(|p| p.extension().is_some_and(|x| x == "sock"))
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".sock") || name == home {
-            continue;
+    let others: Vec<PathBuf> = sockets
+        .filter(|p| !p.file_stem().is_some_and(|name| own.iter().any(|key| name.to_string_lossy().ends_with(key))))
+        .collect();
+    std::thread::scope(|threads| {
+        for socket in &others {
+            threads.spawn(|| baude_pipe::ask_line(socket, b"{\"op\": \"quit\"}\n", std::time::Duration::from_secs(1)));
         }
-        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(entry.path()) {
-            let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(3)));
-            let _ = s.write_all(b"{\"op\": \"quit\"}\n");
-        }
-    }
+    });
 }
-
-#[cfg(not(unix))]
-pub fn quit_emissions() {}
 
 /// Quit's ask of this machine's host: stop once idle, or now (confirmed).
 pub fn quit_msg(confirmed: bool) -> Quit {

@@ -256,36 +256,9 @@ pub fn socket_path() -> io::Result<PathBuf> {
 
 #[cfg(windows)]
 async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
-    use std::time::Duration;
-    use tokio::net::windows::named_pipe::ClientOptions;
-
-    const ERROR_PIPE_BUSY: i32 = 231;
-    let pipe = baude_pipe::pipe_name_for(path);
-    let client = rt::timeout(HELLO_TIMEOUT, async {
-        loop {
-            match ClientOptions::new().open(&pipe) {
-                Ok(client) => {
-                    // (a pipe another user made under this name first isn't our daemon: nothing's sent to it)
-                    if !baude_pipe::owned_by_me(&client)? {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            format!(
-                                "{} belongs to another user, not this machine's daemon",
-                                pipe.display()
-                            ),
-                        ));
-                    }
-                    return Ok(client);
-                }
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    })
-    .await
-    .map_err(|_| Error::Timeout)??;
+    let client = rt::timeout(HELLO_TIMEOUT, baude_pipe::connect(path))
+        .await
+        .map_err(|_| Error::Timeout)??;
     Ok(Box::new(client))
 }
 

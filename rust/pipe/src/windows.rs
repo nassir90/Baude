@@ -83,8 +83,9 @@ unsafe impl Sync for OnlyMe {}
 impl OnlyMe {
     pub fn new() -> io::Result<Self> {
         let sid = user_sid()?;
-        // (protected DACL: full access for this user and SYSTEM, no one else, nothing inherited)
-        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)\0")
+        // (this user's own, even as an administrator, whose things are the Administrators' unless said: owned_by_me.
+        // Protected DACL: full access for this user and SYSTEM, no one else, nothing inherited)
+        let sddl: Vec<u16> = format!("O:{sid}D:P(A;;GA;;;{sid})(A;;GA;;;SY)\0")
             .encode_utf16()
             .collect();
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();

@@ -287,8 +287,8 @@ pub struct Record {
     menu_shut: Option<std::time::Instant>,
     /// ☰'s Changelog or Mesh over the window (frontend_gpui::app_dialogs_ui's, Baude's own: C-780).
     app_dialog: Option<AppDialog>,
-    /// app_dialogs_ui::watch_restarts' number.
-    restarts_watch: u64,
+    /// What's kept of the hosts' restarts shown.
+    restarts: frontend_gpui::app_dialogs_ui::Restarts,
     /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
     maximised: Option<(bool, bool)>,
     /// A page's title being typed: the page, and what's typed (its left bar row and tab show it till it's kept).
@@ -518,7 +518,7 @@ impl Record {
             menu_open: false,
             menu_shut: None,
             app_dialog: None,
-            restarts_watch: 0,
+            restarts: Default::default(),
             maximised: None,
             title_live: None,
             menu_drop: None,
@@ -1763,22 +1763,19 @@ impl Record {
         );
     }
 
-    /// A name asked for in a dialog: heading, the text it starts with, its button; done(what's typed).
+    /// A name asked for in a dialog: heading, what the box says while it's empty, the text it starts with, its button; done(what's typed).
     fn ask_text(
         heading: String,
         body: String,
+        placeholder: String,
         text: String,
         doing: String,
         window: &mut Window,
         cx: &mut Context<Self>,
         done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let entry = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        // (focused, what's there selected to type over, as a GTK entry given the focus: B-55)
-        entry.update(cx, |e, cx| {
-            e.focus(window, cx);
-            e.select_all_text(cx);
-        });
+        let entry = frontend_gpui::host_pages::rename_input(&placeholder, &text, window, cx);
+        let typed_in = entry.clone();
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -1814,6 +1811,8 @@ impl Record {
                 }),
             )
         });
+        // (the dialog opened has taken the focus: the box's again)
+        typed_in.update(cx, |e, cx| e.focus(window, cx));
     }
 
     /// Something that can't be undone, asked first.
@@ -1879,6 +1878,7 @@ impl Record {
         };
         Self::ask_text(
             heading.into(),
+            String::new(),
             String::new(),
             name,
             doing.into(),
@@ -2170,6 +2170,7 @@ impl Record {
         Self::ask_text(
             "New page".into(),
             body,
+            String::new(),
             String::new(),
             say("common.add", &[]),
             window,
@@ -2525,6 +2526,7 @@ impl Record {
         let (path, title) = (c.chat.path.clone(), c.chat.title.clone());
         Self::ask_text(
             "Rename chat".into(),
+            String::new(),
             String::new(),
             title.clone(),
             say("common.rename", &[]),
@@ -5366,8 +5368,8 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
-    fn ad_restarts_watch(&mut self) -> &mut u64 {
-        &mut self.restarts_watch
+    fn ad_restarts(&mut self) -> &mut frontend_gpui::app_dialogs_ui::Restarts {
+        &mut self.restarts
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
@@ -5388,7 +5390,8 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         });
         Self::ask_text(
             say("mesh_versions.rename_heading", &[("host", label.into())]),
-            say("mesh_versions.rename_body", &[("name", own.into())]),
+            say("mesh_versions.rename_body", &[("name", own.clone().into())]),
+            own,
             alias,
             say("common.rename", &[]),
             window,

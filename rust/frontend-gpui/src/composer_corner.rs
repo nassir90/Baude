@@ -15,6 +15,7 @@ pub const HOLD_WORDS: f32 = 80.;
 pub struct Corner {
     parts: Vec<AnyElement>,
     chip: bool,
+    line: Pixels,
 }
 
 /// A button's side, and the gap between two and to the box's edges (composer.button, composer.inset).
@@ -23,6 +24,12 @@ pub fn sizes(cx: &App) -> (f32, f32) {
 }
 
 impl Corner {
+    /// How tall a line of its text is: the buttons are centred on one taller than they are.
+    pub fn line(mut self, line: Pixels) -> Self {
+        self.line = line;
+        self
+    }
+
     pub fn button(mut self, button: Option<impl IntoElement>) -> Self {
         self.parts.extend(button.map(IntoElement::into_any_element));
         self
@@ -42,7 +49,7 @@ impl Corner {
 
     /// The box's text, wrapped round it. `beside`: the box's own padding on the right, already between them.
     pub fn wrap(&self, input: Input, beside: Pixels, cx: &App) -> Input {
-        input.bottom_right((self.width(cx) - beside).max(px(0.)), px(sizes(cx).0))
+        input.bottom_right((self.width(cx) - beside).max(px(0.)), px(sizes(cx).0).max(self.line))
     }
 
     pub fn row(self, cx: &App) -> Div {
@@ -51,8 +58,9 @@ impl Corner {
 
     /// The row, over the box's corner (the box is .relative()).
     pub fn over(self, cx: &App) -> Div {
-        let gap = px(sizes(cx).1);
-        self.row(cx).absolute().bottom(gap).right(gap)
+        let (side, gap) = sizes(cx);
+        let up = ((self.line - px(side)) / 2.).max(px(0.));
+        self.row(cx).absolute().bottom(px(gap) + up).right(px(gap))
     }
 }
 

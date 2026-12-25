@@ -264,7 +264,9 @@ impl Record {
         cx.spawn(async move |weak, cx| {
             while changes.changed().await.is_ok() {
                 let alive = weak.update(cx, |this, cx| {
-                    if this.meta.chat().is_some() && this.meta_refresh() {
+                    let answering = this.meta_answering().is_some();
+                    let turned = std::mem::replace(&mut this.meta.answering, answering) != answering;
+                    if (this.meta.chat().is_some() && this.meta_refresh()) || turned {
                         cx.notify();
                     }
                 });
@@ -648,7 +650,7 @@ impl Record {
                         this.meta.marks = marks;
                         this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
-                        input.update(cx, |i, cx| i.set_value(question, window, cx));
+                        input.update(cx, |i, cx| message_box::put_back(i, &question, window, cx));
                     } else {
                         this.meta.failed.push((source, passages, question, marks, source_chat));
                     }
@@ -699,7 +701,7 @@ impl Record {
         self.meta.restored = true;
         self.meta.input.update(cx, |input, cx| {
             revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
-            input.set_value(client_core::markdown_box::with_bullets(&text), window, cx);
+            message_box::put_back(input, &text, window, cx);
             input.focus(window, cx);
         });
         cx.notify();
@@ -895,9 +897,7 @@ impl Record {
                     }
                 }).detach();
             }));
-        let answering = self.meta.chat().filter(|chat| {
-            self.network.read(|app| app.session(chat).is_some_and(|s| s.state == Some(SessionState::Working)))
-        });
+        let answering = self.meta_answering();
         let written = !self.meta.input.read(cx).value().trim().is_empty() || self.meta.passages.label().is_some();
         let send = (written && answering.is_none()).then(|| {
             button("meta-send")
@@ -913,8 +913,8 @@ impl Record {
                 .child(ui::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
                 .on_click(cx.listener(move |this, _, _, _| this.meta_stop(&chat)))
         });
-        let corner = Corner::default().button(Some(plus)).button(send).button(stop);
         let line = size * 1.4;
+        let corner = Corner::default().line(line).button(Some(plus)).button(send).button(stop);
         // (one line as tall as its buttons, so they're centred on it at any text size)
         let inset = ((px(side) - line) / 2.).max(px(0.));
         let input = Input::new(&self.meta.input).text_size(size).line_height(line).appearance(false).px(px(0.)).py(inset);
@@ -943,6 +943,16 @@ impl Record {
             .child(text)
             .child(corner.over(cx))
             .into_any_element()
+    }
+
+    /// Meta's conversation, while it's answering.
+    fn meta_answering(&self) -> Option<HostItem> {
+        self.meta.chat().filter(|chat| self.network.read(|app| app.session(chat).is_some_and(|s| s.state == Some(SessionState::Working))))
+    }
+
+    /// Esc in Meta: its answer stopped, if one's coming.
+    pub(super) fn meta_escape(&mut self) -> bool {
+        self.meta_answering().inspect(|chat| self.meta_stop(chat)).is_some()
     }
 
     /// Meta's answer stopped where it is.
@@ -1132,7 +1142,7 @@ impl Record {
                         this.meta.marks = marks;
                         this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
-                        input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
+                        input.update(cx, |i, cx| { message_box::put_back(i, &question, window, cx); i.focus(window, cx); });
                         cx.notify();
                     })))
             })

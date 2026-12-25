@@ -518,7 +518,7 @@ impl Shell {
         let text = text.clone();
         self.meta.input.update(cx, |input, cx| {
             revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
-            input.set_value(client_core::markdown_box::with_bullets(&text), window, cx);
+            message_box::put_back(input, &text, window, cx);
             input.focus(window, cx);
         });
         self.meta.list.remeasure();
@@ -616,8 +616,8 @@ impl Shell {
         let (input, handle) = (self.meta.input.clone(), self.window);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| input.update(cx, |i, cx| {
-                let now = super::outgoing::after(&i.value(), &client_core::markdown_box::with_bullets(&text));
-                i.set_value(now, window, cx);
+                let now = super::outgoing::after(&i.value(), &text);
+                message_box::put_back(i, &now, window, cx);
             }));
         });
     }
@@ -1455,7 +1455,8 @@ impl Shell{
             // (dictated into: Enter sends what's in it, as in the chat's box)
             .child(message_box::keys(div().flex_1().min_w_0().capture_action(cx.listener(|this, enter: &gpui_kit::input::Enter, window, cx| {
                 let again = this.enter_again();
-                if !enter.secondary && this.enter_sends_dictated(again, window, cx) {
+                // (an input method's Enter commits its text: the box's own keys see to it)
+                if !enter.secondary && !this.meta.input.read(cx).is_composing() && this.enter_sends_dictated(again, window, cx) {
                     cx.stop_propagation();
                 }
             })), &self.meta.input, |this: &mut Self, window, cx| this.meta_send(window, cx), cx).child(

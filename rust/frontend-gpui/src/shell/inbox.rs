@@ -2153,7 +2153,7 @@ impl Shell {
             .items_end()
             .when(takes_files, |r| r.child(attach))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
-            // line via gpui_kit::input::ShiftEnter, as Meta's box)
+            // line via gpui_kit::input::ShiftEnter)
             .child(div().flex_1().min_w_0()
                 .capture_action({
                     let input = write.clone();

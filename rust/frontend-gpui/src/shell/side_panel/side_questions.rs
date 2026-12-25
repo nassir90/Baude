@@ -73,7 +73,7 @@ fn ask_box(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> E
     cx.subscribe_in(
         &input,
         window,
-        |this, input, event, window, cx| match event {
+        |this, input, event, _, cx| match event {
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
                 lists::with(this, cx, |chat, _, _| chat.questions.draft = text);

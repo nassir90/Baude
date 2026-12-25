@@ -157,7 +157,7 @@ which checkout it follows; `--follow checkout` says so outright.
 
 From a release, so updates follow the Baude site as the Android app's do (its `baude-daemon.json`, published by
 `site/build_shots.ts --daemon <release tag> --built DIR`: the daemon for this machine with a higher version code,
-looked at as the daemon starts and every hour while auto-update is on, or when a head's Update asks; checked against
+looked at as the daemon starts and every 5 minutes while auto-update is on, or when a head's Update asks; checked against
 the size and sha256 the feed gives, tried with `--version` and a sandboxed `serve`, then put in place and restarted
 onto, rolled back if it doesn't stay up):
 

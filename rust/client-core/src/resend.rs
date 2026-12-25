@@ -133,7 +133,7 @@ impl Network {
         self.read(|app| {
             let Some(remote) = app.hosts.remotes.get(sent.host) else {
                 // (as the app starts, a host's known by its id only once it's been reached)
-                return if sent.again { Reach::Away } else { Reach::Removed };
+                return if sent.again && !app.hosts.is_removed(sent.host, None) { Reach::Away } else { Reach::Removed };
             };
             let once = remote.info.as_ref().is_some_and(|i| i.takes_once == Some(true));
             remote.client.clone().map_or(Reach::Away, |client| Reach::At(remote.connection, client, once))

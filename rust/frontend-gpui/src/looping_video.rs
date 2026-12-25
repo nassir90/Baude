@@ -22,8 +22,9 @@ use {
     std::{cmp::Reverse, collections::BinaryHeap},
 };
 
+use crate::media::Media;
 #[cfg(any(test, not(target_os = "macos")))]
-use crate::media::{Media, index};
+use crate::media::index;
 
 /// The looping GIF drawn for a video: at most this wide, this many frames a second, this long.
 const WIDE: u32 = 480;
@@ -215,13 +216,15 @@ pub struct First {
 
 /// The video's first frame. Slow: call it off the window's thread.
 #[cfg(target_os = "macos")]
-pub fn first(video: &Path, tall: u32) -> Result<First, String> {
+pub fn first(video: &Media, tall: u32) -> Result<First, String> {
     objc2::rc::autoreleasepool(|_| {
-        let (generator, seconds) = generator(video, (f64::from(tall) * 4., f64::from(tall)));
+        // (what gives it its bytes held till its frame's made)
+        let (asset, _loader) = crate::media::asset(video)?;
+        let (generator, seconds) = generator(&asset, (f64::from(tall) * 4., f64::from(tall)));
         #[allow(deprecated)]
         let cg = unsafe { generator.copyCGImageAtTime_actualTime_error(objc2_core_media::CMTime::with_seconds(0., 600), std::ptr::null_mut()) }
             .map_err(|e| e.localizedDescription().to_string())?;
-        let picture = crate::mac_picture::rgba(&cg).ok_or_else(|| format!("{}: its first frame can't be drawn", video.display()))?;
+        let picture = crate::mac_picture::rgba(&cg).ok_or_else(|| format!("{}: its first frame can't be drawn", video.path().display()))?;
         // (its shape's what's asked of it: its own size isn't known without its tracks being loaded)
         let size = picture.dimensions();
         Ok(First { picture, size, length: Duration::from_secs_f64(seconds.max(0.)) })
@@ -230,13 +233,13 @@ pub fn first(video: &Path, tall: u32) -> Result<First, String> {
 
 /// The video's first frame. Slow: call it off the window's thread.
 #[cfg(not(target_os = "macos"))]
-pub fn first(video: &Path, tall: u32) -> Result<First, String> {
+pub fn first(video: &Media, tall: u32) -> Result<First, String> {
     let mut got = None;
-    let length = h264(&Media::Here(video.to_owned()), Duration::ZERO, &mut |_, yuv| {
+    let length = h264(video, Duration::ZERO, &mut |_, yuv| {
         got = picture(yuv);
         got.is_none()
     })?;
-    let picture = got.ok_or_else(|| format!("{}: no frames in it", video.display()))?;
+    let picture = got.ok_or_else(|| format!("{}: no frames in it", video.path().display()))?;
     let (w, h) = picture.dimensions();
     let picture = if h > tall && tall > 0 {
         image::imageops::resize(&picture, (w * tall / h).max(1), tall, image::imageops::FilterType::Triangle)
@@ -246,15 +249,11 @@ pub fn first(video: &Path, tall: u32) -> Result<First, String> {
     Ok(First { picture, size: (w, h), length })
 }
 
-/// The video at path's frames as the system's decoder gives them, turned as it says, at most this wide and high;
+/// The video's frames as the system's decoder gives them, turned as it says, at most this wide and high;
 /// and its length in seconds.
 #[cfg(target_os = "macos")]
-fn generator(video: &Path, most: (f64, f64)) -> (objc2::rc::Retained<objc2_av_foundation::AVAssetImageGenerator>, f64) {
-    use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
-    use objc2_foundation::{NSString, NSURL};
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&video.to_string_lossy()));
-    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
+fn generator(asset: &objc2_av_foundation::AVURLAsset, most: (f64, f64)) -> (objc2::rc::Retained<objc2_av_foundation::AVAssetImageGenerator>, f64) {
+    let generator = unsafe { objc2_av_foundation::AVAssetImageGenerator::assetImageGeneratorWithAsset(asset) };
     unsafe {
         generator.setAppliesPreferredTrackTransform(true);
         generator.setMaximumSize(objc2_core_foundation::CGSize { width: most.0, height: most.1 });
@@ -268,7 +267,8 @@ fn generator(video: &Path, most: (f64, f64)) -> (objc2::rc::Retained<objc2_av_fo
 #[cfg(target_os = "macos")]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     use objc2_core_media::{CMTime, kCMTimeZero};
-    let (generator, seconds) = generator(video, (f64::from(WIDE), f64::from(WIDE) * 4.));
+    let (asset, _) = crate::media::asset(&Media::Here(video.to_owned()))?;
+    let (generator, seconds) = generator(&asset, (f64::from(WIDE), f64::from(WIDE) * 4.));
     unsafe {
         // (near enough a frame at each time, not exactly it: each exact one decodes back from its keyframe)
         let near = CMTime::with_seconds(1.0 / 24.0, 600);

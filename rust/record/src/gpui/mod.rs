@@ -3149,22 +3149,10 @@ impl Record {
             this.settings_open = false;
             cx.notify();
         }));
-        // (its pages switched across its header, as Baude's: General, then the host pages (frontend_gpui::host_pages))
-        let tabs = frontend_gpui::host_pages::HostPagesOps::page_tabs(self, look, cx);
-        let header = kit::header(vec![], tabs, vec![close.into_any_element()]);
+        // (its pages switched as Baude's: General, then the host pages (frontend_gpui::host_pages))
         if let Some(body) = frontend_gpui::host_pages::HostPagesOps::page_body(self, look, window, cx) {
-            let page = kit::column()
-                .id("record-settings-page")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(32.))
-                .py(px(24.))
-                .gap(px(24.))
-                .children(body);
-            let height = f32::from(window.viewport_size().height) - 48.;
-            return kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look)
-                .into_any_element();
+            let page = kit::column().id("record-settings-page").children(body);
+            return frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx);
         }
         // (a switch row, as Baude's switch_row)
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
@@ -3249,20 +3237,13 @@ impl Record {
         let shared = frontend_gpui::settings_ui::shared_rows(self, false, look, cx);
         let page = kit::column()
             .id("record-settings-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
-            .gap(px(24.))
             .child(meta)
             .child(kit::group(None, None, [full,check].into_iter().chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look))
             .child(kit::group(None, None, feedback, look));
-        let height = f32::from(window.viewport_size().height) - 48.;
-        kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
+        frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx)
     }
 
     // ---- drawing
@@ -4063,12 +4044,12 @@ impl Record {
                         Said::Assistant { text, .. } => {
                             let names = frontend_gpui::signal_ui::names(text, &weak, cx);
                             let body = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).names(names).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(c.unexplained.of(i, text));
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
                         Said::Start { text, .. } => {
                             let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone())
                                 .into_any_element();
                             let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);

@@ -191,40 +191,76 @@ fn finish(image: image::DynamicImage) -> Thumb {
 
 // ---------------------------------------------------------------------------------------------------- macOS --
 
-/// QuickLook's thumbnail, by its own tool (qlmanage -t: the system's thumbnail, as Finder's).
+#[cfg(target_os = "macos")]
+#[link(name = "QuickLookThumbnailing", kind = "framework")]
+#[link(name = "UniformTypeIdentifiers", kind = "framework")]
+unsafe extern "C" {}
+
+/// QuickLook's thumbnail (the system's, as Finder's). Asked for in this process, never by qlmanage: that sandboxes
+/// itself, so it can't run in an app that's in a sandbox already (--snapshot's).
+#[cfg(target_os = "macos")]
 fn quicklook(path: &str, px: u32) -> Option<image::DynamicImage> {
-    let dir = tempfile::Builder::new()
-        .prefix("baude-thumb-")
-        .tempdir()
-        .ok()?;
-    let mut child = Command::new("qlmanage")
-        .args(["-t", "-s", &px.to_string(), "-o"])
-        .arg(dir.path())
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    // A corrupt file must not monopolise one of the two thumbnail
-    // workers. Only terminate the Quick Look child we just started.
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
-            Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSError, NSSize, NSString, NSURL};
+    /// QLThumbnailGenerationRequestRepresentationTypeThumbnail: never the file's icon.
+    const THUMBNAIL: usize = 1 << 2;
+    let dir = tempfile::Builder::new().prefix("baude-thumb-").tempdir().ok()?;
+    let out = dir.path().join("thumb.png");
+    let (done, saved) = std::sync::mpsc::channel();
+    objc2::rc::autoreleasepool(|_| {
+        let file = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let to = NSURL::fileURLWithPath(&NSString::from_str(out.to_str()?));
+        let size = NSSize::new(px.into(), px.into());
+        let done = block2::RcBlock::new(move |error: *mut NSError| {
+            let _ = done.send(error.is_null());
+        });
+        // SAFETY: QuickLookThumbnailing's own signatures; the generator copies the block, and holds the request.
+        unsafe {
+            let request: *mut AnyObject = msg_send![class!(QLThumbnailGenerationRequest), alloc];
+            let request: *mut AnyObject = msg_send![request, initWithFileAtURL: &*file, size: size, scale: 1f64, representationTypes: THUMBNAIL];
+            let request = Retained::from_raw(request)?;
+            let generator: Option<Retained<AnyObject>> = msg_send![class!(QLThumbnailGenerator), sharedGenerator];
+            let generator = generator?;
+            let png: Option<Retained<AnyObject>> = msg_send![class!(UTType), typeWithIdentifier: &*NSString::from_str("public.png")];
+            let png = png?;
+            let _: () = msg_send![&*generator, saveBestRepresentationForRequest: &*request, toFileAtURL: &*to, asContentType: &*png, completionHandler: &*done];
+            // (a corrupt file must not keep one of the two workers)
+            let ok = saved.recv_timeout(Duration::from_secs(10));
+            if ok.is_err() {
+                let _: () = msg_send![&*generator, cancelRequest: &*request];
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            ok.ok()?.then_some(())
         }
-    }
-    let name = format!("{}.png", Path::new(path).file_name()?.to_string_lossy());
-    image::open(dir.path().join(name)).ok()
+    })?;
+    in_srgb(out.to_str()?)
+}
+
+/// A picture file read in sRGB: QuickLook saves some (a video's) in the screen's own colours, which image::open
+/// doesn't look at.
+#[cfg(target_os = "macos")]
+fn in_srgb(path: &str) -> Option<image::DynamicImage> {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSData, NSDictionary, NSString};
+    /// NSBitmapImageFileTypePNG.
+    const PNG: usize = 4;
+    let png = objc2::rc::autoreleasepool(|_| {
+        // SAFETY: AppKit's own signatures; bitmaps are read and converted off the main thread.
+        unsafe {
+            let read: Option<Retained<AnyObject>> = msg_send![class!(NSBitmapImageRep), imageRepWithContentsOfFile: &*NSString::from_str(path)];
+            let srgb: Option<Retained<AnyObject>> = msg_send![class!(NSColorSpace), sRGBColorSpace];
+            let read = read?;
+            let converted: Option<Retained<AnyObject>> = msg_send![&*read, bitmapImageRepByConvertingToColorSpace: &*srgb?, renderingIntent: 0isize];
+            let none = NSDictionary::<AnyObject, AnyObject>::new();
+            let png: Option<Retained<NSData>> = msg_send![&*converted?, representationUsingType: PNG, properties: &*none];
+            png.map(|d| d.to_vec())
+        }
+    })?;
+    image::load_from_memory(&png).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quicklook(_path: &str, _px: u32) -> Option<image::DynamicImage> {
+    None
 }
 
 // ---------------------------------------------------------------------------------------------- freedesktop --

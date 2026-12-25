@@ -56,6 +56,41 @@ impl Shell {
                 assert_eq!(last.unwrap(), (String::new(), 1, 1, None));
                 return eprintln!("lost-answer again passed");
             }
+            if case == "removed" {
+                use client_core::{resend::{SentTo, Unanswered}, state::HostItem};
+                let files = || {
+                    let folder = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").expect("scenes.sh's")).join("baude/unsent");
+                    std::fs::read_dir(folder).into_iter().flatten().count()
+                };
+                let host = owner.update(cx, |s, cx| {
+                    let path = Some("/tmp/baude-scene-no-host.sock".into());
+                    let nowhere = client_core::wire::types::Where { via: client_core::wire::types::WhereVia::Unix, path, ..Default::default() };
+                    let host = s.network.add(nowhere, true).expect("listed");
+                    let to = |chat: &str| SentTo::Chat(HostItem { host: host.clone(), id: chat.into() });
+                    let kept = |id: &str, text: &str, cancelled| Unanswered { id: id.into(), to: to("chat"), text: text.into(), queued: cancelled, chat: None, files: Vec::new(), named: "den".into(), cancelled };
+                    s.resume_unanswered(vec![kept("m1", WORDS, false), kept("m2", BEHIND, false), kept("m3", "", true)], cx);
+                    host
+                }).unwrap();
+                wait(cx, 500).await;
+                let look = |s: &mut Shell, _: &mut Context<Shell>| (s.outbox.iter().count(), s.network.read(|app| app.unanswered.len()));
+                let before = owner.update(cx, look).unwrap();
+                eprintln!("lost-answer removed: {} on their way, {} unconfirmed, {} files", before.0, before.1, files());
+                assert_eq!((before, files()), ((2, 2), 1));
+                let _ = owner.update(cx, |s, cx| {
+                    s.area.overlays.push(super::area::Overlay::Alert { id: "mesh-remove", heading: String::new(), body: None, choices: vec![], action: super::area::AlertAction::RemoveHost { key: host } });
+                    let at = s.area.overlays.len() - 1;
+                    s.alert_answered(at, "remove", cx);
+                });
+                wait(cx, 1000).await;
+                let after = owner.update(cx, look).unwrap();
+                let left = files();
+                // (as the app quits)
+                let _ = owner.update(cx, |s, _| s.send_unsent());
+                wait(cx, 500).await;
+                eprintln!("lost-answer removed: its host removed: {} on their way, {} unconfirmed, {left} files, and {} once it's quit", after.0, after.1, files());
+                assert_eq!((after, left, files()), ((0, 0), 0, 0));
+                return eprintln!("lost-answer removed passed");
+            }
             let busy = matches!(case.as_str(), "queued" | "joined" | "deleted" | "cancel-queued" | "cancel-quit");
             let mut calm = 0;
             while calm < 5 {

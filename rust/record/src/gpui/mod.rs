@@ -1756,6 +1756,7 @@ impl Record {
         done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let entry = frontend_gpui::host_pages::rename_input(&placeholder, &text, window, cx);
+        let typed_in = entry.clone();
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -1791,6 +1792,8 @@ impl Record {
                 }),
             )
         });
+        // (the dialog opened has taken the focus: the box's again)
+        typed_in.update(cx, |e, cx| e.focus(window, cx));
     }
 
     /// Something that can't be undone, asked first.

@@ -1050,7 +1050,7 @@ fn tree_view(
     for (i, r) in rows.iter().enumerate() {
         let path = r.entry.path.clone();
         let lines = tree::Geometry::branch(&r.passing, r.last, r.open && r.has_open_children, core::THUMB as f32 / 2.)
-            .segments(tree::ROW, line);
+            .drawn(tree::ROW, line);
         let name = r.entry.name.clone();
         let face: AnyElement = if r.entry.is_dir {
             icon(icon_asset(core::folder_icon(r.open)))

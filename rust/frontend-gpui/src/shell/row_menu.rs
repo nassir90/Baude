@@ -610,7 +610,7 @@ pub(super) struct ChatDrag {
 
 impl ChatDrag {
     fn items(&self) -> &[HostItem] {
-        if self.picked.contains(&self.item) { &self.picked } else { std::slice::from_ref(&self.item) }
+        row_menu::dragged(&self.item, &self.picked)
     }
 
     pub(super) fn label(&self) -> String {
@@ -621,9 +621,7 @@ impl ChatDrag {
     }
 
     pub(super) fn can_nest(&self, target: &HostItem, parents: &[HostItem]) -> bool {
-        !target.id.is_empty() && self.items().iter().all(|i| {
-            !i.id.is_empty() && i.host == target.host && i != target && !parents.contains(i)
-        })
+        row_menu::can_nest(self.items(), target, parents)
     }
 }
 

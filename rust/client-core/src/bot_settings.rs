@@ -86,11 +86,15 @@ pub fn picture_of(reply: &BotPictureReply) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// A picture file chosen, as the PNG a Bot keeps (fitted in 256 px), or why not.
+/// A Bot's picture's most, each way, in px.
+pub const PICTURE: u32 = 256;
+
+/// A picture file chosen, as the PNG a Bot keeps (fitted in PICTURE), or why not.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn picture_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let image = image::open(path)
         .map_err(|e| say("bot_settings.unreadable", &[("why", e.to_string().into())]))?;
-    let fitted = image.thumbnail(256, 256);
+    let fitted = image.thumbnail(PICTURE, PICTURE);
     let mut out = std::io::Cursor::new(Vec::new());
     fitted
         .write_to(&mut out, image::ImageFormat::Png)

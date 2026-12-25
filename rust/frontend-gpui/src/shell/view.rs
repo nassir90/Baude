@@ -2448,7 +2448,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 )
                                 .child(line),
                             )
-                            .children(geometry.segments(height, ink.opacity(0.35)).into_iter().map(|seg| {
+                            .children(geometry.drawn(height, ink.opacity(0.35)).into_iter().map(|seg| {
                                 seg.ml(px(-(tree::MARGIN + tree::PAD_H))).when(first, |s| s.mt(px(-tree::SPACE)))
                             }))
                             .into_any_element(),
@@ -2482,7 +2482,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         el.relative().child(tint)
                     });
                     // (each row a row's space below the last, its tree's lines drawn over the gap between them)
-                    tree::wrap(rowed(inner).child(line).into_any_element(), geometry.segments(height, line_colour))
+                    tree::wrap(rowed(inner).child(line).into_any_element(), geometry.drawn(height, line_colour))
                 });
             }
             // (the group's last card)

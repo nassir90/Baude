@@ -250,7 +250,7 @@ pub trait MetaFormsOps: MetaFormsHost {
                     let (fid, fname, choices) = (id.to_owned(), field.name, choices.clone());
                     let entity = cx.entity().downgrade();
                     // (a model with its icon, on the button and in the list)
-                    let models = field.name == "model";
+                    let models = field.name == "agent";
                     let mark = move |value: &str, label: &str| {
                         let name = models.then(|| client_core::models::icon(value, label)).flatten()?;
                         Some(gpui_kit::Icon::empty().path(crate::prefs_kit::icon_path(&name)))
@@ -261,7 +261,7 @@ pub trait MetaFormsOps: MetaFormsHost {
                         .outline()
                         .label(label)
                         .when_some(own, Button::icon)
-                        .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg"))
+                        .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(16.)))
                         .map(|b| gpui_kit::Disableable::disabled(b, over));
                     let button = div().flex().child(if over {
                         button.into_any_element()

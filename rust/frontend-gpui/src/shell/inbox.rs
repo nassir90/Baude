@@ -1163,9 +1163,10 @@ impl Shell {
         }
         if let Some((head, why)) = inboxask::proposal_said(ask) {
             let status = inboxask::proposal(ask).map(|p| p.status);
-            // (the model's own icon before its name, which these lines begin with, beside the first line of a long one)
+            // (the model's own icon before its name, which these lines begin with, beside the first line of a long one. A
+            // Bot's own answer has the Bot's name as both: no model's)
             let head = div().flex().gap(px(6.))
-                .children(inboxask::proposal(ask).and_then(|p| frontend_gpui::model_palette::icon(&p.model, &p.name, 16.)).map(|i| i.mt(px(2.)).text_color(theme.foreground)))
+                .children(inboxask::proposal(ask).filter(|p| p.model != p.name).and_then(|p| frontend_gpui::model_palette::icon(&p.model, &p.name, 16.)).map(|i| i.mt(px(2.)).text_color(theme.foreground)))
                 .child(div().min_w_0().child(head));
             let mut said = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(theme.primary.opacity(0.1));
             if status == Some(InboxProposalStatus::Answering) {
@@ -2217,17 +2218,17 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox, proposal: bool) -> client_
                      "text": "Two flaky tests could hide a real failure; a green run first is cheap."}
     });
     // (and one a model's still answering, and one it couldn't)
-    let other = |id: &str, title: &str, proposal: serde_json::Value| serde_json::json!({
+    let other = |id: &str, title: &str, body: &str, proposal: serde_json::Value| serde_json::json!({
         "id": id, "session": "sample", "at": client_core::rt::now(), "status": "waiting",
-        "versions": [{"at": client_core::rt::now(), "title": title, "body": "", "pictures": [],
+        "versions": [{"at": client_core::rt::now(), "title": title, "body": body, "pictures": [],
                       "buttons": [{"label": "Yes", "style": "primary"}, {"label": "No"}], "form": []}],
         "proposal": proposal
     });
-    let answering = other("sample-answering", "Archive the finished chats?", serde_json::json!({"model": "opus", "name": "Opus", "status": "answering"}));
-    let failed = other("sample-failed", "Rename the Signal page?",
+    let answering = other("sample-answering", "Archive the finished chats?", "Six have been done for a week.", serde_json::json!({"model": "opus", "name": "Opus", "status": "answering"}));
+    let failed = other("sample-failed", "Rename the Signal page?", "Its tab would say Status.",
         serde_json::json!({"model": "ollama/qwen3:4b", "name": "qwen3:4b", "status": "failed", "text": "it isn't running"}));
     let made = |ask| AskRef { host: String::new(), ask, asker: "Sample".into(), host_label: String::new(), alive: true, bot_face: None };
-    let asks = if proposal { vec![answered, answering, failed] } else { vec![ask] };
+    let asks = if proposal { vec![ask, answered, answering, failed] } else { vec![ask] };
     inbox.asks = asks
         .into_iter()
         .filter_map(|a| serde_json::from_value(a).ok())

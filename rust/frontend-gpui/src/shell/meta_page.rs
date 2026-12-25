@@ -381,6 +381,11 @@ impl meta::Env for GpuiEnv {
     }
 }
 
+/// A link's words and the arrow after them.
+fn onward(words: String, theme: &gpui_kit::Theme) -> gpui::Div {
+    row().gap(px(4.)).child(words).child(super::view::icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground))
+}
+
 impl Shell {
     /// This window counted among those that may answer Meta's tools, and its relayed tool lines listened to.
     pub(super) fn meta_connect(&mut self, cx: &mut Context<Self>) {
@@ -1083,7 +1088,7 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(format!("{title} ›"))
+                    .child(onward(title, &theme))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
                     .into_any_element(),
             ),
@@ -1103,7 +1108,7 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(format!("{} ›", say("changelog.title", &[])))
+                    .child(onward(say("changelog.title", &[]), &theme))
                     .on_click(cx.listener(|this, _, _, cx| this.open_changelog(None, cx)))
                     .into_any_element(),
             ),

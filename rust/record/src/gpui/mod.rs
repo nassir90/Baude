@@ -69,6 +69,8 @@ mod passage_scene;
 mod reading_scene;
 #[cfg(feature = "snapshot")]
 mod typed_over_scene;
+#[cfg(feature = "snapshot")]
+mod unsent_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -639,22 +641,10 @@ impl Record {
         }
         if recovering {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
-                let name = me.host_name(&b.key);
-                let mut marked = false;
                 let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.drawer.rows).is_empty());
-                let hidden = b.pending_ids().find_map(|id| {
-                    let why = b.book_refusal(id, &[])?;
-                    let row = if bots { me.drawer.rows.iter().any(|r| r.book == *id) }
-                        else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
-                    if me.side && me.store.drawer_mark_visible(me.read_once, bots) && me.hosted.key == b.key && row {
-                        marked = true;
-                        None
-                    } else { Some(why) }
-                });
-                let text = if let Some(why) = hidden {
-                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
-                } else if marked { continue }
-                else { say("hosts.pending_notes", &[("host", name.into())]) };
+                let drawn = me.side && me.hosted.key == b.key && me.store.drawer_mark_visible(me.read_once, bots);
+                let marked = |id: &str| drawn && me.drawer.lists(id, bots, me.here());
+                let Some(text) = b.launch_notice(&me.host_name(&b.key), marked) else { continue };
                 window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
             }
         }
@@ -932,6 +922,8 @@ impl Record {
                     "late-host" => this.late_host_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("typed-over:") => this.typed_over_scene(act["typed-over:".len()..].to_owned(), window, cx),
+                    #[cfg(feature = "snapshot")]
+                    act if act.starts_with("unsent:") => this.unsent_scene(act["unsent:".len()..].to_owned(), window, cx),
                     #[cfg(feature = "snapshot")]
                     "page-decisions" => this.decision_scene(window, cx),
                     #[cfg(feature = "snapshot")]
@@ -1368,11 +1360,14 @@ impl Record {
         while let Ok(event) = self.wrote_rx.try_recv() {
             changed = true;
             let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
+            let host = self.host_name(&key);
+            let mut undeleted = None;
             if let Some(b) = self.books_of(&key) {
                 if let Err(failure) = &wrote {
                     b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
                 }
                 b.received(&id, now, wrote.is_ok(), &accepted);
+                undeleted = b.undeleted(&id, &host);
             }
             // (a failed write said once, its host by name, sent again with the next save)
             match wrote {
@@ -1387,7 +1382,10 @@ impl Record {
                     if key == self.hosted.key && matches!(failure, hosted::Failure::Refused(..)) {
                         self.read_once = false;
                     }
-                    let host = self.host_name(&key);
+                    if let Some(kept) = undeleted {
+                        said.push(kept);
+                        continue;
+                    }
                     let (message, why) = match failure {
                         hosted::Failure::Refused(why, _) => ("hosts.pending_refused", why),
                         hosted::Failure::Connection(why) => ("hosts.pending_connection", why),
@@ -3374,16 +3372,11 @@ impl Record {
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        let marker = |kind: &'static str, i: usize, label: &str, reason: &str| {
-            let description = say("hosts.unsent_mark", &[("name",label.into()), ("why",reason.into())]);
-            div().id((kind, i)).role(gpui::Role::Image).aria_label(description.clone())
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(description.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
-                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground))
-        };
+        let marker = |kind: &'static str, i: usize, said: String| tree::warning_mark((kind, i), said, theme.muted_foreground);
+        let host = self.host_name(&self.hosted.key);
         let book_mark = |id: &str, i: usize, label: &str| {
             let visible: &[String] = if self.current.as_deref() == Some(id) { &order } else { &[] };
-            self.hosted.book_refusal(id, visible).map(|why| marker("unsent-book",i,label,why))
+            self.hosted.mark(id, label, &host, visible).map(|said| marker("unsent-book", i, said))
         };
         for (i, name) in order.iter().enumerate() {
             let picked = shown.as_deref() == Some(name.as_str());
@@ -3391,7 +3384,7 @@ impl Record {
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), matches!(marks.get(name), Some(PageMark::Removed(_))), geometry);
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
-            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
+            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, hosted::unsent_mark(name, why))));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when_some(tints.get(name), |el, tint| el.bg(*tint));
             if let Some(PageMark::Removed(_)) = marks.get(name) {
@@ -3561,7 +3554,10 @@ impl Record {
                 let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
-                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)));
+                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| {
+                    this.hosted.looked_at(&id);
+                    this.show(Some(&id), window, cx);
+                }));
                 let inner: gpui::AnyElement = if !mine {
                     inner.into_any_element()
                 } else {

@@ -1,0 +1,98 @@
+# What a chat's marked by, in Baude's chats and Record's: the prompt it was started with from outside, in its box, and a
+# compaction's summary, its heading pinned at the top while it's read. Run from rust/ on macOS with the
+# snapshot-enabled apps and the daemon built: bash frontend-gpui/tests/chat-marks.sh TARGET/debug PICTURES [case…]
+# Everything runs in a sandbox of its own, on chats written here.
+set -eu
+bin=$1 out=$2
+shift 2
+mkdir -p "$out"
+if test -z "${CHAT_MARKS_CASE:-}"; then
+    test $# -gt 0 || set -- start start-dark summary summary-dark lone record-start record-start-dark record-summary record-summary-dark
+    printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_MARKS_CASE={} bash "$0" "$bin" "$out"
+    exit
+fi
+case=$CHAT_MARKS_CASE
+sandbox=$(mktemp -d /private/tmp/chat-marks.XXXXXX)
+host=
+trap 'test -z "$host" || kill "$host" 2>/dev/null; wait 2>/dev/null; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
+export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
+export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
+export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
+export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
+export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
+export BAUDE_SSH=false BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1
+export RECORD_DATA=$sandbox/records BAUDE_GH= GIT_CONFIG_GLOBAL=/dev/null
+test "$HOME" = "$sandbox/home" || exit 1
+case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
+export BAUDE_CLAUDE=$bin/fake-claude
+trail=$HOME/projects/trail
+mkdir -p "$trail" "$RECORD_DATA" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude/run" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
+echo "{}" > "$XDG_CONFIG_HOME/baude/settings.json"
+marks=5e0c3f7a-1111-4111-8111-000000000001 lone=5e0c3f7a-1111-4111-8111-000000000002
+python3 - "$trail" "$CLAUDE_CONFIG_DIR" "$marks" "$lone" <<'PY'
+import base64, json, os, re, struct, sys, zlib
+from pathlib import Path
+trail, claude, marks, lone = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+def png(w, h):
+    rows = b"".join(b"\0" + b"".join(bytes((200 - y * 90 // h, 215 - x * 60 // w, 170)) if y < h * .6 + 20 * ((x // 40) % 2) else bytes((90, 140, 90)) for x in range(w)) for y in range(h))
+    part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+picture = dict(type="image", source=dict(type="base64", media_type="image/png", data=base64.b64encode(png(320, 200)).decode()))
+stations = ["Weir", "Old mill", "Kiln Lane", "Ford", "Lock", "Heron Pool", "Beech Wood", "Chapel"]
+prompt = "# Check the rain gauges\n\nThe trail's stations send a reading every 30 minutes. **Three went quiet last week.** For each one below, find its last reading and say why it stopped.\n\n" \
+    + "\n".join(f"{i+1}. **{s}**: its log is `logs/{s.lower().replace(' ', '-')}.txt`, its battery was changed in the spring" for i, s in enumerate(stations)) \
+    + "\n\nThen write what you found in `REPORT.md`, a table with a row for each station, and leave the gauges' settings as they are.\n\n> A station that sent nothing since Monday counts as quiet."
+summary = "This session is being continued from a previous conversation that ran out of context.\n\n## What was asked\n\nFind why three of the trail's rain gauges stopped sending readings, and write it up.\n\n## What was found\n\n" \
+    + "\n\n".join(f"### {s}\n\nIts log ends on Tuesday at 14:30. The battery reads 2.9 V, under the 3.1 V it needs to send, and the readings before it stopped were {i+3} mm and {i+5} mm. The card had room left, so nothing was lost: the readings kept on the gauge can be fetched by hand." for i, s in enumerate(stations)) \
+    + "\n\n## What's left\n\n- Write `REPORT.md`\n- Check the Ford's clock" \
+    + "\n\n<system-reminder><tools-used-before-summary>Read, Bash, Grep, mcp__mesh__hosts</tools-used-before-summary></system-reminder>"
+def rows(session, with_mark):
+    n, at = [0], None
+    def row(kind, **more):
+        nonlocal at
+        n[0] += 1
+        uuid = f"00000000-0000-4000-8000-{n[0]:012d}"
+        out = dict(type=kind, uuid=uuid, parentUuid=at, sessionId=session, cwd=str(trail), timestamp=f"2026-06-01T10:{n[0]:02d}:00.000Z", version="2.1.0", isSidechain=False, userType="external", **more)
+        at = uuid
+        return json.dumps(out) + "\n"
+    user = lambda content, **more: row("user", message=dict(role="user", content=content), **more)
+    said = lambda text: row("assistant", message=dict(role="assistant", id=f"msg{n[0]}", model="claude-opus-5-6", content=[dict(type="text", text=text)], stop_reason="end_turn", usage=dict(input_tokens=10, output_tokens=10)))
+    out = user([dict(type="text", text=prompt), picture], turnOrigin="peer") + said("I'll read the logs first, then the batteries' readings.")
+    if with_mark:
+        out += row("system", subtype="compact_boundary", content="Conversation compacted", compactMetadata=dict(trigger="auto", preTokens=167000, postTokens=18000, durationMs=41000))
+    return out + user(summary, isCompactSummary=True) + said("All three had flat batteries. The report's written.\n\n" + "\n\n".join(f"- **{s}**: read again this morning" for s in stations))
+folder = claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(trail))
+folder.mkdir(parents=True)
+(folder / f"{marks}.jsonl").write_text(rows(marks, True))
+(folder / f"{lone}.jsonl").write_text(rows(lone, False))
+(trail / "chat.jsonl").write_text(rows(marks, True))
+record = dict(id="log", name="Field notes", pages=dict(Home="# Notes\n"), page="Home", open=["Home"])
+Path(os.environ["RECORD_DATA"], "records.json").write_text(json.dumps(dict(records=[record], notes="markdown", open="log")))
+PY
+cd "$trail"
+draw() {
+    "$@" >"$sandbox/check.log" 2>&1 || { tail -20 "$sandbox/check.log" "$sandbox/host.log" 2>/dev/null; exit 1; }
+    cp "$sandbox/check.png" "$out/$case.png"
+    cp "$sandbox/check.log" "$out/$case.log"
+    echo "$case: drawn"
+}
+theme=light
+case $case in *dark) theme=dark ;; esac
+case $case in
+    record*)
+        case $case in record-summary*) export RECORD_ACT=summary:${PAST:-700} ;; esac
+        draw "$bin/record-gpui" --chat "$trail/chat.jsonl" --snapshot "$sandbox/check.png" --size 1000x800 \
+            --scene "$theme" --scene right-shut --scene wait:4000
+        exit
+        ;;
+esac
+socket=$BAUDE_RUNTIME_DIR/host.sock id=$marks
+"$bin/baude-daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$socket" --exit-after-hours 0 \
+    >"$sandbox/host.log" 2>&1 </dev/null &
+host=$!
+for _ in $(seq 100); do test -S "$socket" && break; sleep 0.1; done
+case $case in lone) id=$lone ;; esac
+set -- --session "$id" --snapshot "$sandbox/check.png" --size 1100x800 "--$theme"
+# (the chat's top for its prompt; past its mark for its summary)
+case $case in start*) set -- "$@" --scene chat-top ;; lone) set -- "$@" --scene "summary:${PAST:-0}" ;; *) set -- "$@" --scene "summary:${PAST:-700}" ;; esac
+draw "$bin/frontend-gpui" "$@" --scene wait:4000

@@ -836,9 +836,12 @@ impl Record {
         if let Some(chat) = frontend_gpui::opening_probe::chat(&launch.scene) {
             me.meta_open_scene(chat, true, window, cx);
         }
-        // (meta-back:CHAT: that conversation in Meta come back to, for a shot of it)
+        // (meta-back:CHAT, or CHAT@UUID: that conversation in Meta come back to, for a shot of it; read at that message
+        // of yours)
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-back:")) {
+            let (chat, at) = chat.split_once('@').map_or((chat, None), |(chat, at)| (chat, Some(at)));
+            me.meta_read_at_scene(at);
             me.meta_open_scene(chat.to_owned(), false, window, cx);
         }
         // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)

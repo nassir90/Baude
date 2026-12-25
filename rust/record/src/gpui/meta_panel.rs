@@ -408,6 +408,12 @@ impl Record {
         .detach();
     }
 
+    /// The meta-back:CHAT@UUID scene's place: the row after that message of yours at the top.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn meta_read_at_scene(&mut self, uuid: Option<&str>) {
+        self.meta.read_at = uuid.map(|uuid| ReadAt { after: Some(uuid.to_owned()), rows: 1, into: 0. });
+    }
+
     /// The meta-open:CHAT scene (frontend_gpui::opening_probe): the conversation taken up again as a restart does, and
     /// measured; else only that.
     #[cfg(feature = "snapshot")]

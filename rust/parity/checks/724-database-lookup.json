@@ -1,0 +1,7 @@
+{
+ "id": "724-database-lookup",
+ "rows": [],
+ "feature": "A running database's tables among a folder's names: listed, linked in replies, and opened",
+ "check": "Given a host with ten databases that each take 0.7 s to answer, when ⌘K is opened and a table's name typed, then its row comes within a few seconds, the list searched again once as the tables come; picked, its view opens at the table; and its name in a reply becomes a link in the same time, its hover card naming its database. Given one of them never answers, then the folder's files, branches, issues and Kubernetes objects are listed at once; the tables of databases before it too; those after it once it has been given 10 s; and from then on, asked again after two minutes, it holds up nothing that was known. A table two databases have is always the same one: the one a saved name says, else the first by server, then by database name, whichever answered first. A name no code and no database has isn't said to be missing while they're still being read; once read, it is, with which couldn't be read and why, and what was found past an unread one isn't kept in the glossary. A database that couldn't be read is asked again half a minute on, not at every use. When the folder's host changes, the other host's names go.",
+ "gpui": "client-core signal::databases's and signal::live's tests; daemon-core hostdb's. Driven: fix-shots database-lookup/"
+}

@@ -117,6 +117,11 @@ pub struct Live {
 }
 
 impl Live {
+    /// Still the host's whose databases these are (each has its own): what an earlier one answers late isn't kept.
+    fn of(&self, databases: &Arc<Scan>) -> bool {
+        Arc::ptr_eq(&self.databases, databases)
+    }
+
     /// The names known, the running databases' tables with them.
     pub fn names(&self) -> BTreeMap<String, Entry> {
         let mut names = self.catalogue.as_ref().map(|c| c.1.clone()).unwrap_or_default();
@@ -230,8 +235,12 @@ impl Signal {
 
     /// The catalogue of the folder (made by the host: Catalogue) read again: its names and where each is known from.
     pub(super) fn read_catalogue(&self, wait: bool) {
+        let asked = self.live.lock().unwrap().databases.clone();
         let reply = self.host_catalogue(wait);
         let mut live = self.live.lock().unwrap();
+        if !live.of(&asked) {
+            return;
+        }
         live.answered = reply.is_some();
         live.partial = reply.as_ref().is_some_and(|(_, busy)| *busy);
         let names = reply.map(|(names, _)| names).or_else(|| Some(live.catalogue.take()?.1));
@@ -258,6 +267,9 @@ impl Signal {
         }
         let (names, _) = self.host_catalogue(false)?;
         let mut live = self.live.lock().unwrap();
+        if !live.of(&databases) {
+            return Some(true);
+        }
         live.catalogue = Some((Instant::now(), names));
         (live.partial, live.answered) = (true, true);
         Some(true)

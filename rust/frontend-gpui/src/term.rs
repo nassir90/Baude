@@ -13,7 +13,7 @@ use std::{
 
 use alacritty_terminal::{
     event::{Event as TermEvent, EventListener},
-    grid::{Dimensions, Scroll},
+    grid::{Dimensions, Indexed, Scroll},
     index::{Column, Line, Point as GridPoint, Side},
     selection::{Selection, SelectionType},
     term::{Config, Term, TermMode, cell::Flags, test::TermSize},
@@ -35,6 +35,8 @@ use gpui::{
     size,
 };
 use gpui_kit::ActiveTheme;
+
+use crate::wheel_glide::Glide;
 
 static THEMED: AtomicBool = AtomicBool::new(false);
 
@@ -135,6 +137,15 @@ pub struct Terminal {
     reporting: Option<(u8, (usize, usize))>,
     /// The cell the pointer was last reported over, no button held (motion mode).
     hover_cell: std::cell::Cell<Option<(usize, usize)>>,
+    /// How much of its top row is scrolled out of sight, in lines (0 to under 1): the grid scrolls by whole lines, this
+    /// is the rest (hidden_part).
+    part: f32,
+    /// A wheel's click under way, in lines from where it began, and how many of them are scrolled already.
+    glide: (Glide, f32),
+    /// Whether that click ends at the terminal's end, wherever that is by then.
+    glide_to_end: bool,
+    /// What's left over, under a line, of what's scrolled over a program that's told of it line by line.
+    left_over: f32,
 }
 
 impl EventEmitter<Emitted> for Terminal {}
@@ -212,6 +223,10 @@ impl Terminal {
             was_focused: false,
             reporting: None,
             hover_cell: std::cell::Cell::new(None),
+            part: 0.,
+            glide: Default::default(),
+            glide_to_end: false,
+            left_over: 0.,
         };
         // (a terminal never laid out is started a moment on anyway)
         cx.spawn(async move |this, cx| {
@@ -541,7 +556,8 @@ impl Terminal {
         if self.term.selection.is_some() {
             self.term.selection = None;
         }
-        self.term.scroll_display(Scroll::Bottom);
+        self.glide.0.stop();
+        self.scroll_to(0.);
         self.send_input(&bytes);
         cx.stop_propagation();
         let _ = window;
@@ -567,7 +583,9 @@ impl Terminal {
         let y = (f32::from(at.y - layout.origin.y)).max(0.0);
         let col = ((x / cw) as usize).min(self.term.columns().saturating_sub(1));
         let side = if (x / cw).fract() < 0.5 { Side::Left } else { Side::Right };
-        let line = ((y / ch) as i32).min(self.term.screen_lines() as i32 - 1)
+        // (partly scrolled past its top row, a part of one more shows at the bottom)
+        let hidden = self.hidden_part();
+        let line = ((y / ch + hidden) as i32).min(self.term.screen_lines() as i32 - i32::from(hidden == 0.))
             - self.term.grid().display_offset() as i32;
         (GridPoint::new(Line(line), Column(col)), side)
     }
@@ -700,8 +718,10 @@ impl Terminal {
             gpui::ScrollDelta::Lines(d) => d.y * 3.0,
             gpui::ScrollDelta::Pixels(d) => f32::from(d.y) / ch,
         };
-        let lines = lines.round() as i32;
-        if lines == 0 {
+        if event.touch_phase == gpui::TouchPhase::Started {
+            self.left_over = 0.;
+        }
+        if lines == 0. {
             return;
         }
         let mode = self.term.mode();
@@ -709,13 +729,16 @@ impl Terminal {
         // (less, a pager): arrows; else the scrollback, as VTE)
         if self.reports(event.modifiers) {
             let cell = self.screen_cell(event.position);
+            let lines = self.whole_lines(lines);
             for _ in 0..lines.unsigned_abs() {
                 self.report(if lines > 0 { 64 } else { 65 }, cell, event.modifiers, false);
             }
             return;
         }
         if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
-            let key = if mode.contains(TermMode::APP_CURSOR) {
+            let app_cursor = mode.contains(TermMode::APP_CURSOR);
+            let lines = self.whole_lines(lines);
+            let key = if app_cursor {
                 if lines > 0 { "\x1bOA" } else { "\x1bOB" }
             } else if lines > 0 {
                 "\x1b[A"
@@ -727,10 +750,69 @@ impl Terminal {
             }
             return;
         }
-        self.term.scroll_display(Scroll::Delta(lines));
+        // (a touchpad's pixels followed as they come; a wheel's clicks eased, one on from where the last was going)
+        match event.delta {
+            gpui::ScrollDelta::Pixels(_) => {
+                self.glide.0.stop();
+                self.scroll_to(self.scrolled() + lines);
+            }
+            gpui::ScrollDelta::Lines(_) => {
+                let to_come = self.glide.0.end().map_or(0., |end| end - self.glide.1);
+                let (at, most) = (self.scrolled(), self.term.history_size() as f32);
+                let to = (at + to_come + lines).clamp(0., most);
+                self.glide_to_end = to <= 0.;
+                self.glide.0.go(0., to - at, Instant::now(), cx.reduce_motion());
+                self.glide.1 = 0.;
+            }
+        }
         cx.notify();
     }
 
+    /// How far it's scrolled up from its end, in lines.
+    fn scrolled(&self) -> f32 {
+        self.term.grid().display_offset() as f32 - self.hidden_part()
+    }
+
+    /// How much of its top row is scrolled out of sight, in lines; at its end none, whatever it was before.
+    fn hidden_part(&self) -> f32 {
+        if self.term.grid().display_offset() == 0 { 0. } else { self.part }
+    }
+
+    /// Scrolled to lines up from its end. The grid's put at the whole line above, so what's in view stays as more is
+    /// written, and what's over is the part of the top row out of sight.
+    fn scroll_to(&mut self, lines: f32) {
+        let at = lines.clamp(0., self.term.history_size() as f32);
+        // (as good as on a line: on it, so that small moves up and as many back end at its end, not a hair off it)
+        let at = if (at - at.round()).abs() < 0.001 { at.round() } else { at };
+        let whole = at.ceil();
+        self.part = whole - at;
+        self.term.scroll_display(Scroll::Delta(whole as i32 - self.term.grid().display_offset() as i32));
+    }
+
+    /// A wheel's click under way taken on; whether there's more to come.
+    fn glide_on(&mut self, now: Instant) -> bool {
+        let Some(to) = self.glide.0.step(now) else { return false };
+        let (at, more) = (self.scrolled() + to - self.glide.1, self.glide.0.under_way());
+        // (there: on the whole line it was to end at, whatever its steps' fractions came to)
+        self.scroll_to(match more {
+            // (its end, though more was written meanwhile)
+            false if self.glide_to_end => 0.,
+            false if (at - at.round()).abs() < 0.02 => at.round(),
+            _ => at,
+        });
+        self.glide.1 = to;
+        more
+    }
+
+    /// Lines scrolled over a program that takes them whole: what's under one kept for the next.
+    fn whole_lines(&mut self, lines: f32) -> i32 {
+        if lines * self.left_over < 0. {
+            self.left_over = 0.;
+        }
+        let all = self.left_over + lines;
+        self.left_over = all.fract();
+        all.trunc() as i32
+    }
 
 }
 
@@ -860,6 +942,9 @@ struct Piece {
 
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.glide_on(Instant::now()) {
+            window.request_animation_frame();
+        }
         let theme = cx.theme();
         let dark = theme.mode.is_dark();
         let themed = themed();
@@ -875,6 +960,8 @@ impl Render for Terminal {
         let bold = Font { weight: FontWeight::BOLD, ..base.clone() };
         let italic = Font { style: FontStyle::Italic, ..base.clone() };
         // (the screen as it's shown: each row's text in pieces of one font, colour and background)
+        let hidden = self.hidden_part();
+        let rows = self.term.screen_lines();
         let content = self.term.renderable_content();
         let colors = content.colors;
         let selection = content.selection;
@@ -883,7 +970,13 @@ impl Render for Terminal {
         let mut pieces: Vec<Piece> = Vec::new();
         let mut backgrounds: Vec<(usize, usize, usize, Hsla)> = Vec::new();
         let mut cursor_char = ' ';
-        for indexed in content.display_iter {
+        // (partly past the top row: one more at the bottom, a part of it in view)
+        let more = (hidden > 0.).then(|| {
+            let line = Line(rows as i32 - offset);
+            let row = &self.term.grid()[line];
+            (0..self.term.columns()).map(move |col| Indexed { point: GridPoint::new(line, Column(col)), cell: &row[Column(col)] })
+        });
+        for indexed in content.display_iter.chain(more.into_iter().flatten()) {
             let cell = indexed.cell;
             let line = (indexed.point.line.0 + offset) as usize;
             let col = indexed.point.column.0;
@@ -940,7 +1033,7 @@ impl Render for Terminal {
         }
         let show_cursor = self.status.is_none()
             && content.mode.contains(TermMode::SHOW_CURSOR)
-            && cursor.point.line.0 + offset >= 0;
+            && (0..rows as i32 + i32::from(hidden > 0.)).contains(&(cursor.point.line.0 + offset));
         let cursor_at = (cursor.point.line.0 + offset, cursor.point.column.0);
         let focused = self.focus.is_focused(window);
         // (the window's focus moved to or from it: ESC [ I or ESC [ O, as a terminal tells a program that asked)
@@ -977,38 +1070,44 @@ impl Render for Terminal {
             },
             move |bounds, (origin, cell_w, cell_h), window, cx| {
                 window.paint_quad(fill(bounds, bg));
-                let at = |line: usize, col: usize| point(origin.x + cell_w * col as f32, origin.y + cell_h * line as f32);
-                for (line, col, width, color) in backgrounds {
-                    window.paint_quad(fill(Bounds::new(at(line, col), size(cell_w * width as f32, cell_h)), color));
-                }
-                if show_cursor {
-                    let (line, col) = (cursor_at.0 as usize, cursor_at.1);
-                    let block = Bounds::new(at(line, col), size(cell_w, cell_h));
-                    if focused {
-                        window.paint_quad(fill(block, fg_for_cursor));
-                    } else {
-                        window.paint_quad(gpui::outline(block, fg_for_cursor, gpui::BorderStyle::Solid));
+                // (moved up by what's hidden of the top row, on a whole pixel, and cut off at the first and last rows' edges)
+                let up = (cell_h * hidden * window.scale_factor()).round() / window.scale_factor();
+                let at = |line: usize, col: usize| point(origin.x + cell_w * col as f32, origin.y - up + cell_h * line as f32);
+                let shown = Bounds::new(point(bounds.origin.x, origin.y), size(bounds.size.width, cell_h * rows as f32));
+                let mask = (hidden > 0.).then_some(gpui::ContentMask { bounds: shown });
+                window.with_content_mask(mask, |window| {
+                    for (line, col, width, color) in backgrounds {
+                        window.paint_quad(fill(Bounds::new(at(line, col), size(cell_w * width as f32, cell_h)), color));
                     }
-                }
-                for piece in pieces {
-                    let shaped =
-                        window.text_system().shape_line(SharedString::from(piece.text), font_size, &piece.runs, Some(cell_w));
-                    let _ = shaped.paint(at(piece.line, piece.col), cell_h, gpui::TextAlign::Left, None, window, cx);
-                }
-                if show_cursor && focused && cursor_char != ' ' && cursor_char != '\0' {
-                    let (line, col) = (cursor_at.0 as usize, cursor_at.1);
-                    let text: SharedString = cursor_char.to_string().into();
-                    let run = TextRun {
-                        len: text.len(),
-                        font: font(),
-                        color: bg_for_cursor,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped = window.text_system().shape_line(text, font_size, &[run], Some(cell_w));
-                    let _ = shaped.paint(at(line, col), cell_h, gpui::TextAlign::Left, None, window, cx);
-                }
+                    if show_cursor {
+                        let (line, col) = (cursor_at.0 as usize, cursor_at.1);
+                        let block = Bounds::new(at(line, col), size(cell_w, cell_h));
+                        if focused {
+                            window.paint_quad(fill(block, fg_for_cursor));
+                        } else {
+                            window.paint_quad(gpui::outline(block, fg_for_cursor, gpui::BorderStyle::Solid));
+                        }
+                    }
+                    for piece in pieces {
+                        let shaped =
+                            window.text_system().shape_line(SharedString::from(piece.text), font_size, &piece.runs, Some(cell_w));
+                        let _ = shaped.paint(at(piece.line, piece.col), cell_h, gpui::TextAlign::Left, None, window, cx);
+                    }
+                    if show_cursor && focused && cursor_char != ' ' && cursor_char != '\0' {
+                        let (line, col) = (cursor_at.0 as usize, cursor_at.1);
+                        let text: SharedString = cursor_char.to_string().into();
+                        let run = TextRun {
+                            len: text.len(),
+                            font: font(),
+                            color: bg_for_cursor,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(text, font_size, &[run], Some(cell_w));
+                        let _ = shaped.paint(at(line, col), cell_h, gpui::TextAlign::Left, None, window, cx);
+                    }
+                });
                 // Draw in pane coordinates. No window-sized texture to scale or rebuild on resize.
                 if glow_level > 0.0 {
                     let (x, y) = (bounds.origin.x, bounds.origin.y);
@@ -1136,4 +1235,136 @@ pub fn hosted_run(network: &client_core::network::Network, runtime: &tokio::runt
         cwd: None,
         attach: None,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wheel_glide::EASE;
+    use gpui::{AppContext as _, ScrollDelta, TestAppContext, VisualTestContext};
+
+    /// A terminal with 200 lines written, drawn; its program never started.
+    fn written(cx: &mut TestAppContext) -> (Entity<Terminal>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        cx.add_window_view(|_, cx| {
+            let mut term = Terminal::new("t".into(), Run::Local { argv: vec!["true".into()], cwd: "/".into() }, None, cx);
+            term.spawned = true;
+            for n in 1..=200 {
+                term.feed(format!("line {n}\r\n").as_bytes(), cx);
+            }
+            term
+        })
+    }
+
+    fn scroll(cx: &mut VisualTestContext, delta: ScrollDelta) {
+        cx.simulate_event(ScrollEvent { position: point(px(100.), px(100.)), delta, ..Default::default() });
+        cx.run_until_parked();
+    }
+
+    fn row(term: &Entity<Terminal>, cx: &mut VisualTestContext) -> f32 {
+        term.read_with(cx, |t, _| f32::from(t.layout.get().cell.height))
+    }
+
+    #[gpui::test]
+    fn a_touchpads_every_pixel_scrolls_it(cx: &mut TestAppContext) {
+        let (term, cx) = written(cx);
+        let ch = row(&term, cx);
+        for _ in 0..10 {
+            scroll(cx, ScrollDelta::Pixels(point(px(0.), px(1.))));
+        }
+        term.read_with(cx, |t, _| {
+            assert!((t.scrolled() * ch - 10.).abs() < 0.1, "{}", t.scrolled() * ch);
+            assert!(t.hidden_part() > 0.);
+        });
+        // (more written: what's in view stays, to the pixel)
+        let before = term.read_with(cx, |t, _| t.row_text(-(t.term.grid().display_offset() as i32)));
+        term.update(cx, |t, cx| t.feed(b"more\r\nand more\r\n", cx));
+        term.read_with(cx, |t, _| {
+            assert_eq!(t.row_text(-(t.term.grid().display_offset() as i32)), before);
+            assert!(((t.scrolled() - 2.) * ch - 10.).abs() < 0.1);
+        });
+        // (as many back: at its end, and following it)
+        term.update(cx, |t, cx| {
+            t.scroll_to(0.);
+            cx.notify();
+        });
+        for n in 1..60 {
+            for by in [1., -1.] {
+                for _ in 0..n {
+                    term.update(cx, |t, _| t.scroll_to(t.scrolled() + by / 18.));
+                }
+            }
+            assert_eq!(term.read_with(cx, |t, _| t.term.grid().display_offset()), 0, "{n} up and back");
+        }
+        // (back past its end, and up past its start: at each, whole rows)
+        scroll(cx, ScrollDelta::Pixels(point(px(0.), px(-500.))));
+        assert_eq!(term.read_with(cx, |t, _| (t.scrolled(), t.hidden_part())), (0., 0.));
+        scroll(cx, ScrollDelta::Pixels(point(px(0.), px(1e6))));
+        term.read_with(cx, |t, _| assert_eq!((t.scrolled(), t.hidden_part()), (t.term.history_size() as f32, 0.)));
+    }
+
+    #[gpui::test]
+    fn a_wheels_clicks_are_eased_and_add_up(cx: &mut TestAppContext) {
+        let (term, cx) = written(cx);
+        let click = |cx: &mut VisualTestContext| scroll(cx, ScrollDelta::Lines(point(0., 1.)));
+        let settle = |cx: &mut VisualTestContext| {
+            std::thread::sleep(EASE + Duration::from_millis(20));
+            term.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            term.read_with(cx, |t, _| (t.scrolled(), t.glide.0.under_way()))
+        };
+        click(cx);
+        click(cx);
+        assert_eq!(settle(cx), (6., false));
+        // (halfway through one, between two rows)
+        term.update(cx, |t, _| {
+            let start = Instant::now();
+            t.glide = (Glide::default(), 0.);
+            t.glide.0.go(0., 3., start, false);
+            assert!(t.glide_on(start + EASE / 4));
+            assert!(t.scrolled() > 6. && t.scrolled() < 9. && t.hidden_part() > 0., "{}", t.scrolled());
+            assert!(!t.glide_on(start + EASE));
+            assert_eq!(t.scrolled(), 9.);
+        });
+        // (to its end while more's written: there all the same)
+        term.update(cx, |t, _| t.scroll_to(3.));
+        scroll(cx, ScrollDelta::Lines(point(0., -1.)));
+        term.update(cx, |t, cx| {
+            t.glide_on(Instant::now());
+            t.feed(b"more\r\nand more\r\n", cx);
+        });
+        assert_eq!(settle(cx), (0., false));
+        click(cx);
+        settle(cx);
+        // (nothing past its end to come back from)
+        for _ in 0..5 {
+            scroll(cx, ScrollDelta::Lines(point(0., -3.)));
+        }
+        assert_eq!(settle(cx).0, 0.);
+        click(cx);
+        assert_eq!(settle(cx).0, 3.);
+    }
+
+    #[gpui::test]
+    fn a_press_between_rows_lands_on_the_row_under_it(cx: &mut TestAppContext) {
+        let (term, cx) = written(cx);
+        let ch = row(&term, cx);
+        term.update(cx, |t, _| {
+            t.scroll_to(10.5);
+            let layout = t.layout.get();
+            let at = |rows: f32| t.grid_point(layout.origin + point(px(20.), px(ch * rows))).0.line.0;
+            // (the top row's lower half, then the next; the last in view the one partly shown)
+            assert_eq!((at(0.25), at(0.75)), (-11, -10));
+            assert_eq!(at(1000.), t.term.screen_lines() as i32 - 11);
+        });
+    }
+
+    #[gpui::test]
+    fn a_program_that_scrolls_itself_misses_no_part_of_a_line(cx: &mut TestAppContext) {
+        let (term, cx) = written(cx);
+        term.update(cx, |t, _| {
+            let told: Vec<i32> = [0.4, 0.4, 0.4, 0.4, -0.4, -0.7].map(|by| t.whole_lines(by)).into();
+            assert_eq!(told, [0, 0, 1, 0, 0, -1]);
+        });
+    }
 }

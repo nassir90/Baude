@@ -1,0 +1,115 @@
+# One package of the Rust suite: builds it, then adds it to its release, whatever became of the others. Called by
+# rust-release.yml for each it builds, and by mac-packages.yml for the Mac ones a release lacks.
+name: One package
+
+on:
+  workflow_call:
+    inputs:
+      app: { type: string, required: true, description: daemon or gpui }
+      target: { type: string, required: true, description: The target triple }
+      os: { type: string, required: true, description: The runner it's built on }
+      commit: { type: string, required: true, description: What's built }
+      version: { type: string, required: true, description: "0.1.N" }
+      publish: { type: boolean, required: true, description: Add it to the release rust-v<version> (made if there's none) }
+      late: { type: boolean, default: false, description: "The release may have it by now: skipped then, and one of each package at a time" }
+
+permissions:
+  contents: read
+
+env:
+  # (voice's Opus, built from audiopus_sys's own copy where the system has none (macOS, Windows), names a minimum
+  # CMake older than CMake 4 accepts: let it, so it builds, statically, into the app)
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    permissions:
+      contents: read
+    concurrency:
+      # (a slow one waits for the one before it, and a newer one takes its place there)
+      group: ${{ inputs.late && 'late' || github.run_id }}-${{ inputs.app }}-${{ inputs.target }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      # (what the daemon says it is: `baude-daemon --version`)
+      BAUDE_RELEASE: ${{ inputs.version }}
+      BAUDE_COMMIT: ${{ inputs.commit }}
+    outputs:
+      built: ${{ steps.package.outcome == 'success' }}
+    steps:
+      - id: had
+        if: inputs.late
+        name: Has the release got it?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          has=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/rust-v$VERSION" --jq '[.assets[].name | select(startswith("baude-${{ inputs.app }}-") and endswith(".sha256") and contains("${{ inputs.target }}"))] | length')
+          [ "$has" = 0 ] || { echo "It has"; echo "had=true" >> "$GITHUB_OUTPUT"; }
+
+      - uses: actions/checkout@v7
+        if: steps.had.outputs.had != 'true'
+        with:
+          ref: ${{ inputs.commit }}
+      # (the commit's code, built as this workflow's own commit says to: an earlier release may have no such action)
+      - uses: actions/checkout@v7
+        if: steps.had.outputs.had != 'true'
+        with:
+          path: .main
+          sparse-checkout: .github/actions
+      # (every step from the toolchain to rust/dist/)
+      - id: package
+        if: steps.had.outputs.had != 'true'
+        name: Build and package
+        uses: ./.main/.github/actions/rust-package
+        with:
+          app: ${{ inputs.app }}
+          target: ${{ inputs.target }}
+
+      - name: Upload package
+        if: steps.package.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ inputs.app }}-${{ inputs.target }}
+          path: rust/dist/*
+          if-no-files-found: error
+
+  # (apart from the build, which runs other people's code, crates and their build scripts: it can't write to the repo)
+  attach:
+    needs: build
+    if: inputs.publish && needs.build.outputs.built == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: rust-v${{ inputs.version }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-${{ inputs.app }}-${{ inputs.target }}
+          path: dist
+      - name: Add it to the release
+        working-directory: dist
+        run: |
+          there() { gh release view "$TAG" --json tagName >/dev/null 2>&1; }
+          # (the first package built makes the release; another may be making it at the same moment. Its notes come once
+          # every build is done: rust-release.yml's "release")
+          if ! there; then
+            gh release create "$TAG" --target "$COMMIT" --prerelease --latest=false --title "Baude Rust ${TAG#rust-v}" \
+              --notes "Its packages are added as each is built." || { sleep 10; there; }
+          fi
+          for f in baude-*; do
+            sha256sum "$f" > "$f.sha256"
+            # (its checksum last: the site takes no package without one)
+            for one in "$f" "$f.sha256"; do
+              gh release upload "$TAG" "$one" --clobber || { sleep 15; gh release upload "$TAG" "$one" --clobber; }
+            done
+            echo "Added $f to $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

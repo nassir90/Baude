@@ -377,7 +377,7 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::serve
 }
 
 /// The host kept up to date (once it's asked for: --auto-update, or Baude's setting): every CHECK_S a look at its
-/// checkout (installed from the site: a look at the site's feed as it starts, then hourly, an update waiting or not;
+/// checkout (installed from the site: a look at the site's feed as it starts, then every 5 minutes, an update waiting or not;
 /// release.rs), and a new commit that builds restarted onto once nothing blocks it; info's update says what it waits
 /// for.
 pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
@@ -392,7 +392,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
         let mut first = true;
         loop {
             // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
-            // CONFIRM_S), then every hour, as the Android app looks at its feed)
+            // CONFIRM_S), then every 5 minutes)
             let site = crate::install::follows_site();
             let wait = match (ready.is_some(), site, first) {
                 (true, _, _) => READY_S,

@@ -752,8 +752,8 @@ fn prune(app: App, keep: &[u64]) {
     }
 }
 
-/// How often the site's looked at (as the daemon's and the Android app's: hourly).
-pub const LOOK_EVERY_S: u64 = 60 * 60;
+/// How often the site's looked at (as the daemon's).
+pub const LOOK_EVERY_S: u64 = 5 * 60;
 
 /// How long nobody's touched the app before an automatic update restarts it.
 pub const IDLE_S: u64 = 60;

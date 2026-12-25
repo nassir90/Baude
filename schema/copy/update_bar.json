@@ -9,7 +9,7 @@
     "why_diverged": "Can't fast-forward",
     "why_broken": "The new version didn't start",
     "ready_version": "Baude {$version} is ready: restart onto it",
-    "why_mismatched": "Baude {$version} didn't download whole (not the size and checksum the site says): tried again in an hour",
+    "why_mismatched": "Baude {$version} didn't download whole (not the size and checksum the site says): tried again in a few minutes",
     "why_unreadable": "Baude {$version} from the site couldn't be unpacked",
     "why_unwritable": "Couldn't put the new version in {$folder}",
     "update_to": "Update to {$version}",

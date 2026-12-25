@@ -1,5 +1,5 @@
 # Builds every binary of the Rust suite (rust/) for macOS, Linux and Windows, and on each push to main publishes
-# a GitHub pre-release, rust-v0.1.N, with the packages, the PRs merged since the last one and the parity coverage.
+# a GitHub pre-release, rust-v0.1.N, with the packages (each as it's built), the PRs merged since the last one and the parity coverage.
 name: Rust suite
 
 on:
@@ -14,13 +14,6 @@ concurrency:
   # Pushes to main queue (each makes the next version); a newer push to a PR replaces its running build.
   group: rust-suite-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  # (voice's Opus, built from audiopus_sys's own copy where the system has none (macOS, Windows), names a minimum
-  # CMake older than CMake 4 accepts: let it, so it builds, statically, into the app)
-  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
 
 jobs:
   plan:
@@ -42,80 +35,38 @@ jobs:
           echo "previous=${last:+rust-v0.1.$last}" >> "$GITHUB_OUTPUT"
           echo "Version $version (previous release: ${last:+rust-v0.1.$last}${last:-none})" >> "$GITHUB_STEP_SUMMARY"
 
-  build:
+  # (each is added to the release as it's built: a slow one holds up no other)
+  package:
     needs: plan
     name: ${{ matrix.app }} · ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    container: ${{ matrix.container }}
+    permissions:
+      contents: write # (for the job that adds it to the release; the one that builds it can only read)
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The daemon.
+          # (not here: the Intel Mac's, half as long again as the slowest of these, and the next release waits for this
+          # run to end. mac-packages.yml builds them after it)
           - { app: daemon, os: macos-15, target: aarch64-apple-darwin }
-          - { app: daemon, os: macos-15-intel, target: x86_64-apple-darwin }
           - { app: daemon, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { app: daemon, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { app: daemon, os: windows-2025, target: x86_64-pc-windows-msvc }
-          # GPUI.
           - { app: gpui, os: macos-15, target: aarch64-apple-darwin }
-          - { app: gpui, os: macos-15-intel, target: x86_64-apple-darwin }
           - { app: gpui, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { app: gpui, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { app: gpui, os: windows-2025, target: x86_64-pc-windows-msvc }
-    defaults:
-      run:
-        shell: bash
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-      # (what the daemon says it is: `baude-daemon --version`)
-      BAUDE_RELEASE: ${{ needs.plan.outputs.version }}
-      BAUDE_COMMIT: ${{ github.sha }}
-      # A row's known gap: its build is tried, and a failure is reported in the release notes without failing the run.
-      GAP: ${{ matrix.gap }}
-    steps:
-      - uses: actions/checkout@v7
-
-      # (every step from the toolchain to rust/dist/: shared with mac-packages.yml, which builds what no runner took)
-      - id: package
-        name: Build and package
-        continue-on-error: ${{ matrix.gap != '' }}
-        uses: ./.github/actions/rust-package
-        with:
-          app: ${{ matrix.app }}
-          target: ${{ matrix.target }}
-
-      - name: Upload package
-        if: steps.package.outcome == 'success'
-        uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ matrix.app }}-${{ matrix.target }}
-          path: rust/dist/*
-          if-no-files-found: error
-
-      - name: Report
-        if: always()
-        run: |
-          mkdir -p status
-          if [ "${{ steps.package.outcome }}" = success ]; then
-            line="built"
-          else
-            line="not built: ${GAP:-the build failed, see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}}"
-            echo "::warning title=${{ matrix.app }} ${{ matrix.target }} not built::$line"
-          fi
-          printf '%s\t%s\t%s\n' "${{ matrix.app }}" "${{ matrix.target }}" "$line" > "status/${{ matrix.app }}-${{ matrix.target }}.tsv"
-          echo "${{ matrix.app }} ${{ matrix.target }}: $line" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: status-${{ matrix.app }}-${{ matrix.target }}
-          path: status/*
+    uses: ./.github/workflows/rust-one-package.yml
+    with:
+      app: ${{ matrix.app }}
+      target: ${{ matrix.target }}
+      os: ${{ matrix.os }}
+      commit: ${{ github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      publish: ${{ github.event_name == 'push' }}
 
   release:
-    needs: [plan, build]
-    # Every push to main makes a release with the packages that built; the notes list the ones that didn't.
+    needs: [plan, package]
+    # The release's notes, once every build is done: the PRs merged, and what was built and what wasn't.
     if: always() && github.event_name == 'push' && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -128,32 +79,24 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: package-*
-          path: dist
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: status-*
-          path: status
-          merge-multiple: true
       - name: Notes
         run: |
+          has=$(gh release view "rust-v$VERSION" --json assets --jq '.assets[].name') || { echo "::error::No package built"; exit 1; }
+          mkdir -p status
+          for app in daemon gpui; do
+            for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+              case "$target" in x86_64-apple-darwin) line="built after the others" ;; *) line="not built: see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" ;; esac
+              if grep -q "^baude-$app-.*-$target\..*sha256$" <<< "$has"; then line=built; fi
+              printf '%s\t%s\t%s\n' "$app" "$target" "$line" > "status/$app-$target.tsv"
+            done
+          done
           bash rust/packaging/release_notes.sh --version "$VERSION" --previous "${{ needs.plan.outputs.previous }}" \
             --status status --repo "$GITHUB_REPOSITORY" --title-file title.txt > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish pre-release
-        run: |
-          ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
-          # (each package's SHA-256 beside it: what site/build_shots.ts --daemon checks a daemon against before the site
-          # publishes it, and what its baude-apps.json gives the desktop apps (app_update.rs checks their downloads))
-          (cd dist && for f in baude-*.tar.gz baude-*.zip; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
-          gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md
+          gh release edit "rust-v$VERSION" --title "$(cat title.txt)" --notes-file notes.md
 
   prune-caches:
-    needs: build
+    needs: package
     # One build cache per app and target, and one for web-check.yml's "apps" job: older ones (from an earlier
     # Cargo.lock or toolchain) go once a newer is saved.
     if: always() && github.event_name == 'push'

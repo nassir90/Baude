@@ -307,9 +307,11 @@ export async function publishApk(
   fs.writeFileSync(path.join(out, "baude-android.json"), `${JSON.stringify(feed, null, 1)}\n`, "utf8");
 }
 
-async function liveDaemonCode(live: string | null, what: string): Promise<number> {
+/** The live feed's daemons, each target's (none if there's no feed yet). */
+async function liveDaemons(live: string | null, what: string): Promise<Map<string, DaemonEntry>> {
   const feed = live ? await readLive(live, what) : null;
-  if (feed === null) return 0;
+  const found = new Map<string, DaemonEntry>();
+  if (feed === null) return found;
   if (!isPlainObject(feed)) {
     die(`not publishing ${what}: couldn't read ${live}: expected an object`);
   }
@@ -317,15 +319,17 @@ async function liveDaemonCode(live: string | null, what: string): Promise<number
   if (!Array.isArray(daemons)) {
     die(`not publishing ${what}: couldn't read ${live}: expected daemons list`);
   }
-  let best = 0;
   for (const d of daemons) {
     if (!isPlainObject(d) || typeof d.versionCode !== "number") {
       die(`not publishing ${what}: couldn't read ${live}: invalid daemon entry`);
     }
-    if (d.versionCode > best) best = d.versionCode;
+    found.set(String(d.target), d as unknown as DaemonEntry);
   }
-  return best;
+  return found;
 }
+
+const highest = (daemons: Iterable<{ versionCode: number }>): number =>
+  Math.max(0, ...[...daemons].map((d) => d.versionCode));
 
 interface ReleaseAsset {
   name: string;
@@ -334,6 +338,7 @@ interface ReleaseAsset {
 }
 
 interface ReleaseInfo {
+  tag_name?: string;
   assets: ReleaseAsset[];
   published_at?: string;
   html_url?: string;
@@ -352,6 +357,28 @@ async function fetchRelease(tag: string, api: string, what: string): Promise<Rel
     return release as ReleaseInfo;
   } catch (e) {
     die(`not publishing ${what}: couldn't list its packages: ${e}`);
+  }
+}
+
+const releaseNumber = (tag: string | undefined): number => Number(/^rust-v0\.1\.(\d+)$/.exec(tag ?? "")?.[1] ?? -1);
+
+/** Release tag, then main's releases before it, newest first. A release's packages are added as each is built, the
+ * slowest long after the rest, so a target it hasn't got yet is taken from the newest one that has it. (Only tag
+ * itself if GitHub's list can't be read: the live feed's then stands for what it lacks.) */
+async function releasesTo(tag: string, api: string, what: string): Promise<ReleaseInfo[]> {
+  const first = { ...(await fetchRelease(tag, api, what)), tag_name: tag };
+  try {
+    const res = await fetch(`${api.replace(/\/tags\/?$/, "")}?per_page=30`, {
+      headers: { "User-Agent": "baude-site-build" },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) return [first];
+    const before = ((await res.json()) as ReleaseInfo[])
+      .filter((r) => Array.isArray(r.assets) && releaseNumber(r.tag_name) >= 0 && releaseNumber(r.tag_name) < releaseNumber(tag))
+      .sort((a, b) => releaseNumber(b.tag_name) - releaseNumber(a.tag_name));
+    return [first, ...before];
+  } catch {
+    return [first];
   }
 }
 
@@ -390,7 +417,6 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
   if (!m && !built) {
     die(`not publishing ${tag}: give a release of main's, rust-v0.1.N (not a PR's -dev build)`);
   }
-  const version = m ? m[1] : null;
 
   function git(...argv: string[]): string {
     try {
@@ -412,17 +438,21 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
   if (git("rev-parse", "--is-shallow-repository") !== "false") {
     die(`not publishing ${what}: ${repo} is a shallow checkout: its version code can't be counted`);
   }
-  const commit = git("rev-parse", `${tag}^{commit}`);
-  const ancestor = spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", commit, "origin/main"], {
-    stdio: "ignore",
-  });
-  if (ancestor.status !== 0) {
-    die(`not publishing ${what}: ${commit.slice(0, 12)} isn't on main`);
+  // (what a release's daemon is called: its version code, and its commit)
+  function versionOf(of: string): { code: number; name: string } {
+    const commit = git("rev-parse", `${of}^{commit}`);
+    const ancestor = spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", commit, "origin/main"], {
+      stdio: "ignore",
+    });
+    if (ancestor.status !== 0) {
+      die(`not publishing ${what}: ${commit.slice(0, 12)} isn't on main`);
+    }
+    const count = git("rev-list", "--count", "--no-merges", "--full-history", commit, "--", ...DAEMON_PATHS);
+    return { code: DAEMON_FROM + Number(count), name: git("rev-parse", "--short", commit) };
   }
-  const code =
-    DAEMON_FROM + Number(git("rev-list", "--count", "--no-merges", "--full-history", commit, "--", ...DAEMON_PATHS));
-  const name = git("rev-parse", "--short", commit);
-  const was = await liveDaemonCode(live, what);
+  const { code, name } = versionOf(tag);
+  const were = await liveDaemons(live, what);
+  const was = highest(were.values());
   if (code < was) {
     die(`not publishing ${what}: its versionCode ${code} is below the live one's, ${was}`);
   }
@@ -460,30 +490,43 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
         die(`not publishing ${what}: no baude-daemon-*-<target>.tar.gz in ${built}`);
       }
     } else {
-      const release = await fetchRelease(tag, api, what);
-      const named = new Map(release.assets.map((a) => [a.name, a]));
+      const releases = await releasesTo(tag, api, what);
+      let missing = "";
       for (const target of DAEMON_TARGETS) {
-        const file = `baude-daemon-${version}-${target}.tar.gz`;
-        const asset = named.get(file);
-        const sums = named.get(`${file}.sha256`);
-        if (!asset) {
-          die(`not publishing ${what}: missing ${file} in release ${tag}`);
+        let entry: DaemonEntry | undefined;
+        for (const release of releases) {
+          const from = release.tag_name as string;
+          const file = `baude-daemon-${from.slice("rust-v".length)}-${target}.tar.gz`;
+          const asset = release.assets.find((a) => a.name === file);
+          const sums = release.assets.find((a) => a.name === `${file}.sha256`);
+          if (!asset || !sums) {
+            missing ||= `missing ${asset ? `${file}.sha256` : file} in release ${from}`;
+            continue;
+          }
+          if (!asset.browser_download_url.startsWith("https://") || !isInt(asset.size) || asset.size <= 0) {
+            die(`not publishing ${what}: ${file} has invalid release metadata`);
+          }
+          if (from !== tag) git("fetch", "--quiet", "origin", `+refs/tags/${from}:refs/tags/${from}`);
+          const version = from === tag ? { code, name } : versionOf(from);
+          const sha256 = await fetchSha256(sums.browser_download_url, file, what);
+          entry = {
+            target,
+            versionCode: version.code,
+            versionName: version.name,
+            file: asset.browser_download_url,
+            size: asset.size,
+            sha256,
+          };
+          if (from !== tag) console.log(`${tag} has no daemon for ${target} yet: ${from}'s`);
+          break;
         }
-        if (!sums) {
-          die(`not publishing ${what}: missing ${file}.sha256 in release ${tag}`);
-        }
-        if (!asset.browser_download_url.startsWith("https://") || !isInt(asset.size) || asset.size <= 0) {
-          die(`not publishing ${what}: ${file} has invalid release metadata`);
-        }
-        const sha256 = await fetchSha256(sums.browser_download_url, file, what);
-        daemons.push({
-          target,
-          versionCode: code,
-          versionName: name,
-          file: asset.browser_download_url,
-          size: asset.size,
-          sha256,
-        });
+        // (never one older than what's live)
+        const now = were.get(target);
+        if (now?.file?.startsWith("https://") && now.versionCode > (entry?.versionCode ?? -1)) entry = now;
+        if (entry) daemons.push(entry);
+      }
+      if (daemons.length === 0) {
+        die(`not publishing ${what}: ${missing}`);
       }
     }
     targetCount = daemons.length;
@@ -515,6 +558,9 @@ interface AppEntry {
   releaseUrl?: string;
   notes?: string;
 }
+
+/** The desktop app's targets. */
+const APP_TARGETS = [...DAEMON_TARGETS, "x86_64-pc-windows-msvc"] as const;
 
 /** The most of a release's notes the feed carries. */
 const NOTES_MOST = 600;
@@ -564,13 +610,39 @@ async function releaseCommit(tag: string, api: string): Promise<string | undefin
  * beside it, listed in APPS_DIR/baude-apps.json, its file the release's address. versionCode: the version as one
  * number (0.1.N: 1000 + N), rising with each release. */
 export async function stageApps(tag: string, folder: string = APPS_DIR, api: string = RELEASES_API): Promise<number> {
-  const m = /^rust-v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
-  if (!m) die(`not publishing the apps of ${tag}: give a release of main's, rust-v0.1.N`);
-  const version = `${m[1]}.${m[2]}.${m[3]}`;
-  const versionCode = Number(m[1]) * 1_000_000 + Number(m[2]) * 1_000 + Number(m[3]);
+  if (!/^rust-v\d+\.\d+\.\d+$/.test(tag)) die(`not publishing the apps of ${tag}: give a release of main's, rust-v0.1.N`);
   const what = `the apps of ${tag}`;
-  const release = await fetchRelease(tag, api, what);
-  const assets = release.assets;
+  const releases = await releasesTo(tag, api, what);
+  // (each target's from the newest release that has it: see releasesTo)
+  const taken = new Map<string, AppEntry>();
+  for (const release of releases) {
+    if (taken.size && release !== releases[0] && APP_TARGETS.every((t) => taken.has(t))) break;
+    for (const app of await appsOf(release, new Set(taken.keys()), api, what)) {
+      taken.set(app.target, app);
+      if (release !== releases[0]) console.log(`${tag} has no app for ${app.target} yet: ${release.tag_name}'s`);
+    }
+  }
+  const apps = [...taken.values()].sort((a, b) => (a.target < b.target ? -1 : 1));
+  // (no release with the apps' checksums (before they were written): the feed left as it was, not emptied)
+  if (apps.length === 0) {
+    console.log(`the apps of ${tag}: no packages with a .sha256 beside them; baude-apps.json left as it was`);
+    return 0;
+  }
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "baude-apps.json"), `${JSON.stringify({ apps }, null, 1)}\n`, "utf8");
+  console.log(`the apps of ${tag}: ${apps.length} packages -> ${folder}; the site's next build publishes them`);
+  return apps.length;
+}
+
+/** One release's desktop app packages that have their .sha256, but for the targets in had. */
+async function appsOf(release: ReleaseInfo, had: Set<string>, api: string, what: string): Promise<AppEntry[]> {
+  const tag = release.tag_name as string;
+  const version = tag.slice("rust-v".length);
+  const [major, minor, patch] = version.split(".").map(Number);
+  const versionCode = major * 1_000_000 + minor * 1_000 + patch;
+  const pattern = new RegExp(`^baude-(gpui)-${version.replace(/\./g, "\\.")}-(.+?)\\.(zip|tar\\.gz)$`);
+  const assets = release.assets.filter((a) => !had.has(pattern.exec(a.name)?.[2] ?? ""));
+  if (!assets.some((a) => pattern.test(a.name))) return [];
   const named = new Map(assets.map((a) => [a.name, a]));
   // (what's said of the release, the same for each of its packages: what an app shows as it offers it)
   const said: Pick<AppEntry, "commit" | "publishedAt" | "releaseUrl" | "notes"> = {};
@@ -581,7 +653,6 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
   const notes = releaseNotes(release.body, tag);
   if (notes) said.notes = notes;
   const apps: AppEntry[] = [];
-  const pattern = new RegExp(`^baude-(gpui)-${version.replace(/\./g, "\\.")}-(.+?)\\.(zip|tar\\.gz)$`);
   for (const a of assets) {
     const found = pattern.exec(a.name);
     const sums = named.get(`${a.name}.sha256`);
@@ -592,15 +663,7 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
     const sha256 = await fetchSha256(sums.browser_download_url, a.name, what);
     apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256, ...said });
   }
-  // (a release without the apps' checksums (before they were written): the feed left as it was, not emptied)
-  if (apps.length === 0) {
-    console.log(`the apps of ${tag}: no packages with a .sha256 beside them; baude-apps.json left as it was`);
-    return 0;
-  }
-  fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(path.join(folder, "baude-apps.json"), `${JSON.stringify({ apps }, null, 1)}\n`, "utf8");
-  console.log(`the apps of ${tag}: ${apps.length} packages -> ${folder}; the site's next build publishes them`);
-  return apps.length;
+  return apps;
 }
 
 /** The staged apps' feed onto the site (their packages stay on GitHub). */
@@ -666,8 +729,8 @@ export async function publishDaemon(
     daemons.push(d as unknown as DaemonEntry);
   }
   const feed: DaemonFeed = { daemons };
-  const code = Math.max(...feed.daemons.map((d) => d.versionCode));
-  const was = await liveDaemonCode(live, what);
+  const code = highest(feed.daemons);
+  const was = highest((await liveDaemons(live, what)).values());
   if (code < was) {
     die(
       `not publishing ${what}: its versionCode ${code} is below the live one's, ${was} ` +
@@ -819,7 +882,7 @@ export async function main(options: BuildOptions = {}): Promise<void> {
   const daemon = await publishDaemon(daemonDir, out, daemonLive);
   console.log(
     daemon
-      ? `the Rust daemon, versionCode ${daemon.daemons[0].versionCode} -> baude-daemon.json`
+      ? `the Rust daemon, versionCode ${highest(daemon.daemons)} -> baude-daemon.json`
       : `no Rust daemon published (none staged in ${daemonDir}: node build_shots.ts --daemon rust-v0.1.N)`,
   );
 

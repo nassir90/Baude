@@ -1687,7 +1687,7 @@ impl Shell {
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
-        // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (the site looked at for a newer Baude, every 5 minutes; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
         // (inbox-search:WORDS: the Inbox searched for them, as if typed in its search)

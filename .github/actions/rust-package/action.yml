@@ -38,7 +38,7 @@ runs:
       with:
         workspaces: rust
         key: ${{ inputs.app }}-${{ inputs.target }}
-        save-if: ${{ github.event_name == 'push' }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: macOS Metal shader compiler
       if: runner.os == 'macOS' && inputs.app == 'gpui'

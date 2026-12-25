@@ -43,6 +43,9 @@ pub struct AppState {
     pub settings: Settings,
     /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
     pub unanswered: std::collections::BTreeSet<String>,
+    /// Goes up with each change but those that are only of what's in a chat (DesktopUpdate::in_a_chat): while it's the
+    /// same, the hosts' lists of chats are, and what's made of them needn't be made again (BaudeInternal#582).
+    pub listings: u64,
 }
 
 #[derive(Default)]
@@ -125,6 +128,13 @@ pub enum DesktopUpdate {
     LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
     AppTool(AppToolEvent),
+}
+
+impl DesktopUpdate {
+    /// Only what's in a chat: its messages, its tasks and queue. No list of chats says anything of it.
+    pub fn in_a_chat(&self) -> bool {
+        matches!(self, Self::Claude(_) | Self::Transcript(_) | Self::Tasks(_) | Self::TaskRun(_) | Self::QueueChanged(_) | Self::AppTool(_))
+    }
 }
 
 /// What a host relays of a chat's app tools (apptools.rs): a relay opened (mcp_open, its chat and server's name), a

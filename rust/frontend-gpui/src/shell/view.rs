@@ -1158,7 +1158,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
         let selected = choice
-            .and_then(|c| self.frame.models.with_digest(&c.source, c.digest.as_deref()))
+            .and_then(|c| self.frame.models.of_kind(&c.source, &c.kind))
             .or_else(|| self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref())));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
@@ -2634,7 +2634,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (run on another host: its copy there, not its namesake here)
                             let there = self.provider_picker().and_then(|p| {
                                 let run = &p.choices[p.picked];
-                                self.frame.models.key_with(&run.source, run.digest.as_deref())
+                                self.frame.models.of_kind(&run.source, &run.kind).map(|m| m.key.clone())
                             });
                             if let Some(key) = there { return key; }
                             match &host {
@@ -2643,8 +2643,19 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             }
                         });
                         let ink = super::model_palette::Ink { fg: theme.popover_foreground, dim: theme.muted_foreground };
-                        let pick: super::model_palette::Pick = Rc::new(|this, value, _, cx| this.pick_header_model(value, cx));
-                        entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx));
+                        let pick: super::model_palette::Pick = {
+                            let now = picked.clone();
+                            Rc::new(move |this, value, _, cx| {
+                                // (the one it's on: nothing to move)
+                                if now.as_ref() == Some(&value) {
+                                    this.menu = None;
+                                    cx.notify();
+                                } else {
+                                    this.pick_header_model(value, cx);
+                                }
+                            })
+                        };
+                        entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx).max(376.));
                     }
                     Menu::Effort => {
                         if let Some(model) = self.frame.models.find(picked_model.as_deref()) {

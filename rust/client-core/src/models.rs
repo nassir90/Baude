@@ -159,12 +159,38 @@ pub struct ModelChoice {
     pub default_effort: Option<String>,
     /// It has fast mode.
     pub fast: bool,
-    /// What it's picked by: its value, and where another model has its name, a short form of its digest after an @
-    /// (P194-1).
+    /// What it's picked by: its value, and where another model has its name, what tells it from that one after an @: a
+    /// short form of its digest, else its window and version (P194-1).
     pub key: String,
     pub digest: Option<String>,
     window: Option<i64>,
     version: Option<String>,
+}
+
+/// What a host says of a model that tells it from another of its name.
+#[derive(Clone, Debug, Default)]
+pub struct Kind {
+    pub(crate) version: Option<String>,
+    pub(crate) digest: Option<String>,
+    pub(crate) window: Option<i64>,
+}
+
+impl From<&RawModel> for Kind {
+    fn from(m: &RawModel) -> Self {
+        Self { version: m.version.clone(), digest: m.digest.clone().filter(|d| !d.is_empty()), window: m.window }
+    }
+}
+
+impl Kind {
+    /// Whether the two can be one model: nothing both say differs.
+    pub fn fits(&self, other: &Kind) -> bool {
+        fn differ<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            matches!((a, b), (Some(a), Some(b)) if a != b)
+        }
+        !differ(&self.version, &other.version)
+            && !differ(&self.digest, &other.digest)
+            && !(self.digest.is_none() && other.digest.is_none() && differ(&self.window, &other.window))
+    }
 }
 
 impl ModelChoice {
@@ -197,14 +223,15 @@ impl ModelChoice {
         })
     }
 
-    /// Whether another listing of its name is the same model: an Ollama digest each, the same (a missing one, from an
-    /// older host or an endpoint, counts as unknown, not different).
+    /// Whether another listing of its name is the same model: its version and digest the same where both say one (one
+    /// only one says isn't a difference). Their windows count where neither has a digest: a digest says what it is,
+    /// and an Ollama model's window is only the one it's loaded with now.
     fn same_as(&self, other: &ModelChoice) -> bool {
-        self.value.eq_ignore_ascii_case(&other.value)
-            && match (&self.digest, &other.digest) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
+        self.value.eq_ignore_ascii_case(&other.value) && self.kind().fits(&other.kind())
+    }
+
+    pub fn kind(&self) -> Kind {
+        Kind { version: self.version.clone(), digest: self.digest.clone(), window: self.window }
     }
 
     /// One the list doesn't have, by the name it's given.
@@ -297,6 +324,8 @@ impl ModelChoices {
         // Keep catalogue order in the vector. Only compare rows sharing a
         // name, then reuse those groups when labelling distinct digests.
         let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+        // (each row's listings: another is the same model only if it is as every one of them, whichever came first)
+        let mut kinds: HashMap<usize, Vec<Kind>> = HashMap::new();
         // A preferred host comes first. Keep its actual runnable value and
         // capabilities regardless of which spelling another host uses.
         let mut aliases = HashMap::new();
@@ -325,13 +354,18 @@ impl ModelChoices {
                 }
             }
             let group = names.entry(name).or_default();
-            if let Some(&i) = group.iter().find(|&&i| choices.models[i].same_as(&choice)) {
+            let kind = choice.kind();
+            if let Some(&i) = group.iter().find(|i| kinds.get(i).is_some_and(|all| all.iter().all(|k| k.fits(&kind)))) {
                 let same = &mut choices.models[i];
-                // (the same model listed again: its digest learnt where the first didn't say it)
+                // (the same model listed again: what the first didn't say of it learnt)
                 if same.digest.is_none() {
                     same.digest = choice.digest;
                 }
+                same.version = same.version.take().or(choice.version);
+                same.window = same.window.or(choice.window);
+                kinds.entry(i).or_default().push(kind);
             } else {
+                kinds.insert(choices.models.len(), vec![kind]);
                 group.push(choices.models.len());
                 choices.models.push(choice);
             }
@@ -362,7 +396,7 @@ impl ModelChoices {
         Self::new(&listed)
     }
 
-    /// The hosts that offer the model picked by key (its value and, for one of several of its name, its digest),
+    /// The hosts that offer the model picked by key (its value and, for one of several of its name, what tells it apart),
     /// preferred first if it does: where a new session on it starts (P194-1: another host's other model of the same
     /// name isn't it).
     pub fn hosts_with_key(app: &AppState, key: &str, preferred: Option<&str>) -> Vec<String> {
@@ -386,33 +420,30 @@ impl ModelChoices {
         out
     }
 
-    /// The key of a host's own model of value among these (what's shown picked for a chat on it): its digest's where
+    /// The key of a host's own model of value among these (what's shown picked for a chat on it): the one it is where
     /// several of its name are told apart; the value where it's alone.
     pub fn key_on(&self, app: &AppState, host: &str, value: &str) -> String {
-        let digest = app
+        let own = app
             .hosts
             .remotes
             .get(host)
             .and_then(|r| r.info.as_ref())
-            .map(|info| host_models(info))
-            .and_then(|models| models.into_iter().find(|m| m.value.eq_ignore_ascii_case(value)))
-            .and_then(|m| m.digest);
+            .and_then(|info| host_models(info).into_iter().find(|m| m.value.eq_ignore_ascii_case(value)))
+            .and_then(|m| ModelChoice::from_raw(&m));
         self.models
             .iter()
             .filter(|m| m.value.eq_ignore_ascii_case(value))
-            .find(|m| digest.is_none() || m.digest.is_none() || m.digest == digest)
+            .find(|m| own.as_ref().is_none_or(|own| m.same_as(own)))
             .map_or_else(|| value.to_owned(), |m| m.key.clone())
     }
 
-    /// The key of value's model among these with digest (one another host runs for a chat); None where it isn't told
-    /// apart by it.
-    pub fn key_with(&self, value: &str, digest: Option<&str>) -> Option<String> {
-        self.with_digest(value, digest).map(|m| m.key.clone())
-    }
-
-    /// The model of a value and digest: which of two hosts' models of one name.
-    pub fn with_digest(&self, value: &str, digest: Option<&str>) -> Option<&ModelChoice> {
-        self.models.iter().find(|m| m.value.eq_ignore_ascii_case(value) && m.digest.is_some() && m.digest.as_deref() == digest)
+    /// The model of a value and kind: which of two hosts' models of one name. None where its host says nothing to tell
+    /// it by.
+    pub fn of_kind(&self, value: &str, kind: &Kind) -> Option<&ModelChoice> {
+        if kind.version.is_none() && kind.digest.is_none() && kind.window.is_none() {
+            return None;
+        }
+        self.models.iter().find(|m| m.value.eq_ignore_ascii_case(value) && m.kind().fits(kind))
     }
 
     /// The hosts (their keys) that offer value, preferred first if it does: where a new session on it can start.
@@ -689,7 +720,36 @@ mod tests {
         // (what differs said: a window, where the windows differ)
         let windows = ModelChoices::new(&[ollama("m", Some("sha256:1"), Some(32768)), ollama("m", Some("sha256:2"), Some(131072))]);
         assert_eq!(windows.models[0].label, "m (32k)");
-        assert_eq!(windows.models[1].label, "m (131k)");
+        assert_eq!(windows.models[1].label, "m (128k)");
+        // (one digest, loaded with another window: the same model)
+        assert_eq!(ModelChoices::new(&[ollama("m", Some("sha256:1"), Some(4096)), ollama("m", Some("sha256:1"), Some(32768))]).models.len(), 1);
+    }
+
+    #[test]
+    fn apples_model_is_one_entry_where_its_version_and_window_are() {
+        let apple = |version: Option<&str>, window: Option<i64>| RawModel {
+            value: "apple".into(),
+            display_name: Some("Apple Foundation Model".into()),
+            version: version.map(str::to_owned),
+            window,
+            ..RawModel::default()
+        };
+        // (a host that doesn't say is no other model)
+        let one = ModelChoices::new(&[apple(Some("3"), Some(32768)), apple(Some("3"), Some(32768)), apple(None, None)]);
+        assert_eq!((one.models.len(), one.models[0].label.as_str()), (1, "Apple Foundation Model"));
+        // (nor does it make one of two others, wherever it's listed)
+        for listed in [[None, Some("3"), Some("4")], [Some("3"), None, Some("4")], [Some("3"), Some("4"), None]] {
+            let all = ModelChoices::new(&listed.map(|v| apple(v, None)));
+            let said: Vec<_> = all.models.iter().map(|m| m.key.as_str()).collect();
+            assert_eq!(said, ["apple@v3", "apple@v4"]);
+        }
+        let near = ModelChoices::new(&[apple(None, Some(8192)), apple(None, Some(8200))]);
+        assert_eq!((near.models[0].key.as_str(), near.models[1].key.as_str()), ("apple@8192", "apple@8200"));
+        let versions = ModelChoices::new(&[apple(Some("3"), Some(32768)), apple(Some("4"), Some(32768))]);
+        let said: Vec<_> = versions.models.iter().map(|m| (m.label.as_str(), m.key.as_str())).collect();
+        assert_eq!(said, [("Apple Foundation Model (v3)", "apple@v3"), ("Apple Foundation Model (v4)", "apple@v4")]);
+        let both = ModelChoices::new(&[apple(Some("3"), Some(4096)), apple(Some("4"), Some(32768))]);
+        assert_eq!(both.models[0].label, "Apple Foundation Model (4k, v3)");
     }
 
     use super::*;
@@ -890,32 +950,34 @@ fn short_digest(digest: &str) -> String {
     digest.trim_start_matches("sha256:").chars().take(7).collect()
 }
 
-/// Models of one name that aren't the same (their digests differ) named by what differs among them (providers'
-/// labels, P194-1): their window, else their version, else their digest's start; a tag all share isn't shown. Each
-/// one's key then carries its digest's start.
+/// Models of one name that aren't the same named by what tells them apart (P187-1, P194-1): their windows and versions
+/// where those differ, else their digest's start; a tag all share isn't shown. Each one's key then carries its
+/// digest's start, else those tags.
 fn told_apart(models: &mut [ModelChoice], at: &[usize]) {
     let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
         at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
     };
-    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
-    let version = |m: &ModelChoice| m.version.clone();
+    // (whole, where two would be said as the same number of k)
+    let windows: BTreeSet<_> = at.iter().filter_map(|&i| models[i].window).collect();
+    let whole = windows.iter().map(|w| w / 1024).collect::<BTreeSet<_>>().len() < windows.len();
+    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1024 && !whole { format!("{}k", w / 1024) } else { w.to_string() });
+    let version = |m: &ModelChoice| m.version.as_ref().map(|v| format!("v{v}"));
     let (by_window, by_version) = (differ(&window), differ(&version));
     for &i in at {
         let m = &models[i];
-        let tag = if by_window {
-            window(m)
-        } else if by_version {
-            version(m)
-        } else {
-            m.digest.as_deref().map(short_digest)
-        };
         let short = m.digest.as_deref().map(short_digest);
+        let tags: Vec<String> = if by_window || by_version {
+            [window(m).filter(|_| by_window), version(m).filter(|_| by_version)].into_iter().flatten().collect()
+        } else {
+            short.clone().into_iter().collect()
+        };
+        let tag = tags.join(", ");
         let (label, value) = (m.label.clone(), m.value.clone());
-        if let Some(tag) = tag {
-            models[i].label = format!("{label} ({tag})");
+        if let Some(by) = short.or_else(|| (!tag.is_empty()).then(|| tag.replace(", ", "-"))) {
+            models[i].key = format!("{value}@{by}");
         }
-        if let Some(short) = short {
-            models[i].key = format!("{value}@{short}");
+        if !tag.is_empty() {
+            models[i].label = format!("{label} ({tag})");
         }
     }
 }

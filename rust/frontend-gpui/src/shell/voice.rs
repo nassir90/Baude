@@ -1639,65 +1639,38 @@ impl Shell {
         cx.notify();
     }
     pub(super) fn voice_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        use gpui::FontWeight;
-        use gpui_kit::input::Input;
+        use frontend_gpui::pick_list::{self, PickList, PickRow};
         let theme = cx.theme().clone();
         let fg = theme.popover_foreground;
-        let query = self.model_search.read(cx).value().to_lowercase();
-        let mut list = view::column().gap(px(2.));
-        let mut group = "";
         let mut rows = if self.voice.settings.effective(self.voice_codex()).output == Engine::Codex {
             self.voice.provider.rows(&self.network)
         } else {Vec::new()};
         rows.extend(self.voice.settings.rows(self.voice_codex(), &self.voice.account));
-        for (i, r) in rows.into_iter().enumerate() {
-            if !r.matches(&query) {
-                continue;
-            }
-            if group != r.group {
-                group = r.group;
-                list = list.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(8.))
-                        .pb(px(2.))
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(group),
-                );
-            }
-            let mark = prefs_kit::icon(prefs_kit::icon_path(r.icon), 16.)
-                .text_color(fg)
-                .into_any_element();
-            let row = model_palette::model_row(
-                format!("voice-row-{i}").into(),
-                mark,
-                &r.label,
-                r.checked,
-                fg,
-            )
-            .font_weight(FontWeight::NORMAL);
-            if let Some(choice) = r.choice {
-                list = list.child(
-                    row.cursor_pointer()
-                        .hover(move |s| s.bg(fg.opacity(0.08)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_voice(choice.clone(), window, cx)
-                        })),
-                );
-            } else {
-                list = list.child(row)
-            }
-        }
-        if group.is_empty() {
-            list = list.child(
-                div()
-                    .p_2()
-                    .text_color(theme.muted_foreground)
-                    .child(say("model_picker.none", &[])),
-            )
-        }
+        let ink = model_palette::Ink { fg, dim: theme.muted_foreground };
+        let mut choices = std::collections::HashMap::new();
+        let rows: Vec<PickRow> = rows.into_iter().map(|r| {
+            // (two hosts, or two voices, can have one name)
+            let own = match &r.choice {
+                Some(Choice::Provider(id) | Choice::Account(id)) => id.as_str(),
+                _ => "",
+            };
+            let key = format!("{}/{}/{own}", r.group, r.label);
+            let row = PickRow {
+                words: r.words(),
+                group: Some(r.group.to_owned()),
+                mark: Some(pick_list::mark(r.icon, ink)),
+                ticked: r.checked,
+                barred: r.choice.is_none(),
+                ..PickRow::new(key.clone(), r.label)
+            };
+            if let Some(choice) = r.choice { choices.insert(key, choice); }
+            row
+        }).collect();
+        let shell = cx.entity().downgrade();
+        let list = PickList::new("voice-model", &self.model_search, rows, ink, say("model_picker.none", &[]), move |key, window, cx| {
+            let Some(choice) = choices.get(key).cloned() else { return };
+            let _ = shell.update(cx, |this, cx| this.pick_voice(choice, window, cx));
+        });
         // (the local models its voices need not installed: said at its top, and where to install them)
         let missing = baude_voice::models_ready(self.voice.settings.clone()).err().map(|why| {
             view::column()
@@ -1741,14 +1714,7 @@ impl Shell {
                     cx.notify()
                 }
             }))
-            .child(frontend_gpui::fields::search_field(Input::new(&self.model_search), cx))
-            .child(
-                div()
-                    .id("voice-model-list")
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .child(list),
-            )
+            .child(list)
             .into_any_element()
     }
 }

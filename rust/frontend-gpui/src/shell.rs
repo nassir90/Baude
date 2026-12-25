@@ -1270,7 +1270,7 @@ impl Shell {
             }),
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
             scene_chat_line: launch.scene.iter().find_map(|s| chat_line::Scene::named(s.strip_prefix("chat-line:")?)),
-            scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
+            scene_provider: launch.scene.iter().any(|s| s == "provider-sample" || s == "provider-sample:apple"),
             provider_moves: Default::default(),
             mode_changes: Default::default(),
             scene_pick_model: launch.scene.iter().find_map(|s| s.strip_prefix("pick-model:")).map(str::to_owned),
@@ -1663,7 +1663,12 @@ impl Shell {
         shell.view = view;
         if shell.scene_provider {
             shell.menu = Some(Menu::Provider);
-            shell.draft_options.model = Some("ollama/sample".into());
+            let apple = launch.scene.iter().any(|s| s.ends_with(":apple"));
+            shell.draft_options.model = Some(if apple { "apple" } else { "ollama/sample" }.into());
+        }
+        // (new-model:VALUE: a new session's model picked)
+        if let Some(value) = launch.scene.iter().find_map(|s| s.strip_prefix("new-model:")) {
+            shell.draft_options.model = Some(value.to_owned());
         }
         shell.area.scene = launch.open.clone().or_else(|| shell.scene_health.then(|| "health".into())).map(|o| (o, std::time::Instant::now()));
         shell.follow_settings(cx);
@@ -4224,11 +4229,11 @@ impl Shell {
     }
 
     fn provider_picker(&self) -> Option<client_core::provider_picker::Picker> {
-        if self.scene_provider { return Some(client_core::provider_picker::sample()); }
+        if self.scene_provider { return Some(client_core::provider_picker::sample(self.draft_options.model.as_deref() == Some("apple"))); }
         let chat = self.view.selected_chat.as_ref();
         let host = chat.map(|c| c.host.clone()).or_else(|| self.host_for_new())?;
         let value = chat.and_then(|c| self.provider_moves.get(c)).map(|(_, v)| v.clone()).or_else(|| self.model_value())?;
-        if client_core::models::runs_on(&value) != "pi" { return None; }
+        if !client_core::provider_picker::has_hosts(&value) { return None; }
         self.network.read(|app| {
             let remote = app.hosts.remotes.get(&host)?;
             let info = remote.info.as_ref()?;

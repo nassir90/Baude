@@ -213,25 +213,13 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             )]));
         }
         Node::LinkReference(link) => {
-            let mut child_paragraph = Paragraph::default();
-            let mut child_text = String::new();
-            for child in link.children.iter() {
-                child_text.push_str(&parse_paragraph(&mut child_paragraph, child, cx));
-            }
-
             let link_mark = LinkMark {
                 url: "".into(),
                 title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
             };
 
-            paragraph.push(InlineNode::new(&child_text).marks(vec![(
-                0..child_text.len(),
-                TextMark {
-                    link: Some(link_mark),
-                    ..Default::default()
-                },
-            )]));
+            text = styled(paragraph, &link.children, TextMark { link: Some(link_mark), ..Default::default() }, cx);
         }
         _ => {
             if cfg!(debug_assertions) {
@@ -474,5 +462,6 @@ mod written_tests {
         assert_eq!(read("**[link](https://x.org) and `code`**"), "link:bl| and :b|code:bc");
         assert_eq!(read("~~gone **and bold**~~"), "gone :s|and bold:bs");
         assert_eq!(read("[a **b**](https://x.org)"), "a :l|b:bl");
+        assert_eq!(read("[a **b**][r]\n\n[r]: https://x.org"), "a :l|b:bl");
     }
 }

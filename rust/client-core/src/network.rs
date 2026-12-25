@@ -390,6 +390,13 @@ impl Network {
         true
     }
 
+    /// The chat at item is being read at its newest page (Transcript::at_newest).
+    pub(crate) fn at_newest(&self, item: &crate::state::HostItem, passed: u64) {
+        if let Some(remote) = self.shared.lock().state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().at_newest = Some(passed);
+        }
+    }
+
     /// The chat at item left, no window showing it any more: its end kept for its next opening (mirror), and its
     /// transcript held on to only while the chats left most lately hold little enough between them (left::MOST).
     #[cfg(not(target_arch = "wasm32"))]

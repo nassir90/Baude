@@ -11,13 +11,14 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use client_core::{
+    wire::types::{Subagents, SubagentsOp, SubagentsReply},
     chat::ChatOpenError,
     connection::Client,
     history::{ChatBlock, ChatHistory},
@@ -32,6 +33,13 @@ const LONGEST: Duration = Duration::from_secs(100);
 
 async fn open(network: Network, client: Client, chat: HostItem, lifetime: Weak<()>) -> Result<(), ChatOpenError> {
     client_core::opening::open(&network, &client, &chat, &lifetime, &Default::default(), true).await
+}
+
+/// One at a time: each has the machine's name, homes and time to itself.
+static ALONE: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Chats on the far host.
@@ -397,6 +405,7 @@ fn row(name: &str, all: &[Opened]) {
 /// behind no list of all that host's chats (it was 3 s and more: BaudeInternal#767). One opened before is there at once.
 #[test]
 fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
+    let _alone = alone();
     const OPENS: usize = 5;
     let mut set = Set::new(OPENS);
     set.slow(40, 5.0);
@@ -429,11 +438,60 @@ fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     assert!(again.text < Duration::from_millis(300) && again.newest < Duration::from_millis(1500), "{again:?}");
 }
 
+/// What's felt next to an opening: the list of another host's chats coming in as the app starts, a chat clicked while
+/// another's picture is still on its way, and a subagent's page (its files' names, then its transcript from its start).
+#[test]
+#[ignore = "a bench, a minute long"]
+fn how_long_what_is_beside_an_opening_takes() {
+    let _alone = alone();
+    const EACH: usize = 5;
+    let mut set = Set::new(2 * EACH);
+    set.slow(40, 10.0);
+    let took = |mut all: Vec<Duration>| {
+        all.sort();
+        format!("{}/{} ms", all[EACH / 2].as_millis(), all[EACH - 1].as_millis())
+    };
+    let lists = (0..EACH).map(|_| { let began = Instant::now(); set.restart(); began.elapsed() - Duration::from_millis(500) }).collect();
+    println!("(40 ms a link, 10 Mbit; median/worst of {EACH})\nthe app started, till another host's {CHATS} chats are listed: {}", took(lists));
+    let far = set.key(&set.far_id);
+    let chat = |n: usize| HostItem { host: far.clone(), id: chat_id(n) };
+    (0..EACH).for_each(|n| append(&set, &chat(n), &picture(n, 1_200_000)));
+    std::thread::sleep(Duration::from_secs(3));
+    let switched = (0..EACH).map(|n| {
+        // (shown its text, and left for the next with its picture still coming)
+        let client = set.network.client(&far).unwrap();
+        let (network, first, lifetime) = (set.network.clone(), chat(n), Arc::new(()));
+        let weak = Arc::downgrade(&lifetime);
+        set.rt.spawn(async move { let _ = open(network, client, first, weak).await; });
+        std::thread::sleep(Duration::from_millis(900));
+        drop(lifetime);
+        let next = set.open(&chat(EACH + n), "Done, part 2").newest;
+        std::thread::sleep(Duration::from_secs(5));
+        next
+    }).collect();
+    println!("a chat clicked with the last one's 1.2 MB picture still coming, till its text: {}", took(switched));
+    let dir = set.transcript("far", &chat_id(0)).with_extension("").join("subagents");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("agent-a1.meta.json"), r#"{"agentType":"general","description":"Look","toolUseId":"t1"}"#).unwrap();
+    fs::write(dir.join("agent-a1.jsonl"), (0..60).map(turn).collect::<String>()).unwrap();
+    let client = set.network.client(&far).unwrap();
+    let files = (0..EACH).map(|_| {
+        let began = Instant::now();
+        for (metas, name) in [(Some(true), None), (None, Some("agent-a1.jsonl".to_owned()))] {
+            let ask = Subagents { op: SubagentsOp::Value, req: None, trace: None, session: chat_id(0), have: None, limit: None, name, metas };
+            let _: SubagentsReply = set.rt.block_on(client.call(&ask)).unwrap();
+        }
+        began.elapsed()
+    }).collect();
+    println!("a subagent's page, till its {} KB transcript is there: {}", fs::metadata(dir.join("agent-a1.jsonl")).unwrap().len() / 1000, took(files));
+}
+
 /// The same hosts kept up for the app itself to be opened on (its cycle-chats scene says how long each took to be in
 /// sight): how to start it is written to $OPEN_LAB, and they're let go of as that file is removed. ($WAYS: the one way.)
 #[test]
 #[ignore = "for a person, or the app's own scene"]
 fn hosts_for_the_app_to_open_chats_on() {
+    let _alone = alone();
     let Ok(at) = std::env::var("OPEN_LAB") else { return };
     let set = Set::new(40);
     let way = std::env::var("WAYS").unwrap_or("10:20".into());
@@ -451,6 +509,7 @@ fn hosts_for_the_app_to_open_chats_on() {
 #[test]
 #[ignore = "a bench, minutes long"]
 fn how_long_a_chat_on_another_host_takes_to_open() {
+    let _alone = alone();
     let each: usize = std::env::var("OPENS").ok().and_then(|n| n.parse().ok()).unwrap_or(10);
     let ways: Vec<(u64, f64)> = std::env::var("WAYS").map_or_else(
         |_| vec![(10, 20.0), (40, 20.0), (10, 5.0), (40, 5.0)],

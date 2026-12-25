@@ -605,6 +605,9 @@ pub struct Transcript {
     pub live: Vec<LiveMessage>,
     /// How many of live's first frames have had their spent deltas let go (settle).
     pub settled: usize,
+    /// It's been opened at its newest page, not read on from what was held: a page further back that adjoins nothing is
+    /// from before that, and let go of, but for the one that ends here (what's between passed over: opening).
+    pub at_newest: Option<u64>,
     /// Shared by snapshots until existing frames or persisted bytes are discarded.
     /// Appending and settling spent deltas preserve incremental readers' positions.
     pub revision: std::sync::Arc<()>,
@@ -934,9 +937,17 @@ impl Transcript {
         // (one past the end of what's held, what came between not read: a chat grown far since it was last looked at,
         // opened at its newest. What's older is let go of, to be read again as it's scrolled up to: kept, it would
         // read as if nothing came between)
-        if self.held().is_some_and(|(_, end)| chunk.offset > end) {
+        let held = self.held().filter(|_| !chunk.bytes.is_empty());
+        if held.is_some_and(|(_, end)| chunk.offset > end) {
             self.chunks.clear();
             self.revision = Default::default();
+        } else if let (Some((first, _)), Some(passed)) = (held, self.at_newest)
+            && chunk.next < first
+            && chunk.next != passed
+            && !self.chunks.values().any(|old| old.offset <= chunk.next && old.next >= chunk.offset)
+        {
+            // (asked for before that, of what was held then: on its own here, it'd read as what the newest follows)
+            return;
         }
         // A shorter file or conflicting bytes at the same offset invalidate the old history.
         if chunk.size < self.size

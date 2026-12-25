@@ -13,7 +13,8 @@ use crate::{
 };
 
 /// Opens chat for as long as it's shown (lifetime). copied: whether what's held of it is this machine's copy, its host
-/// yet to confirm it. anew: it's just come in sight, nowhere else (not attached again under someone reading it).
+/// yet to confirm it; locked while it's read, so another pane it's opened in reads on from what this one got. anew: no
+/// one's reading further up in it, so its newest can take the place of what's held.
 pub async fn open(
     network: &Network,
     client: &Client,
@@ -22,36 +23,43 @@ pub async fn open(
     copied: &tokio::sync::Mutex<bool>,
     anew: bool,
 ) -> Result<(), ChatOpenError> {
-    // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
-    let (before, restored) = {
-        let mut copied = copied.lock().await;
-        (std::mem::take(&mut *copied), mirror::restore(network, chat, lifetime).await)
-    };
-    if lifetime.upgrade().is_none() {
-        return Ok(());
-    }
-    // (a copy shown while its host was away has been there to read, and to scroll)
-    let read = network.read(|app| what_to_read(app, chat, before || restored, anew && !before));
     let reading = async {
-        let Newest { from, rest } = match read {
-            FirstRead::On { from } => {
-                let (to, _) = client.read_on_from(&chat.id, from).await?;
-                landed(network, chat, to).await;
-                if shows(network, chat) {
-                    return fill_holes(network, client, chat, lifetime).await;
-                }
-                // (what's held is the middle of a long line: an opening that was cut short, or a copy of a picture's end)
-                network.read(|app| newest(app, chat))
-            }
-            FirstRead::Newest(newest) => newest,
-        };
-        let (to, line) = client.read_on_from(&chat.id, from).await?;
-        landed(network, chat, to).await;
-        fill(network, client, chat, lifetime, rest, line).await?;
-        fill_holes(network, client, chat, lifetime).await
+        // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
+        let mut copied = copied.lock().await;
+        *copied |= mirror::restore(network, chat, lifetime).await;
+        if lifetime.upgrade().is_none() {
+            return Ok(());
+        }
+        read(network, client, chat, lifetime, *copied, anew).await?;
+        *copied = false;
+        Ok(())
     };
     let (attached, read) = tokio::join!(client.attach_only(&chat.id, false), reading);
     ChatOpenError::check(attached, read)
+}
+
+async fn read(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>, copy: bool, anew: bool) -> Result<(), Error> {
+    let Newest { from, rest } = match network.read(|app| what_to_read(app, chat, copy, anew)) {
+        FirstRead::On { from } => {
+            let (to, _) = client.read_on_from(&chat.id, from).await?;
+            landed(network, chat, to).await;
+            if shows(network, chat) {
+                fill_holes(network, client, chat, lifetime).await;
+                return Ok(());
+            }
+            // (what's held is the middle of a long line: an opening that was cut short, or a copy of a picture's end)
+            network.read(|app| newest(app, chat))
+        }
+        FirstRead::Newest(newest) => newest,
+    };
+    network.at_newest(chat, 0);
+    let (to, line) = client.read_on_from(&chat.id, from).await?;
+    if to > from {
+        landed(network, chat, to).await;
+    }
+    fill(network, client, chat, lifetime, rest, line).await?;
+    fill_holes(network, client, chat, lifetime).await;
+    Ok(())
 }
 
 /// What's read of chat's transcript. copy: what's held of it is this machine's copy, so its end is read again.
@@ -69,7 +77,8 @@ fn what_to_read(app: &AppState, chat: &HostItem, copy: bool, anew: bool) -> Firs
 const LOOKS: usize = 16;
 
 /// The rest of chat's newest page, back to rest. One with nothing in it to show (a picture an agent read is one line,
-/// often longer than the page) is read on back from, a little at a time, till there's something. line: where the line the page starts part way through begins, as its host says.
+/// often longer than the page) is read on back from, a little at a time, till there's something. line: where the line
+/// the page starts part way through begins, as its host says.
 async fn fill(
     network: &Network,
     client: &Client,
@@ -79,8 +88,10 @@ async fn fill(
     mut line: Option<u64>,
 ) -> Result<(), Error> {
     let mut further = false;
+    let mut page = TRANSCRIPT_PAGE;
     for _ in 0..LOOKS {
-        let Some((first, _)) = of(network, chat, Transcript::held) else { return Ok(()) };
+        // (nothing held: its last line's still being written, and nothing before it was in the page)
+        let first = of(network, chat, Transcript::held).map_or(0, |(first, _)| first);
         if lifetime.upgrade().is_none() {
             return Ok(());
         }
@@ -95,6 +106,7 @@ async fn fill(
             // (past the line without reading it)
             Some(at) => {
                 let from = at.saturating_sub(TRANSCRIPT_NEWEST);
+                network.at_newest(chat, at);
                 let page = client.read_transcript(&chat.id, from, at - from).await?;
                 landed(network, chat, at).await;
                 line = unsigned(&page.line).or(Some(from));
@@ -103,26 +115,27 @@ async fn fill(
             // (its host is from before it said so, or the page starts where a line does)
             None if first == 0 => return Ok(()),
             None => {
-                client.read_page_before(&chat.id, first, if first > rest { first - rest } else { TRANSCRIPT_PAGE }).await?;
+                client.read_page_before(&chat.id, first, if first > rest { first - rest } else { page }).await?;
                 landed(network, chat, first).await;
+                // (it sends the line on from there each time: fewer, longer looks)
+                page *= 2;
             }
         }
     }
     Ok(())
 }
 
-/// What was passed over of chat's transcript, the newest first.
-async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) -> Result<(), Error> {
+/// What was passed over of chat's transcript, the newest first. (One that doesn't come is read as it's scrolled up to:
+/// the chat's open without it.)
+async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) {
     let mut last = None;
     while let Some((from, to)) = of(network, chat, Transcript::hole).filter(|hole| last != Some(*hole)) {
-        if lifetime.upgrade().is_none() {
-            return Ok(());
-        }
         last = Some((from, to));
-        client.read_page_before(&chat.id, to, to - from).await?;
+        if lifetime.upgrade().is_none() || client.read_page_before(&chat.id, to, to - from).await.is_err() {
+            return;
+        }
         landed(network, chat, to).await;
     }
-    Ok(())
 }
 
 /// Waits till a page read up to to is in what's held of chat: its answer's told to who asked and to the network's state
@@ -194,6 +207,28 @@ mod tests {
         // (attached again under someone reading: all that came between)
         assert_eq!(what_to_read(&far, &chat, false, false), on(HELD));
         assert_eq!(what_to_read(&far, &chat, true, false), on(HELD - mirror::VERIFY));
+    }
+
+    #[test]
+    fn a_page_asked_for_before_the_newest_came_is_let_go_of() {
+        let row = b"{\"a\":1}\n".to_vec();
+        let mut t = Transcript::default();
+        t.seed_bytes(100, 108, row.clone());
+        // (nothing new yet: what's held stays)
+        t.seed_bytes(500, 508, Vec::new());
+        assert_eq!(t.held(), Some((100, 108)));
+        t.at_newest = Some(0);
+        t.seed_bytes(900, 908, row.clone());
+        // (scrolled up to in what was held then, or the next of all that came between)
+        t.seed_bytes(92, 908, row.clone());
+        t.seed_bytes(108, 908, row.clone());
+        assert_eq!((t.held(), t.hole()), (Some((900, 908)), None));
+        t.seed_bytes(892, 908, row.clone());
+        assert_eq!(t.held(), Some((892, 908)));
+        // (a line passed over)
+        t.at_newest = Some(608);
+        t.seed_bytes(600, 908, row);
+        assert_eq!((t.held(), t.hole()), (Some((892, 908)), Some((608, 892))));
     }
 
     #[test]

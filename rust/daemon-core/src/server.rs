@@ -1388,7 +1388,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             let session = server.sessions.get(&autofix.session);
             let level = if autofix.on.is_none() { Level::BaudeRead } else { Level::BaudeWrite };
             if let Some(s) = session.filter(|s| !server.allowed(conn, level, Some(s))) {
-                Some(denied(&server, req_of(&msg), server.lacking(conn, level, s)).into())
+                Some(access::denied_chat(&server, conn, req_of(&msg), level, s).into())
             } else {
                 crate::autofix::op(host, &server, conn, autofix)
             }

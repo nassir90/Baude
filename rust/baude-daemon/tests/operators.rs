@@ -228,7 +228,9 @@ fn an_agent_is_no_way_past_its_starters_level() {
 
     // Ada's stays Ada's: asked of, not written to
     assert_eq!(p.can("sam", &adas).as_deref(), Some("ask"));
-    p.denied("sam", People::says(&adas, "rm everything"));
+    let refused = p.ask("sam", People::says(&adas, "rm everything"));
+    assert_eq!((&refused["code"], &refused["denied"]), (&json!("access_denied"), &json!("host_write")), "{refused}");
+    assert!(refused["detail"].as_str().unwrap().contains("shared with you"), "a share would do: {refused}");
     p.denied("sam", json!({"op": "set_cwd", "session": adas, "cwd": "/tmp", "req": 1}));
 
     // a level taken away holds for what's already running

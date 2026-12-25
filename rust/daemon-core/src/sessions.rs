@@ -977,7 +977,7 @@ fn session_request(
         _ => (Level::BaudeWrite, server.allowed(conn, Level::BaudeWrite, Some(session))),
     };
     if !may {
-        return Ok(Some(Outgoing::from(denied(server, req_of(msg), server.lacking(conn, level, session)))));
+        return Ok(Some(Outgoing::from(crate::access::denied_chat(server, conn, req_of(msg), level, session))));
     }
     if crate::tasks::takes(request) {
         return Ok(Some(crate::tasks::session_op(server, conn, request, session)));

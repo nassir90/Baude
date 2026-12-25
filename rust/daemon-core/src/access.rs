@@ -499,6 +499,17 @@ pub(crate) fn denied(server: &Server, req: Req, needs: Level) -> wire::Error {
     }
 }
 
+/// A request to do with a chat refused: the level its asker needs, or that the chat be shared with them, where that would
+/// do as well.
+pub(crate) fn denied_chat(server: &Server, conn: u64, req: Req, needs: Level, session: &Session) -> wire::Error {
+    let level = server.lacking(conn, needs, session);
+    let mut refused = denied(server, req, level);
+    if level != needs {
+        refused.detail = Some(say_with("access.needs_share", &[("level", level.label().into()), ("host", server.name().into())]));
+    }
+    refused
+}
+
 /// Is a chat conn's own: whoever started it, or anybody with Host Write? They share it, move it and delete it.
 pub(crate) fn owns(server: &Server, conn: u64, session: &Session) -> bool {
     let origin = server.connections.get(&conn).and_then(|c| c.origin.as_ref());

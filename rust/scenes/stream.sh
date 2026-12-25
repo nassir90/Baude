@@ -8,6 +8,9 @@
 #   rust/scenes/stream.sh VIDEO [RATE]     SHOTS=DIR: the window drawn there at each step; DARK=1; PLAYS=SECONDS;
 #   AWAY=SECONDS: nothing reaches Desk for so long once it plays;
 #   CUT=1: the link goes quiet once it plays, is back once that's said, and ▶ is pressed; OLD=1: Desk answers as a host too old to say where a part starts does
+#   CARDS="VIDEO…": a chat on Desk whose reply links these and VIDEO open meanwhile: drawn before VIDEO's opened (SHOTS'
+#   0-cards) and once it's played and closed (7-closed); with ONLY=PNG, just that chat drawn, WAIT ms after it's there
+#   (for an app from before this scene)
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
 # runtime-shaders), and python3. Make a video with ffmpeg; never one of a person's.
@@ -29,6 +32,12 @@ trap cleanup EXIT; trap 'exit 1' TERM INT
 for h in studio desk; do mkdir -p "$box/$h"/{home,config,data,state,cache,claude}; mkdir -m 700 "$box/$h"/{run,xrun}; done
 mkdir "$box/desk/home/clips"
 ln "$video" "$box/desk/home/clips/" 2>/dev/null || cp "$video" "$box/desk/home/clips/"
+names="- [$(basename "$1")]($(basename "$1"))"
+for v in ${CARDS:-}; do
+    ln "$v" "$box/desk/home/clips/" 2>/dev/null || cp "$v" "$box/desk/home/clips/"
+    names+="\n- [$(basename "$v")]($(basename "$v"))"
+done
+links='{"Show me the garden films": "Here they are:\n\n'"$names"'"}'
 echo 192.0.2.1 >"$box/network"
 old=
 [ -n "${OLD:-}" ] && old=$'| perl -pe \'BEGIN { $| = 1 } s/,\\\\?"offset\\\\?":\\s*\\d+//\''
@@ -45,7 +54,7 @@ as() {  # HOST NAME=VALUE… COMMAND…
     exec env -i PATH=/usr/bin:/bin ${DISPLAY:+DISPLAY="$DISPLAY"} HOME="$h/home" XDG_CONFIG_HOME="$h/config" \
         XDG_DATA_HOME="$h/data" XDG_STATE_HOME="$h/state" XDG_CACHE_HOME="$h/cache" XDG_RUNTIME_DIR="$h/xrun" \
         BAUDE_RUNTIME_DIR="$h/run" CLAUDE_CONFIG_DIR="$h/claude" BAUDE_LAUNCHERS="$h/apps" BAUDE_BINS="$h/bin" \
-        KUBECONFIG="$h/none" DOCKER_HOST="unix://$h/none.sock" BAUDE_CLAUDE="$target/fake-claude" \
+        KUBECONFIG="$h/none" DOCKER_HOST="unix://$h/none.sock" BAUDE_CLAUDE="$target/fake-claude" FAKE_ANSWERS="$links" \
         FAKE_CLAUDE_LOG="$h/fake.log" FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1 BAUDE_MENU_BAR=0 \
         BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1 BAUDE_NETWORK_FILE="$box/network" \
         BAUDE_MESH_ADDRESS=off "$@"
@@ -56,13 +65,18 @@ serve() { as "$1" BAUDE_SSH="$3" "$daemon" serve --mesh --no-menu-bar --name "$2
     --socket "$box/$1/run/host.sock" --exit-after-hours 0; }
 serve desk Desk false >"$box/desk.log" 2>&1 </dev/null & pids+=("$!")
 serve studio Studio "$box/ssh" >"$box/studio.log" 2>&1 </dev/null & pids+=("$!")
+asked="Search the web for the history of tea"
+[ -n "${CARDS:-}" ] && asked="Show me the garden films"
 for h in desk studio; do
     for _ in $(seq 100); do [ -S "$box/$h/run/host.sock" ] && break; sleep 0.1; done
     folder=; [ "$h" = desk ] && folder=clips
-    echo '{"folders": {"f": "'"$folder"'"}, "chats": [{"key": "tea", "folder": "f", "title": "Garden film", "prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/$h.json"
-    (as "$h" "$target/seed-scenes" "$box/$h/run/host.sock" "$box/$h.json") >/dev/null 2>"$box/seed.log" || cat "$box/seed.log"
+    echo '{"folders": {"f": "'"$folder"'"}, "chats": [{"key": "tea", "folder": "f", "title": "Garden film", "prompts": ["'"$asked"'"]}], "answers": {}}' >"$box/$h.json"
+    (as "$h" "$target/seed-scenes" "$box/$h/run/host.sock" "$box/$h.json") >"$box/$h.ids" 2>"$box/seed.log" || cat "$box/seed.log"
 done
-args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "stream:Desk:$box/desk/home/clips/$(basename "$video")")
+args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home")
+[ -n "${CARDS:-}" ] && args+=(--session "$(sed -E 's/.*"tea": *"([^"]+)".*/\1/' "$box/desk.ids")")
+if [ -n "${ONLY:-}" ]; then args+=(--snapshot "$ONLY" --scene "wait:${WAIT:-20000}")
+else args+=(--scene "stream:Desk:$box/desk/home/clips/$(basename "$video")"); fi
 [ -n "${DARK:-}" ] && args+=(--dark) || args+=(--light)
 [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && SHOTS=$(cd "$SHOTS" && pwd)
 (cd "$box" && as studio BAUDE_SSH=false BAUDE_SCENE_SENT="$box/sent" BAUDE_SCENE_PLAYS="${PLAYS:-6}" ${TELLS:+BAUDE_SCENE_TELLS=1} \
@@ -83,6 +97,7 @@ while kill -0 "$ui" 2>/dev/null; do
     grep -qE "stream done|stream: never|panicked" "$box/app.log" && break
     sleep 0.25
 done
+[ -n "${ONLY:-}" ] && { echo "$(cat "$box/sent" 2>/dev/null) bytes sent"; exit; }
 echo "$(basename "$video") at $rate bytes a second"
 grep -E "^stream|panicked|linked file" "$box/app.log" || { tail -5 "$box/app.log" "$box/studio.log"; }
 echo "memory: $((${first:-0} / 1024)) MB before, $((most / 1024)) MB at most"

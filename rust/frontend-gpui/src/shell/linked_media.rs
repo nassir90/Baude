@@ -2,7 +2,7 @@
 //! paragraph that links them (or beside it: Place), its sounds each a card to play there; and those a folded run of
 //! tool calls read, small at the end of its line (ToolGroup.element.json). Which files is client_core::linked_media's;
 //! they're looked for, read and drawn small off the window's thread, a host's brought here first
-//! (client_core::host_files); opened large by lightbox.rs.
+//! (client_core::host_files), but for a video, of which only its start and its index are read (Stream::peek); opened large by lightbox.rs.
 
 use std::{
     cell::RefCell,
@@ -70,6 +70,11 @@ impl File {
         format!("{host}\0{}\0{}\0{}", self.path.display(), self.stamp, self.tall())
     }
 
+    /// Which preview of it is kept on disk: this writing's, this tall.
+    fn kept_as(&self) -> String {
+        format!("{}\0{}", self.stamp, self.tall())
+    }
+
     /// How tall its preview's kept: the tallest it's shown, on a dense screen.
     fn tall(&self) -> u32 {
         if self.embedded.is_some() { EMBEDDED as u32 * 2 } else { TALL }
@@ -81,6 +86,11 @@ impl File {
             None => Some(self.path.clone()),
             Some((host, _)) => host_files::here(host, &self.path, &self.stamp),
         }
+    }
+
+    /// A video that's on its host only: read there, a part at a time.
+    fn film_there(&self) -> bool {
+        self.kind == Kind::Video && self.local().is_none()
     }
 
     /// Small enough to be fetched for its preview before it's asked for.
@@ -155,6 +165,39 @@ const EMBEDDED: f32 = 480.;
 const LINE_GAP: f32 = 4.;
 /// Previews made at a time.
 const MAKING: usize = 3;
+/// A preview its host was away for is made again this long after, or as it's back.
+const ANEW: Duration = Duration::from_secs(30);
+
+/// A video's preview made of what little of it (stream) that takes. None: its host's away, or it's out of sight.
+async fn film(stream: Stream, tall: u32, visit: Visit) -> Option<Result<Preview, String>> {
+    let read = Media::There(stream.clone());
+    let mut made = tokio::task::spawn_blocking(move || media::film(&read, tall));
+    let mut dropped = false;
+    loop {
+        tokio::select! {
+            made = &mut made => return (!dropped).then(|| made.unwrap_or_else(|e| Err(e.to_string()))),
+            () = tokio::time::sleep(Duration::from_millis(250)) => if !dropped && (!visit.current() || stream.lost().is_some()) {
+                dropped = true;
+                stream.close();
+            }
+        }
+    }
+}
+
+/// The preview kept of a video there from when it was last made.
+fn kept(file: &File) -> Option<Preview> {
+    let (host, _) = file.from.as_ref()?;
+    let (picture, length) = host_files::preview(host, &file.path, &file.kept_as())?;
+    let size = client_core::pictures::size(&picture)?;
+    Some(Preview { picture: Some(Arc::from(picture)), size, length: Duration::from_millis(length), ..Preview::default() })
+}
+
+fn keep(file: &File, made: &Preview) {
+    let (Some((host, _)), Some(picture)) = (&file.from, &made.picture) else { return };
+    if let Err(why) = host_files::keep_preview(host, &file.path, &file.kept_as(), picture, made.length.as_millis() as u64) {
+        eprintln!("{}: its preview isn't kept: {why}", file.path.display());
+    }
+}
 
 /// What's drawn next is a chat whose reply at writing is still being written, its files where place says.
 pub(super) fn enter(writing: Option<usize>, place: Place) {
@@ -380,17 +423,23 @@ impl Shell {
         }
     }
 
+    /// A host's file read there as it comes; peek: only a look at a little of it, its host not hurried to if it's away.
+    fn stream(&self, file: &File, peek: bool) -> Option<tokio::task::JoinHandle<Result<Stream, Trouble>>> {
+        let (host, session) = file.from.clone()?;
+        let (name, network, path) = (self.host_label(&host), self.network.clone(), file.path.clone());
+        let client = move || if peek { network.client(&host) } else { network.wanted(&host) };
+        let source = OnHost { client, session, path: path.clone() };
+        Some(self.runtime.spawn(async move { if peek { Stream::peek(source, &path, &name).await } else { Stream::open(source, &path, &name).await } }))
+    }
+
     /// A file to be played: itself, a host's video as it comes, any other of a host's fetched (got: how much of it has
     /// come), as a video is whose host can't send part of one.
     pub(super) fn media(&self, file: &File, got: Arc<AtomicU64>, cx: &mut Context<Self>) -> Task<Result<Media, String>> {
-        let Some((host, session)) = file.from.clone().filter(|_| file.kind == Kind::Video && file.local().is_none()) else {
+        if !file.film_there() {
             let brought = self.bring(file, got, cx);
             return cx.background_spawn(async move { brought.await.map(Media::Here) });
-        };
-        let name = self.host_label(&host);
-        let (network, path) = (self.network.clone(), file.path.clone());
-        let source = OnHost { client: move || network.wanted(&host), session, path: path.clone() };
-        let opened = self.runtime.spawn(async move { Stream::open(source, &path, &name).await });
+        }
+        let Some(opened) = self.stream(file, false) else { return Task::ready(Err(say("linked_media.host_gone", &[]))) };
         let file = file.clone();
         cx.spawn(async move |weak, cx| match opened.await.map_err(|e| e.to_string())? {
             Ok(stream) => Ok(Media::There(stream)),
@@ -622,39 +671,94 @@ impl Shell {
     }
 
     fn make_preview(&mut self, file: File, visit: Visit, cx: &mut Context<Self>) {
-        let here = if file.light() || file.local().is_some() {
-            Some(self.bring(&file, Arc::default(), cx))
-        } else {
-            None
-        };
         cx.spawn(async move |weak, cx| {
-            let made = match here {
-                Some(here) => match here.await {
-                    Ok(_) if !visit.current() => Ok(Preview::default()),
-                    Ok(path) => {
-                        let (kind, tall) = (file.kind, file.tall());
-                        cx.background_spawn(async move { media::preview(&path, kind, tall) }).await
-                    }
-                    Err(why) => Err(why),
-                },
-                None => Ok(Preview::default()),
-            };
+            let made = Self::made_preview(&weak, &file, &visit, cx).await;
+            let away = made.is_none();
             // (one that can't be read is shown by its name: opened, it says why)
-            let made = made.unwrap_or_else(|why| {
+            let made = made.unwrap_or_else(|| Ok(Preview::default())).unwrap_or_else(|why| {
                 eprintln!("{}: no preview of it: {why}", file.path.display());
                 Preview::default()
             });
+            let key = file.key();
             HELD.with_borrow_mut(|h| {
                 h.making -= 1;
-                let key = file.key();
-                h.complete(key, &visit, made);
+                h.complete(key.clone(), &visit, made);
             });
-            let _ = weak.update(cx, |this, cx| {
+            let drawn = weak.update(cx, |this, cx| {
                 this.linked_work(cx);
                 cx.notify();
             });
+            if !away || drawn.is_err() {
+                return;
+            }
+            let (since, mut gone) = (Instant::now(), false);
+            while visit.current() && since.elapsed() < ANEW || gone {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(there) = weak.update(cx, |this, _| this.host_there(&file)) else { return };
+                if !visit.current() || gone && there {
+                    break;
+                }
+                gone = !there;
+            }
+            HELD.with_borrow_mut(|h| {
+                // (unless it's being made already)
+                if !h.pending.contains_key(&key) {
+                    h.previews.remove(&key);
+                }
+            });
+            let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    fn host_there(&self, file: &File) -> bool {
+        file.from.as_ref().is_none_or(|(host, _)| self.network.client(host).is_some())
+    }
+
+    /// file's preview: a video there looked into, anything else brought here if it's small (nothing, if it isn't). None:
+    /// its host's away.
+    async fn made_preview(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> Option<Result<Preview, String>> {
+        let tall = file.tall();
+        if file.film_there() {
+            let of = file.clone();
+            if let Some(kept) = cx.background_spawn(async move { kept(&of) }).await {
+                return Some(Ok(kept));
+            }
+            let (of, seen) = (file.clone(), visit.clone());
+            let made = weak.update(cx, |this, _| {
+                let opened = this.stream(file, true)?;
+                Some(this.runtime.spawn(async move {
+                    let made = match opened.await.map_err(|e| e.to_string()) {
+                        Ok(Ok(stream)) => film(stream, tall, seen).await,
+                        Ok(Err(Trouble::Away)) => None,
+                        // (a host that can't send part of one: by the rule for any other file, below)
+                        Ok(Err(Trouble::Whole)) => return Err(Trouble::Whole),
+                        Ok(Err(Trouble::Refused(why))) | Err(why) => Some(Err(why)),
+                    };
+                    if let Some(Ok(made)) = &made {
+                        keep(&of, made);
+                    }
+                    Ok(made)
+                }))
+            });
+            match made.ok()??.await {
+                Ok(Ok(made)) => return made,
+                Ok(Err(_)) => {}
+                Err(e) => return Some(Err(e.to_string())),
+            }
+        }
+        if !file.light() && file.local().is_none() {
+            return Some(Ok(Preview::default()));
+        }
+        let here = match weak.update(cx, |this, cx| this.bring(file, Arc::default(), cx)).ok()?.await {
+            Ok(here) => here,
+            Err(why) => return weak.update(cx, |this, _| this.host_there(file)).ok()?.then_some(Err(why)),
+        };
+        if !visit.current() {
+            return Some(Ok(Preview::default()));
+        }
+        let kind = file.kind;
+        Some(cx.background_spawn(async move { media::preview(&here, kind, tall) }).await)
     }
 
     /// A file opened in the app the system opens it with, a host's brought here first.

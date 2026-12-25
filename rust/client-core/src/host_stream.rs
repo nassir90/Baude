@@ -1,6 +1,6 @@
 //! Another host's file played as it comes (BaudeInternal#761): read by its player as a file here is (Reader), the parts
 //! it reads fetched as they're needed (read_file's ranges), those after them fetched ahead of it (AHEAD), what's far
-//! behind let go of (MOST held at a time). A part a reader waits for goes before any fetched ahead, so moving about in
+//! behind let go of (MOST held at a time); one only looked into (peek), hardly any ahead. A part a reader waits for goes before any fetched ahead, so moving about in
 //! it, or an MP4's index at its end, costs that part and not all before it. While its host's away the parts are asked
 //! for again and again, its host tried meanwhile, its readers waiting: when that's gone on too long is for what plays it to say (lost, close).
 
@@ -93,6 +93,8 @@ struct Head {
 
 struct State {
     size: u64,
+    /// Fetched ahead of where it's read.
+    ahead: u64,
     /// The parts here, by their place in it, each with when it was last read.
     parts: BTreeMap<u64, (Arc<[u8]>, u64)>,
     coming: HashSet<u64>,
@@ -149,7 +151,7 @@ impl State {
 
     /// Whether part n is one a reader's about to read, so kept.
     fn near(&self, n: u64) -> bool {
-        self.places().any(|at| (at / PART..=(at + AHEAD) / PART).contains(&n))
+        self.places().any(|at| (at / PART..=(at + self.ahead) / PART).contains(&n))
     }
 
     /// Where it's read: its readers' places, or where the last was.
@@ -172,7 +174,7 @@ impl State {
         }
         self.places().filter_map(|at| {
             let first = at / PART;
-            (first..=(at + AHEAD) / PART).find(missing).map(|n| (n - first, n))
+            (first..=(at + self.ahead) / PART).find(missing).map(|n| (n - first, n))
         }).min().map(|(_, n)| n)
     }
 
@@ -221,10 +223,16 @@ impl Stream {
     /// source's file (path) opened: its first part fetched, a host that's away waited for (PATIENCE). host: its host's
     /// name, as it's said. On a tokio runtime.
     pub async fn open(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        Self::open_within(PATIENCE, source, path, host).await
+        Self::open_within(PATIENCE, AHEAD, source, path, host).await
     }
 
-    async fn open_within(patience: Duration, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+    /// open, for a look at a little of it (a video's first frame): only the parts read are fetched, and the one after;
+    /// a host that's away isn't waited for.
+    pub async fn peek(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+        Self::open_within(Duration::ZERO, PART, source, path, host).await
+    }
+
+    async fn open_within(patience: Duration, ahead: u64, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
         let since = Instant::now();
         let first = loop {
             match source.part(0, PART).await {
@@ -234,6 +242,7 @@ impl Stream {
         };
         let mut state = State {
             size: first.size,
+            ahead,
             parts: BTreeMap::new(),
             coming: HashSet::new(),
             heads: BTreeMap::new(),
@@ -551,6 +560,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn one_looked_into_is_fetched_only_where_its_read() {
+        let made = Made::new(500 * 1024 * 1024);
+        let asked = Arc::clone(&made.asked);
+        let stream = Stream::peek(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        let mut reader = stream.reader();
+        assert_eq!(read(&mut reader, 10, 100).unwrap(), told(10, 100));
+        assert_eq!(read(&mut reader, 1900 * PART, 100).unwrap(), told(1900 * PART, 100));
+        soon(|| asked.lock().unwrap().contains(&1901)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut parts = asked.lock().unwrap().clone();
+        parts.sort_unstable();
+        assert_eq!(parts, [0, 1, 1900, 1901]);
+        let gone = Made::new(PART);
+        gone.away.store(true, Ordering::Relaxed);
+        let since = Instant::now();
+        assert_eq!(Stream::peek(gone, Path::new("/a/film.mp4"), "Desk").await.err(), Some(Trouble::Away));
+        assert!(since.elapsed() < PATIENCE / 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn one_that_was_lost_is_gone_on_with_as_its_wanted_again() {
         let made = Made::new(200 * PART);
         let away = Arc::clone(&made.away);
@@ -721,7 +750,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_stays_gone_is_nothing_to_open() {
         let source = OnHost { client: || None, session: String::new(), path: "/a/film.mp4".into() };
-        let opened = Stream::open_within(AGAIN * 2, source, Path::new("/a/film.mp4"), "Desk").await;
+        let opened = Stream::open_within(AGAIN * 2, AHEAD, source, Path::new("/a/film.mp4"), "Desk").await;
         assert_eq!(opened.err(), Some(Trouble::Away));
     }
 }

@@ -2123,7 +2123,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .and_then(|stamp| self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
                 let geometry = tree::Geometry::of(&group.rows, row_idx, group.bots);
                 let item = chat.clone();
-                let ink = if chat_row.asleep { dim } else { theme.foreground };
+                // (a theme that sets the selected row's words in a colour of their own (XP, IceWM): everything on the
+                // row is drawn in it, dimmed where it'd be dim, not in what's picked for the unselected row's ground)
+                let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
+                let row_ink = label.color.map(hsla).filter(|_| active && !dressed);
+                let dim = row_ink.map_or(dim, |ink| ink.opacity(0.7));
+                let ink = if chat_row.asleep { dim } else { row_ink.unwrap_or(theme.foreground) };
                 let line_colour = ink.opacity(0.35);
                 let avatar = |size: f32| -> AnyElement {
                     match picture.clone() {
@@ -2149,7 +2154,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
                 };
                 let dot = match chat_row.dot {
-                    Dot::Working => Some((theme.foreground.opacity(0.55), say("common.working", &[]))),
+                    Dot::Working => Some((row_ink.unwrap_or(theme.foreground).opacity(0.55), say("common.working", &[]))),
                     Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
                     Dot::Done => Some((gpui::rgb(0x3584e4).into(), say("sidebar.finished", &[]))),
                     Dot::Inactive => None,
@@ -2164,6 +2169,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .items_center()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
+                            .when_some(row_ink, |el, ink| el.text_color(ink))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
                             // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished
@@ -2174,11 +2180,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     || (chat_row.chat.archived == Some(true) && group.key != "archived"),
                                 |el| el.text_color(dim),
                             )
-                            // XP sets the selection background on the row and its ink on the child label.
-                            .when(active && !dressed, |el| {
-                                let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
-                                el.when_some(label.color, |el, color| el.text_color(hsla(color)))
-                            })
                             // (what's searched for shaded in its name, found.match's tint)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
@@ -2198,7 +2199,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             div()
                                 .id(SharedString::from(format!("voice:{}:{}", chat.host, chat.id)))
                                 .flex_shrink_0()
-                                .child(tinted("adwaita/audio-volume-high-symbolic.svg", theme.primary))
+                                .child(tinted("adwaita/audio-volume-high-symbolic.svg", row_ink.unwrap_or(theme.primary)))
                                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
                         )
                     })
@@ -2209,7 +2210,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .flex_shrink_0()
                                 .px(px(5.))
                                 .rounded(px(4.))
-                                .bg(theme.foreground.opacity(0.08))
+                                .bg(row_ink.unwrap_or(theme.foreground).opacity(if row_ink.is_some() { 0.2 } else { 0.08 }))
                                 .text_size(px(11.))
                                 .text_color(dim)
                                 .child(say("sidebar.held", &[])),

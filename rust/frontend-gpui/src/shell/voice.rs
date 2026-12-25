@@ -103,7 +103,7 @@ pub(super) struct Voice {
     /// A call's live caption, as the box shows it while nothing's typed, and the words last put in it.
     caption: std::cell::OnceCell<(Entity<InputState>, std::cell::RefCell<String>)>,
     ask: Option<String>,
-    cursor: usize,
+    pub(super) cursor: usize,
     rebuilds: u64,
     waiting: bool,
 }

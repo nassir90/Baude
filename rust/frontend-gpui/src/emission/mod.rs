@@ -353,17 +353,7 @@ pub fn run(launch: Launch) -> ExitCode {
             gpui_kit::motion::follow(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
-            cx.spawn(async move |cx| {
-                loop {
-                    while gtk3::events_pending() {
-                        gtk3::main_iteration_do(false);
-                    }
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(8))
-                        .await;
-                }
-            })
-            .detach();
+            gtk_beside(cx);
             // (light or dark as the system has it (gpui_kit::init read it), as Baude's and Record's are; --dark for a shot)
             let mode = if launch.dark { ThemeMode::Dark } else { cx.theme().mode };
             if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
@@ -2267,6 +2257,26 @@ impl Render for EmissionView {
 }
 
 
+/// GTK's events, the pages', run beside gpui's from here on (once an app: its windows' pages are all on this thread).
+#[cfg(target_os = "linux")]
+fn gtk_beside(cx: &App) {
+    thread_local! {
+        static RUNS: Cell<bool> = const { Cell::new(false) };
+    }
+    if RUNS.replace(true) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            while gtk3::events_pending() {
+                gtk3::main_iteration_do(false);
+            }
+            cx.background_executor().timer(Duration::from_millis(8)).await;
+        }
+    })
+    .detach();
+}
+
 /// place, where the page v is drawn, giving it the window's keys while it has the focus.
 #[cfg(target_os = "linux")]
 fn typed(place: gpui::Div, model: &Rc<Model>, v: &Rc<wry::WebView>) -> gpui::Div {
@@ -2405,6 +2415,7 @@ impl EmissionView {
         #[cfg(target_os = "linux")]
         {
             gtk3::init().map_err(|e| e.to_string())?;
+            gtk_beside(cx);
         }
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         if !lock_profile(&pid) {
@@ -2472,10 +2483,6 @@ impl EmissionView {
             }
             model.kept.set(true);
             while !model.done.get() {
-                #[cfg(target_os = "linux")]
-                while gtk3::events_pending() {
-                    gtk3::main_iteration_do(false);
-                }
                 if model.clicked.replace(false) {
                     let _ = weak.update(cx, |_, cx| cx.emit(Selected));
                 }

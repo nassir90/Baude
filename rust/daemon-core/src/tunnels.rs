@@ -225,8 +225,9 @@ impl Tunnels {
     /// A tunnel closed from here, both its ends told why.
     fn close(&self, link: u64, tunnel: Tunnel, why: &str) {
         let mut held = self.held();
-        held.say(link, tunnel, Frame::close(Some(why.into())));
+        // (said last: closing it here drops what it has waiting, its own close too were it said first)
         held.close(link, tunnel, Some(why));
+        held.say(link, tunnel, Frame::close(Some(why.into())));
     }
 
     /// Every tunnel whose end here is one of members' closed.
@@ -339,5 +340,26 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Told::Close(Some(why))) if why == "it dropped"));
         let held = tunnels.held();
         assert!(held.0[&1].tunnels.is_empty() && !held.0.contains_key(&2));
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_closed_from_here_tells_the_other_end_why() {
+        use tokio::io::AsyncBufReadExt;
+        let tunnels = Tunnels::default();
+        let out = LinkOut::new(false);
+        tunnels.link(1, out.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tunnels.opened(1, Tunnel { outgoing: false, serial: 7 }, End::Here(tx, "member".into()));
+        tunnels.close_with(&["member".to_owned()].into(), "deactivated on Attic");
+        assert!(matches!(rx.try_recv(), Ok(Told::Close(Some(_)))));
+        let (mut from, to) = tokio::io::duplex(4096);
+        let mut lines = tokio::io::BufReader::new(to).lines();
+        let line = tokio::select! {
+            line = lines.next_line() => line.unwrap().unwrap(),
+            () = out.write(&mut from) => panic!("the link ended"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("nothing said"),
+        };
+        let said: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!((&said["op"], &said["error"]), (&"close".into(), &"deactivated on Attic".into()), "{said}");
     }
 }

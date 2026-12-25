@@ -331,6 +331,19 @@ impl HostState {
         Some(say("chat_notes.resumed_from", &[("reason", say(reason, &[]).into())]))
     }
 
+    /// Its chats as last said, but for those changed (some of them new) and those gone: newest first, as it says them.
+    fn listed_since(&self, changed: Option<Vec<Session>>, gone: Option<Vec<String>>) -> Vec<Session> {
+        let mut changed: BTreeMap<String, Session> =
+            changed.unwrap_or_default().into_iter().map(|chat| (chat.id.clone(), chat)).collect();
+        let gone: BTreeSet<String> = gone.unwrap_or_default().into_iter().collect();
+        let kept = self.chats.iter().filter(|chat| !gone.contains(&chat.id));
+        let mut chats: Vec<Session> = kept.map(|chat| changed.remove(&chat.id).unwrap_or_else(|| chat.clone())).collect();
+        chats.extend(changed.into_values());
+        let said = |chat: &Session| chat.said.as_ref().and_then(Option::as_ref).and_then(|at| at.as_f64()).unwrap_or(0.0);
+        chats.sort_by(|a, b| said(b).total_cmp(&said(a)));
+        chats
+    }
+
     /// Its connection lost: the chats open here with their agent running, looked at again as it's back.
     pub(crate) fn lose_running(&mut self) {
         let running = |c: &&Session| self.attached.contains_key(&c.id) && !matches!(c.state, None | Some(SessionState::Stopped));
@@ -346,7 +359,9 @@ impl HostState {
                 if let Some(info) = frame.server {
                     self.info = Some(info);
                 }
-                if let Some(mut chats) = frame.sessions {
+                let changed = (frame.changed, frame.gone);
+                let since = matches!(changed, (Some(_), _) | (_, Some(_))) && frame.sessions.is_none() && self.chats_listed;
+                if let Some(mut chats) = if since { Some(self.listed_since(changed.0, changed.1)) } else { frame.sessions } {
                     // (this machine's own host's chats listed only kept too: no head lists them from the disk now, the
                     // host does: plain_chats)
                     let _ = own_daemon;
@@ -663,6 +678,26 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_listing_of_whats_changed_is_the_whole_one_as_it_would_be() {
+        let listed = |frame: Value| DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()));
+        let chat = |id: &str, said: u32, title: &str| serde_json::json!({"id": id, "said": said, "title": title});
+        let mut host = HostState::default();
+        // (before it's said them all, what's changed is nothing to go by)
+        host.apply(listed(serde_json::json!({"op": "sessions", "changed": [chat("x", 9, "X")]})), false).unwrap();
+        assert!(host.chats.is_empty() && !host.chats_listed);
+        host.apply(listed(serde_json::json!({"op": "sessions", "sessions": [chat("c", 3, "C"), chat("b", 2, "B"), chat("a", 1, "A")]})), false).unwrap();
+        host.transcripts.entry("b".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.transcripts.entry("c".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.apply(listed(serde_json::json!({"op": "sessions", "changed": [chat("a", 5, "A2"), chat("d", 4, "D")], "gone": ["c"]})), false).unwrap();
+        let now: Vec<_> = host.chats.iter().map(|c| (c.id.as_str(), c.title.as_ref().unwrap().as_deref().unwrap())).collect();
+        assert_eq!(now, [("a", "A2"), ("d", "D"), ("b", "B")]);
+        assert!(host.transcripts.contains_key("b") && !host.transcripts.contains_key("c"), "a chat gone takes its transcript");
+        // (what the host is, alone: its chats as they were)
+        host.apply(listed(serde_json::json!({"op": "sessions", "server": {"id": "h"}})), false).unwrap();
+        assert_eq!(host.chats.len(), 3);
+    }
+
+    #[test]
     fn a_chat_says_its_resumed_only_where_its_agent_is_started_again() {
         let chat = |state: &str| -> DesktopUpdate {
             let frame = serde_json::json!({"op": "sessions", "sessions": [{"id": "c1", "state": state}, {"id": "new", "state": "stopped", "draft": true}]});
@@ -876,6 +911,13 @@ impl Transcript {
     }
 
     fn insert(&mut self, mut chunk: TranscriptChunk) {
+        // (one past the end of what's held, what came between not read: a chat grown far since it was last looked at,
+        // opened at its newest. What's older is let go of, to be read again as it's scrolled up to: kept, it would
+        // read as if nothing came between)
+        if self.held().is_some_and(|(_, end)| chunk.offset > end) {
+            self.chunks.clear();
+            self.revision = Default::default();
+        }
         // A shorter file or conflicting bytes at the same offset invalidate the old history.
         if chunk.size < self.size
             || self.chunks.values().any(|old| {

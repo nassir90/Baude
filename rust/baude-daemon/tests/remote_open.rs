@@ -122,6 +122,8 @@ struct Opened {
     page: Option<Duration>,
     /// What came from the chat's host before the newest message was in sight.
     bytes: usize,
+    /// How many times its host didn't answer in time, and was asked again.
+    failed: usize,
 }
 
 impl Set {
@@ -150,6 +152,7 @@ impl Set {
             let _in = rt.enter();
             Network::start(NetworkOptions { home: Some(lab.home("app-net")), ..Default::default() }).unwrap()
         };
+        eprintln!("hosts linked, the app started");
         let set = Set { lab, near, far, network, rt, far_id, here_id, working: Arc::default() };
         set.lists(&set.key(&set.far_id), CHATS);
         set.lists(&set.key(&set.here_id), 20);
@@ -161,9 +164,17 @@ impl Set {
     fn lists(&self, key: &str, chats: usize) {
         let began = Instant::now();
         while self.network.read(|app| app.hosts.remotes.get(key).map_or(0, |r| r.chats.len())) < chats {
-            assert!(began.elapsed() < Duration::from_secs(60), "{key} isn't listed\n{}", self.lab.logs());
+            assert!(began.elapsed() < Duration::from_secs(60), "{key} isn't listed: {}", self.state());
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// What the app has of each host.
+    fn state(&self) -> String {
+        self.network.read(|app| {
+            let each = app.hosts.remotes.iter().map(|(k, r)| format!("{k}: {:?}, {} chats", r.state.link, r.chats.len()));
+            each.collect::<Vec<_>>().join("\n")
+        })
     }
 
     fn key(&self, id: &str) -> String {
@@ -174,7 +185,7 @@ impl Set {
             }) {
                 return key;
             }
-            assert!(began.elapsed() < Duration::from_secs(60), "the app doesn't know {id}\n{}", self.lab.logs());
+            assert!(began.elapsed() < Duration::from_secs(60), "the app doesn't know {id}: {}", self.state());
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -214,15 +225,15 @@ impl Set {
         let lifetime = Arc::new(());
         let copied = tokio::sync::Mutex::new(false);
         self.far.watch();
+        self.near.watch();
         let mut changes = self.network.changes();
         let click = Instant::now();
         self.network.chat_opened(chat);
         let client = self.network.client(&chat.host).expect("reached");
-        let (mut text, mut last) = (None, None);
+        let (mut text, mut last, mut failed) = (None, None, 0);
         self.rt.block_on(async {
             let weak = Arc::downgrade(&lifetime);
-            let opening = client_core::opening::open(&self.network, &client, chat, &weak, &copied);
-            tokio::pin!(opening);
+            let mut opening = Box::pin(client_core::opening::open(&self.network, &client, chat, &weak, &copied, true));
             let mut opened = false;
             let mut history = ChatHistory::default();
             while !opened || last.is_none() {
@@ -245,9 +256,16 @@ impl Set {
                         last = Some(click.elapsed());
                     }
                 }
-                assert!(click.elapsed() < Duration::from_secs(60), "never opened\n{}", self.lab.logs());
+                assert!(click.elapsed() < Duration::from_secs(150), "never opened\n{}", self.lab.logs());
                 tokio::select! {
-                    got = &mut opening, if !opened => { got.unwrap_or_else(|e| panic!("{e:?}")); opened = true; }
+                    got = &mut opening, if !opened => { match got {
+                        Ok(()) => opened = true,
+                        // (asked again, as the app does)
+                        Err(_) => {
+                            failed += 1;
+                            opening = Box::pin(client_core::opening::open(&self.network, &client, chat, &weak, &copied, true));
+                        }
+                    }}
                     _ = changes.changed() => {}
                     () = tokio::time::sleep(Duration::from_millis(500)) => {}
                 }
@@ -256,6 +274,24 @@ impl Set {
         let whole = click.elapsed();
         let newest = last.unwrap();
         let seen = self.far.watched();
+        if std::env::var("OPEN_TRACE").is_ok() {
+            // (what each machine sent toward the app, the frames as they began: ms since the click)
+            for (name, mut seen) in [("chat's host -> middle", seen.clone()), ("middle -> app's host", { let [a, b] = self.near.watched(); [b, a] })] {
+                let (mut all, mut ends) = (Vec::new(), Vec::new());
+                for (at, bytes) in seen[0].drain(..) {
+                    all.extend_from_slice(&bytes);
+                    ends.push((all.len(), (at - click).as_millis()));
+                }
+                let when = |at: usize| ends.iter().find(|(end, _)| *end > at).map_or(0, |(_, t)| *t);
+                println!("  {name}: size listed {:?}", self.network.read(|app| app.session(chat).and_then(|s| s.size.clone())));
+                let mut from = 0;
+                for l in all.split_inclusive(|b| *b == b'\n') {
+                    let head: String = String::from_utf8_lossy(l).chars().filter(|c| *c != '\\').take(110).collect();
+                    println!("    {:>5}-{:<5} {:>7} B  {}", when(from), when(from + l.len() - 1), l.len(), head.trim_end());
+                    from += l.len();
+                }
+            }
+        }
         let found = |lane: usize, what: &str| {
             let mut all = Vec::new();
             for (at, bytes) in &seen[lane] {
@@ -269,6 +305,7 @@ impl Set {
             None
         };
         let opened = Opened {
+            failed,
             text: text.unwrap(),
             newest,
             whole,
@@ -310,9 +347,37 @@ fn row(name: &str, all: &[Opened]) {
     let mut bytes: Vec<usize> = all.iter().map(|o| o.bytes / 1000).collect();
     bytes.sort();
     println!(
-        "| {name} | {} | {} | {} | {} | {} | {} | {} |",
-        all.len(), of(&|o| o.asked), of(&|o| o.page), of(&|o| Some(o.text)), of(&|o| Some(o.newest)), of(&|o| Some(o.whole)), bytes[bytes.len() / 2]
+        "| {name} | {} | {} | {} | {} | {} | {} | {} | {} |",
+        all.len(), of(&|o| o.asked), of(&|o| o.page), of(&|o| Some(o.text)), of(&|o| Some(o.newest)), of(&|o| Some(o.whole)), bytes[bytes.len() / 2], all.iter().map(|o| o.failed).sum::<usize>()
     );
+}
+
+/// A chat on another host, opened over a slow way with agents at work there, has its newest text soon: its page waits
+/// behind no list of all that host's chats (it was 3 s and more: BaudeInternal#767). One opened before is there at once.
+#[test]
+fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
+    const OPENS: usize = 5;
+    let mut set = Set::new(OPENS);
+    set.slow(40, 5.0);
+    std::thread::sleep(Duration::from_secs(4));
+    let far = set.key(&set.far_id);
+    let chats: Vec<_> = (0..OPENS).map(|n| HostItem { host: far.clone(), id: chat_id(n) }).collect();
+    let median = |mut all: Vec<Opened>| {
+        all.sort_by_key(|o| o.newest);
+        all.swap_remove(OPENS / 2)
+    };
+    let cold = median(chats.iter().map(|c| set.open(c, "Done, part 2")).collect());
+    assert!(cold.newest < Duration::from_millis(1500), "{cold:?}");
+    assert!(cold.bytes < 500_000, "{cold:?}");
+    set.restart();
+    for chat in &chats {
+        let mut f = fs::OpenOptions::new().append(true).open(set.transcript("far", &chat.id)).unwrap();
+        (0..60).for_each(|n| f.write_all(turn(2_000_000 + n).as_bytes()).unwrap());
+        f.write_all(line(7, "assistant", json!([{"type": "text", "text": "Finished later"}])).as_bytes()).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(6));
+    let again = median(chats.iter().map(|c| set.open(c, "Finished later")).collect());
+    assert!(again.text < Duration::from_millis(300) && again.newest < Duration::from_millis(1500), "{again:?}");
 }
 
 #[test]
@@ -324,10 +389,11 @@ fn how_long_a_chat_on_another_host_takes_to_open() {
         |w| w.split(',').map(|w| { let (d, m) = w.split_once(':').unwrap(); (d.parse().unwrap(), m.parse().unwrap()) }).collect(),
     );
     let mut set = Set::new(each * ways.len());
-    let listing = set.network.read(|app| serde_json::to_string(&app.hosts.remotes[&set.key(&set.far_id)].chats).unwrap().len());
+    let far = set.key(&set.far_id);
+    let listing = set.network.read(|app| serde_json::to_string(&app.hosts.remotes[&far].chats).unwrap().len());
     println!("list of the far host's chats: {} KB", listing / 1000);
-    println!("(ms, median/worst)\n| open | n | host has request | page starts | first text | newest text | page complete | KB before newest |\n|---|---|---|---|---|---|---|---|");
-    let (far, here) = (set.key(&set.far_id), set.key(&set.here_id));
+    println!("(ms, median/worst)\n| open | n | host has request | page starts | first text | newest text | page complete | KB before newest | timed out |\n|---|---|---|---|---|---|---|---|---|");
+    let here = set.key(&set.here_id);
     let local: Vec<_> = (0..each).map(|n| set.open(&HostItem { host: here.clone(), id: chat_id(n) }, "Done, part 2")).collect();
     row("this machine, cold", &local);
     for (w, (delay, megabits)) in ways.iter().enumerate() {

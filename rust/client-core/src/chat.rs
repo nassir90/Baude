@@ -223,14 +223,17 @@ pub const TRANSCRIPT_FIRST: u64 = 128 * 1024;
 /// Where a chat's transcript is read from as it's opened (any head): one not held yet from its end, its last
 /// TRANSCRIPT_FIRST bytes (older pages read as it's scrolled up: read_chat_before); one held, from where what's held
 /// ends. Read from its start, a long chat came whole (a hundred MB) before it could be scrolled.
-pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem) -> u64 {
+/// anew: it's just been opened, at its end: one grown by more than that since is read as one not held is, not all that
+/// came between (what's held stays in sight till then).
+pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, anew: bool) -> u64 {
     let size = app
         .session(item)
         .and_then(|s| s.size.as_ref())
         .and_then(crate::wire::Integer::as_i64)
         .map_or(0, |n| n.max(0) as u64);
     let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
-    held.map_or(size.saturating_sub(TRANSCRIPT_FIRST), |(_, end)| end)
+    let newest = size.saturating_sub(TRANSCRIPT_FIRST);
+    held.map_or(newest, |(_, end)| if anew { end.max(newest) } else { end })
 }
 
 impl ChatOptions {

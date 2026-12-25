@@ -2464,7 +2464,9 @@ impl Shell {
         // one connection)
         let origin = if self.drawing_inactive { self.drawing_well } else { self.active_well() };
         let Some(showing) = self.showing.as_mut() else { return };
-        let (_, lifetime) = held_attach(&chat, 1);
+        let (panes, lifetime) = held_attach(&chat, 1);
+        // (just come in sight, and in no other pane: opened at its end)
+        let anew = panes == 1 && showing.connection == 0;
         let copied = showing.copied();
         showing.connection = connection;
         self.attached = Some(chat.clone());
@@ -2479,7 +2481,7 @@ impl Shell {
             if pending.upgrade().is_none() {
                 return Ok(());
             }
-            client_core::opening::open(&network, &client, &chat, &pending, &copied).await
+            client_core::opening::open(&network, &client, &chat, &pending, &copied, anew).await
         });
         showing.attaching = Some(cx.spawn(async move |weak, cx| {
             let error = match task.await {

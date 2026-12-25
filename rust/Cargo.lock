@@ -1074,6 +1074,7 @@ dependencies = [
  "baude-mcp",
  "baude-providers",
  "baude-telemetry",
+ "client-core",
  "daemon-core",
  "serde_json",
  "tempfile",

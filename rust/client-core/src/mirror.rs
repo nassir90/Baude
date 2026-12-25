@@ -116,11 +116,6 @@ fn load_in(root: &std::path::Path, host_id: &str, session: &str, rotated: Option
         let _ = fs::remove_file(&path);
         return None;
     }
-    // (grown far past it since: what's newest read as a chat with nothing kept is (its last TRANSCRIPT_FIRST), not
-    // all that came between)
-    if size - end > crate::chat::TRANSCRIPT_FIRST {
-        return None;
-    }
     Some((kept.offset, bytes))
 }
 
@@ -242,8 +237,8 @@ mod tests {
         assert_eq!((offset, &bytes[..]), (0, &file[..]));
         // (the transcript grown since: still good, what's newer fetched)
         assert!(load(host, "chat-1", None, file.len() as u64 + 100).is_some());
-        // (grown far past it: not put in place (its newest read as usual), but kept)
-        assert!(load(host, "chat-1", None, file.len() as u64 + crate::chat::TRANSCRIPT_FIRST + 1).is_none());
+        // (grown far past it: shown all the same till its newest comes: opening)
+        assert!(load(host, "chat-1", None, file.len() as u64 + crate::chat::TRANSCRIPT_FIRST + 1).is_some());
         assert!(load(host, "chat-1", None, file.len() as u64).is_some());
         // (rotated since: a new conversation, let go)
         assert!(load(host, "chat-1", Some(1.0), file.len() as u64).is_none());

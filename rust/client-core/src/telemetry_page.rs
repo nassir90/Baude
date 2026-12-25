@@ -1481,7 +1481,8 @@ impl Telemetry {
             hits: u64,
             seconds: f64,
         }
-        let mut lines: BTreeMap<(&'static str, String, i64), AggLine> = BTreeMap::new();
+        // (a build that says no lines has whole functions: told apart by name, not by the file and line they lack)
+        let mut lines: BTreeMap<(&'static str, String, i64, String), AggLine> = BTreeMap::new();
         for p in &self.profiles {
             let app = profile_app_str(p.app);
             if !PROFILED.contains(&app) {
@@ -1489,7 +1490,7 @@ impl Telemetry {
             }
             for x in &p.lines {
                 let line = int_i64(&x.line);
-                let k = (app, x.file.clone(), line);
+                let k = (app, x.file.clone(), line, if x.file.is_empty() { x.function.clone() } else { String::new() });
                 let got = lines.entry(k).or_insert_with(|| AggLine {
                     app,
                     file: x.file.clone(),
@@ -1518,9 +1519,14 @@ impl Telemetry {
                     .map(|f| f.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let code = x.code.as_deref().unwrap_or(&x.function);
+                let (shown, place) = if x.file.is_empty() {
+                    (code.to_owned(), x.function.clone())
+                } else {
+                    (format!("{base}:{}  {code}", x.line), format!("{}:{} ({})", x.file, x.line, x.function))
+                };
                 with(
                     plain(
-                        format!("{base}:{}  {code}", x.line),
+                        shown,
                         vec![say(
                             "telemetry.hits_seconds",
                             &[
@@ -1532,13 +1538,7 @@ impl Telemetry {
                     |mono, logo_, tip, _| {
                         *mono = true;
                         *logo_ = Some(logo(x.app));
-                        *tip = Some(format!(
-                            "{}: {}:{} ({})",
-                            app_name(x.app),
-                            x.file,
-                            x.line,
-                            x.function
-                        ));
+                        *tip = Some(format!("{}: {place}", app_name(x.app)));
                     },
                 )
             })
@@ -1893,6 +1893,40 @@ mod tests {
             assert_eq!(icon.as_ref(), Some(&logo(app)));
             assert_eq!(title, "sample.rs:5  render");
         }
+    }
+
+    /// BaudeInternal#821: a released host's profile, by function: its build says no lines.
+    #[test]
+    fn functions_without_a_line_are_told_apart_by_name() {
+        let profile = || -> TelemetryProfile {
+            serde_json::from_value(serde_json::json!({
+                "at": 50, "from": 20, "app": "host",
+                "lines": [
+                    {"file":"","line":0,"function":"daemon_core::git::status","code":null,"hits":6,"seconds":0.6},
+                    {"file":"","line":0,"function":"daemon_core::usage::read","code":null,"hits":2,"seconds":0.2}
+                ]
+            })).unwrap()
+        };
+        let mut t = Telemetry::new();
+        t.profiles = vec![profile(), profile()];
+        t.show_lines();
+        let (_, _, rows) = t.shown().into_iter().find(|(k, ..)| *k == "lines").unwrap();
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                let Row::Plain { title, values, tip, .. } = r else { panic!() };
+                (title.as_str(), values[0].as_str(), tip.clone().unwrap())
+            })
+            .collect();
+        let said = |hits: &str, seconds: &str| say("telemetry.hits_seconds", &[("hits", hits.into()), ("seconds", seconds.into())]);
+        let host = app_name("host");
+        assert_eq!(
+            shown,
+            [
+                ("daemon_core::git::status", said("12", "1.200").as_str(), format!("{host}: daemon_core::git::status")),
+                ("daemon_core::usage::read", said("4", "0.400").as_str(), format!("{host}: daemon_core::usage::read")),
+            ]
+        );
     }
 
     #[test]

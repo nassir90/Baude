@@ -1891,10 +1891,11 @@ class TelemetryHeld(Obj):
 
 
 class TelemetryLine(Obj):
-    """A line of code the line profiler timed.
+    """A line of code the line profiler timed, or a whole function where the build it runs carries no line numbers (a
+    released host's).
 
-        file (string): Its file: under the checkout, relative to it.
-        line (integer): Its line number.
+        file (string): Its file: under the checkout, relative to it; empty for a whole function.
+        line (integer): Its line number; 0 for a whole function.
         function (string): The function it's in.
         code (string or None): The line's text, stripped.
         hits (integer): Times it ran.

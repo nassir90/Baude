@@ -1454,10 +1454,10 @@ impl Shell {
                         let _ = restart::send_restart(client, &restart::pause_msg()).await;
                     });
                 }
-                // (waiting-for:other, a scene's: another host's)
-                let other = (arg.as_deref() == Some("other"))
-                    .then(|| self.network.read(|app| app.hosts.remotes.values().find(|r| r.alive() && !r.mine()).map(|r| r.key.clone())))
-                    .flatten();
+                // (waiting-for:NAME, a scene's: another host's)
+                let other = arg.as_deref().and_then(|name| {
+                    self.network.read(|app| app.hosts.remotes.values().find(|r| r.label() == Some(name)).map(|r| r.key.clone()))
+                });
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, other.unwrap_or(host), cx);
             }
             // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)

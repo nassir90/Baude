@@ -6,6 +6,8 @@
 #
 # COPY: a folder with the speech detector, the caption model and Whisper Base (a copy: never the ones you use).
 # CASES="menu-on rebuilt-on…": HOW-STATE, all of them if not given; RUNS=N, each N times. DARK=1: drawn dark.
+# INPUT=parakeet-v3 (parakeet-v2, parakeet-v3-mlx, whisper, streaming): dictated with that model, in COPY too; menu-sent:
+# Enter pressed as it's spoken into, before the restart.
 # AFTER_S=S: watched for S seconds after it's back (16; more on a busy computer). Each run of this has a home and a host
 # of its own, so several can go at once with different CASES.
 # OUT/CASE-N.log has what was in the box and whether it was listening, before and after; OUT/CASE-N.png the window after.
@@ -26,6 +28,7 @@ speech after "The carrots can stay where they are."
 # (over a minute of it, a breath between)
 for _ in 1 2 3 4 5 6; do cat "$sandbox/say.pcm"; done >"$sandbox/long.pcm"
 mkdir -p "$XDG_CONFIG_HOME/baude"
+[ -n "${INPUT:-}" ] && mkdir -p "$XDG_DATA_HOME/baude" && printf '{"output": "pocket", "input": "%s"}' "$INPUT" >"$XDG_DATA_HOME/baude/voice-default"
 bins=$sandbox/bins
 mkdir -p "$bins"
 export BAUDE_SCENE_BIN=$bins
@@ -51,7 +54,7 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
             failed) go="{\"program\":\"$bins/none\"}" ;;
             *) go="\"$how\"" ;;
         esac
-        say=say; [ "$state" = speaking ] && say=long
+        say=say; [[ $state = speaking || $state = sent ]] && say=long
         export BAUDE_SCENE_AFTER_S=$seconds
         export BAUDE_SCENE_RESTART="{\"how\":$go,\"state\":\"$state\",\"say\":\"$sandbox/$say.pcm\",\"after\":\"$sandbox/after.pcm\",\"shot\":\"$out/$name.png\",\"other\":\"$(id refactor)\"${models:+,\"models\":\"$models\"}}"
         printf '{"restart_on_rebuild": %s}' "$([ "$how" = rebuilt ] && echo true || echo false)" >"$XDG_CONFIG_HOME/baude/settings.json"

@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    access::Level,
     copy::say,
     state::{AppState, Settings},
 };
@@ -46,6 +47,10 @@ pub fn this_machine() -> String {
 pub enum Listed {
     /// Those to do something on: this machine's, and each other one reached now.
     Reached,
+    /// The reached where I may start chats (New session's).
+    MayStart,
+    /// The reached where I may run anything (a terminal's).
+    MayRun,
     /// Those whose chats the sidebar lists: the reached, and one out of reach that still has chats listed (marked
     /// not alive), so its rows can be filtered.
     WithChats,
@@ -55,6 +60,17 @@ pub enum Listed {
 /// the Settings pages' filters, the Browser's): this machine's first, then the others by name; phones (no host
 /// process to pick) and hosts gone (out of reach, nothing of theirs listed) left out.
 pub fn host_list(app: &AppState, listed: Listed) -> Vec<HostChoice> {
+    let mut out = every_host(app, listed);
+    let needs = match listed {
+        Listed::MayStart => Level::BaudeWrite,
+        Listed::MayRun => Level::HostWrite,
+        Listed::Reached | Listed::WithChats => return out,
+    };
+    out.retain(|h| crate::access::has(app, &h.remote, needs));
+    out
+}
+
+fn every_host(app: &AppState, listed: Listed) -> Vec<HostChoice> {
     let mut out = vec![];
     if let Some(here) = app.hosts.remotes.values().find(|r| r.mine()) {
         out.push(HostChoice {

@@ -40,7 +40,7 @@
     "leaderboard": "Leaderboard",
     "by_operator": "By Operator",
     "unknown_operator": "Not recorded",
-    "speaks": "This is from {$name}, an operator {$level}, not from {$owner}, whose chat it is.",
+    "speaks": "This is from {$name}, not from {$owner}, whose chat it is.",
     "no_key": "The operator's key isn't on this machine",
     "bad_picture": "A picture is a PNG or a JPEG of 256 kB at most",
     "bad_card": "The operator's card doesn't check",

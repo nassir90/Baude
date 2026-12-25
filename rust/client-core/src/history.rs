@@ -154,16 +154,32 @@ pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collecti
     latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
 }
 
+/// Which of the messages shown are somebody else's, and whose, by their place among the blocks (user_uuids: each
+/// message's, in order). Those left out are mine.
+pub fn theirs<'a>(look: &crate::sender::Look, uuids: &[Option<String>], shown: impl IntoIterator<Item = &'a ChatBlock>) -> BTreeMap<usize, crate::sender::Sender> {
+    let mut uuids = uuids.iter();
+    shown
+        .into_iter()
+        .enumerate()
+        .filter_map(|(row, block)| match block {
+            ChatBlock::User(text) => Some((row, look.theirs(uuids.next().and_then(Option::as_deref), text)?)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Which of the blocks shown are messages of yours that can be reverted, and by which uuid (user_uuids: each of yours in
-/// order, those shown the same ones however the calls between them are folded).
-pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Item = &'a ChatBlock>) -> BTreeMap<usize, String> {
+/// order, those shown the same ones however the calls between them are folded). theirs: the ones that aren't.
+pub fn revert_targets<'a>(
+    uuids: &[Option<String>],
+    theirs: &BTreeMap<usize, crate::sender::Sender>,
+    shown: impl IntoIterator<Item = &'a ChatBlock>,
+) -> BTreeMap<usize, String> {
     let visible = shown.into_iter().enumerate().filter_map(|(i, b)| match b {
-        ChatBlock::User(text) => Some((i, text)),
+        ChatBlock::User(_) => Some(i),
         _ => None,
     });
-    uuids.iter().zip(visible).filter_map(|(uuid, (row, text))| {
-        crate::sender::said_by(text).is_none().then(|| Some((row, uuid.clone()?))).flatten()
-    }).collect()
+    uuids.iter().zip(visible).filter_map(|(uuid, row)| (!theirs.contains_key(&row)).then(|| Some((row, uuid.clone()?))).flatten()).collect()
 }
 
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
@@ -995,8 +1011,13 @@ impl ChatHistory {
 
     /// Revert buttons belong to committed user rows. Grouping tools changes
     /// row indices but preserves user order, including uncommitted echoes.
-    pub fn revert_targets(&self, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, String> {
-        revert_targets(&self.user_uuids(), shown.iter().map(|b| b.as_ref()))
+    pub fn revert_targets(&self, theirs: &BTreeMap<usize, crate::sender::Sender>, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, String> {
+        revert_targets(&self.user_uuids(), theirs, shown.iter().map(|b| b.as_ref()))
+    }
+
+    /// Whose the messages shown are, where they aren't mine.
+    pub fn theirs(&self, look: &crate::sender::Look, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, crate::sender::Sender> {
+        theirs(look, &self.user_uuids(), shown.iter().map(|b| b.as_ref()))
     }
 
     pub fn has_user_turn(&self, uuid: &str) -> bool {
@@ -3090,10 +3111,11 @@ mod turn_tests {
         history.user_marks.insert(4, "mine".into());
         let shown = |h: &ChatHistory| h.blocks.iter().filter(|b| !matches!(b, ChatBlock::Reply(_)))
             .cloned().map(std::sync::Arc::new).collect::<Vec<_>>();
-        assert_eq!(history.revert_targets(&shown(&history)), BTreeMap::from([(2, "mine".into())]));
+        let mine = |h: &ChatHistory| h.revert_targets(&h.theirs(&crate::sender::Look::default(), &shown(h)), &shown(h));
+        assert_eq!(mine(&history), BTreeMap::from([(2, "mine".into())]));
         history.blocks.insert(0, ChatBlock::User("older".into()));
         history.user_marks = [(0, "old".into()), (4, "other".into()), (5, "mine".into())].into();
-        assert_eq!(history.revert_targets(&shown(&history)), BTreeMap::from([(0, "old".into()), (3, "mine".into())]));
+        assert_eq!(mine(&history), BTreeMap::from([(0, "old".into()), (3, "mine".into())]));
         assert!(history.has_user_turn("mine"));
         assert!(!history.has_user_turn("gone"));
     }

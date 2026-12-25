@@ -13,7 +13,7 @@ use std::{
 use baude_wire::{
     Message,
     types::{
-        Activate, ActivateOp, Deactivate, DeactivateOp, Link, LinkOp, Member, OutLink, ServerHost,
+        AccessReply, Activate, ActivateOp, Deactivate, DeactivateOp, Link, LinkOp, Member, OutLink, SendersOp, SendersReply, ServerHost,
         Unlink as UnlinkRequest, UnlinkOp, Where, WhereVia,
     },
 };
@@ -437,6 +437,21 @@ impl Network {
         left.open(item, &mut state.hosts);
     }
 
+    /// What I may do on every host reached, asked again: somebody may have changed it since.
+    pub fn read_levels(&self) {
+        let reached: Vec<_> = self.read(|app| app.hosts.remotes.values().filter_map(|r| Some((r.key.clone(), r.client.clone()?))).collect());
+        for (key, client) in reached {
+            self.shared.read_level(&key, client);
+        }
+    }
+
+    /// Something a host doesn't answer (presence_set), sent if it's there.
+    pub fn tell<Q: Message + Send + Sync + 'static>(&self, key: &str, request: Q) {
+        if let Some(client) = self.client(key) {
+            send(client, request);
+        }
+    }
+
     /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the
     /// chat's transcript has it.
     pub fn said(&self, host: &str, session: &str, uuid: &str, text: &str) {
@@ -448,6 +463,7 @@ impl Network {
     pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment]) {
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            remote.senders.entry(session.to_owned()).or_default().sent.insert(uuid.to_owned());
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
             entry.push_live(said_frame(uuid, text, attachments));
             self.shared.changed(&mut inner);
@@ -668,6 +684,8 @@ impl Shared {
                 remote.seen = now();
                 remote.stopping = None;
                 remote.state.link = crate::state::LinkState::Connected;
+                remote.state.level = None;
+                self.read_level(&remote.key, client.clone());
                 remote.client = Some(client);
                 remote.by_mesh = by_mesh;
                 remote.dropped = false;
@@ -696,6 +714,7 @@ impl Shared {
                 let sessions = matches!(update, DesktopUpdate::Sessions(_));
                 let mine = remote.mine();
                 let _ = remote.state.apply(update, mine);
+                self.follow_senders(remote);
                 if sessions && mine {
                     let key = remote.key.clone();
                     self.meshed(&mut inner, &key);
@@ -705,6 +724,51 @@ impl Shared {
         }
         self.offer(&inner);
         self.changed(&mut inner);
+    }
+
+    /// The records of whose each message is, of the chats open here that have changed since they were read: asked for.
+    fn follow_senders(&self, remote: &mut crate::hosts::Remote) {
+        let Some(client) = remote.client.clone() else { return };
+        let state = &mut remote.state;
+        for chat in state.chats.iter().filter(|c| state.attached.contains_key(&c.id)) {
+            let rev = chat.senders.as_ref().and_then(baude_wire::Integer::as_i64).unwrap_or(0);
+            let book = state.senders.entry(chat.id.clone()).or_default();
+            if rev == 0 || rev == book.asked {
+                continue;
+            }
+            book.asked = rev;
+            let (weak, client, key, session) = (self.me.clone(), client.clone(), remote.key.clone(), chat.id.clone());
+            rt::detach(async move {
+                let ask = SendersOp { op: Default::default(), req: None, trace: None, session: session.clone() };
+                let reply = client.call::<_, SendersReply>(&ask).await;
+                let Some(shared) = weak.upgrade() else { return };
+                let mut inner = shared.lock();
+                let Some(book) = inner.state.hosts.remotes.get_mut(&key).and_then(|r| r.state.senders.get_mut(&session)) else { return };
+                let Ok(reply) = reply else {
+                    // (asked again as its host next lists it)
+                    book.asked = book.rev;
+                    return;
+                };
+                book.rev = reply.rev.as_ref().and_then(baude_wire::Integer::as_i64).unwrap_or(rev);
+                book.by = reply.senders.iter().flatten().map(|(uuid, s)| (uuid.clone(), s.into())).collect();
+                shared.changed(&mut inner);
+            });
+        }
+    }
+
+    /// What I may do on a host, asked of it: what the pages and menus offer there follows it.
+    fn read_level(&self, key: &str, client: Client) {
+        let (weak, key) = (self.me.clone(), key.to_owned());
+        rt::detach(async move {
+            let Ok(reply) = client.call::<_, AccessReply>(&crate::access::read_msg(None, false)).await else { return };
+            let Some(shared) = weak.upgrade() else { return };
+            let mut inner = shared.lock();
+            let level = Some(reply.state.level.into());
+            if let Some(remote) = inner.state.hosts.remotes.get_mut(&key).filter(|r| r.level != level) {
+                remote.level = level;
+                shared.changed(&mut inner);
+            }
+        });
     }
 
     /// Each host's way through the mesh said to what keeps it connected, as it is now.

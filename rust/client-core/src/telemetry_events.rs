@@ -88,6 +88,8 @@ impl Recorder {
             tokens_in: None,
             commit: None,
             wire: None,
+            // (the host's to say: whose machine it is)
+            operator: None,
         });
         let n = self.queue.len();
         if n > QUEUE_MAX {

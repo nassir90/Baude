@@ -17,6 +17,7 @@ use crate::{
     desktop::{self, Dot},
     hosts::Remote,
     models::{ModelChoice, ModelChoices},
+    operators,
     state::{AppState, HostItem},
 };
 
@@ -209,11 +210,11 @@ pub fn waiting_count(app: &AppState) -> usize {
         .remotes
         .iter()
         .map(|(key, remote)| {
-            remote.inbox.iter().filter(|ask| needs_you(ask)).count()
+            remote.inbox.iter().filter(|ask| needs_you(ask) && for_me(app, ask)).count()
                 + remote
                     .chats
                     .iter()
-                    .filter(|chat| listed(chat))
+                    .filter(|chat| listed(chat) && my_chat(app, chat))
                     .filter(|chat| {
                         chat.state == Some(SessionState::Waiting)
                             || chat.asks.as_ref().is_some_and(|a| !a.is_empty())
@@ -223,6 +224,16 @@ pub fn waiting_count(app: &AppState) -> usize {
                     .count()
         })
         .sum()
+}
+
+/// Whether an ask is mine to answer: for me, or for nobody known. Others who may write can answer it in its chat.
+pub fn for_me(app: &AppState, ask: &InboxAsk) -> bool {
+    operators::mine(app, ask.for_operator.as_ref().and_then(Option::as_deref))
+}
+
+/// Whether a chat is mine, as far as anyone's said.
+fn my_chat(app: &AppState, chat: &Session) -> bool {
+    operators::mine(app, chat.operator.as_ref().and_then(Option::as_deref))
 }
 
 fn listed(chat: &Session) -> bool {
@@ -495,7 +506,7 @@ pub fn open_tab(app: &AppState, item: &HostItem) -> Option<AskRef> {
 /// The Inbox as every host says it now, narrowed by the filters.
 pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
     let mut all: Vec<AskRef> = app.hosts.remotes.iter()
-        .flat_map(|(key, remote)| remote.inbox.iter().map(move |ask| ask_ref(key, remote, ask)))
+        .flat_map(|(key, remote)| remote.inbox.iter().filter(|ask| for_me(app, ask)).map(move |ask| ask_ref(key, remote, ask)))
         .collect();
     all.sort_by(|a, b| {
         b.ask
@@ -550,7 +561,7 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
         let alive = remote.alive();
         let label = remote.label().unwrap_or(key).to_owned();
         let host = if remote.mine() { "local" } else { key.as_str() };
-        for chat in remote.chats.iter().filter(|chat| listed(chat)) {
+        for chat in remote.chats.iter().filter(|chat| listed(chat) && my_chat(app, chat)) {
             let name = desktop::chat_title(chat);
             let bot = chat
                 .bot

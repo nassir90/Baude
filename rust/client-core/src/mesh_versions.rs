@@ -8,7 +8,12 @@ use baude_wire::types::{
     Head, Info, Member, UpdateNow, UpdateNowOp, Updating,
 };
 
-use crate::{copy::say, state::AppState};
+use crate::{
+    access::Level,
+    copy::say,
+    operators::{self, Person, Roster},
+    state::AppState,
+};
 
 pub const LOOK_S: u64 = 2;
 
@@ -99,6 +104,14 @@ pub struct Machine {
     pub down: Option<String>,
     /// Where its daemon's restart stands (restart_status.rs), dim under its rows.
     pub restart: Vec<String>,
+    /// The operator it acts for.
+    pub operator: Option<String>,
+    /// It has no operator, and I'm one: This Is Mine is offered on it.
+    pub claimable: bool,
+    /// It's mine, as far as anyone's said: Update All's.
+    pub mine: bool,
+    /// What I may do on it (None: it hasn't said, or isn't reached).
+    pub level: Option<Level>,
 }
 
 impl Machine {
@@ -110,12 +123,12 @@ impl Machine {
 
     /// Update shows on it: behind, and reachable to ask.
     pub fn can_update(&self) -> bool {
-        self.behind() && self.ask.is_some()
+        self.behind() && self.can_restart()
     }
 
-    /// Restart… shows on it: a host process that's reached.
+    /// Restart… shows on it: a host process that's reached, on a machine I may do anything on.
     pub fn can_restart(&self) -> bool {
-        self.ask.is_some()
+        self.ask.is_some() && self.level.is_none_or(|l| l == Level::HostWrite)
     }
 
     /// Its rows: (title, code).
@@ -154,6 +167,7 @@ struct PeerView<'a> {
     phone: bool,
     daemon: Code,
     heads: Option<&'a [Head]>,
+    operator: Option<&'a str>,
 }
 
 /// The machines (mesh_machines): the mesh as this machine's host has it (or the first reached host that has one),
@@ -226,6 +240,10 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
             apps,
             down,
             restart,
+            claimable: peer.operator.is_none() && operators::me(app).is_some() && r.is_some_and(|r| r.alive()) && !phone,
+            mine: operators::mine(app, peer.operator),
+            operator: peer.operator.map(str::to_owned),
+            level: r.filter(|r| r.alive()).and_then(|r| r.level),
         });
     };
     let down_of = |r: Option<&crate::hosts::Remote>, listed: bool| -> Option<String> {
@@ -261,6 +279,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
                     phone: source_info.phone == Some(true),
                     daemon: code_of_info(source_info),
                     heads: source_info.heads.as_deref(),
+                    operator: source_info.operator.as_ref().and_then(Option::as_deref),
                 },
                 r,
                 down,
@@ -281,6 +300,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
                     phone: member.dial == Some(false),
                     daemon: code_of_member(member),
                     heads: member.heads.as_deref(),
+                    operator: member.operator.as_ref().and_then(Option::as_deref),
                 },
                 r,
                 down,
@@ -304,6 +324,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
                 phone: info.phone == Some(true),
                 daemon: code_of_info(info),
                 heads: info.heads.as_deref(),
+                operator: info.operator.as_ref().and_then(Option::as_deref),
             },
             None => PeerView {
                 id: hid,
@@ -311,6 +332,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
                 phone: false,
                 daemon: Code::default(),
                 heads: None,
+                operator: None,
             },
         };
         add(peer, Some(r), down, &mut out, &mut seen);
@@ -334,6 +356,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
                 phone: false,
                 daemon: Code::default(),
                 heads: None,
+                operator: None,
             },
             None,
             down,
@@ -363,6 +386,12 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
         (commit.to_owned(), made)
     });
     Some((newest, out))
+}
+
+/// The machines under whose they are: mine first, then each other operator's, then those with none. None in the first
+/// place of each: no operator.
+pub fn grouped(app: &AppState, machines: Vec<Machine>) -> Vec<(Option<Person>, Vec<Machine>)> {
+    operators::grouped(&Roster::read(app), machines, |m| m.operator.clone())
 }
 
 /// Where a code stands against the newest: (kind, what's said): "newest" (dim), "behind"/"older" (warning),

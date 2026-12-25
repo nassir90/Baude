@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
+    access::{self, Level, Shared},
     copy::say,
     state::{AppState, HostItem, Settings},
     wire::types::SessionState,
@@ -77,6 +78,12 @@ pub struct RowFacts {
     pub taken_up: bool,
     /// Listed at the top level, not under another chat.
     pub top: bool,
+    /// What I may do with it; and whether I may share it, archive it and trash it (mine, or its host's mine to run).
+    pub can: Shared,
+    pub keeps: bool,
+    /// What I may do on its host.
+    pub starts: bool,
+    pub runs: bool,
     /// Its model can be a Bot: one whose program is told who it is and given a Bot's tools.
     pub model_can_be_bot: bool,
     /// The ops its host takes (a host naming none takes them all).
@@ -101,6 +108,10 @@ impl RowFacts {
             child_clock: chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some),
             taken_up: chat.taken_up != Some(false),
             top: depth == 0,
+            can: access::can(chat),
+            keeps: crate::operators::mine(app, chat.operator.as_ref().and_then(Option::as_deref)) || access::has(app, &item.host, Level::HostWrite),
+            starts: access::has(app, &item.host, Level::BaudeWrite),
+            runs: access::has(app, &item.host, Level::HostWrite),
             // (claude's, codex's: not Apple's or a local MLX model)
             model_can_be_bot: match model.as_deref() {
                 None => true,
@@ -117,7 +128,7 @@ impl RowFacts {
     }
 
     fn can_be_bot(&self) -> bool {
-        self.alive && self.takes("bot") && (self.bot.is_some() || self.model_can_be_bot)
+        self.alive && self.runs && self.takes("bot") && (self.bot.is_some() || self.model_can_be_bot)
     }
 }
 
@@ -174,14 +185,25 @@ pub fn menu(facts: &RowFacts, groups: Vec<Vec<Entry>>, cut: usize) -> Vec<Vec<En
         // (its host not there: only not listed here till it's back)
         return vec![vec![move_to, item("common.delete", RowAction::Hide, true)]];
     }
+    if facts.can < Shared::Write {
+        // (another's, shared to read or to ask: nothing of it is mine to change)
+        let mut out = vec![];
+        if facts.starts {
+            out.push(vec![item("sidebar.new_session", RowAction::NewSession, true)]);
+        }
+        if facts.keeps && facts.taken_up {
+            out.push(vec![item("file_view.share", RowAction::Access, true)]);
+        }
+        return out;
+    }
     let archive = Entry::Item {
         label: say(if facts.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]),
         action: if facts.archived { RowAction::Unarchive } else { RowAction::Archive },
         enabled: !facts.busy,
     };
     let mut moves = vec![move_to];
-    if facts.taken_up {
-        moves.push(item("access.title", RowAction::Access, true));
+    if facts.taken_up && facts.keeps {
+        moves.push(item("file_view.share", RowAction::Access, true));
     }
     if facts.busy {
         moves.push(item("common.stop", RowAction::Stop, true));
@@ -215,10 +237,15 @@ pub fn menu(facts: &RowFacts, groups: Vec<Vec<Entry>>, cut: usize) -> Vec<Vec<En
             ]);
         }
         out.push(moves);
-        out.push(vec![archive, item("trash.move", RowAction::Trash, true)]);
+        if facts.keeps {
+            out.push(vec![archive, item("trash.move", RowAction::Trash, true)]);
+        }
     } else {
         // (a chat's, in the sections a Bot's has: what it makes | where it lives and who runs it | keeping it or not)
-        let mut make = vec![item("sidebar.new_session", RowAction::NewSession, true), item("common.rename", RowAction::Rename, true)];
+        let mut make = vec![item("common.rename", RowAction::Rename, true)];
+        if facts.starts {
+            make.insert(0, item("sidebar.new_session", RowAction::NewSession, true));
+        }
         if facts.can_be_bot() && (facts.top || (facts.bot_of && !facts.archived)) {
             make.push(item("bot_settings.promote", RowAction::BotSettings, true));
         }
@@ -228,9 +255,13 @@ pub fn menu(facts: &RowFacts, groups: Vec<Vec<Entry>>, cut: usize) -> Vec<Vec<En
         if facts.child_clock {
             keep.push(item("sidebar.persist", RowAction::Persist, true));
         }
-        keep.push(archive);
-        keep.push(item("trash.move", RowAction::Trash, true));
-        out.push(keep);
+        if facts.keeps {
+            keep.push(archive);
+            keep.push(item("trash.move", RowAction::Trash, true));
+        }
+        if !keep.is_empty() {
+            out.push(keep);
+        }
     }
     out
 }
@@ -511,6 +542,10 @@ mod tests {
             child_clock: false,
             taken_up: true,
             top: true,
+            can: Shared::Write,
+            keeps: true,
+            starts: true,
+            runs: true,
             model_can_be_bot: true,
             ops: None,
         }
@@ -573,6 +608,20 @@ mod tests {
         // (a Bot on a host that doesn't take bot: a chat's menu, without Promote)
         let no_bots = RowFacts { bot: Some("B".into()), ops: Some(vec![]), ..facts() };
         assert_eq!(actions(&menu(&no_bots, vec![], 0))[0], vec![NewSession, Rename]);
+    }
+
+    #[test]
+    fn given_somebody_elses_chat_when_its_menu_opens_then_only_what_i_may_do_is_there() {
+        use RowAction::*;
+        let sub = || MoveToGroup("▸".into());
+        // (shared with me to read, on a host I may start nothing on: nothing)
+        let read = RowFacts { can: Shared::Read, keeps: false, starts: false, runs: false, ..facts() };
+        assert!(menu(&read, vec![], 0).is_empty());
+        let ask = RowFacts { can: Shared::Ask, starts: true, ..read.clone() };
+        assert_eq!(actions(&menu(&ask, vec![], 0)), vec![vec![NewSession]]);
+        // (to write: named and stopped, but not shared on, archived, trashed or made a Bot)
+        let write = RowFacts { can: Shared::Write, busy: true, ..ask };
+        assert_eq!(actions(&menu(&write, vec![], 0)), vec![vec![NewSession, Rename], vec![sub(), Stop]]);
     }
 
     #[test]

@@ -385,6 +385,10 @@ impl ChatFind {
             scroll_page(inside, by);
             moved = inside.offset() != was;
         }
+        // (and across it, where its lines don't wrap)
+        if let Some(inside) = &spot.inside {
+            moved |= gpui_kit::inner_scroll::reveal_across(inside, spot.bounds);
+        }
         if !moved && let Some(by) = away(spot.bounds, view) {
             self.scroller.by(by);
             moved = true;

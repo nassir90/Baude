@@ -86,9 +86,12 @@ impl Shelf {
             }
         }
         if !found.is_empty() {
-            let mut mine = self.pages.get(&by).cloned().unwrap_or_default();
-            mine.extend(found.iter().cloned());
-            self.keep(by, mine)?;
+            let before = self.pages.get(&by).cloned().unwrap_or_default();
+            if let Err(why) = self.keep(by, [&before[..], &found].concat()) {
+                // (still theirs: found again another time)
+                self.pages.insert(by, before);
+                return Err(why);
+            }
         }
         for (path, _lock) in over {
             let _ = std::fs::remove_file(&path);
@@ -104,7 +107,8 @@ impl Shelf {
     }
 }
 
-/// The lock beside a file, or None: the app it's of is running.
+/// The lock beside a file, or None: the app it's of is running (or only just isn't: a program it was starting right
+/// then has the lock too, till that's started, so None is asked again).
 fn lock(path: &Path) -> io::Result<Option<File>> {
     let file = OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("lock"))?;
     match file.try_lock() {
@@ -152,6 +156,18 @@ mod tests {
         vec![page]
     }
 
+    /// What a run that's over left. (Its lock may be held a moment more: by any program another test is starting.)
+    fn left(shelf: &mut Shelf, by: u64) -> Vec<Unsaved> {
+        let over = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let pages = shelf.take(by).unwrap();
+            if !pages.is_empty() || std::time::Instant::now() > over {
+                return pages;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// Pages kept are the next run's, once: not while the app that has them runs, nor lost by either's order.
     #[test]
     fn unsaved_pages_go_from_one_run_to_the_next() {
@@ -166,20 +182,24 @@ mod tests {
         // (one of its views' is saved: only the other's is left)
         first.keep(1, Vec::new()).unwrap();
         drop(first);
-        assert_eq!(second.take(1).unwrap(), page("b"));
+        assert_eq!(left(&mut second, 1), page("b"));
         assert!(second.take(1).unwrap().is_empty());
         drop(second);
         let mut third = Shelf::new(dir.path(), "3");
-        assert_eq!(third.take(7).unwrap(), [page("c"), page("b")].concat());
+        assert_eq!(left(&mut third, 7), [page("c"), page("b")].concat());
         // (and it's over before it's saved them: still there)
         drop(third);
         let mut fourth = Shelf::new(dir.path(), "4");
-        assert_eq!(fourth.take(1).unwrap().len(), 2);
+        assert_eq!(left(&mut fourth, 1).len(), 2);
         fourth.keep(1, Vec::new()).unwrap();
         assert!(!fourth.own.exists());
         drop(fourth);
-        assert!(Shelf::new(dir.path(), "5").take(1).unwrap().is_empty());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing left behind");
+        let mut fifth = Shelf::new(dir.path(), "5");
+        let over = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::fs::read_dir(dir.path()).unwrap().count() > 0 {
+            assert!(std::time::Instant::now() < over, "nothing left behind");
+            assert!(fifth.take(1).unwrap().is_empty());
+        }
     }
 
     /// A file that can't be read is left where it is, and what's written is its owner's alone to read.

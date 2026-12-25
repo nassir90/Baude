@@ -45,13 +45,6 @@ pub(in crate::shell) fn pane(shell: &mut Shell, cx: &mut Context<Shell>) -> Enti
     pane
 }
 
-/// What's written in the Memory page saved now (the app quitting).
-pub fn stop(state: &State, cx: &mut gpui::App) {
-    if let Some(pane) = state.pane.clone() {
-        pane.update(cx, |p, cx| p.stop(cx));
-    }
-}
-
 pub fn render(
     shell: &mut Shell,
     skin: &Rc<Skin>,

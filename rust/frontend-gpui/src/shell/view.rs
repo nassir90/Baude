@@ -3912,9 +3912,6 @@ pub(super) fn transcript_item_beside(
         ChatBlock::Reply(text) => {
             let decorated = artifact_links(text, &asks.publications);
             let text = decorated.as_ref();
-            let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                markdown_as((id, key).into(), md, window, cx).into_any_element()
-            };
             // (in the skin's reply font where it names one: Claude's replies in its serif, as claude.ai sets them)
             let reply_font = skin.font("reply");
             // (the files it links shown with it, its text then drawn a piece at a time: linked_media)
@@ -3925,22 +3922,19 @@ pub(super) fn transcript_item_beside(
                 shell,
                 &mut |n, piece, cx| {
                     let key = frontend_gpui::ui::hash(&(key, n)) as usize;
-                    let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                        markdown_as((id, key).into(), md, window, cx).into_any_element()
-                    };
-                    super::side_panel::signal::reply(piece, key, shell, metrics, None, &draw, window, cx)
-                        .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
+                    let names = super::side_panel::signal::names(piece, shell, cx);
+                    markdown_as(("reply", key).into(), piece, window, cx).names(names).into_any_element()
                 },
                 cx,
             );
-            if let Some(pieces) = pieces {
-                column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
-            } else {
-                match super::side_panel::signal::reply(text, key, shell, metrics, None, &draw, window, cx) {
-                    Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
-                    None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
+            let said = match pieces {
+                Some(pieces) => pieces.into_any_element(),
+                None => {
+                    let names = super::side_panel::signal::names(text, shell, cx);
+                    markdown("reply", text, window, cx).names(names).into_any_element()
                 }
-            }
+            };
+            column().when_some(reply_font, |el, f| el.font_family(f)).child(said)
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
         ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),

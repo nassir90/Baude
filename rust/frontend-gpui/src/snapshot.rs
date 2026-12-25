@@ -21,8 +21,8 @@ pub fn to(path: String) -> Result<PathBuf, String> {
     }
     // (till it quits: its window's never on the screen, so macOS would have it all but stop half a minute on, a long
     // scene's clicks with it)
-    #[cfg(target_os = "macos")]
-    std::mem::forget(crate::emission::unseen::Awake::new("its window is being drawn to a file"));
+    #[cfg(all(target_os = "macos", feature = "snapshot"))]
+    std::mem::forget(crate::emission::Awake::new("its window is being drawn to a file"));
     Ok(path.into())
 }
 

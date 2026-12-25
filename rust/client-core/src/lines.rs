@@ -131,7 +131,7 @@ impl Drop for Server {
             task.abort();
         }
         #[cfg(unix)]
-        if socket_id(&self.path).ok() == Some(self.identity) {
+        if self.in_place() {
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -143,6 +143,14 @@ const MOST: u64 = 1 << 22;
 impl Server {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the socket at its path is still this one's (another process may have put its own there).
+    pub fn in_place(&self) -> bool {
+        #[cfg(unix)]
+        return socket_id(&self.path).ok() == Some(self.identity);
+        #[cfg(not(unix))]
+        true
     }
 
     /// path served (a socket left there by a process that's gone replaced), each request sent to asked.

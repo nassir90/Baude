@@ -477,6 +477,11 @@ impl Session {
         write_json_indented(&session_file(dir, self.session_id()), &self.meta)
     }
 
+    /// Whether its agent has been given anything: not a new chat, nor one whose first message still waits in its queue.
+    pub(crate) fn begun(&self, dir: &Path) -> bool {
+        !self.meta.draft && (self.busy || self.transcript(dir).is_some())
+    }
+
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
         self.transcript_finder(dir).find()
     }

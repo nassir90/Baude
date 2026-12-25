@@ -28,10 +28,12 @@ impl Shell {
 
     /// The header's entries: every model the hosts offer, the chat's own first (frame.models: offered, its host
     /// first); in a chat already going, one that runs on another program than its own greyed (its host won't carry
-    /// the conversation on with it). Not in a Bot: its host rotates it onto the model picked, its conversation kept
+    /// the conversation on with it); one whose first message still waits for its subscription isn't. Not in a Bot: its host rotates it onto the model picked, its conversation kept
     /// as a past thread.
     pub(super) fn header_model_entries(&self) -> Vec<Entry> {
-        let going = self.chat_going() && !client_core::side_panel::is_bot(self.current());
+        let going = self.chat_going()
+            && !client_core::side_panel::is_bot(self.current())
+            && !self.current().is_some_and(client_core::chat::untold);
         // (a going chat's own model, or the default it runs: never one picked earlier for a new session)
         let own = if going {
             self.current().and_then(|c| c.model.clone().flatten()).or_else(|| self.frame.models.default.clone())

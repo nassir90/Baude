@@ -12,7 +12,9 @@ pub mod host;
 mod profile_menu;
 mod asks;
 #[cfg(target_os = "macos")]
-pub(crate) mod unseen;
+mod unseen;
+#[cfg(all(target_os = "macos", feature = "snapshot"))]
+pub use unseen::Awake;
 #[cfg(target_os = "linux")]
 mod x11;
 

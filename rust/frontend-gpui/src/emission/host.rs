@@ -1,5 +1,5 @@
 //! A Bot's browser in Baude's own process (macOS; GTK's emission_host.rs): its host process asks
-//! Baude first ("home", the profile socket the daemon calls before it starts an Emission of its own: emission.rs
+//! Baude first (the first of those running here: "home", the profile socket the daemon calls before it starts an Emission of its own: emission.rs
 //! call_bot), and Baude takes the Bot's browser over: an Emission that has its profile, idle, is asked to go (its tabs
 //! written down), its profile locked here, and its pages made in Baude's window (WKWebView, through wry), its socket
 //! served here, so the Bot's tools drive it as before. The Browser page then shows its pages themselves, native,
@@ -16,7 +16,7 @@ use std::{
 use client_core::{
     emission::{
         AGENT_IDLE_S,
-        profiles::{HostWindows, bot_profile, can_host, call, lock_profile, profile_socket, profiles, unlock_profile},
+        profiles::{AtHome, HostWindows, bot_profile, can_host, call, lock_profile, profile_socket, profiles, unlock_profile},
         protocol::{InfoReply, OkReply},
     },
     lines::{self, Asked},
@@ -29,6 +29,8 @@ use super::EmissionView;
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// A browser let go of, or that couldn't be taken, isn't asked for again for this long.
 const COOL: Duration = Duration::from_secs(15);
+/// How often it's looked whether the home socket is served here, and can be if it isn't (another Baude has it).
+const HOME_AGAIN: Duration = Duration::from_secs(5);
 /// A Browser page that asked for a Bot's browser (want) doesn't ask again for this long.
 const WANT_AGAIN: Duration = Duration::from_secs(2);
 
@@ -41,7 +43,9 @@ pub struct Here {
 
 struct Service {
     _quit: gpui::Subscription,
-    _socket: lines::Server,
+    /// None: another Baude has it (or it couldn't be made). Bots' browsers are still shown here, as their pages ask.
+    home: Option<AtHome>,
+    _keep_home: gpui::Task<()>,
     _requests: gpui::Task<()>,
     _idle: gpui::Task<()>,
 }
@@ -106,11 +110,25 @@ pub fn start(window: AnyWindowHandle, ours: impl Fn(&str) -> bool + 'static, cx:
     WINDOWS.with_borrow_mut(|windows| windows.register(shell, || serve(cx)));
 }
 
-fn serve(cx: &mut App) -> Option<Service> {
-    let path = profile_socket("home").ok()?;
+fn serve(cx: &mut App) -> Service {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
-    let socket = lines::Server::listen(path, "baude-home", tx)
-        .map_err(|why| eprintln!("baude: Emission's home socket: {why}")).ok()?;
+    let mut said = None;
+    let mut keep = move |home: &mut Option<AtHome>| {
+        let kept = profile_socket("home").and_then(|path| AtHome::keep(home, &path, &tx));
+        let why = kept.err().map(|why| why.to_string());
+        if let Some(why) = why.as_ref().filter(|_| why != said) {
+            eprintln!("baude: Emission's home socket: {why}");
+        }
+        said = why;
+    };
+    let mut home = None;
+    keep(&mut home);
+    let keep_home = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(HOME_AGAIN).await;
+            WINDOWS.with_borrow_mut(|windows| windows.service().map(|service| keep(&mut service.home)));
+        }
+    });
     let requests = cx.spawn(async move |cx| {
         while let Some(asked) = rx.recv().await {
             take(asked, cx);
@@ -140,7 +158,7 @@ fn serve(cx: &mut App) -> Option<Service> {
         }
         async {}
     });
-    Some(Service { _quit: quit, _socket: socket, _requests: requests, _idle: idle })
+    Service { _quit: quit, home, _keep_home: keep_home, _requests: requests, _idle: idle }
 }
 
 /// host {bot, name}: the Bot's browser taken over and hosted here; answered once it's ready (or why it isn't).

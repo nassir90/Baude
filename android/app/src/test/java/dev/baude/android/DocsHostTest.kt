@@ -1,0 +1,182 @@
+package dev.baude.android
+
+import androidx.test.core.app.ApplicationProvider
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+
+/** A Bot's pages against a host that goes and comes back (BaudeInternal#719). The host here keeps pages and what you've
+ * seen of them as the real one does (daemon-core's docs.rs): a change to review is one its page has and seen hasn't. */
+@RunWith(RobolectricTestRunner::class)
+class DocsHostTest {
+    private val pages = sortedMapOf<String, String>()
+    private val seen = sortedMapOf<String, String>()
+    private var up = true
+    private var refuseWrites = 0
+    private val sid = UUID.randomUUID().toString()
+
+    @Before fun app() { Mesh.app = ApplicationProvider.getApplicationContext() }
+
+    private fun moves() = pages.keys.filter { it !in seen }
+        .mapNotNull { to -> seen.keys.firstOrNull { it !in pages && seen[it] == pages[to] }?.let { to to it } }.toMap()
+
+    private fun change(name: String): String? = when {
+        name in moves() -> "moved"
+        name in pages && name !in seen -> "added"
+        name !in pages && name in seen -> "removed"
+        pages[name] != seen[name] -> "edited"
+        else -> null
+    }
+
+    private fun page(name: String): JSONObject {
+        val from = moves()[name]
+        return JSONObject().put("op", "bot_docs").put("path", name).put("text", pages[name].orEmpty())
+            .put("seen", seen[from ?: name].orEmpty()).put("change", change(name) ?: JSONObject.NULL)
+            .put("from", from ?: JSONObject.NULL).put("revision", "${pages[name]}|${seen[name]}|$from".hashCode().toString())
+    }
+
+    private fun answer(m: JSONObject): JSONObject {
+        val no = JSONObject().put("op", "error").put("error", "no")
+        if (!up) return no
+        val name = m.optString("path")
+        when (m.getString("action")) {
+            "list" -> {
+                val changes = JSONObject()
+                val moved = moves().values
+                for (n in pages.keys + seen.keys) if (n !in moved) change(n)?.let { changes.put(n, it) }
+                return JSONObject().put("op", "bot_docs").put("changes", changes).put("entries",
+                    JSONArray(pages.keys.map { JSONObject().put("path", it).put("directory", false) }))
+            }
+            "read" -> return if (m.optBoolean("review")) page(name)
+                else pages[name]?.let { JSONObject().put("op", "bot_docs").put("text", it) } ?: no
+            "write" -> {
+                if (refuseWrites > 0) { refuseWrites--; return no }
+                val was = m.optString("was")
+                val now = pages[name]
+                if (now == null && was.isNotEmpty()) return no
+                pages[name] = mergeDocument(was, m.getString("text"), now.orEmpty()) ?: return no
+                return JSONObject().put("op", "bot_docs").put("text", pages[name])
+            }
+            else -> {
+                if (m.optString("revision") != page(name).getString("revision")) return no
+                val kind = change(name)
+                if (m.has("decision")) {
+                    if (kind == "added") if (m.getBoolean("decision")) seen[name] = pages[name]!! else pages.remove(name)
+                    else return no
+                } else {
+                    if (kind != null && kind != "edited") return no
+                    pages[name] = m.getString("text")
+                    seen[name] = m.getString("seen")
+                }
+                return page(name)
+            }
+        }
+    }
+
+    private fun state() = DocsState("h", sid) { msg, answered -> val r = answer(msg); Mesh.post { answered(r) } }
+
+    /** What's asked, answered and made one off the main thread, all done. */
+    private fun settled(d: DocsState) {
+        repeat(40) { Thread.sleep(5); shadowOf(android.os.Looper.getMainLooper()).idle() }
+        assertEquals(false, d.current?.saving ?: false)
+    }
+
+    private fun opened(d: DocsState, page: String) { d.list(); settled(d); d.open(page) {}; settled(d) }
+
+    private fun type(d: DocsState, text: String) { d.edit(text); d.save {}; settled(d) }
+
+    private fun both(name: String, text: String) { pages[name] = text; seen[name] = text }
+
+    @Test fun whatsTypedOfflineIsListedOpenedAndSentOnceItsBack() {
+        both("Plan.md", "one")
+        both("Work/Notes.md", "a")
+        val d = state()
+        opened(d, "Plan")
+        up = false
+        type(d, "one\ntwo")
+        // (the app started again, its host still away)
+        val again = state()
+        assertEquals(listOf("Home", "Plan"), again.pages)
+        again.open("Plan") {}
+        settled(again)
+        assertEquals("one\ntwo", again.current?.text)
+        assertEquals(true, again.current?.ready)
+        // (and once more, the page not opened)
+        val third = state()
+        up = true
+        third.sendDrafts {}
+        settled(third)
+        assertEquals("one\ntwo", pages["Plan.md"])
+        assertEquals("one\ntwo", seen["Plan.md"])
+        assertEquals(listOf("Home"), state().pages.ifEmpty { listOf("Home") })
+    }
+
+    @Test fun aPageThatConflictsWaitsAndTheOthersAreSent() {
+        both("A.md", "a"); both("B.md", "b")
+        val d = state()
+        opened(d, "A")
+        up = false
+        type(d, "mine")
+        d.open("B") {}
+        settled(d)
+        up = true
+        pages["A.md"] = "host"
+        d.sendDrafts {}
+        settled(d)
+        assertEquals("host", pages["A.md"])
+        d.open("A") {}
+        settled(d)
+        assertNotNull(d.current?.conflict)
+        d.choose(true) {}
+        settled(d)
+        assertEquals("mine", pages["A.md"])
+    }
+
+    @Test fun aRemovedPagePutBackIsNoChangeToReview() {
+        for (known in listOf(true, false)) {
+            both("Plan.md", "one")
+            val d = state()
+            opened(d, "Plan")
+            pages.remove("Plan.md")
+            if (!known) seen.remove("Plan.md")
+            type(d, "one\nmine")
+            assertEquals("removed", d.current?.conflict?.change)
+            d.choose(true) {}
+            settled(d)
+            assertEquals("one\nmine", pages["Plan.md"])
+            assertNull("known: $known", change("Plan.md"))
+            assertNull(d.current?.change)
+        }
+    }
+
+    @Test fun aFoldersPageThatDoesntSaveIsntSaidRemoved() {
+        both("Work/Notes.md", "a")
+        val d = state()
+        opened(d, "Work")
+        refuseWrites = 1
+        type(d, "# Work")
+        assertNull(d.current?.conflict)
+        assertEquals("# Work", pages["Work.md"])
+        assertNull(change("Work.md"))
+    }
+
+    @Test fun aPageMovedAndChangedSaysWhere() {
+        both("Plan.md", "# Plan\none\ntwo\nthree")
+        both("Other.md", "x")
+        val d = state()
+        opened(d, "Plan")
+        pages.remove("Plan.md")
+        pages["Added.md"] = "nothing like it"
+        pages["Work/Plan.md"] = "# Plan\none\ntwo\n3"
+        type(d, "# Plan\none\ntwo\nthree\nmine")
+        assertEquals("Work/Plan.md", d.current?.conflict?.movedTo)
+    }
+}

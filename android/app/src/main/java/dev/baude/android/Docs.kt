@@ -218,7 +218,8 @@ class DocPageState {
 }
 
 /** The docs listing and each opened page's accepted text and revision. */
-class DocsState(val hostId: String, val sid: String) {
+class DocsState(val hostId: String, val sid: String,
+                private val request: (JSONObject, (JSONObject) -> Unit) -> Unit = { msg, answered -> Mesh.ask(hostId, msg, answered) }) {
     var pages by mutableStateOf<List<String>>(emptyList())
     var files by mutableStateOf<Set<String>>(emptySet())
     var marks by mutableStateOf<Map<String, String>>(emptyMap())
@@ -278,14 +279,17 @@ class DocsState(val hostId: String, val sid: String) {
     val current get() = doc?.let(opened::get)
 
     private fun ask(msg: JSONObject, answered: (JSONObject) -> Unit) =
-        Mesh.ask(hostId, msg.put("op", "bot_docs").put("session", sid), answered)
+        request(msg.put("op", "bot_docs").put("session", sid), answered)
 
     fun list(fallback: Boolean = true, then: () -> Unit = {}) {
         val asked = ++listing
         val msg = JSONObject().put("action", "list")
         if (fallback) msg.put("review", true)
         ask(msg) { r ->
-            if (asked != listing) return@ask
+            if (asked != listing) { // (asked again since: that answer's the one shown)
+                if (r.optJSONObject("changes") != null) review = true
+                return@ask if (r.optString("op") == "bot_docs") then() else Unit
+            }
             if (r.optString("op") != "bot_docs") {
                 if (fallback) list(false, then)
                 return@ask

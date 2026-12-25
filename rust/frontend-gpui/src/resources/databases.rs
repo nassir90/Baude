@@ -102,6 +102,27 @@ impl DbView {
     pub fn has_cards(&self) -> bool {
         !self.cards.is_empty()
     }
+
+    /// dep isn't on the host: shown in the diagram's place, what was read before (its pickers, cards and rows) gone.
+    fn lacks(&mut self, dep: Dep) {
+        self.missing = Some(Box::new(dep));
+        // (nor what's still being read shown over it)
+        self.generation += 1;
+        self.rows_generation += 1;
+        self.servers.clear();
+        self.dbs.clear();
+        (self.server, self.database, self.selected, self.pending) = (None, None, None, None);
+        self.tables.clear();
+        self.links_all.clear();
+        self.spaces.clear();
+        self.cards.clear();
+        self.links.clear();
+        self.matches.clear();
+        self.match_at = None;
+        self.mark_column = None;
+        self.summary.clear();
+        (self.rows, self.rows_open) = (None, false);
+    }
 }
 
 pub trait DatabasesOps: ResCore {
@@ -203,12 +224,15 @@ pub trait DatabasesOps: ResCore {
             return;
         }
         let Some((host, generation)) = self.views().databases.as_ref().map(|d| (d.host.clone(), d.generation)) else { return };
+        // (asked again: what was missing goes, for what's said meanwhile to be seen)
+        if let Some(d) = self.views_mut().databases.as_mut() {
+            d.missing = None;
+        }
         let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
         if let Some(d) = self.views_mut().databases.as_mut() {
             d.status = say("databases.looking_for_servers", &[]);
-            d.missing = None;
         }
         let task = self.res_runtime().spawn(async move { client.call_or_error::<_, DatabasesReply>(&db_view::servers()).await });
         cx.spawn(async move |weak, cx| {
@@ -223,9 +247,9 @@ pub trait DatabasesOps: ResCore {
                     Ok(Err(e)) => return this.db_say(e.to_string(), cx),
                     Err(e) => return this.db_say(e.to_string(), cx),
                 };
-                if r.missing.is_some() {
+                if let Some(dep) = r.missing {
                     if let Some(d) = this.views_mut().databases.as_mut() {
-                        d.missing = r.missing.map(Box::new);
+                        d.lacks(dep);
                     }
                     return this.db_say(String::new(), cx);
                 }

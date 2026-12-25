@@ -50,7 +50,7 @@ fun MissingDep(dep: Msg.Dep, feature: String, again: () -> Unit) {
             SelectionContainer(Modifier.weight(1f, fill = false)) { Text(fix, style = Type.mono, color = c.fg) }
             IconButton(Adwaita.EditCopy, Wording.Common.copy) {
                 clip.setText(AnnotatedString(fix))
-                toast(Wording.Kube.copiedTryAgain)
+                toast(Wording.Deps.copiedTryAgain)
             }
         } else if (!link.isNullOrBlank()) Button(Wording.Deps.installPage) { try { uri.openUri(link) } catch (_: Exception) {} }
         Button(Wording.Common.tryAgain) { again() }

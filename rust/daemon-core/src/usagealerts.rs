@@ -131,7 +131,7 @@ pub(crate) fn look(server: &mut Server) {
     alerts.dismissed.retain(|d| d.2.is_none_or(|r| r as f64 > at));
     if alerts.items != items {
         alerts.items = items;
-        server.info_dirty = true;
+        server.info_dirty.set();
     }
 }
 

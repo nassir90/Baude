@@ -128,7 +128,7 @@ fn give(server: &mut Server, sid: &str) {
         }
         return give(server, sid);
     }
-    if server.stopped
+    if server.stopped.is_set()
         || s.deleting.is_some()
         || s.meta.archived
         || s.busy

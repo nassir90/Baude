@@ -13,6 +13,8 @@ pub mod host;
 mod profile_menu;
 mod asks;
 #[cfg(target_os = "macos")]
+mod edit;
+#[cfg(target_os = "macos")]
 mod unseen;
 #[cfg(all(target_os = "macos", feature = "snapshot"))]
 pub use unseen::Awake;
@@ -157,6 +159,8 @@ pub struct Model {
     /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
     /// place till nothing's over it.
     covered: Cell<bool>,
+    /// Its window's focus while the page has the keys (edit.rs).
+    focus: gpui::FocusHandle,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -208,6 +212,15 @@ pub struct Model {
 
 pub fn run(launch: Launch) -> ExitCode {
     crate::log_to_stderr();
+    // (a Bot's, started by Copy Sign-ins, has that thread's signals: macOS blocks them on its background ones, and it
+    // stayed when told to stop)
+    #[cfg(unix)]
+    // SAFETY: an empty set of this thread's own; no others are running yet.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
     let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
@@ -615,6 +628,7 @@ impl Model {
             hosted,
             hidden: Cell::new(false),
             covered: Cell::new(false),
+            focus: cx.focus_handle(),
             unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
@@ -884,7 +898,18 @@ impl Model {
                     }
                     wry::NewWindowResponse::Deny
                 });
-            let completed = move |url: String, path: Option<std::path::PathBuf>, ok: bool| {
+            // (where each download under way was put, by its address: WebKit doesn't say once it's done, so on a Mac
+            // nothing was ever said of one. Two of one address at once can be said in each other's place: the address
+            // is all there is to tell them by)
+            let going: Rc<RefCell<Vec<(String, PathBuf)>>> = Rc::default();
+            #[cfg(not(target_os = "linux"))]
+            let put = Rc::clone(&going);
+            let completed = move |url: String, path: Option<PathBuf>, ok: bool| {
+                let kept = {
+                    let mut going = going.borrow_mut();
+                    going.iter().position(|(u, _)| *u == url).map(|at| going.remove(at).1)
+                };
+                let path = path.or(kept);
                 // (failed with nowhere to show for it: said, by the name its address gives)
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
@@ -917,6 +942,7 @@ impl Model {
                         url.rsplit('/').next().unwrap_or("download").to_string()
                     });
                     *path = download_path(&name);
+                    put.borrow_mut().push((url, path.clone()));
                     true
                 })
                 .with_download_completed_handler(completed);
@@ -973,6 +999,7 @@ impl Model {
                 use wry::WebViewExtMacOS;
                 // The native child has just been created on the AppKit thread.
                 let page = v.webview();
+                edit::keys(v);
                 unsafe { page.setAllowsMagnification(true) };
                 debug_assert!(unsafe { page.allowsMagnification() && page.allowsBackForwardNavigationGestures() });
                 if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {
@@ -2113,7 +2140,7 @@ impl EmissionView {
         let drawn = Rc::clone(&self.model);
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().relative().children(frozen).child(
+            div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
                         // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's

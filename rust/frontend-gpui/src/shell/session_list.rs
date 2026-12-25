@@ -903,6 +903,16 @@ mod tests {
         });
     }
 
+    /// Scrolled to an item, whatever's over it not measured yet (a wheel goes through that by guessed heights).
+    fn go(bar: &gpui::Entity<Bar>, key: &Key, cx: &mut VisualTestContext) {
+        bar.update(cx, |bar, cx| {
+            let at = bar.sessions.keys.iter().position(|k| k == key).expect("listed");
+            bar.sessions.show(at);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
     /// How far under the list's top a row in sight is.
     fn down(bar: &gpui::Entity<Bar>, key: &Key, cx: &mut VisualTestContext) -> Option<f32> {
         bar.read_with(cx, |bar, _| {
@@ -942,7 +952,9 @@ mod tests {
     fn what_is_in_sight_stays_as_chats_come_and_go(cx: &mut TestAppContext) {
         let (bar, cx) = open(cx);
         // (whatever's cut at the top: a chat, a heading, a card with most of it out of sight)
-        for by in [3_000., 40., 40., 40., 40., 60., 60., 400., 57.] {
+        // (in the second group: the first's folded in it)
+        go(&bar, &chat(110), cx);
+        for by in [0., 10., 40., 40., 40., 40., 60., 60., 400., 57.] {
             hold(&bar, thousand(), cx);
             turn(by, cx);
             cx.run_until_parked();
@@ -985,12 +997,14 @@ mod tests {
     #[gpui::test]
     fn a_heading_folded_stays_under_the_pointer(cx: &mut TestAppContext) {
         let (bar, cx) = open(cx);
-        let at = thousand().iter().take_while(|k| **k != heading("folder1")).map(tall).sum::<f32>();
-        turn(at - 200., cx);
+        go(&bar, &heading("folder1"), cx);
+        turn(-200., cx);
+        cx.run_until_parked();
         let was = down(&bar, &heading("folder1"), cx).expect("in sight");
         let mut keys = thousand();
         keys.retain(|k| k.group != "folder1" || k.chat.is_none());
         hold(&bar, keys, cx);
+        assert!(was > 0., "{was}");
         assert_eq!(down(&bar, &heading("folder1"), cx), Some(was));
     }
 

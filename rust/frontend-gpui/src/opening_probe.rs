@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use client_core::history::ChatBlock;
-use gpui::{AnyWindowHandle, AsyncApp};
+use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 
 use crate::app_window::worked;
 

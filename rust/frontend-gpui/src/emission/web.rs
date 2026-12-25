@@ -25,6 +25,7 @@ pub struct WryWeb {
     pub title: Rc<RefCell<String>>,
     pub loading: Rc<Cell<bool>>,
     pub failure: RefCell<Option<String>>,
+    activity: super::activity::Activity,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pending: Pending,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -59,6 +60,7 @@ impl WryWeb {
             title: Rc::default(),
             loading: Rc::default(),
             failure: RefCell::new(None),
+            activity: Default::default(),
             pending: Rc::clone(&pending),
             next: Cell::new(0),
         });
@@ -231,6 +233,12 @@ impl WryWeb {
 }
 
 impl Web for WryWeb {
+    fn show_activity(&self) {
+        if let Some(view) = self.view() {
+            self.activity.pulse(&view);
+        }
+    }
+
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>> {
         let Some(view) = self.view() else {
             return Box::pin(async { Err("its tab's closed".to_string()) });

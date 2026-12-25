@@ -101,6 +101,8 @@ pub trait Env {
     fn highlight(&self, chats: &[HostItem]);
     /// UI under Meta's reply: a setting's row ("setting:<name>"), or chats as rows to click ("chats", items).
     fn show(&self, what: &str, items: &[HostItem]);
+    /// A capability's access rules' rows, one for each of these hosts, for the user to change.
+    fn show_access(&self, _capability: &str, _hosts: &[crate::host_filter::HostChoice], _now: Option<crate::access_rules::State>) {}
     /// One of the app's forms brought up under Meta's reply (open_form): its id, name and values as it opens, drawn
     /// for the user to finish and submit (crate::meta_forms).
     fn open_form(&self, _id: &str, _name: &str, _values: &crate::meta_forms::Values) -> Result<(), String> {
@@ -125,6 +127,22 @@ pub fn system_prompt(app: &str, commands: bool) -> String {
     out
 }
 
+/// Claude Code's own tools Meta acts with (Run commands).
+const COMMAND_TOOLS: [&str; 6] = ["Bash", "PowerShell", "Edit", "Write", "WebFetch", "WebSearch"];
+/// Those Meta never has: a question's asked in its reply, its plan is its answer, and it starts agents with the app's
+/// own tools, where the user sees them.
+const NOT_METAS: [&str; 16] = [
+    "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "NotebookEdit", "Agent", "Task", "Skill", "EnterWorktree", "ExitWorktree",
+    "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "SendMessage", "Workflow", "Monitor",
+];
+
+/// The tools a Meta on model isn't given (start's disallowed_tools): Claude Code's, but those that read and, with
+/// commands, COMMAND_TOOLS. None on other programs: theirs only read (the host's to see to).
+pub fn withheld(model: &str, commands: bool) -> Option<Vec<String>> {
+    let acts: &[&str] = if commands { &[] } else { &COMMAND_TOOLS };
+    (crate::models::runs_on(model) == "claude").then(|| NOT_METAS.iter().chain(acts).map(|t| (*t).to_owned()).collect())
+}
+
 /// What Meta's chat is started with: its model and effort (Settings → Meta), the app's tools relayed back to this
 /// head, its prompt and the app's index with the user's first message. (Not as_meta: that marks a message Meta sends
 /// another chat, said to it as from Meta, not from its user.)
@@ -133,10 +151,11 @@ pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -
     if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
         return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
     }
-    let commands = crate::meta_settings::commands_on(settings);
+    let commands = crate::meta_settings::runs_commands(settings);
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),
+        disallowed_tools: withheld(&model, commands),
         model: Some(Some(model)),
         effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
         // A Realtime call needs a destination before the first utterance.
@@ -604,6 +623,13 @@ pub struct Action {
 pub struct Journal {
     actions: RefCell<Vec<Action>>,
     turn: RefCell<u64>,
+    /// What the user did that Meta's told of with their next message: a form submitted, an action undone.
+    told: RefCell<Vec<String>>,
+}
+
+/// What's said to Meta, with what it's told of the user having done since (in a block that isn't shown as said).
+pub fn with_told(said: &str, told: &[String]) -> String {
+    if told.is_empty() { said.to_owned() } else { format!("{said}\n\n<app_index>\n{}\n</app_index>", told.join("\n")) }
 }
 
 /// What a tool call is known by, from the app's side and its card's alike: its tool (without the server's prefix)
@@ -638,6 +664,31 @@ impl Journal {
     /// The user's next message: a new turn.
     pub fn next_turn(&self) {
         *self.turn.borrow_mut() += 1;
+    }
+
+    /// Something Meta's to be told with the next message.
+    pub fn tell(&self, what: String) {
+        self.told.borrow_mut().push(what);
+    }
+
+    /// What it's to be told now, for the message being sent.
+    pub fn take_told(&self) -> Vec<String> {
+        std::mem::take(&mut *self.told.borrow_mut())
+    }
+
+    /// Told with a message that wasn't sent: for the next one, before what's happened since.
+    pub fn untold(&self, mut told: Vec<String>) {
+        let mut now = self.told.borrow_mut();
+        told.append(&mut now);
+        *now = told;
+    }
+
+    /// The user undid an action (or did it again) themselves.
+    pub fn tell_undone(&self, id: &str, undone: bool) {
+        let label = self.actions.borrow().iter().find(|a| a.id == id).map(|a| a.label.clone());
+        if let Some(label) = label {
+            self.tell(format!("(The user {} your action {id}: {label}.)", if undone { "undid" } else { "redid" }));
+        }
     }
 
     /// Every action, oldest first (what a head lists under the replies).
@@ -812,8 +863,9 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let Some(rows) = network.read(|app| section(settings, app, part)) else {
                 return error(say("meta_prompt.no_part", &[("part", part.into()), ("parts", PARTS.join(", ").as_str().into())]));
             };
+            let access = if part == "settings" { crate::meta_access::rows(network).await } else { vec![] };
             let f = a.filter.trim().to_lowercase();
-            let rows: Vec<String> = rows.into_iter().filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
+            let rows: Vec<String> = rows.into_iter().chain(access).filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
             text(if rows.is_empty() { say("kube.no_value", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
         }
         "layout" => match env.layout() {
@@ -837,11 +889,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             said_json(&LaidOut { layout: after, action: Some(id) })
         }
         "open_form" | "fill_form" => {
-            let given: crate::meta_forms::Values = a
-                .values
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
-                .collect();
+            let given = crate::meta_forms::given(&a.values);
             let (id, name, values) = if tool == "open_form" {
                 let name = a.form.trim().to_owned();
                 if crate::meta_forms::FORMS.iter().all(|(n, _)| *n != name) {
@@ -849,7 +897,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                     return error(format!("No form {name:?}: they're {} (app_index forms).", names.join(", ")));
                 }
                 let values = network.read(|app| crate::meta_forms::start_values(&name, app, &given));
-                let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_owned();
+                let id = crate::meta_forms::new_id();
                 if let Err(why) = env.open_form(&id, &name, &values) {
                     return error(why);
                 }
@@ -860,23 +908,23 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                     Err(why) => return error(why),
                 }
             };
-            let (problem, said) = network.read(|app| {
-                let form = crate::meta_forms::form(&name, app, &values);
-                (
-                    crate::meta_forms::check(&name, app, settings, &values),
-                    form.map(|f| (f.heading.clone(), crate::meta_forms::described(&f, &values))),
-                )
+            let (problem, form) = network.read(|app| {
+                (crate::meta_forms::check(&name, app, settings, &values), crate::meta_forms::form(&name, app, &values))
             });
-            let (heading, fields) = said.unwrap_or_default();
-            let state = match &problem {
-                Some(p) => format!("Still wrong: {p}"),
-                None => "It's ready for the user to submit.".to_owned(),
-            };
-            text(if tool == "open_form" {
-                format!("Form {id} ({heading}) is up for the user to finish and submit; you don't submit it. Its fields: {fields}. {state}")
-            } else {
-                format!("Filled. {state}")
-            })
+            match form {
+                Some(form) if tool == "open_form" => text(crate::meta_forms::opened_said(&id, &form, &values, problem.as_deref())),
+                _ => text(crate::meta_forms::filled_said(problem.as_deref())),
+            }
+        }
+        "set_setting" if let Some(rule) = crate::meta_access::rule_named(&a.name) => {
+            let value = a.value.as_str().map_or_else(|| a.value.to_string(), str::to_owned);
+            match crate::meta_access::narrow(network, rule, &value).await {
+                Ok((host, state, now)) => {
+                    env.show_access(crate::access_rules::capability(rule), &[host], Some(state));
+                    text(now)
+                }
+                Err(e) => error(e),
+            }
         }
         "set_setting" => {
             let Some(def) = SETTINGS.iter().find(|s| s.name == a.name.trim()) else {
@@ -928,6 +976,13 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                         return error(format!("There's no button {action}: they're {} (app_index buttons).", names.join(", ")));
                     }
                 }
+                return text(say("meta_prompt.shown", &[]));
+            }
+            if let Some(name) = what.strip_prefix("setting:").filter(|n| n.starts_with("access_")) {
+                let Some(rule) = crate::meta_access::rule_named(name) else {
+                    return error(say("meta_prompt.no_setting", &[("setting", name.into())]));
+                };
+                env.show_access(crate::access_rules::capability(rule), &network.read(crate::host_filter::hosts_here), None);
                 return text(say("meta_prompt.shown", &[]));
             }
             if what == "changelog" {
@@ -1259,6 +1314,23 @@ mod tests {
     }
 
     #[test]
+    fn what_the_user_did_is_told_once_and_never_shown_as_said() {
+        let journal = Journal::default();
+        journal.record(None, "Renamed Plans".into(), Change::Groups { chats: vec![], made: vec![], gone: vec![] });
+        journal.tell(crate::meta_forms::over_said("f1", "New group", Some("made Work")));
+        journal.tell_undone("a1", true);
+        let told = journal.take_told();
+        let sent = with_told("What next?", &told);
+        assert!(sent.contains("submitted the form f1, New group: made Work") && sent.contains("undid your action a1: Renamed Plans"), "{sent}");
+        assert_eq!(said_of(&sent), "What next?");
+        assert_eq!(with_told("Hi", &journal.take_told()), "Hi");
+        // (a message that wasn't sent: told with the next, in order)
+        journal.tell("(later)".into());
+        journal.untold(told.clone());
+        assert_eq!(journal.take_told(), [told, vec!["(later)".into()]].concat());
+    }
+
+    #[test]
     fn the_link_answers_only_meta_chats_relays() {
         let app = AppState::default();
         use crate::state::{AppToolEvent, AppToolKind};
@@ -1383,18 +1455,50 @@ mod tests {
     }
 
     #[test]
+    fn meta_on_claude_acts_only_with_run_commands_on() {
+        let app = AppState::default();
+        let of = |on: Option<bool>| Settings { meta_commands: on, ..Default::default() };
+        let acts = start(&of(None), &app, "/", "hello").unwrap();
+        assert_eq!(acts.mode.flatten().as_deref(), Some("auto"));
+        let held = acts.disallowed_tools.unwrap();
+        assert!(held.contains(&"AskUserQuestion".to_owned()) && !held.contains(&"Bash".to_owned()));
+        let reads = start(&of(Some(false)), &app, "/", "hello").unwrap();
+        assert_eq!(reads.mode.clone().flatten().as_deref(), Some("default"));
+        assert!(COMMAND_TOOLS.iter().all(|t| reads.disallowed_tools.as_ref().unwrap().iter().any(|d| d == t)));
+        // (the switch changed: a new chat, whichever way; and for one that began before it was kept how)
+        for commands in [true, false] {
+            let mut settings = of(Some(commands));
+            crate::meta_settings::began(&mut settings, "m1", commands);
+            assert!(crate::meta_settings::compatible(&settings, "m1", None));
+            assert!(!crate::meta_settings::compatible(&settings, "m0", None));
+            settings.meta_commands = Some(!commands);
+            assert!(!crate::meta_settings::compatible(&settings, "m1", None));
+        }
+        let mut settings = of(None);
+        for n in 0..25 {
+            crate::meta_settings::began(&mut settings, &format!("m{n}"), true);
+        }
+        assert_eq!((settings.meta_chats.unwrap().len(), settings.meta_started.unwrap().len()), (20, 20));
+    }
+
+    #[test]
     fn codex_meta_uses_the_app_relay() {
         for (picked, value) in [("codex", "codex/default"), ("gpt-5.5","codex/gpt-5.5"), ("codex/gpt-5.5","codex/gpt-5.5")] {
-            let settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
+            let mut settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
+            crate::meta_settings::began(&mut settings, "m1", false);
             assert!(crate::meta_settings::uses_codex(&settings));
-            assert!(!crate::meta_settings::compatible(&settings,Some("opus")));
+            let on = |model: &str| wire::Session { model: Some(Some(model.into())), ..Default::default() };
+            assert!(!crate::meta_settings::compatible(&settings, "m1", Some(&on("opus"))));
+            assert!(crate::meta_settings::compatible(&settings, "m1", Some(&on(value))));
             let empty = start(&settings,&AppState::default(),"/","").unwrap();
             assert!(empty.prompt.is_none());
             assert_eq!(empty.app_tools, Some(vec![SERVER.to_owned()]));
             let start = start(&settings,&AppState::default(),"/","hello").unwrap();
             assert_eq!(start.model.flatten().as_deref(),Some(value));
             assert_eq!(start.app_tools, Some(vec![SERVER.to_owned()]));
-            assert!(start.system.is_some());
+            // (it only reads: nothing said of commands, no Auto mode)
+            assert_eq!(start.system, Some(system_prompt("Baude", false)));
+            assert_eq!((start.mode.flatten().as_deref(), start.disallowed_tools), (Some("default"), None));
         }
         assert!(!crate::meta_settings::uses_codex(&Settings::default()));
     }

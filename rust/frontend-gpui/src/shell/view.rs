@@ -171,7 +171,7 @@ impl Shell {
             return true;
         }
         if self.lightbox_over(window) {
-            self.lightbox_close(window, cx);
+            self.escape_viewer(window, cx);
             return true;
         }
         if self.menu.take().is_some() || std::mem::take(&mut self.voice.menu)
@@ -783,6 +783,8 @@ impl Render for Shell {
                     && !this.area.overlays.is_empty()
                 {
                     this.press_main(cx);
+                } else if ev.keystroke.key == "enter" && !ev.is_held && !ev.keystroke.modifiers.modified() {
+                    this.press_default(window, cx);
                 }
             }))
             // (gpui-kit's dialogs over it: a Markdown file shown rendered (markdown_file), drawn with the rest)
@@ -3352,7 +3354,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty() && !saying;
-        let unplaced = self.unplaced_ask_cards(metrics, cx);
+        let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
             .children(self.find_bar(cx))
@@ -3788,6 +3790,15 @@ pub(super) fn transcript_item_beside(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    // (what your messages, another chat's and an answer's are filled with: the bubble their text's in)
+    let bubble = skin.css(&[FRAME, INSIDE, Node::new("box", &["user-bubble"])]);
+    let sent = theme.foreground.opacity(0.08);
+    let mine = theme.primary.opacity(0.15);
+    let over = match item {
+        ChatBlock::User(text) if client_core::sender::said_by(text).is_some() => Some(sent),
+        ChatBlock::User(_) | ChatBlock::InboxReply(_) => Some(bubble.background_color.map_or(mine, frontend_gpui::skin::hsla)),
+        _ => None,
+    };
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
         let mono = theme.mono_font_family.clone();
         let dim = theme.muted_foreground;
@@ -3800,7 +3811,7 @@ pub(super) fn transcript_item_beside(
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
             .links_from(super::md_links::find_in_chat)
-            .style(TextViewStyle::default().code_block(refinement))
+            .style(TextViewStyle::default().code_block(refinement).over(over))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
@@ -3897,10 +3908,10 @@ pub(super) fn transcript_item_beside(
                 div()
                     .max_w(relative(0.86))
                     .rounded(px(metrics.bubble))
-                    .bg(theme.primary.opacity(0.15))
+                    .bg(mine)
                     .px(px(12.))
                     .py(px(8.)),
-                &skin.css(&[FRAME, INSIDE, Node::new("box", &["user-bubble"])]),
+                &bubble,
             )
             .child(markdown("user", text, window, cx)),
         ),

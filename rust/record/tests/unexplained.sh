@@ -1,4 +1,4 @@
-# The nouns nothing introduced, in red in a chat read in Record. Run from the checkout root on macOS with the snapshot-enabled
+# The nouns nothing introduced, in red in a chat read in Record. Run from the checkout root with the snapshot-enabled
 # record-gpui; the pictures go to a second argument's folder, if there's one.
 set -eu
 if test -z "${NOUNS_CASE:-}"; then
@@ -7,7 +7,7 @@ if test -z "${NOUNS_CASE:-}"; then
     exit 0
 fi
 case=$NOUNS_CASE
-sandbox=$(mktemp -d /private/tmp/nouns.XXXXXX)
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/nouns.XXXXXX")
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
@@ -15,6 +15,8 @@ export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
 export BAUDE_SSH=false BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1
+# (on Linux: on the display it's given, xvfb-run's, not a Wayland session's)
+unset WAYLAND_DISPLAY
 export RECORD_DATA="$sandbox/records"
 mkdir -p "$HOME/projects" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR" "$RECORD_DATA"
 echo "{}" > "$XDG_CONFIG_HOME/baude/settings.json"

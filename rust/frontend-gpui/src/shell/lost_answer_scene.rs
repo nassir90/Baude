@@ -154,7 +154,7 @@ impl Shell {
                     let _ = cx.update(|window, cx| {
                         window.draw(cx).clear(cx);
                         let to = std::env::args().skip_while(|a| a != "--snapshot").nth(1);
-                        if let (Some(to), Ok(image)) = (to, super::snapshot_image(window)) {
+                        if let (Some(to), Ok(image)) = (to, frontend_gpui::snapshot::image(window)) {
                             let _ = image.save(to.replace(".png", "-away.png"));
                         }
                     });

@@ -102,5 +102,5 @@ jobs:
         run: |
           export BAUDE_TEST_RECORD="$(cygpath -w "$PWD/target/debug/record-gpui.exe")"
           cargo test --locked -p baude-daemon --test one_record -- --nocapture
-      - run: cargo test --locked -p daemon-core --lib -- notes::
+      - run: "cargo test --locked -p daemon-core --lib -- notes::"
         if: ${{ !cancelled() }}

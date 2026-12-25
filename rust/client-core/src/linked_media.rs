@@ -220,6 +220,18 @@ fn embeds(block: &str) -> Vec<(Range<usize>, Embed)> {
         .collect()
 }
 
+/// The pictures a text shows (![alt](src)), in order, each source as it was written.
+pub fn picture_sources(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in blocks(text).into_iter().filter(|(_, code)| !code).map(|(range, _)| &text[range]) {
+        out.extend(embeds(block).into_iter().filter_map(|(at, _)| {
+            let c = LINK.captures(&block[at])?;
+            Some(c.get(3).or(c.get(4))?.as_str().to_owned())
+        }));
+    }
+    out
+}
+
 /// The file on this machine a Markdown picture's source names by its whole path (/a/b.png, file:///a%20b.png).
 pub fn whole_path(src: &str) -> Option<PathBuf> {
     let path = src.strip_prefix("file://").map_or(src, |p| p.strip_prefix("localhost").unwrap_or(p));

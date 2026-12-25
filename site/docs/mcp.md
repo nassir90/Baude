@@ -903,10 +903,12 @@ An ask the person dismisses without answering: out of the Inbox's top (Dismissed
 
 #### `inbox_picture` (InboxPictureGet)
 
-One of an ask's pictures, its bytes.
+One of an ask's pictures, its bytes: a part of them (offset, limit), or all.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `offset` | integer |  | Where in it to start (0 if none). |
+| `limit` | integer |  | How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes in one answer). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `version` | integer | yes | Its version (1 for the first). |
@@ -2370,7 +2372,8 @@ inbox_picture's answer.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `mime` | string | yes | What it is. |
-| `data` | string | yes | Its bytes, base64. |
+| `size` | integer |  | How many bytes all of it is (none: an older host's, which sends all of it whatever's asked for). |
+| `data` | string | yes | Its bytes, base64: those asked for. |
 
 #### `inbox_raised` (InboxRaised)
 

@@ -367,43 +367,78 @@ impl Attachment {
     }
 }
 
+/// How much of an ask's picture is asked for at a time.
+const PICTURE_PART: i64 = 1 << 20;
+
 impl Client {
-    /// One of an ask's pictures (its version n, 1 the first), its bytes.
-    pub async fn inbox_picture(
+    /// One of an ask's pictures (its version n, 1 the first), from `at` on, a part at a time, each given to `keep` as it
+    /// comes: a video's never held whole.
+    async fn inbox_picture_parts(
         &self,
         ask: &str,
         version: usize,
         name: &str,
-    ) -> Result<Vec<u8>, Error> {
-        let reply: InboxPictureReply = self
-            .call(&InboxPictureGet {
-                op: InboxPictureGetOp::Value,
-                req: None,
-                trace: None,
-                ask: ask.to_owned(),
-                version: (version as i64).into(),
-                name: name.to_owned(),
-            })
-            .await?;
-        base64::engine::general_purpose::STANDARD
-            .decode(&reply.data)
-            .map_err(|why| Error::Frame(why.to_string()))
+        mut at: u64,
+        mut keep: impl FnMut(Vec<u8>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        loop {
+            let reply: InboxPictureReply = self
+                .call(&InboxPictureGet {
+                    op: InboxPictureGetOp::Value,
+                    req: None,
+                    trace: None,
+                    ask: ask.to_owned(),
+                    version: (version as i64).into(),
+                    name: name.to_owned(),
+                    offset: Some((at as i64).into()),
+                    limit: Some(PICTURE_PART.into()),
+                })
+                .await?;
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(&reply.data)
+                .map_err(|why| Error::Frame(why.to_string()))?;
+            let size = reply.size.as_ref().and_then(serde_json::Number::as_u64);
+            let come = data.len() as u64;
+            // (an older host sends all of it, whatever's asked for)
+            let data = if size.is_none() { data.get(at as usize..).unwrap_or_default().to_vec() } else { data };
+            at += come;
+            keep(data)?;
+            if come == 0 || size.is_none_or(|size| at >= size) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The same, its bytes in the parts they came in (a page's, with no disk to keep them on).
+    pub async fn inbox_picture(&self, ask: &str, version: usize, name: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let mut parts = Vec::new();
+        self.inbox_picture_parts(ask, version, name, 0, |part| {
+            parts.push(part);
+            Ok(())
+        })
+        .await?;
+        Ok(parts)
     }
 
     /// One of an ask's pictures fetched and kept where kept_picture says (written whole, then put in place: a
-    /// half-written file is never drawn), for a head to draw from there (with_kept_pictures).
+    /// half-written file is never drawn), for a head to draw from there (with_kept_pictures). One cut short goes on, asked
+    /// for again, from what came of it.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn keep_inbox_picture(&self, host: &str, ask: &str, version: usize, name: &str) -> Result<(), Error> {
-        let bytes = self.inbox_picture(ask, version, name).await?;
+        use std::io::Write as _;
         let path = kept_picture(host, ask, version, name);
         let io = |why: std::io::Error| Error::Frame(why.to_string());
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
         let mut part = path.clone().into_os_string();
-        part.push(".part");
+        // (this program's own: another may be fetching the same one)
+        part.push(format!(".{}.part", std::process::id()));
         let part = std::path::PathBuf::from(part);
-        std::fs::write(&part, bytes).map_err(io)?;
+        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(&part).map_err(io)?;
+        let had = file.metadata().map_err(io)?.len();
+        self.inbox_picture_parts(ask, version, name, had, |data| file.write_all(&data).map_err(io)).await?;
+        drop(file);
         std::fs::rename(&part, &path).map_err(io)
     }
 

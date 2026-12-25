@@ -7,7 +7,6 @@
 use std::os::unix::fs::OpenOptionsExt;
 use std::{io::Read, path::PathBuf};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{Integer, types as wire};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +16,7 @@ use super::{
     client::Where,
     mesh::{Mesh, Told, serve_tools, tag},
 };
-use crate::state::{expand, number};
+use crate::{state::{expand, number}, wording::say_with};
 
 const NAME: &str = "chat";
 pub(crate) const WAIT_MAX_S: i64 = 600;
@@ -468,7 +467,7 @@ impl Chat {
     }
 }
 
-/// A picture as the tools give it ({name, path} or {name, data}) as the host takes it ({name, data}).
+/// A picture as the tools give it ({name, path} or {name, data}) as the host takes it (a path whole).
 fn picture(p: PictureArg, base: &mut dyn FnMut() -> String) -> R<wire::InboxPictureData> {
     let p = match p {
         PictureArg::Path(path) => PictureGiven {

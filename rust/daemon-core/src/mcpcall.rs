@@ -14,10 +14,10 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::hostops::Failure;
+use crate::{agentmsg::out::RpcId, given, hostops::Failure};
 
 /// How long a call waits, starting the server included, unless it's asked for another (at most MOST_S).
 const WAIT_S: f64 = 60.0;
@@ -164,11 +164,83 @@ fn pick(asked: &wire::McpCall, config: &std::path::Path) -> Result<Found, Failur
     }
 }
 
-/// A JSON-RPC answer, its result the server's own (any JSON, read by the script, not here).
+/// A tool's arguments, by name: the tool's own (any JSON).
+pub(crate) type Arguments = BTreeMap<String, Value>;
+
+/// A line for the server, JSON-RPC's: a request (id), or a notification.
+#[derive(Serialize)]
+struct Asked<P> {
+    jsonrpc: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
+    method: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<P>,
+}
+
+/// {}
+#[derive(Serialize)]
+struct Nothing {}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Initialize {
+    protocol_version: &'static str,
+    capabilities: Nothing,
+    client_info: ClientInfo,
+}
+
+#[derive(Serialize)]
+struct ClientInfo {
+    name: &'static str,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct CallTool<'a> {
+    name: &'a str,
+    arguments: &'a Arguments,
+}
+
+#[derive(Serialize)]
+struct ListTools {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
+/// tools/list's answer: a page of them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Page {
+    // (each as the server gives it: any JSON, read by the caller)
+    #[serde(deserialize_with = "given::each")]
+    tools: Vec<Value>,
+    #[serde(rename = "nextCursor", deserialize_with = "given::string")]
+    next_cursor: Option<String>,
+}
+
+/// An answer to a request of the server's own.
+#[derive(Serialize)]
+struct Answered {
+    jsonrpc: &'static str,
+    id: RpcId,
+    #[serde(flatten)]
+    said: Said,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Said {
+    Result(Nothing),
+    Error { code: i64, message: &'static str },
+}
+
+/// A line of the server's: a JSON-RPC answer, its result the server's own (any JSON, read by the caller), or a request
+/// or notification.
 #[derive(Deserialize)]
 struct Answer {
-    #[serde(default)]
-    id: Value,
+    #[serde(default, deserialize_with = "given::lenient")]
+    id: Option<RpcId>,
     /// A request or notification of the server's own (not an answer).
     #[serde(default)]
     method: Option<String>,
@@ -182,6 +254,14 @@ struct Answer {
 struct RpcError {
     #[serde(default)]
     message: String,
+}
+
+fn line_of(msg: &impl Serialize) -> String {
+    serde_json::to_string(msg).unwrap_or_default()
+}
+
+fn request(id: i64, method: &'static str, params: impl Serialize) -> String {
+    line_of(&Asked { jsonrpc: "2.0", id: Some(id), method, params: Some(params) })
 }
 
 /// mcp_call: the server started, its tools listed (no tool asked) or the tool called, and stopped.
@@ -206,18 +286,17 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
         .envs(found.config.env.iter().map(|(k, v)| (k.clone(), expanded(v))))
         .current_dir(folder);
     let tool = asked.tool.clone().flatten().filter(|t| !t.is_empty());
-    let arguments = serde_json::to_value(asked.arguments.clone().flatten().unwrap_or_default()).unwrap_or(Value::Null);
-    exchange(&found.name, command, wait, tool.as_deref(), arguments)
+    exchange(&found.name, command, wait, tool.as_deref(), &asked.arguments.clone().flatten().unwrap_or_default())
 }
 
-/// A server run as command: started, initialized, its tools listed (no tool) or the tool called with arguments (a JSON
-/// object), and stopped, all within wait seconds. Its answer's its own (any JSON, read by its caller).
+/// A server run as command: started, initialized, its tools listed (no tool) or the tool called with arguments, and
+/// stopped, all within wait seconds. Its answer's its own (any JSON, read by its caller).
 pub(crate) fn exchange(
     name: &str,
     mut command: Command,
     wait: f64,
     tool: Option<&str>,
-    arguments: Value,
+    arguments: &Arguments,
 ) -> Result<wire::McpCallReply, Failure> {
     let end = Instant::now() + Duration::from_secs_f64(wait);
     let found_name = name.to_owned();
@@ -231,7 +310,7 @@ pub(crate) fn exchange(
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     // (written on a thread of its own: a server that stops reading can't hold the call past its time)
-    let (to_server, outbox) = mpsc::channel::<Value>();
+    let (to_server, outbox) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         for msg in outbox {
             if writeln!(stdin, "{msg}").and_then(|()| stdin.flush()).is_err() {
@@ -248,11 +327,9 @@ pub(crate) fn exchange(
         }
     });
     let name = found_name.clone();
-    let send = |msg: Value| -> Result<(), Failure> {
-        to_server.send(msg).map_err(|_| Failure::value(format!("{name} stopped taking requests")))
-    };
+    let send = |msg: String| to_server.send(msg).map_err(|_| Failure::value(format!("{name} stopped taking requests")));
     // (the answer to request id, the server's other lines (notifications, logs) passed over)
-    let answer = |id: i64| -> Result<Value, Failure> {
+    let answer = |id: i64| -> Result<Option<Value>, Failure> {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let line = match rx.recv_timeout(left) {
@@ -264,60 +341,57 @@ pub(crate) fn exchange(
                     return Err(Failure::value(format!("{} stopped before it answered", found_name)));
                 }
             };
-            let Ok(got) = serde_json::from_str::<Answer>(&line) else { continue };
+            let Some(got) = given::parse::<Answer>(line.as_bytes()) else { continue };
             // (a request of the server's own: ping answered, any other refused, so it never waits on us)
             if let Some(method) = &got.method {
-                if !got.id.is_null() {
-                    let reply = if method == "ping" {
-                        json!({"jsonrpc": "2.0", "id": got.id, "result": {}})
+                if let Some(id) = got.id {
+                    let said = if method == "ping" {
+                        Said::Result(Nothing {})
                     } else {
-                        json!({"jsonrpc": "2.0", "id": got.id, "error": {"code": -32601, "message": "not supported"}})
+                        Said::Error { code: -32601, message: "not supported" }
                     };
-                    let _ = to_server.send(reply);
+                    let _ = to_server.send(line_of(&Answered { jsonrpc: "2.0", id, said }));
                 }
                 continue;
             }
-            if got.id.as_i64() != Some(id) {
+            if got.id != Some(RpcId::Num(id)) {
                 continue;
             }
             if let Some(error) = got.error {
                 return Err(Failure::value(format!("{}: {}", found_name, error.message)));
             }
-            return Ok(got.result.unwrap_or(Value::Null));
+            return Ok(got.result);
         }
     };
     let done = (|| {
-        send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": PROTOCOL, "capabilities": {},
-            "clientInfo": {"name": "baude-task", "version": env!("CARGO_PKG_VERSION")}}}))?;
+        let client_info = ClientInfo { name: "baude-task", version: env!("CARGO_PKG_VERSION") };
+        send(request(1, "initialize", Initialize { protocol_version: PROTOCOL, capabilities: Nothing {}, client_info }))?;
         answer(1)?;
-        send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        send(line_of(&Asked::<()> { jsonrpc: "2.0", id: None, method: "notifications/initialized", params: None }))?;
         match tool {
             Some(tool) => {
-                send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": {"name": tool, "arguments": arguments}}))?;
-                Ok(wire::McpCallReply { result: Some(answer(2)?), ..Default::default() })
+                send(request(2, "tools/call", CallTool { name: tool, arguments }))?;
+                Ok(wire::McpCallReply { result: Some(answer(2)?.unwrap_or_default()), ..Default::default() })
             }
             None => {
                 // (every page of them: tools/list's nextCursor)
-                let (mut tools, mut cursor, mut id) = (Vec::new(), None::<Value>, 2);
-                let mut cursor_seen: Vec<Value> = Vec::new();
+                let (mut tools, mut cursor, mut id) = (Vec::new(), None::<String>, 2);
+                let mut cursor_seen: Vec<String> = Vec::new();
                 loop {
-                    let params = cursor.take().map_or(json!({}), |c| json!({"cursor": c}));
-                    send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params}))?;
-                    let page = answer(id)?;
-                    tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
-                    match page.get("nextCursor").filter(|c| !c.is_null()) {
+                    send(request(id, "tools/list", ListTools { cursor: cursor.take() }))?;
+                    let page = answer(id)?.and_then(|p| given::read_as::<Page>(&p).ok()).unwrap_or_default();
+                    tools.extend(page.tools);
+                    match page.next_cursor {
                         None => break,
                         Some(_) if id >= 50 => {
                             return Err(Failure::value(format!("{} lists more than 50 pages of tools", found_name)));
                         }
-                        Some(next) if cursor_seen.contains(next) => {
+                        Some(next) if cursor_seen.contains(&next) => {
                             return Err(Failure::value(format!("{} lists the same page of tools again", found_name)));
                         }
                         Some(next) => {
                             cursor_seen.push(next.clone());
-                            cursor = Some(next.clone());
+                            cursor = Some(next);
                         }
                     }
                     id += 1;

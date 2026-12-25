@@ -153,6 +153,22 @@ impl Shell {
         Fut: std::future::Future<Output = Result<T, client_core::connection::Error>> + Send + 'static,
         T: Send + 'static,
     {
+        self.host_answers(item, op, cx, run, |_, _, _, _| {});
+    }
+
+    /// host_does, its answer then acted on once it's done it.
+    fn host_answers<F, Fut, T>(
+        &mut self,
+        item: HostItem,
+        op: &'static str,
+        cx: &mut Context<Self>,
+        run: F,
+        then: impl FnOnce(&mut Self, &HostItem, T, &mut Context<Self>) + 'static,
+    ) where
+        F: FnOnce(client_core::connection::Client, String) -> Fut,
+        Fut: std::future::Future<Output = Result<T, client_core::connection::Error>> + Send + 'static,
+        T: Send + 'static,
+    {
         let Some(client) = self.network.client(&item.host) else { return };
         let host = self.host_label(&item.host);
         let task = self.runtime.spawn(run(client, item.id.clone()));
@@ -160,7 +176,10 @@ impl Shell {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 let why = match result {
-                    Ok(Ok(_)) => None,
+                    Ok(Ok(answer)) => {
+                        then(this, &item, answer, cx);
+                        None
+                    }
                     Ok(Err(e)) => Some(e.to_string()),
                     Err(e) => Some(e.to_string()),
                 };
@@ -409,8 +428,29 @@ impl Shell {
     pub(super) fn trash(&mut self, items: Vec<HostItem>, cx: &mut Context<Self>) {
         self.picks.clear();
         for item in items {
-            self.host_does(item, "delete", cx, |c, id| async move { c.trash_chat(&id).await });
+            self.trash_one(item, cx);
         }
+    }
+
+    /// One chat moved to its host's trash: where it went said if there was no trash there to take it, and the open
+    /// chat, if it was this one, left for a new one on its host in its folder, with what's written in its box.
+    fn trash_one(&mut self, item: HostItem, cx: &mut Context<Self>) {
+        let (title, cwd) = self
+            .network
+            .read(|app| app.session(&item).map(|c| (client_core::desktop::chat_title(c), c.cwd.clone().flatten())))
+            .unwrap_or_default();
+        self.host_answers(item, "delete", cx, |c, id| async move { c.trash_chat(&id).await }, move |this, item, kept, cx| {
+            if this.view.selected_chat.as_ref() == Some(item) {
+                let picked = this.new_host.replace(item.host.clone());
+                this.new_carries = Some(item.clone());
+                this.start(cwd.or_else(|| this.cwd.clone()), cx);
+                this.new_host = picked;
+            }
+            // (after the start, which takes the last failure away)
+            if let Some(folder) = kept {
+                this.failure = Some(say("chat_notes.no_trash", &[("name", title.into()), ("folder", folder.into())]));
+            }
+        });
     }
 
     /// Paste N Chats Here: the chats cut, put under this Bot (its host's nest): those on its host; the rest said, left

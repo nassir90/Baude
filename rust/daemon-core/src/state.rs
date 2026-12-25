@@ -752,6 +752,7 @@ impl ListingSnapshot {
             desktop: Some(meta.desktop),
             taken_up: None,
             elsewhere: Some(self.elsewhere),
+            copies: Some(crate::plain_chats::copies(meta.agent_id()).len() as i64).filter(|n| *n > 0).map(Into::into),
             start_key: Some(meta.start_key.clone()),
             account: Some(account.as_ref().and_then(baude_accounts::Account::shown)),
             account_gone: Some(account_gone),

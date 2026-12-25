@@ -80,8 +80,11 @@ impl Shell {
                 .into_any_element();
             out.push(el);
         }
-        // (a dialog opened with nothing focused: focus put in it, so its keys reach it)
-        if !self.area.overlays.is_empty() && window.focused(cx).is_none() {
+        // (a dialog opened with nothing focused: focus put in it, so its keys reach it; one that only asks, whatever
+        // had it: what's typed isn't the chat's behind it, nor its Enter a message sent)
+        let asks = matches!(self.area.overlays.last(), Some(Overlay::Alert { .. }))
+            && !self.overlay_focus.contains_focused(window, cx);
+        if asks || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
             window.focus(&self.overlay_focus, cx);
         }
         if !self.area.toasts.is_empty() {
@@ -1238,6 +1241,18 @@ impl Shell {
         }
     }
 
+    /// Enter in an alert none of whose buttons has the focus: its suggested answer, else Cancel, never one that
+    /// can't be taken back.
+    pub(super) fn press_default(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.overlay_focus.is_focused(window) {
+            return;
+        }
+        if let Some(Overlay::Alert { choices, .. }) = self.area.overlays.last() {
+            let answer = choices.iter().find(|c| matches!(c.kind, Response::Suggested)).map_or("cancel", |c| c.id);
+            self.alert_answered(self.area.overlays.len() - 1, answer, cx);
+        }
+    }
+
     fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
         if i >= self.area.overlays.len() {
             return;
@@ -1245,6 +1260,8 @@ impl Shell {
         let Overlay::Alert { action, .. } = self.area.overlays.remove(i) else {
             return;
         };
+        // (its focus went with it: the chat's box given it back)
+        self.focus_box = true;
         cx.notify();
         match (action, answer) {
             (AlertAction::RemoveHost { key }, "remove") => {
@@ -1581,6 +1598,8 @@ impl Shell {
             "bot-settings" => {
                 self.open_bot_settings(&host, arg.as_deref().unwrap_or_default(), window, cx)
             }
+            // (trash:<id>: Move to Trash asked of a chat of this host's)
+            "trash" => self.ask_trash(client_core::state::HostItem { host, id: arg.unwrap_or_default() }, "", cx),
             "chat-access" => {
                 let id = arg.unwrap_or_default();
                 let title = self

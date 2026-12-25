@@ -21,6 +21,15 @@ pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Optio
     glyph_span(layout, offset, ch).map(|(start, _)| start)
 }
 
+/// Where the first line drawn ends: at the text's first newline, or where it wraps before that.
+fn first_line_end(layout: &TextLayout, text: &str) -> Option<Pixels> {
+    let top = layout.position_for_index(0)?.y;
+    let line = text.split('\n').next().unwrap_or_default();
+    let ends: Vec<usize> = line.char_indices().map(|(i, _)| i).chain([line.len()]).collect();
+    let on = ends.partition_point(|&i| layout.position_for_index(i).is_some_and(|at| at.y <= top));
+    layout.position_for_index(*ends.get(on.checked_sub(1)?)?).map(|at| at.x)
+}
+
 pub(super) fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
     let pos = layout.position_for_index(offset)?;
     let next = layout.position_for_index(offset + ch.len_utf8());
@@ -59,6 +68,8 @@ pub(super) struct Inline {
     font: Pixels,
 
     state: Arc<Mutex<InlineState>>,
+    /// Its first line's end kept in its state (a code block's, for its corner).
+    ends: bool,
 }
 
 /// The inline text state, used RefCell to keep the selection state.
@@ -68,6 +79,8 @@ pub(crate) struct InlineState {
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
+    /// Where its first line ended across the window, as last laid out (a soft wrap ends it too).
+    pub(super) first_line_end: Option<Pixels>,
     /// Its pills, and what copying each gives.
     pub(super) pills: Vec<super::pills::Copies>,
 }
@@ -118,6 +131,7 @@ impl Inline {
             id: id.into(),
             links: Rc::new(links),
             cell: None,
+            ends: false,
             probes: Vec::new(),
             highlights,
             mono: Vec::new(),
@@ -131,6 +145,12 @@ impl Inline {
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    /// Its first line's end kept in its state as it's laid out.
+    pub(super) fn measure_first_line(mut self) -> Self {
+        self.ends = true;
+        self
     }
 
     pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
@@ -269,7 +289,32 @@ impl Inline {
             let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
             // (kept to its pane's columns: a conversation beside it not shaded)
             let lane = super::hooks::shared_lane(window.window_handle().window_id());
+            let in_lane = |x: Pixels| lane.is_none_or(|(l, r)| x >= l && x < r);
             let line_height = window.line_height();
+            // (in a view that scrolls: what's out of sight too)
+            if let Some(view) = super::hooks::shared_view(window.window_handle().window_id()) {
+                let (laid, shown) = (text_layout.bounds(), window.content_mask().bounds);
+                let from_margin = drag.include_margin_line && drag.anchor.y > drag.head.y
+                    && in_margin(drag.anchor.x, laid.left(), self.in_table.then(|| text_view_state.bounds.left()));
+                // (its column by the box it's in: a wide table's cells go on past it)
+                let Some((a, b)) = past_box(a, b, &laid, &shown, view).filter(|_| in_lane(shown.left())) else { return (true, false, None) };
+                if laid.bottom() <= a.y || laid.top() > b.y || self.text.is_empty() {
+                    return (true, false, None);
+                }
+                // (gone over from end to end: no letter looked at)
+                if a.y < laid.top() && b.y > laid.bottom() {
+                    return (true, true, Some((0..self.text.len()).into()));
+                }
+                let mut selection: Option<Selection> = None;
+                for (offset, c) in self.text.char_indices() {
+                    let Some((pos, end)) = glyph_span(text_layout, offset, c) else { continue };
+                    let width = end.filter(|n| n.y == pos.y).map_or(line_height.half(), |n| n.x - pos.x);
+                    if in_flow(pos, width, a, b, line_height, from_margin) {
+                        selection.get_or_insert((offset..offset).into()).end = offset + c.len_utf8();
+                    }
+                }
+                return (true, selection.is_some(), selection);
+            }
             // (what's in sight only: a box scrolled past its cap has lines laid out but clipped. All of it out of
             // sight, or none of its lines among the drag's: nothing of it, not a letter looked at)
             let shown = text_view_state.selection_bounds.unwrap_or_else(|| window.content_mask().bounds);
@@ -290,7 +335,7 @@ impl Inline {
                     let width = end
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
-                    if in_flow(pos, width, a, b, line_height, from_margin) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
+                    if in_flow(pos, width, a, b, line_height, from_margin) && in_lane(pos.x) {
                         selection.get_or_insert((offset..offset).into()).end = next;
                     }
                 }
@@ -567,6 +612,9 @@ impl Element for Inline {
     ) -> Self::PrepaintState {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
+        if self.ends && let Ok(mut state) = self.state.lock() {
+            state.first_line_end = first_line_end(self.styled_text.layout(), &self.text);
+        }
 
         if let Some((range, cells)) = &self.cell {
             cells.borrow_mut().push(TableCell {
@@ -657,7 +705,10 @@ impl Element for Inline {
             && let Some(text) = state.selected()
         {
             // (its top as it's seen: a box scrolled shows its lines from its own top, not its text's)
-            let top = if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).selection_bounds.is_some()) {
+            // (in a view that scrolls, where it is, lines cut off too: two of them that say the same are two)
+            let top = if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).selection_bounds.is_some())
+                || super::hooks::shared_view(window.window_handle().window_id()).is_some()
+            {
                 bounds.top()
             } else {
                 bounds.top().max(window.content_mask().bounds.top())
@@ -821,6 +872,31 @@ fn in_margin(x: Pixels, left: Pixels, table_left: Option<Pixels>) -> bool {
     x <= table_left.unwrap_or(left)
 }
 
+/// A selection's ends as a text sees them that may be in a box capped in height: an end past the box is past all the
+/// text's lines, those the box has scrolled out of sight too, laid out though they are over what's round the box. None:
+/// the selection doesn't reach the box. laid: the text's lines; shown: what's in sight of the box; view: the top and
+/// bottom of the view the box is in (an end past those may yet be in the box).
+fn past_box(
+    mut a: Point<Pixels>,
+    mut b: Point<Pixels>,
+    laid: &Bounds<Pixels>,
+    shown: &Bounds<Pixels>,
+    (top, bottom): (Pixels, Pixels),
+) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let far = px(f32::MAX);
+    let (own_top, own_bottom) = (shown.top() > top, shown.bottom() < bottom);
+    if (own_bottom && a.y >= shown.bottom()) || (own_top && b.y <= shown.top()) {
+        return None;
+    }
+    if a.y <= shown.top() && (own_top || a.y < laid.top()) {
+        a.y = -far;
+    }
+    if b.y >= shown.bottom() && (own_bottom || b.y > laid.bottom()) {
+        b.y = far;
+    }
+    Some((a, b))
+}
+
 /// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
 /// from a on, on b's line up to b, every line between whole.
 fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels, from_margin: bool) -> bool {
@@ -969,6 +1045,30 @@ mod tests {
         assert!(!hit(40., false));
         // A small vertical movement on the same display line keeps horizontal selection.
         assert!(!super::in_flow(point(px(80.), px(40.)), px(8.), point(px(35.), px(42.)), end, px(20.), true));
+    }
+
+    /// A 100 px box at 200 in a view from 0 to 600, 300 px of lines in it.
+    #[test]
+    fn a_selection_past_a_capped_box_takes_the_lines_it_hides() {
+        let rect = |top: f32, height: f32| Bounds::new(point(px(0.), px(top)), size(px(400.), px(height)));
+        let (view, laid, shown) = ((px(0.), px(600.)), rect(200., 300.), rect(200., 100.));
+        let ends = |a: f32, b: f32, laid: &Bounds<gpui::Pixels>, shown: &Bounds<gpui::Pixels>| {
+            super::past_box(point(px(10.), px(a)), point(px(20.), px(b)), laid, shown, view).map(|(a, b)| (f32::from(a.y), f32::from(b.y)))
+        };
+        let far = f32::MAX;
+        assert_eq!(ends(100., 350., &laid, &shown), Some((-far, far)), "over all of it");
+        assert_eq!(ends(250., 350., &laid, &shown), Some((250., far)), "from in it, out below");
+        assert_eq!(ends(100., 250., &laid, &shown), Some((-far, 250.)), "from above, into it");
+        assert_eq!(ends(220., 250., &laid, &shown), Some((220., 250.)), "in it");
+        assert_eq!(ends(320., 350., &laid, &shown), None, "below it, over lines it hides");
+        assert_eq!(ends(100., 150., &laid, &shown), None, "above it");
+        // (scrolled 150 down in its box: the lines before those shown too)
+        assert_eq!(ends(100., 250., &rect(50., 300.), &shown), Some((-far, 250.)));
+        // (no box: text cut by the view's top, an end in the part out of sight where it is)
+        assert_eq!(ends(-50., 100., &rect(-80., 300.), &rect(0., 600.)), Some((-50., 100.)));
+        assert_eq!(ends(-90., 100., &rect(-80., 300.), &rect(0., 600.)), Some((-far, 100.)));
+        // (a box wholly below the view: nothing of it shown, and all of it taken)
+        assert_eq!(ends(100., 1.0e7, &rect(620., 300.), &rect(620., 0.)), Some((-far, far)));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, ops::Range};
 
-use gpui::{App, Hsla, Pixels, Point, Window, WindowId};
+use gpui::{App, Hsla, Pixels, Point, Window, WindowId, px};
 
 type Colours = fn(&str, &str, bool) -> Vec<(Range<usize>, Hsla)>;
 type Finder = Box<dyn Fn(&str) -> Vec<(Range<usize>, String)>>;
@@ -37,6 +37,41 @@ thread_local! {
 }
 
 type Wants = Box<dyn Fn(&str) -> bool>;
+
+thread_local! {
+    /// What's drawn over a view's pictures, and their right-click menu (TextView::picture_lines).
+    static PICTURE_LINE: std::cell::Cell<Option<PictureLine>> = const { std::cell::Cell::new(None) };
+    static PICTURE_MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
+}
+
+type PictureLine = fn(&str, &mut App) -> Option<gpui::AnyElement>;
+
+/// The line over a picture (its source), in a view that has them (TextView::picture_lines).
+pub fn set_picture_line(line: PictureLine) {
+    PICTURE_LINE.set(Some(line));
+}
+
+pub(super) fn picture_line(url: &str, cx: &mut App) -> Option<gpui::AnyElement> {
+    PICTURE_LINE.get().and_then(|line| line(url, cx))
+}
+
+/// A picture right-clicked, in a view that has lines over them: true if the app showed its menu for it.
+pub fn set_picture_menu(menu: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool + 'static) {
+    PICTURE_MENU.with_borrow_mut(|m| *m = Some(Box::new(menu)));
+}
+
+pub(super) fn picture_menu(url: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    // (taken out while it runs, as open_picture's)
+    let menu = PICTURE_MENU.with_borrow_mut(Option::take);
+    let Some(menu) = menu else { return false };
+    let done = menu(url, at, window, cx);
+    PICTURE_MENU.with_borrow_mut(|m| {
+        if m.is_none() {
+            *m = Some(menu);
+        }
+    });
+    done
+}
 
 /// A picture in Markdown clicked (one that isn't a link): wants says which the app opens itself (a large view), as it
 /// draws (they're shown clickable); open opens one.
@@ -167,6 +202,16 @@ pub(super) fn open_link(url: &str, window: &mut Window, cx: &mut App) -> bool {
     done
 }
 
+/// What a view selected of its text as it was painted: its top, the text, whether it's a line of the lines around it (a
+/// code box's, a diff's rows): joined to the one before it by a newline, not a blank line; and the block it's in.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Piece {
+    top: u32,
+    text: String,
+    line: bool,
+    block: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SharedSelection {
     pub anchor: Point<Pixels>,
@@ -179,14 +224,16 @@ thread_local! {
     /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, SharedSelection>> = RefCell::default();
-    /// (each piece: its top, its text, and whether it's a line of the lines around it (a code box's, a diff's rows):
-    /// joined to the one before it by a newline, not a blank line)
-    static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String, bool)>>> = RefCell::default();
+    static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<Piece>>> = RefCell::default();
+    /// The block of a conversation being painted now (piece_block).
+    static BLOCK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Pieces now painted are lines (SharedText's).
     static LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The columns a window's shared selection keeps to (from x, to x): text beside them (another pane's
     /// conversation, side by side) not shaded by it.
     static LANE: RefCell<std::collections::HashMap<WindowId, (Pixels, Pixels)>> = RefCell::default();
+    /// The top and bottom of the scrolled view a window's shared selection is in (set_shared_view).
+    static VIEW: RefCell<std::collections::HashMap<WindowId, (Pixels, Pixels)>> = RefCell::default();
     /// A word asked for under a window point (a double-click), and the word found there as the views were painted: its
     /// ends as window points, a shared selection's (ask_word_at, take_word).
     /// (the point, whether its whole paragraph's asked for, how many frames it's waited)
@@ -302,15 +349,24 @@ fn set_selection(window: WindowId, selection: Option<(Point<Pixels>, Point<Pixel
 /// What the views under a window's shared selection selected as they were last drawn: (each one's top, its text), in
 /// order, each once (drawn twice, not twice over).
 pub fn shared_pieces(window: WindowId) -> Vec<(Pixels, String, bool)> {
+    pieces(window, |p| (px(f32::from_bits(p.top)), p.text.clone(), p.line))
+}
+
+/// Those in a block of a conversation: which (piece_block), the text, whether it's a line of the lines around it.
+pub fn shared_block_pieces(window: WindowId) -> Vec<(usize, String, bool)> {
+    pieces(window, |p| Some((p.block?, p.text.clone(), p.line))).into_iter().flatten().collect()
+}
+
+fn pieces<T>(window: WindowId, read: impl Fn(&Piece) -> T) -> Vec<T> {
     PIECES.with_borrow(|p| {
-        let mut out: Vec<(Pixels, String, bool)> = Vec::new();
-        for piece in p.get(&window).into_iter().flatten() {
-            if !out.contains(piece) {
-                out.push(piece.clone());
-            }
-        }
-        out
+        let mut seen = std::collections::HashSet::new();
+        p.get(&window).into_iter().flatten().filter(|p| seen.insert(*p)).map(read).collect()
     })
+}
+
+/// Painted before a conversation's block (its place in it) and after (None): what's selected between is that block's.
+pub fn piece_block(block: Option<usize>) -> impl gpui::IntoElement {
+    gpui::Styled::absolute(gpui::canvas(|_, _, _| (), move |_, (), _, _| BLOCK.set(block)))
 }
 
 /// The columns a window's shared selection keeps to (None: the whole window), set with it.
@@ -325,6 +381,24 @@ pub fn set_shared_lane(window: WindowId, lane: Option<(Pixels, Pixels)>) {
     });
 }
 
+/// The top and bottom of the view a window's shared selection is in, one that scrolls (None: none said), set with it.
+/// The selection then takes text out of sight too, past the view's edges or past a capped box's, where it goes on over
+/// it; its ends are where they are though the view's scrolled away from them. Without one, only what's in sight.
+pub fn set_shared_view(window: WindowId, view: Option<(Pixels, Pixels)>) {
+    VIEW.with_borrow_mut(|v| match view {
+        Some(view) => {
+            v.insert(window, view);
+        }
+        None => {
+            v.remove(&window);
+        }
+    });
+}
+
+pub(super) fn shared_view(window: WindowId) -> Option<(Pixels, Pixels)> {
+    VIEW.with_borrow(|v| v.get(&window).copied())
+}
+
 pub(super) fn shared_lane(window: WindowId) -> Option<(Pixels, Pixels)> {
     LANE.with_borrow(|l| l.get(&window).copied())
 }
@@ -335,7 +409,8 @@ pub(super) fn shared_selection(window: WindowId) -> Option<SharedSelection> {
 
 pub(super) fn add_piece(window: WindowId, top: Pixels, text: String) {
     let lines = LINES.get();
-    PIECES.with_borrow_mut(|p| p.entry(window).or_default().push((top, text, lines)));
+    let piece = Piece { top: f32::from(top).to_bits(), text, line: lines, block: BLOCK.get() };
+    PIECES.with_borrow_mut(|p| p.entry(window).or_default().push(piece));
 }
 
 /// What's painted now (lines: SharedText's) is lines of the lines around it, joined by newlines when copied.

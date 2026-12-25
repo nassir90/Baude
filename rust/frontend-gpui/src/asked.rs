@@ -117,7 +117,7 @@ impl Focusable for Asked {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use std::{cell::Cell, rc::Rc};
 
     struct Behind(FocusHandle, Rc<Cell<u32>>);

@@ -174,6 +174,9 @@ impl Rig {
         std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
         let kept = root.join("xdg-data/baude/server/sessions");
         write_chats(&claude, &home, &kept, long_turns).map_err(|e| e.to_string())?;
+        // (its own name and group, not this machine's, which pictures would show)
+        let state = root.join("xdg-data/baude/server");
+        std::fs::write(state.join("server.json"), json!({"name": "Fixture Host", "group": "Fixture Host"}).to_string()).map_err(|e| e.to_string())?;
         let repo = checkout();
         let path: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|p| !p.ends_with(".local/bin"))

@@ -70,7 +70,7 @@ fn OpenFolder(host: String, name: String) -> impl IntoView {
     let list = {
         let (network, host) = (bar.shell.network.clone(), host.clone());
         move || {
-            let (dir, part) = chooser.with_untracked(|c| fb::listing_for(&path.get_untracked(), &c.home));
+            let Some((dir, part)) = chooser.try_update(|c| c.listing(&path.get_untracked())) else { return };
             asked.update_value(|n| *n += 1);
             let (mine, client) = (asked.get_value(), network.client(&host));
             spawn_local(async move {

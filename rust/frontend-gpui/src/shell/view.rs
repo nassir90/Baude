@@ -1915,7 +1915,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
                             .child(flat("new-host").h_auto().flex_shrink(1.).min_w_0().selected(self.menu == Some(Menu::Host))
-                                .tooltip(say("sidebar.host_picker_tip", &[]))
+                                .tooltip(say("sidebar.new_session_host_tip", &[]))
                                 .child(row().min_w_0().gap(px(6.)).text_size(px(metrics.body)).child(div().min_w_0().truncate().child(host))
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {

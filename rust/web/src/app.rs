@@ -170,9 +170,10 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
                         <InboxPage/>
                     </Show>
                 </div>
+                // (in the page's main part, so what they say is in a landmark)
+                <crate::bardialogs::BarDialogs/>
+                <crate::overlay::Overlays/>
             </main>
-            <crate::bardialogs::BarDialogs/>
-            <crate::overlay::Overlays/>
         </div>
     }
 }

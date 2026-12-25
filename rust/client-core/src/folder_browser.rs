@@ -168,6 +168,12 @@ impl Chooser {
         format!("{}/", start.trim_end_matches('/'))
     }
 
+    /// What to list for what's typed now, the row picked let go of (it was picked in the list before).
+    pub fn listing(&mut self, typed: &str) -> (String, String) {
+        self.picked = None;
+        listing_for(typed, &self.home)
+    }
+
     /// A host's answer for the folder and part asked for (None: it has no such folder, nothing listed).
     pub fn listed(&mut self, dir: String, part: String, entries: Option<&[(String, bool)]>) {
         self.rows = entries.map(|e| shown(&dir, &part, e, self.hidden)).unwrap_or_default();
@@ -200,7 +206,8 @@ impl Chooser {
             }
             Key::Enter if self.picked.is_some() => go_in(),
             Key::Enter => Did::Open,
-            Key::Above => Did::Go(into(&self.dir, "..")),
+            // (from what's typed: its listing may be on its way still)
+            Key::Above => Did::Go(into(&listing_for(typed, &self.home).0, "..")),
             Key::Into => go_in(),
             Key::Home => Did::Go(Self::first(&self.home)),
             Key::Hidden => {
@@ -227,11 +234,15 @@ mod tests {
         assert_eq!((c.key("/x/", Key::Down), c.key("/x/", Key::Down), c.picked), (Did::Stay, Did::Stay, Some(2)));
         assert_eq!(c.key("/x/", Key::Into), Did::Go("/x/b/".into()));
         assert_eq!(c.key("/x/", Key::Above), Did::Go("/".into()));
+        assert_eq!(c.key("/x/a/", Key::Above), Did::Go("/x/".into()));
         assert_eq!(c.key("/x/", Key::Home), Did::Go("/home/n/".into()));
         assert_eq!((c.key("/x/", Key::Hidden), c.hidden), (Did::List, true));
         c.listed("/x".into(), String::new(), Some(&entries));
         assert_eq!(c.rows, ["..", ".git", "a", "b"]);
         assert_eq!((c.key("/x/", Key::Up), c.picked), (Did::Stay, Some(3)));
+        // (another path typed: Return opens it, its listing there yet or not)
+        assert_eq!(c.listing("/x/b"), ("/x".into(), "b".into()));
+        assert_eq!(c.key("/x/b", Key::Enter), Did::Open);
         // (what's typed since, not listed yet: nothing to complete it from)
         c.listed("/x".into(), "a".into(), Some(&entries));
         assert_eq!(c.key("/x/a", Key::Complete), Did::Go("/x/a/".into()));

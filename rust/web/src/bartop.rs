@@ -92,7 +92,7 @@ fn NewHost() -> impl IntoView {
     };
     view! {
         <div class="menu-anchor new-host">
-            <button type="button" class="flat" node_ref=button title=say("sidebar.host_picker_tip", &[]) aria-haspopup="true"
+            <button type="button" class="flat" node_ref=button title=say("sidebar.new_session_host_tip", &[]) aria-haspopup="true"
                 aria-expanded=move || open.get().to_string()
                 on:pointerdown=move |e| hold.down(&e)
                 on:pointermove=move |e| hold.moved(&e)
@@ -110,7 +110,7 @@ fn NewHost() -> impl IntoView {
                     <input type="search" placeholder=say("subscriptions.search_hosts", &[]) aria-label=say("subscriptions.search_hosts", &[])
                         prop:value=query on:input=move |e| query.set(event_target_value(&e))/>
                 </label>
-                <ul aria-label=say("sidebar.host_picker_tip", &[])>
+                <ul aria-label=say("sidebar.new_session_host_tip", &[])>
                     <For each=shown key=|h| (h.remote.clone(), h.name.clone()) children={
                         let bar = bar.clone();
                         move |host| {

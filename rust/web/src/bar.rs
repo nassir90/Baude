@@ -309,9 +309,9 @@ impl Bar {
         let written = self.shell.network.read(|app| {
             app.hosts.remotes.get(&from.host)?.chat_drafts.get(&from.id)?.as_ref().map(|d| d.text.clone())
         });
-        if let (Some(text), Some(client)) = (written.filter(|t| !t.trim().is_empty()), self.shell.network.client(&to.host)) {
+        if let Some(text) = written.filter(|t| !t.trim().is_empty()) {
             let save = client_core::boxdraft::put_msg(&to.id, &text);
-            let _ = client.call_or_error::<_, client_core::wire::types::DraftSaved>(&save).await;
+            let _ = self.shell.network.save_draft(&to.host, &save).await;
         }
     }
 

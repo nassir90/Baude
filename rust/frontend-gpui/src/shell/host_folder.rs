@@ -71,7 +71,7 @@ impl Shell {
     /// The open dialog's listing asked for anew, for what's typed now (an answer to an older one dropped).
     fn host_folder_list(&mut self, cx: &mut Context<Self>) {
         let Some(Overlay::HostFolder { host, entry, folder, asked, .. }) = self.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
-        let (dir, part) = fb::listing_for(entry.read(cx).value().as_ref(), &folder.home);
+        let (dir, part) = folder.listing(entry.read(cx).value().as_ref());
         *asked += 1;
         let (n, host) = (*asked, host.clone());
         let for_host = host.clone();

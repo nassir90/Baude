@@ -360,6 +360,29 @@ impl Network {
         taken && gone
     }
 
+    /// What's typed in a box saved to its host (None: it couldn't be given to it), and known here as it kept it: a host
+    /// tells the other apps of it, not the one that wrote it, whose lists say something of it too (a new chat's listed
+    /// once it's typed in).
+    pub async fn save_draft(&self, key: &str, message: &crate::wire::types::DraftSave) -> Option<crate::boxdraft::SaveReply> {
+        let reply = self.client(key)?.call_or_error::<_, crate::wire::types::DraftSaved>(message).await.ok()?;
+        if let Ok(saved) = &reply {
+            self.draft_saved(key, saved);
+        }
+        Some(reply)
+    }
+
+    fn draft_saved(&self, key: &str, saved: &crate::wire::types::DraftSaved) {
+        let mut inner = self.shared.lock();
+        let (Some(chat), Some(remote)) = (saved.session.clone(), inner.state.hosts.remotes.get_mut(key)) else { return };
+        let kept = remote.state.chat_drafts.get(&chat).and_then(Option::as_ref);
+        // (another app's write that came meanwhile is the later one)
+        if kept.is_some_and(|kept| (kept.epoch, kept.rev) >= (saved.draft.epoch, saved.draft.rev)) {
+            return;
+        }
+        remote.state.chat_drafts.insert(chat, Some(saved.draft.clone()));
+        self.shared.changed(&mut inner);
+    }
+
     /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
     /// starts one (baude_wire::starting): a host away or restarting is waited for a while, and one whose answer was
     /// lost is found, not started twice. Failed, why in words.
@@ -1243,6 +1266,13 @@ mod save_tests {
         assert!(now.0 != was.0 && now.1 != was.1 && now.2 != was.2);
         tell(DesktopUpdate::DraftChanged(read(json!({"op": "draft_changed", "session": "c1", "draft": {"text": "typed", "rev": 1}}))));
         assert!(shown().0 != now.0, "a new chat typed in is listed");
+        // (typed in here: its host tells the others, not this app)
+        let (typed, drafted) = (shown(), |text: &str, rev: i64| *read::<crate::wire::types::DraftSaved>(json!({"op": "draft_saved", "session": "c1", "draft": {"text": text, "rev": rev}})));
+        let draft = || network.read(|app| app.hosts.remotes[&host].chat_drafts["c1"].as_ref().map(|d| d.text.clone()));
+        network.draft_saved(&host, &drafted("typed here", 2));
+        assert!(shown().0 != typed.0 && draft().as_deref() == Some("typed here"));
+        network.draft_saved(&host, &drafted("an older one", 1));
+        assert_eq!(draft().as_deref(), Some("typed here"));
         // (and each thing picked in the window)
         let item = crate::state::HostItem { host: host.clone(), id: "c1".into() };
         let of = |view: &ViewState, meta: Option<&crate::state::HostItem>, metas: &[String]| network.read(|app| {

@@ -98,6 +98,45 @@ pub fn inner_scroll(id: ElementId, most: Pixels, child: AnyElement, window: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, point};
+
+    /// Lines, each a link, in a box 100 px tall with a page under it.
+    struct Page;
+
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let lines = (0..40).map(|n| format!("[line {n}](line:{n})")).collect::<Vec<_>>().join("\n\n");
+            let text = crate::text::TextView::markdown("lines", lines, window, cx).selectable(true).into_any_element();
+            div().size_full().text_size(px(16.)).line_height(px(20.)).child(inner_scroll("box".into(), px(100.), text, window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn lines_past_the_boxs_end_take_no_click(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = opened.clone();
+        crate::text::set_link_opener(move |url, _, _| { heard.borrow_mut().push(url.to_owned()); true });
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.run_until_parked();
+        // (one in the box opens; those laid out under the box's end don't, nor can a drag there select them)
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        assert_eq!(opened.take(), ["line:0"]);
+        for y in (110..400).step_by(7) {
+            cx.simulate_click(point(px(10.), px(y as f32)), Modifiers::default());
+        }
+        assert_eq!(opened.take(), [""; 0]);
+        cx.simulate_mouse_down(point(px(5.), px(150.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(px(60.), px(320.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(px(60.), px(320.)), MouseButton::Left, Modifiers::default());
+        let id = cx.update(|window, _| window.window_handle().window_id());
+        assert!(cx.update(|_, cx| crate::text::selected_text_view(id, cx)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
     use gpui::{Context, Modifiers, Render, ScrollDelta, TestAppContext, TouchPhase, point};
 
     /// A page that scrolls, with a box of code at its top: 300 px wide, at most 100 tall.
@@ -151,11 +190,11 @@ mod tests {
     #[gpui::test]
     fn a_wheel_over_lines_not_wrapped_scrolls_the_page_when_turned_down(cx: &mut TestAppContext) {
         let (page, code, cx) = page(LONG, false, cx);
-        turn(0., -50., cx);
-        assert_eq!((code.offset(), page.offset().y), (point(px(0.), px(0.)), px(-50.)));
+        turn(0., -20., cx);
+        assert_eq!((code.offset(), page.offset().y), (point(px(0.), px(0.)), px(-20.)));
         // (sideways with a little down in it: the box's alone)
         turn(-40., -5., cx);
-        assert_eq!((code.offset().x, page.offset().y), (px(-40.), px(-50.)));
+        assert_eq!((code.offset(), page.offset().y), (point(px(-40.), px(0.)), px(-20.)));
     }
 
     #[gpui::test]

@@ -989,7 +989,7 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
     let key = frontend_gpui::ui::hash(key);
     let dim = theme.muted_foreground;
     let id = SharedString::from(format!("code:{key:x}"));
-    let handle = window.use_keyed_state(gpui::ElementId::from((id.clone(), "scroll")), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
+    let handle = window.use_keyed_state(gpui::ElementId::from((gpui::ElementId::from(id.clone()), "scroll")), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
     let on_box = div()
         .id(id)
         .max_h(px(m.code_max))
@@ -1088,8 +1088,12 @@ impl Shell {
     /// chat's; none: Meta's conversation.
     pub(super) fn with_pinned(&self, list: AnyElement, well: Option<client_core::wells::WellId>, body: f32, cx: &gpui::Context<Self>) -> gpui::Div {
         let shell = cx.entity().downgrade();
-        frontend_gpui::chat_marks::pinned(list, cx.theme().list, body, move |open, _, cx| {
+        frontend_gpui::chat_marks::pinned(list, cx.theme().list, body, move |open, window, cx| {
             let _ = shell.update(cx, |this, cx| {
+                // (a click in a tile makes it the active one: the heading's over the chat, which didn't hear it)
+                if let Some(well) = well {
+                    this.activate_well(well, true, window, cx);
+                }
                 match well {
                     Some(well) => drop(this.with_well(well, |this| {
                         this.collapse_room = None;

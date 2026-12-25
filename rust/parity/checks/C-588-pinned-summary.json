@@ -6,7 +6,5 @@
  ],
  "feature": "An open compaction summary's heading stays at the top while it's read",
  "check": "Given a chat that was compacted, its summary opened: scrolled till the summary's heading is above the top of the chat and the rest of it still in view, the same heading (⌄ Summary of the earlier conversation) is pinned at the chat's top, over the summary's text and as wide as it, a rule under it; it goes as the heading comes back in view, or as the summary's end reaches it. A click on it folds the summary and scrolls its mark to the top. The list of tools the summary carries is never drawn: their names are the heading's tooltip, the pinned one's too. A summary whose mark isn't in what's been read is the same fold with no line over it. In Baude's chats (each tile's its own), Meta's and Record's. A message of yours that ends in a list keeps its buttons right beside its bubble.",
- "gtk": "",
- "gpui": "bash frontend-gpui/tests/chat-marks.sh target/debug OUT summary summary-dark lone list record-summary record-summary-dark",
- "tests": "frontend_gpui::chat_marks, client_core::history, client_core::record::transcripts"
+ "gpui": "bash frontend-gpui/tests/chat-marks.sh target/debug OUT summary summary-dark lone list record-summary record-summary-dark"
 }

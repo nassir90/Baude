@@ -150,7 +150,8 @@ pub fn pinned(chat: AnyElement, ground: gpui::Hsla, body: f32, fold: impl Fn(&Op
                     .bg(ground)
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .occlude()
+                    // (the wheel over it still the chat's)
+                    .block_mouse_except_scroll()
                     .child(
                         summary_heading(SharedString::from(format!("pinned:{}", found.key)), true, found.tools.clone(), body, cx)
                             .on_click(move |_, window, cx| {
@@ -240,5 +241,13 @@ mod tests {
         assert_eq!(click_top(1, 400.), [1]);
         assert_eq!(click_top(1, 2900.), [1]);
         assert_eq!(click_top(2, 100.), [0; 0]);
+        // (the wheel over it scrolls the chat)
+        click_top(1, 400.);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(40.), px(12.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-50.))),
+            ..Default::default()
+        });
+        assert_eq!(list.logical_scroll_top().offset_in_item, px(450.));
     }
 }

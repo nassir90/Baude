@@ -161,7 +161,8 @@ impl PassageMarks {
 
 impl Reading {
     /// A line's text as it's drawn (moves: its links' own words written over, kept by those: a pill comes and goes).
-    pub(super) fn line(&self, text: &str, moves: Option<&super::Moves>, layout: &TextLayout, selected: Option<(Range<usize>, String)>,
+    /// seen: what's in sight of it, a passage out of it having no number beside it.
+    pub(super) fn line(&self, text: &str, moves: Option<&super::Moves>, layout: &TextLayout, seen: &gpui::Bounds<Pixels>, selected: Option<(Range<usize>, String)>,
         mut shade: impl FnMut(Range<usize>)) {
         let run = self.run.get();
         self.run.set(run + 1);
@@ -186,7 +187,10 @@ impl Reading {
                 && let Some(ch) = text.get(shown.clone()).and_then(|s| s.chars().next())
                 && let Some(at) = super::inline::glyph_start(layout, shown.start, ch)
             {
-                labels.push((at.y + layout.line_height().half(), index + 1));
+                let middle = at.y + layout.line_height().half();
+                if (seen.top()..=seen.bottom()).contains(&middle) {
+                    labels.push((middle, index + 1));
+                }
             }
             shade(shown);
         }

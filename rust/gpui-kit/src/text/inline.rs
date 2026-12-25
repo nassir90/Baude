@@ -660,6 +660,9 @@ impl Element for Inline {
     ) {
         let current_view = window.current_view();
         let hitbox = prepaint;
+        // (what's in sight of it: its lines a box has scrolled past are laid out over what's round the box, and a click
+        // there isn't theirs)
+        let seen = bounds.intersect(&window.content_mask().bounds);
         let mut state = self.state.lock().unwrap();
 
         let text_layout = self.styled_text.layout().clone();
@@ -680,7 +683,7 @@ impl Element for Inline {
         {
             let selected = state.selection.map(|s| s.start..s.end);
             let copied = state.selected();
-            reader.line(&self.text, self.moves.as_deref(), &text_layout, selected.clone().zip(copied), |bytes| {
+            reader.line(&self.text, self.moves.as_deref(), &text_layout, &seen, selected.clone().zip(copied), |bytes| {
                 marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
                     self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
@@ -692,7 +695,7 @@ impl Element for Inline {
         if let Some((at, whole)) = GlobalState::global(cx)
             .text_view_state()
             .is_some_and(|s| s.read(cx).is_shared)
-            .then(|| super::hooks::word_asked_in(window.window_handle().window_id(), &bounds))
+            .then(|| super::hooks::word_asked_in(window.window_handle().window_id(), &seen))
             .flatten()
         {
             if let Some(ends) = word_ends(&self.text, &text_layout, at, whole, window.line_height()) {
@@ -768,7 +771,7 @@ impl Element for Inline {
                 let links = self.links.clone();
                 let text_layout = text_layout.clone();
                 move |event: &gpui::MouseDownEvent, phase, window, cx| {
-                    if event.button != gpui::MouseButton::Right || !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Right || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
                     if let Some(link) = Self::link_for_position(&text_layout, &links, event.position)
@@ -787,7 +790,7 @@ impl Element for Inline {
                 let text_layout = text_layout.clone();
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 

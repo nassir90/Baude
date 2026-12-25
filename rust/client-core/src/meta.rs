@@ -67,11 +67,12 @@ pub async fn say_to(
         return Ok(started.await.map_err(|e| e.to_string())?.session.map(|s| s.id));
     }
     let Some(chat) = chat else { return Ok(None) };
+    let after = network.length(&chat.host, &chat.id);
     network.answered(sent, |client, _| {
         let (chat, id, text) = (chat.id.clone(), id.clone(), text.clone());
         async move { client.send_chat_as(&chat, &id, &text, &[]).await }
     }).await.map_err(|e| e.to_string())?;
-    network.said(&chat.host, &chat.id, &id, &text);
+    network.said_with(&chat.host, &chat.id, &id, &text, &[], after);
     Ok(None)
 }
 

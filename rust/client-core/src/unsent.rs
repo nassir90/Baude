@@ -66,7 +66,7 @@ mod tests {
 
     fn message(id: &str) -> Unanswered {
         let chat = HostItem { host: "studio".into(), id: "chat".into() };
-        Unanswered { id: id.into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: false, chat: None, files: vec![], named: String::new(), cancelled: false }
+        Unanswered { id: id.into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: false, chat: None, files: vec![], named: String::new(), cancelled: false, after: None }
     }
 
     #[test]

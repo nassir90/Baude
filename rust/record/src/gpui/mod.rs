@@ -284,7 +284,7 @@ pub struct Record {
     menu_shut: Option<std::time::Instant>,
     /// ☰'s Changelog or Mesh over the window (frontend_gpui::app_dialogs_ui's, Baude's own: C-780).
     app_dialog: Option<AppDialog>,
-    /// app_dialogs_ui::watch_restarts' number.
+    /// What's kept of the hosts' restarts shown.
     restarts: frontend_gpui::app_dialogs_ui::Restarts,
     /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
     maximised: Option<(bool, bool)>,

@@ -1,0 +1,13 @@
+{
+ "id": "C-812-sites-in-artifacts",
+ "rows": [
+  "B-25",
+  "B-26",
+  "B-129",
+  "B-131"
+ ],
+ "feature": "A ChatGPT Site is listed on the Artifacts page as a Claude artifact is",
+ "check": "Given a Codex chat that makes a ChatGPT Site and deploys it, when Sites answers that it's up, then the Artifacts page has one row for it with the title it was given, and the chat says \"Published <title> ↗\" in that call's place; while it's still deploying there is no row. Open, or a click on the row, opens the Site's address in the default browser, and Copy link copies it, as for a Claude artifact. Given it's deployed again, or one of its pages is linked in a reply, then it's still the one row, with its title. Given a chat that deploys a Site made in another chat, then its row has the Site's title. Given a reply with a Site's bare address, then it reads as its title and ↗ (\"ChatGPT Site ↗\" while that's not known); a link with words of its own keeps them; a page within a Site, and an address in `code`, stay as written. Given an address that only starts as a Site's (https://a.chatgpt.site.example.com), then it's an ordinary link and isn't listed.",
+ "gpui": "cargo test -p client-core --lib (a_site_is_listed_as_an_artifact_is, only_a_sites_own_address_is_one, a_site_is_published_in_its_calls_place_once_its_up); cargo test -p daemon-core a_deployed_sites_title; frontend-gpui a_sites_links_read_as_an_artifacts_do; a fake-codex chat whose prompt says SITE, with --page artifacts",
+ "android": "SitesTest"
+}

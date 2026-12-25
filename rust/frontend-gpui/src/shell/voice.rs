@@ -2525,6 +2525,36 @@ impl Shell {
 
 #[cfg(feature = "snapshot")]
 impl Shell {
+    /// voice:state-[draft-]STATE: the chat's box in each state the phone's test rig draws it in (Screens.voiceStates),
+    /// with the same words, for the two side by side (BaudeInternal#806).
+    pub(super) fn state_scene(&mut self, state: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (draft, state) = state.strip_prefix("draft-").map_or((false, state), |s| (true, s));
+        let mut text = if draft { "Put the sync fixes first, then settings, and" } else { "" }.to_owned();
+        if matches!(state, "words" | "sending") {
+            if draft { text.push(' '); }
+            text.push_str("then thank everyone who sent one in.");
+        }
+        self.scene_no_draft = true;
+        self.composer.update(cx, |input, cx| input.set_transcript(text, window, cx));
+        self.voice.dictation = baude_voice::Dictation::scene(match state {
+            "hold" => "hold-dictate",
+            "starting" => "listening",
+            "listening" | "words" => "receiving",
+            _ => "",
+        });
+        self.voice.scene_connection = baude_voice::Connection::scene(match state {
+            "call-starting" => "rtc-connecting",
+            "call-listening" | "call-words" => "rtc-connected",
+            _ => "",
+        });
+        if state == "call-words" {
+            self.voice.scene_caption = Some("Could you also group the fixes by area and then put the ones about sync at the top?".into());
+        }
+        if state == "error" {
+            self.toast("No microphone", cx);
+        }
+    }
+
     /// voice:wrap-[meta-][long-]STATE: a draft of several lines in the box (long-: its last line reaching the buttons)
     /// in one of the states whose buttons differ: idle, hold (Space held), recording, released (held, then let go),
     /// or call (its live caption, the box empty).

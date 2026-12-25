@@ -437,6 +437,45 @@ pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {
     tip.join("\n")
 }
 
+/// All the sessions sidebar's lists are made of (sidebar_groups, row_tips): while it's the same, so are they. Working
+/// them out for a thousand chats at each word an agent wrote took the window's thread 8 ms (BaudeInternal#582).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListedBy {
+    listings: u64,
+    /// (some are said by how long ago)
+    pub(crate) minute: i64,
+    here: Option<HostItem>,
+    selected: Option<HostItem>,
+    groups: BTreeSet<String>,
+    chat_groups: BTreeMap<String, String>,
+    hidden: BTreeSet<String>,
+    hosts: BTreeSet<String>,
+    grouping: SidebarGrouping,
+    query: String,
+    meta: Option<HostItem>,
+    meta_chats: Vec<String>,
+}
+
+impl ListedBy {
+    /// meta, meta_chats: the chats left out after (hide_meta_chats).
+    pub fn of(app: &AppState, view: &ViewState, here: Option<&HostItem>, meta: Option<&HostItem>, meta_chats: &[String]) -> Self {
+        Self {
+            listings: app.listings,
+            minute: (when::now() / 60.) as i64,
+            here: here.cloned(),
+            selected: view.selected_chat.clone(),
+            groups: view.sidebar_groups.clone(),
+            chat_groups: view.chat_groups.clone(),
+            hidden: view.hidden_chats.clone(),
+            hosts: view.sidebar_hosts.clone(),
+            grouping: view.sidebar_grouping,
+            query: view.sidebar_query.clone(),
+            meta: meta.cloned(),
+            meta_chats: meta_chats.to_vec(),
+        }
+    }
+}
+
 /// Every row's tooltip (row_tip), by its chat.
 pub fn row_tips(app: &AppState, view: &ViewState, groups: &[SidebarGroup]) -> std::collections::HashMap<HostItem, String> {
     groups.iter().flat_map(|g| &g.rows).map(|r| (r.item(), row_tip(app, view, r))).collect()

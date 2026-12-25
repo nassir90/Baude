@@ -1378,7 +1378,6 @@ fn dropdown(
             .rounded(px(10.))
             .bg(theme.popover)
             .shadow_lg()
-            .occlude()
             .picks_on_release();
         for (i, c) in choices.into_iter().enumerate() {
             let pick = pick.clone();

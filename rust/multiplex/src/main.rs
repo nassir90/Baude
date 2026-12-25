@@ -24,6 +24,8 @@ pub struct Launch {
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
+    /// --snapshot PATH: the window's frame saved there once it's settled, then the app quits (the snapshot feature).
+    pub snapshot: Option<PathBuf>,
 }
 
 impl Launch {
@@ -52,6 +54,8 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
+                #[cfg(feature = "snapshot")]
+                "--snapshot" => launch.snapshot = Some(frontend_gpui::snapshot::to(value()?)?),
                 "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();
@@ -100,7 +104,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     client_core::startup::graphics_can_draw();
     #[cfg(unix)]
-    if !launch.empty {
+    if !launch.empty && launch.snapshot.is_none() {
         let argv = (!launch.command.is_empty()).then_some(launch.command.as_slice());
         if client_core::terminal::link::hand_over(argv, &launch.cwd, launch.title.as_deref()) {
             return ExitCode::SUCCESS;

@@ -1050,6 +1050,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-agentdone"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "baude-bundled-themes"
 version = "0.1.0"
 dependencies = [
@@ -1964,6 +1973,7 @@ dependencies = [
  "aes-gcm",
  "backon",
  "base64 0.22.1",
+ "baude-agentdone",
  "baude-bundled-themes",
  "baude-children",
  "baude-clears",
@@ -2751,6 +2761,7 @@ dependencies = [
  "backtrace",
  "base64 0.22.1",
  "baude-accounts",
+ "baude-agentdone",
  "baude-bundled-themes",
  "baude-children",
  "baude-clears",
@@ -3914,6 +3925,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-web-kit",
  "openh264",
  "pulldown-cmark",
@@ -8877,9 +8889,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
 ]

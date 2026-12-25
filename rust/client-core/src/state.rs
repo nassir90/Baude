@@ -43,6 +43,9 @@ pub struct AppState {
     pub settings: Settings,
     /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
     pub unanswered: std::collections::BTreeSet<String>,
+    /// Goes up with each change but those that are only of what's in a chat (DesktopUpdate::in_a_chat): while it's the
+    /// same, the hosts' lists of chats are, and what's made of them needn't be made again (BaudeInternal#582).
+    pub listings: u64,
 }
 
 #[derive(Default)]
@@ -125,6 +128,13 @@ pub enum DesktopUpdate {
     LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
     AppTool(AppToolEvent),
+}
+
+impl DesktopUpdate {
+    /// Only what's in a chat: its messages, its tasks and queue. No list of chats says anything of it.
+    pub fn in_a_chat(&self) -> bool {
+        matches!(self, Self::Claude(_) | Self::Transcript(_) | Self::Tasks(_) | Self::TaskRun(_) | Self::QueueChanged(_) | Self::AppTool(_))
+    }
 }
 
 /// What a host relays of a chat's app tools (apptools.rs): a relay opened (mcp_open, its chat and server's name), a
@@ -386,6 +396,8 @@ impl HostState {
                         self.tasks.remove(*id);
                         self.turn_ended.remove(*id);
                     }
+                    // (and its subagents')
+                    self.transcripts.retain(|id, _| of_agent(id).is_none_or(|(chat, _)| current.contains(chat)));
                     self.task_runs.retain(|(session, _), _| {
                         !old.contains_key(session) || current.contains(session.as_str())
                     });
@@ -492,8 +504,12 @@ impl HostState {
             }
             DesktopUpdate::Transcript(frame) => {
                 let chunk = TranscriptChunk::try_from(&*frame)?;
+                let of = match &frame.agent {
+                    Some(file) => agent_transcript(&frame.session, file),
+                    None => frame.session,
+                };
                 self.transcripts
-                    .entry(frame.session)
+                    .entry(of)
                     .or_default()
                     .insert(chunk);
             }
@@ -624,6 +640,17 @@ impl LiveMessage {
     pub fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         (self.kind != LiveKind::Spent).then(|| serde_json::from_str(&self.json).ok())?
     }
+}
+
+/// What a subagent's transcript is held by among its host's chats' (HostState::transcripts): its chat's id and its
+/// file's name, which no chat's id is.
+pub fn agent_transcript(chat: &str, file: &str) -> String {
+    format!("{chat}/{file}")
+}
+
+/// The chat and the file of one held by that; None, a chat's own.
+pub fn of_agent(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
 }
 
 #[derive(Clone, Default)]
@@ -1120,6 +1147,11 @@ impl Transcript {
         Some((self.unbroken().0?.offset, end))
     }
 
+    /// The bytes held from there on.
+    pub(crate) fn from(&self, from: u64) -> Vec<u8> {
+        self.chunks.values().filter(|c| c.next > from).flat_map(|c| &c.bytes[from.saturating_sub(c.offset) as usize..]).copied().collect()
+    }
+
     /// What's not held yet just before that, an earlier page being there already: from, to.
     pub fn hole(&self) -> Option<(u64, u64)> {
         let (first, before) = self.unbroken();
@@ -1152,7 +1184,7 @@ impl Transcript {
         });
     }
 
-    fn insert(&mut self, mut chunk: TranscriptChunk) {
+    pub(crate) fn insert(&mut self, mut chunk: TranscriptChunk) {
         // (one past the end of what's held, what came between not read: a chat grown far since it was last looked at,
         // opened at its newest. What's older is let go of, to be read again as it's scrolled up to: kept, it would
         // read as if nothing came between)

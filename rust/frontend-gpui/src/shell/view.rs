@@ -917,6 +917,20 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
     h.finish() as usize
 }
 
+/// Each block's key, one saying what another nearer the end says told apart by how many do, counted from the end (an
+/// older page in front doesn't move it).
+pub(super) fn block_keys(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<usize> {
+    let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut keys = vec![0usize; blocks.len()];
+    for (i, block) in blocks.iter().enumerate().rev() {
+        let base = block_key(block);
+        let n = seen.entry(base).or_default();
+        keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        *n += 1;
+    }
+    keys
+}
+
 #[test]
 fn sender_expansion_distinguishes_messages_with_the_same_header() {
     let header = format!("<baude-sender kind=\"chat\">{} </baude-sender>", "x".repeat(90));
@@ -950,7 +964,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
                             // (over the scene: what's under it isn't the scene's to pick)
-                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).picks_on_release().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -1618,7 +1632,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(header_ink, cx))
+            .child(super::side_panel::signal::header_button(header_ink, size, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,
@@ -1924,7 +1938,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 return face
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
                     .child(icon(path).text_color(theme.foreground))
-                    .child(label);
+                    .child(div().min_w_0().truncate().child(label));
             }
             // (what it doesn't say left as libadwaita's: its corners; its look the same under the pointer, as a classic
             // raised button's is)
@@ -1936,7 +1950,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             skin.dress(face, &css)
                 .text_color(ink)
                 .child(icon(path).text_color(ink).when(hidden, |i| i.opacity(0.)))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
         let filter_ink = skin.css(&[FRAME, SIDEBAR, Node::new("label", &["dim-label"])]).color.map(hsla).unwrap_or(dim);
@@ -1995,7 +2009,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .pt(px(8.))
             .pb(px(4.))
             .child(
+                // (the host's button as tall as New session, whatever the text's and icons' size: stretched to the row)
                 row()
+                    .items_stretch()
                     .gap(px(2.))
                     .child(
                         nav_row(
@@ -2006,6 +2022,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             false,
                         )
                         .flex_1()
+                        .min_w_0()
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
@@ -2016,11 +2033,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         {
                             let bounds = self.host_button_bounds.clone();
                             div()
+                            .flex()
+                            .min_w_0()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
-                            .child(flat("new-host").selected(self.menu == Some(Menu::Host))
+                            .child(flat("new-host").h_auto().flex_shrink(1.).min_w_0().selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
-                                .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
+                                .child(row().min_w_0().gap(px(6.)).text_size(px(metrics.body)).child(div().min_w_0().truncate().child(host))
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
@@ -2040,7 +2059,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 })))
                         },
                         menu_for(Menu::Host),
-                    )),
+                    // (a long name cut short: New session keeps some of the row)
+                    ).flex().min_w_0().max_w(gpui::relative(0.6))),
             )
             // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
             // host picked beside New session, a folder there: Shell::open_folder)
@@ -2868,6 +2888,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 // (a group's own menu, over the Groups list it came from: a click there's its alone)
                 if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
+                    return;
+                }
+                if frontend_gpui::menu_ui::over_list(this, window) {
                     return;
                 }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
@@ -3832,50 +3855,74 @@ pub(super) fn keep_faces(network: &client_core::network::Network, pictures: &std
     FACES.with_borrow_mut(|f| *f = Some((network.clone(), pictures.clone())));
 }
 
-/// Keep the transcript and copy source intact. Only decorate links in prose.
+/// Keep the transcript and copy source intact. Only decorate links in prose: an artifact's address reads as its title
+/// (what it is, till that's known), a link with words of its own as them, each with ↗.
 fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Publications) -> std::borrow::Cow<'a, str> {
-    use client_core::side_panel::artifacts::url_re;
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    if !text.contains("claude.ai/") {
+    use client_core::side_panel::artifacts::{address, links, may_link, unnamed};
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+    if !may_link(text) {
         return text.into();
     }
-    let mut out = String::new();
-    let mut next = 0;
-    let mut replace = |range: std::ops::Range<usize>, url: &str| {
+    let titled = |url: &str| {
         let title = publications.values().rev().filter(|(_, info)| info.url == url)
-            .find_map(|(_, info)| info.title.as_ref().filter(|t| !t.trim().is_empty()).cloned()).unwrap_or_else(|| say("references.claude_artifact", &[]));
-        out.push_str(&text[next..range.start]);
-        out.push('[');
+            .find_map(|(_, info)| info.title.as_ref().filter(|t| !t.trim().is_empty()).cloned()).unwrap_or_else(|| unnamed(url));
+        let mut label = String::from("[");
         for ch in title.chars() {
             if ch.is_ascii_punctuation() {
-                out.push('\\');
+                label.push('\\');
             }
-            out.push(if ch.is_control() { ' ' } else { ch });
+            label.push(if ch.is_control() { ' ' } else { ch });
         }
-        out.push_str(" ↗](");
-        out.push_str(url);
-        out.push(')');
+        label + " ↗](" + url + ")"
+    };
+    let mut out = String::new();
+    let mut next = 0;
+    let mut replace = |range: std::ops::Range<usize>, with: &str| {
+        out.push_str(&text[next..range.start]);
+        out.push_str(with);
         next = range.end;
     };
     let mut skip = 0usize;
+    // (the artifact's link being read: its address, whether its words name it too ("[words]", its address elsewhere), and
+    // where its own words are)
+    let mut link: Option<(String, bool, Option<std::ops::Range<usize>>)> = None;
     for (event, range) in Parser::new(text).into_offset_iter() {
+        if let (Some((_, _, words)), false) = (&mut link, matches!(event, Event::End(TagEnd::Link))) {
+            *words = Some(words.as_ref().map_or(range.start, |w| w.start)..range.end.max(words.as_ref().map_or(0, |w| w.end)));
+        }
         match event {
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                if skip == 0 && url_re().find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) {
-                    replace(range, &dest_url);
+            Event::Start(Tag::Link { dest_url, link_type, .. }) => {
+                if skip == 0 {
+                    let named = matches!(link_type, LinkType::Shortcut | LinkType::Collapsed);
+                    link = address(&dest_url).map(|url| (url.to_owned(), named, None));
                 }
                 skip += 1;
             }
+            Event::End(TagEnd::Link) => {
+                skip = skip.saturating_sub(1);
+                if let Some((url, named, words)) = link.take() {
+                    match words.filter(|w| address(&text[w.clone()]) != Some(&url)) {
+                        // ("[words][]": its range may stop before the "[]")
+                        Some(words) if named => {
+                            let end = range.end + if text[range.clone()].ends_with("[]") || !text[range.end..].starts_with("[]") { 0 } else { 2 };
+                            replace(range.start..end, &format!("[{} ↗]({url})", &text[words]));
+                        }
+                        Some(words) => replace(words.end..words.end, " ↗"),
+                        None => replace(range, &titled(&url)),
+                    }
+                }
+            }
             Event::Start(Tag::Image { .. } | Tag::CodeBlock(_)) => skip += 1,
-            Event::End(TagEnd::Image | TagEnd::Link | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
+            Event::End(TagEnd::Image | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
             Event::Text(_) if skip == 0 => {
-                for m in url_re().find_iter(&text[range.clone()]) {
-                    let start = range.start + m.start();
-                    let end = range.start + m.end();
+                // (read to its line's end: an address may go on past an underscore, which ends the piece)
+                let line = text[range.end..].find('\n').map_or(text.len(), |n| range.end + n);
+                for (at, url) in links(&text[range.start..line]).take_while(|(at, _)| range.start + at.start < range.end) {
+                    let (start, end) = (range.start + at.start, range.start + at.end);
                     if !text[..start].ends_with(|c: char| c.is_alphanumeric() || "/=?&".contains(c))
                         && !text[end..].starts_with(['/', '?', '#', '%'])
                     {
-                        replace(start..end, m.as_str());
+                        replace(start..end, &titled(url));
                     }
                 }
             }
@@ -3900,6 +3947,26 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
     let later = Artifact { url: url.into(), ..Default::default() };
     let publications = std::sync::Arc::new([(0, (None, known)), (1, (None, later))].into());
     assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
+    // (a link with words of its own keeps them)
+    assert_eq!(artifact_links(&format!("**[See *the* week]({url})**."), &publications), format!("**[See *the* week ↗]({url})**."));
+    for named in ["[Mine]", "[Mine][]"] {
+        assert_eq!(artifact_links(&format!("{named}.\n\n[Mine]: {url}"), &publications), format!("[Mine ↗]({url}).\n\n[Mine]: {url}"));
+    }
+}
+
+#[test]
+fn a_sites_links_read_as_an_artifacts_do() {
+    use client_core::side_panel::artifacts::Artifact;
+    let url = "https://garden-planner-12.example-0001.chatgpt.site";
+    let none = Default::default();
+    assert_eq!(artifact_links(&format!("Up at {url}."), &none), format!("Up at [ChatGPT Site ↗]({url})."));
+    let known = Artifact { url: url.into(), title: Some("Garden planner".into()), ..Default::default() };
+    let known = std::sync::Arc::new([(0, (None, known))].into());
+    assert_eq!(artifact_links(&format!("{url}/, <{url}/>"), &known), format!("[Garden planner ↗]({url}), [Garden planner ↗]({url})"));
+    // (a page within it is a link like any other: which page it is would be lost)
+    for as_is in [format!("{url}/beds.html"), format!("{url}/@ana"), format!("{url}/\\_ana"), format!("[the beds]({url}/beds.html)"), format!("`{url}`")] {
+        assert_eq!(artifact_links(&as_is, &known), as_is);
+    }
 }
 
 /// What the views of messages just sent are kept by, apart from the chat's own blocks' (Shell::rekey) and Meta's.

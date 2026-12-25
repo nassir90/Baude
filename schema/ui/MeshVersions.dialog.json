@@ -2,7 +2,7 @@
   "description": "☰ → Mesh: a dialog (640 x 720 px, title \"Mesh\") that shows what code every host's daemon in the mesh runs, and every app connected to each host, against the newest in the mesh. Baude's and Record's; the phone has the same under ⋮ → Mesh.",
   "apps": ["baude", "record"],
   "opens": ["☰ → Mesh"],
-  "copy": ["mesh_versions", "host_menu", "updates"],
+  "copy": ["mesh_versions", "host_menu", "updates", "hosts"],
   "parts": [
     {
       "name": "Header bar",
@@ -32,6 +32,17 @@
           "name": "Standing cell",
           "shows": "Right of the commit, a 16-character-wide right-aligned label: \"Newest\" (dimmed) when it is the newest commit in the mesh; \"N commit behind\" / \"N commits behind\" (warning colour) when N > 0 commits behind the newest; \"Older code\" (warning colour) when it isn't known how many behind but it was made before the newest; empty otherwise (no newest known, or unknown commit).",
           "copy": ["mesh_versions.newest", "mesh_versions.behind", "mesh_versions.older"]
+        },
+        {
+          "name": "Restart lines",
+          "shows": "Under the group's rows, dim, never a banner: the version that host has ready and what its restart onto it waits for (\"7d71fac is ready: it starts once 3 things running there are done\"), then the first three of them by name and how many more. Said of every host, this machine's and the others alike, each asked itself (the wire's restart_status) as the dialog opens and every 2 seconds after. Nothing while no restart is waiting; a host whose code is older than the question has the same lines where its info says a restart waits, and otherwise says that it can't say, and one that didn't answer says why, neither as nothing waiting.",
+          "copy": ["mesh_versions.update_waiting", "mesh_versions.update_ready", "mesh_versions.update_held", "mesh_versions.holding_more", "hosts.restart_waiting", "hosts.restart_paused", "hosts.restart_older", "hosts.restart_unanswered"]
+        },
+        {
+          "name": "Restart…",
+          "shows": "In the group's heading, a flat button, on each host that's reached and has a host process.",
+          "copy": ["mesh_versions.restart"],
+          "actions": [{"by": "click", "does": "opens the restart dialog for that host over this one (Sidebar.region.json's Daemon restart toast, its Details), which says what a restart waits for and what Force Restart would stop before either is pressed"}]
         }
       ]
     }

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Where the host's restart stands: the version it runs, the one waiting to be restarted onto, and all that a restart would wait for, or stop if forced, whether or not one is pending. What a head's restart dialog and its Mesh page both read, of its own host and of every other. Changes nothing.",
+  "properties": {
+    "op": {
+      "const": "restart_status",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

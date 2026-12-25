@@ -166,11 +166,11 @@ pub struct Lists {
 }
 
 impl Lists {
-    /// How far a move is (0 to 1, eased), None once it's over.
-    pub fn progress(&mut self, page: Page) -> Option<(Move, f32)> {
+    /// How far a move is (0 to 1, eased), None once it's over (still, the system set to reduce motion: at once).
+    pub fn progress(&mut self, page: Page, still: bool) -> Option<(Move, f32)> {
         let m = self.moving.filter(|m| m.page == page)?;
         let t = m.at.elapsed().as_secs_f32() / MOVE.as_secs_f32();
-        if t >= 1. {
+        if t >= 1. || still {
             self.moving = None;
             return None;
         }

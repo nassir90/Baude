@@ -59,9 +59,24 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<LiveMessage> {
     })
 }
 
-/// Whether a side question of any chat's is being typed or answered (ChatQuestions::unfinished).
+/// Whether a side question of any chat's is being answered (ChatQuestions::unfinished).
 pub fn unfinished(shell: &Shell) -> bool {
     shell.side.lists.chats.values().any(|chat| chat.questions.unfinished(|q| live_of(shell, q)))
+}
+
+/// Every chat's here, as a restart keeps them, but those of a chat its host has no more.
+pub fn kept(shell: &Shell) -> Vec<(HostItem, core::KeptQuestions)> {
+    let gone = |item: &HostItem| shell.network.read(|app| {
+        app.hosts.remotes.get(&item.host).is_some_and(|r| r.chats_listed) && app.session(item).is_none()
+    });
+    shell.side.lists.chats.iter().filter(|(item, _)| !gone(item)).filter_map(|(item, chat)| Some((item.clone(), chat.questions.kept(|q| live_of(shell, q))?))).collect()
+}
+
+/// Put back after it.
+pub fn put_back(shell: &mut Shell, kept: Vec<(HostItem, core::KeptQuestions)>) {
+    for (item, questions) in kept {
+        shell.side.lists.chats.entry(item).or_default().questions = core::ChatQuestions::restored(questions);
+    }
 }
 
 fn question<'a>(shell: &'a mut Shell, item: &HostItem, key: u64) -> Option<&'a mut SideQuestion> {
@@ -173,8 +188,11 @@ fn start(
     cx: &mut Context<Shell>,
 ) {
     let Some(client) = shell.network.client(&item.host) else {
-        return;
+        return refused(shell, &item, key, text, from_box, client_core::copy::say("host_status.connection_dropped", &[]));
     };
+    if let Some(q) = question(shell, &item, key) {
+        q.starting = Some(text.clone());
+    }
     let chat = shell.current().cloned();
     let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
     let rewinds = client_core::models::runs_on(model.as_deref().unwrap_or_default()) != "codex";
@@ -193,6 +211,7 @@ fn start(
                             host: item.host.clone(),
                             id: session,
                         });
+                        q.starting = None;
                         q.refused = None;
                         q.rewinds = rewinds;
                     }
@@ -222,6 +241,7 @@ fn refused(
                 chat.questions.draft = client_core::markdown_box::with_bullets(&text);
             }
         } else if let Some(q) = chat.questions.get(key) {
+            q.starting = None;
             q.refused = Some(why.clone());
             q.draft = client_core::markdown_box::with_bullets(&text);
         }
@@ -240,6 +260,7 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
     let at = live_of(shell, &q).len();
     let asked = core::Asked::new(text.clone(), at);
     let uuid = asked.uuid.clone();
+    let text = if first { q.opening(&text) } else { text };
     if let Some(q) = question(shell, item, key) {
         q.asks.push(asked);
         q.stopped = false;
@@ -249,12 +270,12 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
     };
     shell
         .runtime
-        .spawn(async move { core::ask(&client, &session.id, &uuid, &text, first).await });
+        .spawn(async move { core::ask(&client, &session.id, &uuid, &text).await });
 }
 
 /// What's in its box asked (nothing while it answers, or its box is empty): a follow-up being reverted taken back
 /// first.
-fn follow_up(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shell>) {
+pub fn follow_up(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shell>) {
     let Some(q) = question(shell, item, key).cloned() else {
         return;
     };
@@ -539,7 +560,7 @@ pub fn render(
     if saids.iter().any(|s| s.busy) {
         window.request_animation_frame();
     }
-    let moving = shell.side.lists.progress(Page::SideQuestions);
+    let moving = shell.side.lists.progress(Page::SideQuestions, cx.reduce_motion());
     if moving.is_some() {
         window.request_animation_frame();
     }
@@ -569,7 +590,7 @@ pub fn render(
             let blocks = lists::blocks_of(&said.thread);
             let own = {
                 let yours = blocks.iter().enumerate().filter(|(_, b)| matches!(b.as_ref(), ChatBlock::User(_)));
-                yours.zip(&said.follow_ups).map(|((i, _), (uuid, _))| (i, uuid.clone())).collect()
+                yours.zip(&said.follow_ups).filter(|(_, (uuid, _))| !uuid.is_empty()).map(|((i, _), (uuid, _))| (i, uuid.clone())).collect()
             };
             let revert_in = item.clone();
             let key = q.key;

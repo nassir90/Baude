@@ -4,6 +4,7 @@
 //! they're looked for, read and drawn small off the window's thread, a host's brought here first
 //! (client_core::host_files), but for a video, of which only its start and its index are read (Stream::peek); opened large by lightbox.rs.
 
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -20,7 +21,8 @@ use client_core::{
     host_stream::{OnHost, Stream, Trouble},
     linked_media::{self as core, Kind, Place, clock, token},
 };
-use frontend_gpui::media::{self, Media, Preview, play::{self, Playing}};
+pub(super) use frontend_gpui::media::File;
+use frontend_gpui::media::{self, EMBEDDED, Media, Preview, TALL, not_fetched, play::{self, Playing}};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled,
     Task, WeakEntity, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
@@ -37,72 +39,15 @@ use super::{
     view::{column, icon, row},
 };
 
-/// A file of the kinds shown: on this machine, or (from) on a host, with the chat there that links it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct File {
-    pub kind: Kind,
-    pub from: Option<(String, String)>,
-    pub path: PathBuf,
-    pub size: u64,
-    /// Which writing of it this is: one written again is read again.
-    pub stamp: String,
-    /// The source a reply embeds it by (![alt](src)): drawn where it's written, larger, under that.
-    pub embedded: Option<core::Embed>,
-    /// An embedded picture's own size, if it's known before it's read.
-    pub natural: Option<(u32, u32)>,
+/// A linked file as the large view has it.
+pub(super) trait InView {
+    fn shown(&self) -> Shown;
 }
 
-impl File {
-    /// One on this machine, if it's there and of a kind that's shown.
-    pub fn here(path: &Path) -> Option<Self> {
-        let kind = Kind::of(path)?;
-        let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
-        let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
-        Some(Self { kind, from: None, path: path.to_owned(), size: meta.len(), stamp: format!("{}:{}", meta.len(), changed.as_nanos()), embedded: None, natural: None })
-    }
-
-    pub fn name(&self) -> String {
-        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-    }
-
-    fn key(&self) -> String {
-        let host = self.from.as_ref().map_or("", |(host, _)| host.as_str());
-        format!("{host}\0{}\0{}\0{}", self.path.display(), self.stamp, self.tall())
-    }
-
-    /// Which preview of it is kept on disk: this writing's, this tall.
-    fn kept_as(&self) -> String {
-        format!("{}\0{}", self.stamp, self.tall())
-    }
-
-    /// How tall its preview's kept: the tallest it's shown, on a dense screen.
-    fn tall(&self) -> u32 {
-        if self.embedded.is_some() { EMBEDDED as u32 * 2 } else { TALL }
-    }
-
-    /// Where it is on this machine: itself, or a host's once it's been brought here.
-    pub fn local(&self) -> Option<PathBuf> {
-        match &self.from {
-            None => Some(self.path.clone()),
-            Some((host, _)) => host_files::here(host, &self.path, &self.stamp),
-        }
-    }
-
-    /// A video that's on its host only: read there, a part at a time.
-    fn film_there(&self) -> bool {
-        self.kind == Kind::Video && self.local().is_none()
-    }
-
-    /// Small enough to be fetched for its preview before it's asked for.
-    fn light(&self) -> bool {
-        self.from.is_none() || self.size as f32 <= token("fetch-most") * 1024. * 1024.
-    }
-
-    /// As the large view has it.
-    pub fn shown(&self) -> Shown {
-        let preview = known(self);
+impl InView for File {
+    fn shown(&self) -> Shown {
         Shown {
-            data: preview.and_then(|p| p.picture.clone()).unwrap_or_else(|| Arc::default()),
+            data: preview_of(self).unwrap_or_default(),
             name: self.name(),
             path: self.from.is_none().then(|| self.path.to_string_lossy().into_owned()),
             media: Some(self.clone()),
@@ -157,10 +102,6 @@ const LOOK_AGAIN: (Duration, Duration) = (Duration::from_secs(20), Duration::fro
 const PLANS: usize = 1024;
 const PREVIEWS: usize = 240;
 const SOUNDS: usize = 64;
-/// A linked file's preview is this tall (File::tall).
-const TALL: u32 = 400;
-/// An embedded picture's longest side at most (MarkdownImage.element.json).
-const EMBEDDED: f32 = 480.;
 /// Its line to it.
 const LINE_GAP: f32 = 4.;
 /// Previews made at a time.
@@ -235,7 +176,7 @@ pub(super) fn enter(writing: Option<usize>, place: Place) {
 }
 
 /// The least lately asked for let go of, past most.
-fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: usize, asked: impl Fn(&V) -> u64) {
+pub(super) fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: usize, asked: impl Fn(&V) -> u64) {
     if map.len() <= most {
         return;
     }
@@ -316,6 +257,11 @@ pub(super) fn of_reply(text: &str, base: Option<&Base>) -> Vec<File> {
 /// A file's preview, if it's been made.
 fn known(file: &File) -> Option<Rc<Preview>> {
     HELD.with_borrow(|h| h.previews.get(&file.key()).and_then(|(p, _)| p.clone()))
+}
+
+/// A file's preview's picture, if it's been made.
+pub(super) fn preview_of(file: &File) -> Option<Arc<client_core::encoded::Encoded>> {
+    known(file).and_then(|p| p.picture.clone()).filter(|d| !d.is_empty())
 }
 
 /// A sound's shape, if it's been read.
@@ -900,10 +846,6 @@ impl Shell {
 pub(super) fn there(from: &(String, String), path: impl AsRef<Path>, item: &host_files::Item) -> Option<File> {
     let path = path.as_ref();
     Some(File { kind: Kind::of(path)?, from: Some(from.clone()), path: path.to_owned(), size: item.size.unwrap_or(0), stamp: item.stamp.clone(), embedded: None, natural: None })
-}
-
-pub(super) fn not_fetched(name: &str, why: &str) -> String {
-    say("linked_media.not_fetched", &[("name", name.into()), ("why", why.into())])
 }
 
 /// A reply with the files it links shown with it: its text drawn a piece at a time (draw: its number, its Markdown),

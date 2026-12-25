@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Its Agent call's tool_use_id: what a head knows a subagent by."
+    },
+    "task": {
+      "type": "string",
+      "description": "Its task_id, once its agent's said it: its transcript is agent-<task>.jsonl."
+    },
+    "what": {
+      "type": "string",
+      "description": "What it was started for, 80 characters at most."
+    },
+    "kind": {
+      "type": "string",
+      "description": "The kind of subagent, where its call names one."
+    },
+    "since": {
+      "type": "number",
+      "description": "When it started, epoch seconds."
+    },
+    "parent": {
+      "type": "string",
+      "description": "The Agent call of the subagent that started it, if one did."
+    }
+  },
+  "required": ["id"],
+  "additionalProperties": false
+}

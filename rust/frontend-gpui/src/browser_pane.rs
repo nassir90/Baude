@@ -822,6 +822,7 @@ impl Render for BrowserPane {
 
         // ---- the page
         let look = if self.pane.presence_wanted() {
+            self.pane.pointer.still = cx.reduce_motion();
             let look = self.pane.pointer.look();
             if self.pane.pointer.busy() {
                 window.request_animation_frame();
@@ -1068,7 +1069,8 @@ impl Render for BrowserPane {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .shadow_md();
+                    .shadow_md()
+                    .occlude();
                 for (i, offer) in self.offers.iter().enumerate() {
                     let url = offer.url.clone();
                     list = list.child(

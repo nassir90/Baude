@@ -3,7 +3,7 @@
 # (scenes.sh's sandbox), one thing open or half done in it, its program file replaced by a script that only says it
 # ran. Says, for each, whether the app restarted onto it. Nothing's drawn on the screen; only its own processes stop.
 #
-#   rust/scenes/restart-waits.sh [CASE ...]     idle typed asking answered menu settings waiting-for; BAUDE_GPUI_BIN: another app
+#   rust/scenes/restart-waits.sh [CASE ...]     idle typed asking answered menu settings waiting-for update-dialog; BAUDE_GPUI_BIN: another app
 #
 # (idle and answered must restart: with neither run, a watch that's off would pass.) The minute without use isn't
 # waited here (BAUDE_UPDATE=0), nor Auto update's own look for a version: it asks the same (app_update.rs, may_restart).
@@ -11,7 +11,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 app=${BAUDE_GPUI_BIN:-${CARGO_TARGET_DIR:-$here/../target}/debug/frontend-gpui}
-cases=("$@"); [ $# = 0 ] && cases=(idle typed asking answered menu settings waiting-for)
+cases=("$@"); [ $# = 0 ] && cases=(idle typed asking answered menu settings waiting-for update-dialog)
 box=$(mktemp -d /tmp/baude-restart.XXXXXX)
 trap 'rm -rf "$box"' EXIT
 
@@ -23,7 +23,7 @@ one() (
     cp "$app" "$dir/app"
     case $1 in
         idle) want=restarted; more= ;;
-        typed) more="--scene 'type:Why is it slow?' --page btw" ;;
+        typed) want=restarted; more="--scene 'type:Why is it slow?' --page btw" ;;
         answered) want=restarted; more="--scene 'ask:Why is it slow?' --page btw" ;;
         asking) more="--scene 'ask:Why is it slow?' --page btw"; export FAKE_SIDE_S=300 ;;
         *) more="--open $1" ;;

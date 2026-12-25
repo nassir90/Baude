@@ -1,6 +1,6 @@
 //! Where a picture shown in a chat is from: its path (or its web address) over it, a link that opens it, and the menu a
 //! right-click on one Markdown draws itself has (a web one's; in Record, a file's too). A tool's pictures and a reply's
-//! files have the large view's own menu (shell::lightbox).
+//! files have the large view's own menu (large_view).
 
 use std::{path::PathBuf, rc::Rc};
 

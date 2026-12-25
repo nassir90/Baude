@@ -225,29 +225,30 @@ impl Frame {
         if self.in_view == Some(key) {
             return;
         }
-        let handle = &self.switcher;
-        let (Some(item), view) = (handle.bounds_for_item(shown), handle.bounds()) else {
-            return; // (not laid out yet: next frame)
-        };
-        let at = -f32::from(handle.offset().x);
-        let start = f32::from(item.left() - view.left());
-        let stop = f32::from(item.right() - view.left());
-        let end = f32::from(handle.max_offset().x);
-        if let Some(to) = core::page_in_view(
-            at as f64,
-            f32::from(view.size.width) as f64,
-            end as f64,
-            start as f64,
-            stop as f64,
-        ) {
-            handle.set_offset(gpui::point(px(-(to as f32)), px(0.)));
+        // (not laid out yet: next frame)
+        if bring_in_view(&self.switcher, shown) {
+            self.in_view = Some(key);
         }
-        self.in_view = Some(key);
     }
+}
+
+/// A row that scrolls sideways scrolled only as far as its item takes to be in view; false: it isn't laid out yet.
+pub(crate) fn bring_in_view(row: &ScrollHandle, item: usize) -> bool {
+    let Some(item) = row.bounds_for_item(item) else { return false };
+    let view = row.bounds();
+    let at = -f32::from(row.offset().x);
+    let start = f32::from(item.left() - view.left());
+    let stop = f32::from(item.right() - view.left());
+    let end = f32::from(row.max_offset().x);
+    if let Some(to) = core::page_in_view(at as f64, f32::from(view.size.width) as f64, end as f64, start as f64, stop as f64) {
+        row.set_offset(gpui::point(px(-(to as f32)), px(0.)));
+    }
+    true
 }
 
 /// The panel slid open (at the width it opens at) or shut (SideSlide.set_shown), from wherever it's got to.
 pub fn set_open<T: PanelHost>(this: &mut T, show: bool, cx: &mut Context<T>) {
+    let still = cx.reduce_motion();
     let (frame, open) = this.panel();
     if show == *open {
         return;
@@ -266,7 +267,7 @@ pub fn set_open<T: PanelHost>(this: &mut T, show: bool, cx: &mut Context<T>) {
     } else {
         0.
     };
-    frame.slide = Some(Slide::new(from as f64, to as f64));
+    frame.slide = Slide::if_moving(from as f64, to as f64, still);
     cx.notify();
 }
 
@@ -289,6 +290,7 @@ pub fn is_toggle_key(event: &KeyDownEvent) -> bool {
 /// The rule dragged (PaneSlide._drag_update): the panel follows, stopping at its least and the chat's; dragged on
 /// till it'd be SHUT wide it slides shut, and out again it slides back.
 fn rule_dragged<T: PanelHost>(this: &mut T, event: &DragMoveEvent<RuleDrag>, cx: &mut Context<T>) {
+    let still = cx.reduce_motion();
     let (frame, _) = this.panel();
     let Some((x, from)) = frame.drag else {
         return;
@@ -303,14 +305,14 @@ fn rule_dragged<T: PanelHost>(this: &mut T, event: &DragMoveEvent<RuleDrag>, cx:
     ) {
         None if !frame.held_shut => {
             frame.held_shut = true;
-            frame.slide = Some(Slide::new(drawn as f64, 0.));
+            frame.slide = Slide::if_moving(drawn as f64, 0., still);
         }
         None => {}
         Some(to) => {
             let to = to as f32;
             if frame.held_shut {
                 frame.held_shut = false;
-                frame.slide = Some(Slide::new(drawn as f64, to as f64));
+                frame.slide = Slide::if_moving(drawn as f64, to as f64, still);
             }
             frame.width = Some(to);
             if frame.slide.is_none() {

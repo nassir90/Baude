@@ -1,0 +1,11 @@
+{
+ "id": "799-running-count",
+ "rows": [
+  "P865-1"
+ ],
+ "feature": "The status bar's running line keeps its count at any text size",
+ "check": "Given 12 commands and 4 subagents running in the background, the side panel open and the window 900 px wide or less, then the status bar's running line reads at least \"⚙ 12…\", whatever the text's size and the system's font, with the cost and the context meter beside it in the chat.",
+ "gtk": "",
+ "gpui": "--scene running:12:4 --panel --size 900x620",
+ "tests": "a_running_line_cut_short_keeps_its_count"
+}

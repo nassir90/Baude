@@ -4,6 +4,7 @@
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
 
 #[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{
     cell::RefCell,
@@ -381,6 +382,11 @@ impl meta::Env for GpuiEnv {
     }
 }
 
+/// A link's words and the arrow after them.
+fn onward(words: String, theme: &gpui_kit::Theme) -> gpui::Div {
+    row().gap(px(4.)).child(words).child(super::view::icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground))
+}
+
 impl Shell {
     /// This window counted among those that may answer Meta's tools, and its relayed tool lines listened to.
     pub(super) fn meta_connect(&mut self, cx: &mut Context<Self>) {
@@ -418,6 +424,16 @@ impl Shell {
     /// Whether Meta's waiting for a yes or no.
     pub(super) fn meta_asking(&self) -> bool {
         !self.meta.asks.is_empty()
+    }
+
+    /// Whether a message to Meta is being reverted, and not sent.
+    pub(super) fn meta_reverting(&self) -> bool {
+        self.meta.reverting.is_some()
+    }
+
+    /// What's in Meta's box, for a restart.
+    pub(super) fn meta_typed(&self, cx: &gpui::App) -> String {
+        revert::kept(&self.meta.reverting, &self.meta.input.read(cx).value())
     }
 
     /// Whether Meta's at a turn (one with no conversation of its own, a scene's calls, counts as at one).
@@ -794,6 +810,7 @@ impl Shell {
     /// conversation read again if its transcript's grown.
     pub(super) fn meta_refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_meta_history(cx);
+        self.meta_forms_recheck();
         if !self.meta.pending.text().is_empty() && let Some(chat) = self.meta.chat() {
             let state = self.network.read(|app| app.session(&chat).and_then(|s| s.state));
             let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
@@ -1072,7 +1089,7 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(format!("{title} ›"))
+                    .child(onward(title, &theme))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
                     .into_any_element(),
             ),
@@ -1092,7 +1109,7 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(format!("{} ›", say("changelog.title", &[])))
+                    .child(onward(say("changelog.title", &[]), &theme))
                     .on_click(cx.listener(|this, _, _, cx| this.open_changelog(None, cx)))
                     .into_any_element(),
             ),
@@ -1214,7 +1231,11 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.meta_rotate(cx))),
             )
             .child(frontend_gpui::ui::dots_row(dots, cx))
-            .child(div().flex_1().min_w_0().truncate().child(named))
+            .child(
+                row().flex_1().min_w_0().gap(px(4.))
+                    .children(frontend_gpui::model_palette::icon(&model, &named, 14.).map(|i| i.text_color(theme.muted_foreground)))
+                    .child(div().min_w_0().truncate().child(named)),
+            )
             .child(
                 div()
                     .id("meta-cost")
@@ -1337,6 +1358,8 @@ impl Shell{
         } else {
             None
         };
+        // (kept still: a whole line, not a quarter of one)
+        let still = cx.reduce_motion();
         column()
             .w_full()
             .flex_shrink_0()
@@ -1345,7 +1368,7 @@ impl Shell{
                 // Animation belongs to the drawer, so hiding it cancels the pulse.
                 shell.child(div().absolute().top_0().left_0().w_full().h(px(2.)).overflow_hidden()
                     .bg(theme.primary.opacity(0.12))
-                    .child(div().absolute().h_full().w(relative(0.25)).bg(theme.primary)
+                    .child(div().absolute().h_full().w(relative(if still { 1. } else { 0.25 })).bg(theme.primary)
                         .with_animation("meta-shell-progress", Animation::new(std::time::Duration::from_millis(1500)).repeat().with_max_fps(30.),
                             |bar, t| bar.left(relative(0.375 * (1. - (t * std::f32::consts::TAU).cos()))))))
             })
@@ -1445,7 +1468,7 @@ impl Shell{
             button("meta-mic")
                 .bg(ink.opacity(0.14))
                 .hover(move |s| s.bg(ink.opacity(0.22)))
-                .opacity(if hearing { self.voice.controls.pulse() } else { 1. })
+                .opacity(if hearing { self.voice.controls.pulse(cx.reduce_motion()) } else { 1. })
                 .child(super::view::tinted(icon, ink))
                 .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(true,w,cx)))
                 .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))

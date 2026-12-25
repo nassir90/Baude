@@ -4,6 +4,7 @@
 //! loops; the thumbnails are the system's (thumbs).
 
 pub mod thumbs;
+pub mod watch;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -97,9 +98,90 @@ pub fn git_out(folder: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
 
+/// The checkout a folder's in: its top folder, and the .git its worktrees share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub top: PathBuf,
+    pub common: PathBuf,
+}
+
+/// The checkout folder's in, or None: as git rev-parse says (--show-toplevel, --git-common-dir), but read from its .git
+/// where that's set up the usual way. It's asked on the window's thread as a chat's opened, and starting git there held
+/// the window up for as long as git took (BaudeInternal#582).
+pub fn checkout(folder: &str) -> Option<Checkout> {
+    read_checkout(folder).unwrap_or_else(|_| {
+        let top = PathBuf::from(git_out(folder, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty())?);
+        let common = Path::new(folder).join(git_out(folder, &["rev-parse", "--git-common-dir"])?);
+        Some(Checkout { top: std::fs::canonicalize(&top).unwrap_or(top), common: std::fs::canonicalize(&common).unwrap_or(common) })
+    })
+}
+
+/// Its .git says something of where its files are that's for git to make out.
+#[derive(Debug, PartialEq)]
+struct AskGit;
+
+fn read_checkout(folder: &str) -> Result<Option<Checkout>, AskGit> {
+    let Ok(folder) = std::fs::canonicalize(folder) else { return Ok(None) };
+    // (the path a file of git's own names, from the folder it's relative to)
+    let named = |file: &Path, from: &Path| {
+        let text = std::fs::read_to_string(file).ok()?;
+        Some(from.join(text.strip_prefix("gitdir:").unwrap_or(&text).trim()))
+    };
+    for top in folder.ancestors() {
+        // (in a repository's own .git there's no checkout, but for a worktree put there: met first)
+        if top.file_name().is_some_and(|n| n == ".git") && top.join("HEAD").exists() {
+            return Ok(None);
+        }
+        let dot = top.join(".git");
+        // (a worktree's or a submodule's is a file that says where it is: gone from there, it's in no checkout)
+        let linked = dot.is_file();
+        let dir = if linked { named(&dot, top).ok_or(AskGit)? } else { dot };
+        if dir.join("HEAD").exists() {
+            let shared = named(&dir.join("commondir"), &dir);
+            // (a worktree's files are where its .git is, whatever the repository's own settings say)
+            let settings = [shared.is_none().then(|| dir.join("config")), Some(dir.join("config.worktree"))];
+            if settings.into_iter().flatten().any(|file| elsewhere(&file, &dir, top)) {
+                return Err(AskGit);
+            }
+            let common = shared.unwrap_or(dir);
+            return Ok(Some(Checkout { top: top.to_owned(), common: std::fs::canonicalize(&common).unwrap_or(common) }));
+        } else if linked {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a repository's settings (file, of the .git at dir) may put its files anywhere but top: it's bare, or its
+/// work tree's named and isn't top, or more settings are read from another file.
+fn elsewhere(file: &Path, dir: &Path, top: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else { return false };
+    let mut core = false;
+    text.lines().map(str::trim).any(|line| {
+        let mut line = line;
+        if let Some(rest) = line.strip_prefix('[') {
+            let (section, after) = rest.split_once(']').unwrap_or((rest, ""));
+            let section = section.trim().to_lowercase();
+            if section.starts_with("include") {
+                return true;
+            }
+            core = section == "core";
+            line = after.trim();
+        }
+        let (key, value) = line.split_once('=').map_or((line, "true"), |(k, v)| (k.trim(), v.trim()));
+        core && match key.to_lowercase().as_str() {
+            "bare" => !value.eq_ignore_ascii_case("false"),
+            "worktree" => std::fs::canonicalize(dir.join(value)).ok().as_deref() != Some(top),
+            _ => false,
+        }
+    })
+}
+
 /// The repository's top folder a path's in, or None.
 pub fn repo_top(folder: &str) -> Option<String> {
-    git_out(folder, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty())
+    let top = checkout(folder)?.top.to_string_lossy().into_owned();
+    // (as git writes a path there: C:/a, not \\?\C:\a)
+    Some(if cfg!(windows) { top.trim_start_matches(r"\\?\").replace('\\', "/") } else { top })
 }
 
 /// What the page opens on, the first time: the repository's top if the chat's folder is in one, else the folder
@@ -548,6 +630,53 @@ pub fn join(folder: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which checkout a folder's in is as git itself says, git not asked where the repository's set up the usual way: a
+    /// repository, a folder in one, a worktree, a submodule, through a link, in none, in a .git, in one whose .git isn't
+    /// whole; and where it isn't: a bare one with worktrees beside it, one whose files are said to be elsewhere.
+    #[test]
+    fn a_folders_checkout_is_as_git_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p).to_string_lossy().into_owned();
+        let run = |folder: &str, args: &[&str]| {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "protocol.file.allow=always"];
+            let out = std::process::Command::new("git").arg("-C").arg(folder).args(who).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        for folder in ["one/src/deep", "two", "none/in", "one/broken/.git", "one/broken/in", "bare/notes", "moved/in", "files"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        for repo in ["one", "two", "moved"] {
+            run(&at(repo), &["init", "-q"]);
+            run(&at(repo), &["commit", "-q", "--allow-empty", "-m", "first"]);
+        }
+        run(&at("one"), &["worktree", "add", "-q", &at("tree")]);
+        run(&at("one"), &["worktree", "add", "-q", &at("one/.git/trees/inside")]);
+        run(&at("one"), &["submodule", "add", "-q", &at("two"), "sub"]);
+        run(&at("one"), &["worktree", "add", "-q", &at("gone")]);
+        std::fs::remove_dir_all(at("one/.git/worktrees/gone")).unwrap();
+        std::fs::create_dir_all(at("tree/in")).unwrap();
+        run(&at("two"), &["clone", "-q", "--bare", ".", &at("bare/.bare")]);
+        std::fs::write(at("bare/.git"), "gitdir: ./.bare\n").unwrap();
+        run(&at("bare"), &["worktree", "add", "-q", &at("bare/tree"), "HEAD"]);
+        run(&at("moved"), &["config", "core.worktree", &at("files")]);
+        let mut usual = vec!["one", "one/src/deep", "tree", "tree/in", "one/.git/trees/inside", "one/sub", "bare/tree", "none/in", "one/.git", "one/.git/refs", "one/broken/in", "gone", "missing"];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("one/src"), at("link")).unwrap();
+            usual.push("link");
+        }
+        for (folder, read) in usual.iter().map(|f| (f, true)).chain(["bare", "bare/notes", "moved", "moved/in"].iter().map(|f| (f, false))) {
+            let folder = at(folder);
+            let git = git_out(&folder, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty()).map(|top| {
+                let common = git_out(&folder, &["rev-parse", "--git-common-dir"]).unwrap();
+                let whole = |p: PathBuf| std::fs::canonicalize(p).unwrap();
+                Checkout { top: whole(top.into()), common: whole(Path::new(&folder).join(common)) }
+            });
+            assert_eq!(checkout(&folder), git, "{folder}");
+            assert_eq!(read_checkout(&folder).is_ok(), read, "{folder}: read, not asked of git");
+        }
+    }
 
     fn e(name: &str, dir: bool) -> Entry {
         Entry {

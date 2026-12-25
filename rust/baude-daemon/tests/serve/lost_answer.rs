@@ -21,18 +21,24 @@ while IFS= read -r line; do
 done
 "#;
 
-const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+pub(super) const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
-struct Lab {
-    home: PathBuf,
-    socket: PathBuf,
+pub(super) struct Lab {
+    pub(super) home: PathBuf,
+    pub(super) socket: PathBuf,
     _daemon: super::Daemon,
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::with(|_| ())
+    }
+
+    /// One whose folder is as `set` leaves it before its host starts.
+    pub(super) fn with(set: impl FnOnce(&std::path::Path)) -> Self {
         let home = tempfile::tempdir_in("/tmp").unwrap();
+        set(home.path());
         let cli = home.path().join("claude");
         fs::write(&cli, AGENT).unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
@@ -40,22 +46,42 @@ impl Lab {
         Self { home: at, _daemon: serve(home, &socket), socket }
     }
 
-    fn head(&self) -> Head {
+    pub(super) fn head(&self) -> Head {
         Head::new(&self.socket, None)
     }
 
+    pub(super) fn restart(&mut self) {
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host told to stop, as an update does, and started again.
+    pub(super) fn restart_kindly(&mut self) {
+        let host = self._daemon.child.id().to_string();
+        assert!(std::process::Command::new("/bin/kill").arg(host).status().unwrap().success());
+        self._daemon.child.wait().unwrap();
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host ended, its folder changed, and it started again.
+    pub(super) fn restart_with(&mut self, change: impl FnOnce(&std::path::Path)) {
+        self._daemon.child.kill().unwrap();
+        self._daemon.child.wait().unwrap();
+        change(&self.home);
+        self._daemon.restart(&self.socket);
+    }
+
     /// How many times the agent was told words, once it has had time to be told again.
-    fn told(&self, words: &str) -> usize {
+    pub(super) fn told(&self, words: &str) -> usize {
         std::thread::sleep(Duration::from_millis(700));
         fs::read_to_string(self.home.join("heard")).unwrap_or_default().matches(words).count()
     }
 }
 
-fn message(sid: &str, id: &str, words: &str) -> Value {
+pub(super) fn message(sid: &str, id: &str, words: &str) -> Value {
     json!({"op":"input","session":sid,"msg":{"type":"user","uuid":id,"message":{"role":"user","content":words}}})
 }
 
-fn queued(sid: &str, id: &str, words: &str) -> Value {
+pub(super) fn queued(sid: &str, id: &str, words: &str) -> Value {
     json!({"op":"queue","session":sid,"add":[{"id":id,"text":words,"content":words}]})
 }
 

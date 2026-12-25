@@ -3,6 +3,7 @@
 //! the page set into the frame), its pages on wry, its profile's socket for a Bot's tools (Control), its tabs kept
 //! for the next browser on its profile, and the theme's scene behind it.
 
+mod activity;
 mod web;
 #[cfg(target_os = "linux")]
 mod pdf;
@@ -13,6 +14,8 @@ mod profile_menu;
 mod asks;
 #[cfg(target_os = "macos")]
 mod unseen;
+#[cfg(all(target_os = "macos", feature = "snapshot"))]
+pub use unseen::Awake;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -232,6 +235,7 @@ pub fn run(launch: Launch) -> ExitCode {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
             client_core::app_list::show_logo(ICON);
             gpui_kit::init(cx);
+            gpui_kit::motion::follow(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
             cx.spawn(async move |cx| {
@@ -1384,7 +1388,7 @@ impl EmissionView {
             offer_pick: None,
         };
         if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = crate::scene::Backdrop::start(path);
+            let (backdrop, mut frames) = crate::scene::start(path);
             me.backdrop = Some(backdrop);
             cx.spawn(async move |this, cx| {
                 use futures::StreamExt;
@@ -1572,6 +1576,7 @@ impl Render for EmissionView {
         let viewport = window.viewport_size();
         if let Some(b) = self.backdrop.as_mut() {
             b.show(crate::scene::View {
+                still: cx.reduce_motion(),
                 size: (
                     f32::from(viewport.width).max(1.) as u32,
                     f32::from(viewport.height).max(1.) as u32,
@@ -1876,7 +1881,8 @@ impl Render for EmissionView {
                 .rounded(px(8.))
                 .p(px(4.))
                 .flex()
-                .flex_col();
+                .flex_col()
+                .occlude();
             for (i, o) in self.offers.iter().enumerate() {
                 let (url, m) = (o.url.clone(), Rc::clone(&self.model));
                 let me = cx.entity().downgrade();

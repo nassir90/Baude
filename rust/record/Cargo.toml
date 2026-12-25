@@ -43,4 +43,7 @@ objc2-app-kit = { version = "0.3", features = ["NSSpellChecker"] }
 libloading = "0.8"
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 libloading = "0.8"
+rusqlite.workspace = true
+tempfile = "3"

@@ -220,6 +220,9 @@ pub struct BotPointer {
     acting: bool,
     looked: Option<f64>,
     moved: f64,
+    /// The system set to reduce motion: it's at its next place at once, with no glide there; the rings of a press and
+    /// a scroll's marks stay, which say what was done.
+    pub still: bool,
 }
 
 impl Default for BotPointer {
@@ -238,6 +241,7 @@ impl Default for BotPointer {
             acting: false,
             looked: None,
             moved: -1e9,
+            still: false,
         }
     }
 }
@@ -391,7 +395,7 @@ impl BotPointer {
                 };
                 at = Some((from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e));
             }
-            Some(Current::Tap) => {
+            Some(Current::Tap) if !self.still => {
                 let k = (now - self.step_t) / t.press;
                 scale = 1.0 - 0.18 * (std::f64::consts::PI * k.min(1.)).sin();
             }
@@ -452,7 +456,9 @@ impl BotPointer {
                     };
                     let d = dist(from, to);
                     let (lo, hi) = t.glide;
-                    let dur = if share == 1.0 {
+                    let dur = if self.still {
+                        0.
+                    } else if share == 1.0 {
                         (lo + d / 1500.).min(hi)
                     } else {
                         share.max(0.03)
@@ -598,6 +604,25 @@ mod tests {
         let gone = p.look_at(30.);
         assert_eq!(gone.alpha, 0.);
         assert_eq!(gone.glow, 0.);
+    }
+
+    #[test]
+    fn kept_still_it_jumps_to_its_next_place_and_a_press_is_still_shown() {
+        let click = |x| ev(&format!(r#"{{"seq":1,"kind":"click","x":{x},"y":10,"count":1}}"#));
+        for (still, halfway) in [(false, true), (true, false)] {
+            let mut p = BotPointer { still, ..Default::default() };
+            p.play_at(&click(0), 0.);
+            for n in 0..200 {
+                p.look_at(f64::from(n) * 0.01);
+            }
+            p.play_at(&click(500), 2.);
+            let look = p.look_at(2.);
+            let look = if still { look } else { p.look_at(2.1) };
+            let x = look.at.unwrap().0;
+            assert_eq!(x > 0. && x < 500., halfway, "still: {still}, at {x}");
+            assert_eq!(look.rings.len(), usize::from(still), "the press shown where it's pressed");
+            assert!(!still || p.look_at(2.05).scale == 1., "its own size kept through a press");
+        }
     }
 
     #[test]

@@ -239,6 +239,11 @@ pub mod slide {
             }
         }
 
+        /// One from there to there, or none where nothing's to move (the system set to reduce motion): there at once.
+        pub fn if_moving(from: f64, to: f64, still: bool) -> Option<Self> {
+            (!still).then(|| Self::new(from, to))
+        }
+
         /// Where it is at now.
         pub fn at(&self, now: Instant) -> f64 {
             let t = now.saturating_duration_since(self.start).as_secs_f64()
@@ -355,6 +360,13 @@ pub fn running_line(tasks: &[RunningTask]) -> Option<(String, String)> {
     Some((said, tip.join("\n")))
 }
 
+/// The least of running_line's words, where there's no room for all of them: up to its first count ("⚙ 12…").
+pub fn running_least(said: &str) -> String {
+    let count = said.find(char::is_numeric).unwrap_or(said.len());
+    let end = said[count..].find(|c: char| !c.is_numeric()).map_or(said.len(), |n| count + n);
+    format!("{}…", &said[..end])
+}
+
 /// What chat's agent is running in the background, as its listing has it (Session.commands' background ones, and
 /// running_tasks' others: its subagents). The Subagents page knows its subagents' descriptions from their transcripts,
 /// and may say them instead (the frontends' SidePanel::running_tasks hook).
@@ -414,6 +426,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_running_line_cut_short_keeps_its_count() {
+        let task = |subagent| RunningTask { description: String::new(), subagent };
+        let line = |procs: usize, agents: usize| running_line(&[vec![task(false); procs], vec![task(true); agents]].concat()).unwrap().0;
+        assert_eq!(running_least(&line(12, 4)), "⚙ 12…");
+        assert_eq!(running_least(&line(0, 1)), "⚙ 1…");
+        assert_eq!(running_least("⚙"), "⚙…");
+    }
+
+    #[test]
     fn widths() {
         assert_eq!(width::open(1000, None, 360), 360);
         assert_eq!(width::open(2000, None, 360), 460);
@@ -430,6 +451,8 @@ mod tests {
 
     #[test]
     fn slides() {
+        assert!(slide::Slide::if_moving(0., 300., true).is_none());
+        assert_eq!(slide::Slide::if_moving(0., 300., false).unwrap().to, 300.);
         assert_eq!(slide::ease_out_cubic(0.), 0.);
         assert_eq!(slide::ease_out_cubic(1.), 1.);
         assert!(slide::ease_out_cubic(0.5) > 0.5);

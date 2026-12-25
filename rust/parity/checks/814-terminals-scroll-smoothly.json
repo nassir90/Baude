@@ -1,0 +1,7 @@
+{
+  "id": "814-terminals-scroll-smoothly",
+  "rows": [],
+  "feature": "Terminals scroll smoothly: by a touchpad's every pixel, a wheel's clicks eased",
+  "check": "Given a terminal (Multiplex, ☰ → Terminal, a terminal pane) with more output than fits, when a touchpad moves over it slowly, then the text follows it pixel by pixel, a row partly in view at the top and at the bottom, and no small move is lost. When a wheel is clicked, then it goes a few lines a click, eased, clicks in a row adding up; with motion reduced by the system, at once. Scrolled up partway through a row, then as the program writes more, what's in view stays where it is; a wheel turned down to its end gets there and follows it, even while the program writes. Text pressed and dragged over there is selected at the row under the pointer. At its end and its start it stops on whole rows; a key typed brings it back to its end. When a program takes the scrolling itself (less, vim, htop), then it's scrolled by whole lines, small moves adding up to one.",
+  "gpui": "Multiplex; rust/scenes/terminal-scroll.sh OUT touchpad touchpad-dark wheel less (30 moves of 3 pixels take it 90 pixels up: row 99 partly in view at the top). Tests: frontend-gpui term::tests, wheel_glide::tests."
+}

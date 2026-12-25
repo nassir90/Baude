@@ -27,7 +27,7 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
 
 /// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX
@@ -72,7 +72,7 @@ fn footprint() -> u64 {
 impl Shell {
     pub(super) fn cycle_chats(rounds: usize, scene: &[String], window: AnyWindowHandle, cx: &mut Context<Self>) {
         let (after, windows, watched) = (after(scene), windows(scene), rest(scene));
-        stay_awake();
+        frontend_gpui::snapshot::stay_awake();
         cx.spawn(async move |weak, cx| {
             // (the hosts' listings in, the launch's own chat shown)
             cx.background_executor().timer(after).await;
@@ -157,16 +157,6 @@ impl Shell {
     }
 }
 
-/// The app kept from being slowed as one nobody's looking at, for as long as it runs: its window's never shown.
-pub(super) fn stay_awake() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
-        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
-        std::mem::forget(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("Measuring")));
-    }
-}
-
 /// The window drawn whenever something in it changed, as on its screen, nothing done to it for a while: how often that
 /// was, and what drawing it took. (App::debug_state is the one place that says a window's to be drawn.)
 async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncApp) {
@@ -223,9 +213,13 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
     while since.elapsed() < OPENED_IN {
         draw(cx)?;
         if weak.update(cx, |this, _| this.history_key.as_ref() == Some(&chat) && !this.shown.is_empty()).ok()? {
+            // (what came between that frame and the look: drawn, so the time's till it's in sight)
+            draw(cx)?;
+            eprintln!("cycle-chats: {} in sight after {} ms", chat.id, since.elapsed().as_millis());
             break;
         }
-        cx.background_executor().timer(PAGE).await;
+        // (looked at as often as a screen draws)
+        cx.background_executor().timer(Duration::from_millis(8)).await;
     }
     draw(cx)?;
     let held = |this: &Shell| {

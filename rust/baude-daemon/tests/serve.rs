@@ -25,18 +25,33 @@ impl Drop for Daemon {
 }
 
 fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
+    let child = spawn(home.path(), socket);
+    Daemon { child, _home: home }
+}
+
+impl Daemon {
+    /// Its host ended outright and started again, on the same folder.
+    #[cfg(unix)]
+    fn restart(&mut self, socket: &Path) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        self.child = spawn(self._home.path(), socket);
+    }
+}
+
+fn spawn(home: &Path, socket: &Path) -> Child {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_baude-daemon"));
     cmd.args(["serve", "--name", "test", "--group", "test", "--state"])
-        .arg(home.path().join("state"))
+        .arg(home.join("state"))
         .arg("--socket")
         .arg(socket)
-        .env("HOME", home.path())
-        .env("XDG_DATA_HOME", home.path().join("data"))
-        .env("XDG_STATE_HOME", home.path().join("state-home"))
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state-home"))
         // (set on some Linux desktops: that user's own accounts and settings would be read and written)
-        .env("XDG_CONFIG_HOME", home.path().join("config"))
-        .env("XDG_CACHE_HOME", home.path().join("cache"))
-        .env("BAUDE_RUNTIME_DIR", home.path().join("run"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("BAUDE_RUNTIME_DIR", home.join("run"))
         .env("BAUDE_SSH", "false")
         // (run from a Claude Code chat, its folder's: that user's own chats would be listed)
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -45,17 +60,17 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
     #[cfg(unix)]
     cmd.env("PATH", "/usr/bin:/bin");
     #[cfg(unix)]
-    if home.path().join("tools/gh").exists() {
-        cmd.env("BAUDE_GH", home.path().join("tools/gh"))
-            .env("PATH", format!("{}/tools:/usr/bin:/bin", home.path().display()));
+    if home.join("tools/gh").exists() {
+        cmd.env("BAUDE_GH", home.join("tools/gh"))
+            .env("PATH", format!("{}/tools:/usr/bin:/bin", home.display()));
     }
-    if home.path().join("codex").exists() {
-        cmd.env("BAUDE_CODEX", home.path().join("codex"));
+    if home.join("codex").exists() {
+        cmd.env("BAUDE_CODEX", home.join("codex"));
     }
-    if home.path().join("claude").exists() {
-        cmd.env("BAUDE_CLAUDE", home.path().join("claude"))
+    if home.join("claude").exists() {
+        cmd.env("BAUDE_CLAUDE", home.join("claude"))
             .env("FAKE_ANSWERS", r#"{"hello":"ok","again":"ok"}"#)
-            .env("FAKE_CLAUDE_LOG", home.path().join("agent.log"));
+            .env("FAKE_CLAUDE_LOG", home.join("agent.log"));
     }
     let mut child = cmd.spawn().unwrap();
     let mut banner = String::new();
@@ -64,7 +79,7 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         .unwrap();
     let banner: Value = serde_json::from_str(&banner).unwrap();
     assert_eq!(banner["group"], "test");
-    Daemon { child, _home: home }
+    child
 }
 
 #[cfg(unix)]
@@ -275,6 +290,14 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
         assert_eq!(request["request"]["subtype"], "initialize");
     }
 }
+
+#[cfg(unix)]
+#[path = "serve/first_message.rs"]
+mod first_message;
+
+#[cfg(unix)]
+#[path = "serve/start_waits.rs"]
+mod start_waits;
 
 #[cfg(unix)]
 #[path = "serve/lost_answer.rs"]

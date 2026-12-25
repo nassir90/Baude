@@ -110,15 +110,23 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
 }
 
 /// The words sent to Meta are separate from the compact label in the composer.
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Passages {
     pub picks: Vec<String>,
     pub page: Option<String>,
+    /// The chat they were picked in: its project's names go with them.
+    pub chat: Option<super::store::OpenChat>,
     pub limited: bool,
     truncated: Option<usize>,
 }
 
 impl Passages {
+    /// None picked yet, in this chat.
+    pub fn of_chat(chat: &super::store::OpenChat) -> Self {
+        Self { chat: Some(chat.clone()), ..Self::default() }
+    }
+
     /// Shortening a live selection can retire its own quote, never another draft.
     pub fn update_note(&mut self, page: &str, body: &str, range: std::ops::Range<usize>, previous: Option<&Self>) -> bool {
         if let Some(next) = Self::note(page, body, range) {

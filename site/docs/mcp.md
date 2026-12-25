@@ -903,10 +903,12 @@ An ask the person dismisses without answering: out of the Inbox's top (Dismissed
 
 #### `inbox_picture` (InboxPictureGet)
 
-One of an ask's pictures, its bytes.
+One of an ask's pictures, its bytes: a part of them (offset, limit), or all.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `offset` | integer |  | Where in it to start (0 if none). |
+| `limit` | integer |  | How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes in one answer). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `version` | integer | yes | Its version (1 for the first). |
@@ -1741,6 +1743,7 @@ Whole lines of a session's transcript.
 | `session` | string | yes | The session's id. |
 | `offset` | integer |  | From here. |
 | `limit` | integer |  | This much at most. |
+| `exact` | boolean |  | Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.) |
 
 #### `trust_folder` (TrustFolder)
 
@@ -2370,7 +2373,8 @@ inbox_picture's answer.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `mime` | string | yes | What it is. |
-| `data` | string | yes | Its bytes, base64. |
+| `size` | integer |  | How many bytes all of it is (none: an older host's, which sends all of it whatever's asked for). |
+| `data` | string | yes | Its bytes, base64: those asked for. |
 
 #### `inbox_raised` (InboxRaised)
 
@@ -3805,13 +3809,14 @@ One of an ask's version's pictures, as it's listed: its bytes are fetched by its
 
 #### InboxPictureData
 
-A picture given with an ask (inbox_raise, inbox_revise): its bytes.
+A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes, or a file on the host itself to copy it from.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | Its name, as the body and buttons use it (letters, digits, . _ -). |
 | `mime` | string/null |  | What it is (found from its bytes, if none). |
-| `data` | string | yes | Its bytes, base64. |
+| `data` | string |  | Its bytes, base64 (none: path has it). |
+| `path` | string |  | The file on this host it's copied from, whatever its size (taken only from a program on the host itself, not from another host). |
 
 #### InboxProposal
 
@@ -4316,6 +4321,7 @@ A session as a host lists it.
 | `subagents` | number |  | The mtime of its subagents' newest file (0 for none: what a client's copy is checked against). |
 | `commands` | array of Command |  | What its agent is running; none once its agent's gone. |
 | `running_tasks` | array of string |  | The task_ids of background tasks and subagents its agent is running now; none once its agent's gone. |
+| `running_subagents` | array of Subagent |  | The subagents its agent is running now; none once its agent's gone. |
 | `cut` | number/null |  | When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it. |
 | `bot` | BotListing? |  | A Bot's; null for a chat. |
 | `rotated` | number/null |  | A Bot's: when it was last rotated (its conversation archived as a past thread, a new one begun), epoch seconds; null if it never has. A head's copy of its transcript is let go of as it changes. |
@@ -4389,6 +4395,19 @@ Who a message to a session is from, as its host's sender store keeps it (by the 
 | `run` | string |  | A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its session). |
 | `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
 | `shown` | string |  | What heads show of the message in place of its text: set by the host only (a held answer sent: its shown, its agent having been told more). |
+
+#### Subagent
+
+A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `id` | string | yes | Its Agent call's tool_use_id: what a head knows a subagent by. |
+| `task` | string |  | Its task_id, once its agent's said it: its transcript is `agent-<task>.jsonl`. |
+| `what` | string |  | What it was started for, 80 characters at most. |
+| `kind` | string |  | The kind of subagent, where its call names one. |
+| `since` | number |  | When it started, epoch seconds. |
+| `parent` | string |  | The Agent call of the subagent that started it, if one did. |
 
 #### SubagentFile
 

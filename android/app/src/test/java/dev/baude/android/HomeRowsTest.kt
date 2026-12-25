@@ -17,6 +17,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.createBitmap
 import dev.baude.android.screenshots.FixtureConnection
 import dev.baude.android.screenshots.drawn
@@ -197,4 +198,4 @@ class HomeRowsTest {
     }
 }
 
-private const val WAITING_INK = 0xFFE5A50A.toInt()
+private val WAITING_INK = Tokens.Status.waiting.toArgb()

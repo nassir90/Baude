@@ -653,7 +653,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
         };
     }
     let (host, asked) = (host.clone(), asked.clone());
-    let deciders = deciders.clone();
+    let (here, deciders) = (here.clone(), deciders.clone());
     tokio::task::spawn_blocking(move || {
         let entry = if which.is_empty() { deciders.entries().into_iter().next() } else { deciders.find(&which) };
         let Some(entry) = entry else {

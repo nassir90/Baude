@@ -316,13 +316,19 @@ mod account_mid_turn;
 #[cfg(unix)]
 #[path = "serve/permission_mode.rs"]
 mod permission_mode;
+
 #[cfg(unix)]
 #[path = "serve/themes_in_turn.rs"]
 mod themes_in_turn;
 
 #[cfg(unix)]
+#[path = "serve/terminals_shared.rs"]
+mod terminals_shared;
+
+#[cfg(unix)]
 #[path = "serve/transcripts_read.rs"]
 mod transcripts_read;
+
 #[cfg(unix)]
 #[path = "serve/subscribe_at_once.rs"]
 mod subscribe_at_once;

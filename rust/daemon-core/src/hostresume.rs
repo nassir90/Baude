@@ -354,7 +354,7 @@ fn reenable() -> (Option<f64>, bool) {
 /// After reenable() (enabled: whether it enabled one), each chat whose resume's due sent MESSAGE; the seconds till the
 /// next, or None.
 fn due(server: &mut Server, enabled: bool) -> Option<f64> {
-    if server.stopped {
+    if server.stopped.is_set() {
         return None;
     }
     let t = now();
@@ -435,7 +435,7 @@ pub(crate) fn watch(host: &Host) {
         loop {
             if weak
                 .upgrade()
-                .is_none_or(|host| host.lock().unwrap().stopped)
+                .is_none_or(|host| host.fixed.stopped.is_set())
             {
                 return;
             }
@@ -445,7 +445,7 @@ pub(crate) fn watch(host: &Host) {
             let wait = {
                 let Some(host) = weak.upgrade() else { return };
                 let mut server = host.lock().unwrap();
-                if server.stopped {
+                if server.stopped.is_set() {
                     return;
                 }
                 [due(&mut server, enabled), store_wait]

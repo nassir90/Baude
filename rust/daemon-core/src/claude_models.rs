@@ -74,7 +74,7 @@ fn install(identity: &mut Identity, list: Vec<ClaudeModel>) {
 }
 
 fn save(server: &mut Server) {
-    server.info_dirty = true;
+    server.info_dirty.set();
     if let Err(e) =
         crate::state::write_json_indented(&server.dir.join("server.json"), &server.identity)
     {
@@ -192,7 +192,7 @@ async fn probe(source: &Source) -> io::Result<Vec<ClaudeModel>> {
 }
 
 pub(crate) fn start(host: &Host) {
-    let wake = host.lock().unwrap().setup.claude_lookup.clone();
+    let wake = host.fixed.claude_lookup.clone();
     let weak = Arc::downgrade(host);
     tokio::spawn(async move {
         let mut last = None;

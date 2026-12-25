@@ -24,10 +24,11 @@
       "parts": [
         {
           "name": "host gone",
-          "shows": "A network chat whose host is out of reach: \"Can't connect to <host> at the moment\" (\"Can't connect to <host> at the moment: <why>\" when the last try said why) for a host that is down; \"Looking for <host> on the network…\" while it is being looked for; this machine's host is called Daemon (\"Looking for daemon…\"). No button. The viewed chat is shown as it was last seen. Where the operating system closes the app's link while it's put away (the phone; a web version's tab), a host lost a moment ago, or being reached again after the app is brought back, shows only a dim cloud and \"Reconnecting…\" centred over the chat, no strip, for its first 30 seconds; the strip with the reason comes after that, or at once for a reason a retry won't fix (the phone's key, its sign-in, no Baude commands on the host). The send button stays on: what's sent waits in the queue (see Composer).",
+          "shows": "A network chat whose host is out of reach: \"Can't connect to <host> at the moment\" (\"Can't connect to <host> at the moment: <why>\" when the last try said why) for a host that is down; \"Looking for <host> on the network…\" while it is being looked for; \"<host> is deactivated\" for one switched off here; this machine's host is called Daemon (\"Looking for daemon…\"). No button. The viewed chat is shown as it was last seen. Where the operating system closes the app's link while it's put away (the phone; a web version's tab), a host lost a moment ago, or being reached again after the app is brought back, shows only a dim cloud and \"Reconnecting…\" centred over the chat, no strip, for its first 30 seconds; the strip with the reason comes after that, or at once for a reason a retry won't fix (the phone's key, its sign-in, no Baude commands on the host). The send button stays on: what's sent waits in the queue (see Composer).",
           "copy": [
             "hosts.down",
             "hosts.down_because",
+            "hosts.deactivated",
             "hosts.looking",
             "hosts.reconnecting"
           ],

@@ -142,11 +142,16 @@ impl Shell {
         if !self.area.overlays.is_empty() {
             return kit::tab_in_dialog(&self.overlay_focus, forward, window, cx);
         }
+        // (the left bar's headings: only those in sight are stops of the window's)
+        if self.heading_tab(forward, window, cx) {
+            return;
+        }
         if forward {
             window.focus_next(cx)
         } else {
             window.focus_prev(cx)
         }
+        self.show_heading(window, cx);
     }
 
     pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {

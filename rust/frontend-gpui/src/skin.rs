@@ -474,8 +474,15 @@ impl Skin {
                         (natural.width.0 as f32, natural.height.0 as f32),
                     ))
                 }
+                // (square: with its edge outside the box, as a picture's is, so that nothing beside it in the texture
+                // shows. A rounded box can't be cut to its corners that way: a finer picture, whose outermost pixels
+                // are a five-hundredth of the box)
+                _ if radius.iter().all(|r| *r <= border) => {
+                    let whole = Span::Part { of: 1., less: 0. };
+                    holder.child(placed(self.gradient(paint, false), (whole, whole), (Place::Start(0.), Place::Start(0.)), (0., 0.)))
+                }
                 _ => holder.child(
-                    gpui::img(self.gradient(paint))
+                    gpui::img(self.gradient(paint, true))
                         .absolute()
                         .inset_0()
                         .size_full()
@@ -529,12 +536,12 @@ impl Skin {
     }
 
     /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.
-    fn gradient(&self, paint: &Paint) -> Arc<RenderImage> {
-        let key = format!("{paint:?}");
+    fn gradient(&self, paint: &Paint, rounded: bool) -> Arc<RenderImage> {
+        let key = format!("{rounded} {paint:?}");
         if let Some(image) = self.gradients.borrow().get(&key) {
             return image.clone();
         }
-        let image = render_image(gradient_image(paint, 64));
+        let image = render_image(if rounded { gradient_image(paint, 256) } else { edged(&gradient_image(paint, 64)) });
         self.gradients.borrow_mut().insert(key, image.clone());
         image
     }

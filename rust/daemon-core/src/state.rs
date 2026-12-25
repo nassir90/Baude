@@ -1355,7 +1355,8 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
         let size = file.metadata()?.len();
         let offset = match offset {
-            Some(n) if n < 0 => return Err(io::Error::other("negative offset")),
+            // (that much of its end)
+            Some(n) if n < 0 => size.saturating_sub(n.unsigned_abs()),
             given => given.map(|n| n as u64).filter(|at| *at <= size).unwrap_or(0),
         };
         let line = line_start(&mut file, offset)?;
@@ -1389,6 +1390,52 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
         data: Some(String::new()),
         ..Default::default()
     })
+}
+
+/// The transcript of the subagent of the session whose own is at path, by its file's name.
+pub(crate) fn subagent_file(path: &Path, name: &str) -> Option<PathBuf> {
+    // (a name alone, so it can't lead out of the folder)
+    (name.ends_with(".jsonl") && !name.starts_with('.') && Path::new(name).file_name() == Some(name.as_ref()) && !name.contains('\\'))
+        .then(|| subagent_dir(path).join(name))
+        .filter(|file| file.is_file())
+}
+
+/// What the lines of a subagent's transcript that start before before come to.
+fn done_before(file: &Path, before: u64) -> io::Result<baude_agentdone::Done> {
+    use std::io::BufRead;
+    let mut done = baude_agentdone::Done::default();
+    let (mut file, mut line, mut at) = (io::BufReader::with_capacity(256 << 10, File::open(file)?), Vec::new(), 0);
+    while at < before {
+        line.clear();
+        match file.read_until(b'\n', &mut line)? {
+            0 => break,
+            n => at += n as u64,
+        }
+        done.line(&line);
+    }
+    Ok(done)
+}
+
+/// A subagents asked with before: what the file's lines before there come to, in place of any of them.
+pub(crate) fn count_subagent(path: Option<&Path>, name: &str, before: u64) -> wire::SubagentsReply {
+    let counted = path.and_then(|path| {
+        let file = subagent_file(path, name)?;
+        let stat = fs::metadata(&file).ok()?;
+        let done = done_before(&file, before).ok()?;
+        Some(wire::SubagentFile {
+            name: Some(name.to_owned()),
+            size: Some((stat.len() as i64).into()),
+            mtime: Some(i64::try_from(mtime_ns(&stat)).ok().map(Into::into)),
+            done: Some(wire::SubagentDone {
+                tool_uses: Some((done.tool_uses as i64).into()),
+                total_tokens: Some((done.total_tokens as i64).into()),
+                first: done.first.map(Into::into),
+                last: done.last.map(Into::into),
+            }),
+            ..Default::default()
+        })
+    });
+    wire::SubagentsReply { files: Some(counted.into_iter().collect()), more: Some(false), ..Default::default() }
 }
 
 /// only: the one file asked for, by name (None: all of them). metas: only the meta.json files, those that have changed.
@@ -1435,6 +1482,7 @@ pub(crate) fn read_subagents(
             offset: Some((offset as i64).into()),
             next: Some((offset as i64).into()),
             data: Some(String::new()),
+            done: None,
         };
         if changed && lines {
             let got = read_lines(
@@ -1650,7 +1698,29 @@ mod subagent_files {
         };
         assert_eq!(metas(&BTreeMap::new()), [("agent-1.meta.json".to_owned(), STANDARD.encode("{\"name\":\"x\"}"))]);
         assert!(metas(&have).is_empty());
+        // (its transcript as a chat's is: the end of it, whole lines and where they start; only a file of its folder)
+        let file = subagent_file(&transcript, "agent-1.jsonl").unwrap();
+        let end = read_lines(Some(&file), Some(-9), Some(9), false);
+        let at = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| n.as_i64());
+        assert_eq!((at(&end.offset), at(&end.next), at(&end.size)), (Some(7), Some(16), Some(16)));
+        let all = read_lines(Some(&file), Some(-9000), Some(9000), false);
+        assert_eq!((at(&all.offset), at(&all.next)), (Some(0), Some(16)));
+        for none in ["agent-2.jsonl", "../../chat.jsonl", ".hidden.jsonl", "agent-1.meta.json", ""] {
+            assert!(subagent_file(&transcript, none).is_none(), "{none}");
+        }
+        // (what the lines before there say it's done)
+        let said = |tokens: u64, second: u32| format!("{{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T10:00:{second:02}.000Z\",\"message\":{{\"usage\":{{\"output_tokens\":{tokens}}},\"content\":[{{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{{}}}}]}}}}\n");
+        let lines = [said(5, 1), said(7, 3), said(9, 8)];
+        fs::write(subs.join("agent-1.jsonl"), lines.concat()).unwrap();
+        let counted = |before: usize| {
+            let done = count_subagent(Some(&transcript), "agent-1.jsonl", before as u64).files.unwrap().remove(0).done.unwrap();
+            (at(&done.tool_uses), at(&done.total_tokens), at(&done.last).zip(at(&done.first)).map(|(last, first)| last - first))
+        };
+        assert_eq!(counted(0), (Some(0), Some(0), None));
+        assert_eq!(counted(lines[0].len() + lines[1].len()), (Some(2), Some(7), Some(2000)));
+        assert_eq!(counted(1 << 20), (Some(3), Some(9), Some(7000)));
         // (a chat with none: none)
+        assert!(count_subagent(None, "agent-1.jsonl", 9).files.unwrap().is_empty());
         assert!(read_subagents(None, None, false, &BTreeMap::new(), Some(1)).files.unwrap().is_empty());
     }
 }

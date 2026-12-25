@@ -1,0 +1,10 @@
+{
+ "id": "763-emission-by-hand",
+ "rows": [
+  "P550-1",
+  "P547-1"
+ ],
+ "feature": "Emission's own window used by hand: the edit keys in a page, what's drawn over a page, a download's banner, Copy Sign-ins (BaudeInternal#763)",
+ "check": "Given a page with two boxes to type in, one with words in it, open in Emission's own window, when the first box is clicked and Select All, Copy (or Cut), then the second box clicked and Paste are pressed on the keyboard (⌘ on a Mac, Ctrl elsewhere), then the words are in the second box; Undo takes them out and Redo puts them back; words copied in another app paste too; a page that keeps one of those keys for itself is the only one to act on it. When a menu of Emission's bar is open, or a dialog of its (New Profile…), then it's drawn whole, over a picture of the page, never over an empty window; what's typed goes to the dialog; and closed, the page is back and can be typed in. When a link to a file is clicked, then a banner over the page says the file was saved, its Show shows the file in its folder, and it's gone after 8 seconds. Given a Bot whose browser isn't running, when Copy Sign-ins to a Bot… is picked from the profile's menu, a site ticked (a host known by its number is listed by all of it) and Copy pressed, then the Bot's browser is started out of sight, it's said that the Bot is now signed in there, and it is; told to stop, that browser stops.",
+ "gpui": "rust/frontend-gpui/tests/by-hand/emission.py keys over said signins (macOS)"
+}

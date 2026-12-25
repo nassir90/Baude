@@ -551,7 +551,6 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, size: f32, c
         };
         let body = column()
             .id("signal-menu")
-            .occlude()
             .picks_on_release()
             .w(px(310.))
             .gap(px(10.))
@@ -1068,6 +1067,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                             .border_1()
                             .border_color(theme.border)
                             .shadow_md()
+                            .occlude()
                             .child(text)
                             .when(show, |el| {
                                 el.child(

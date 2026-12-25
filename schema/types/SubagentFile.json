@@ -27,6 +27,10 @@
       "type": "string",
       "contentEncoding": "base64",
       "description": "What's new of it, in whole lines (a meta.json whole)."
+    },
+    "done": {
+      "$ref": "SubagentDone.json",
+      "description": "What its lines before the request's before say it's done (left out unless that was asked)."
     }
   },
   "additionalProperties": false

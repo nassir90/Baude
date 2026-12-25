@@ -3,6 +3,7 @@
 //! the page set into the frame), its pages on wry, its profile's socket for a Bot's tools (Control), its tabs kept
 //! for the next browser on its profile, and the theme's scene behind it.
 
+mod activity;
 mod web;
 #[cfg(target_os = "linux")]
 mod pdf;
@@ -11,6 +12,8 @@ mod credentials;
 pub mod host;
 mod profile_menu;
 mod asks;
+#[cfg(target_os = "macos")]
+mod edit;
 #[cfg(target_os = "macos")]
 mod unseen;
 #[cfg(all(target_os = "macos", feature = "snapshot"))]
@@ -64,6 +67,8 @@ pub struct Launch {
     pub url: Option<String>,
     pub size: Option<(i32, i32)>,
     pub theme: Option<PathBuf>,
+    /// The theme's Settings': another picked there while it's open is taken at once. (Not one it was started with.)
+    pub settings_theme: bool,
     pub dark: bool,
     pub agent: bool,
     pub snapshot: Option<PathBuf>,
@@ -202,6 +207,8 @@ pub struct Model {
     /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
     /// place till nothing's over it.
     covered: Cell<bool>,
+    /// Its window's focus while the page has the keys (edit.rs).
+    focus: gpui::FocusHandle,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -253,6 +260,15 @@ pub struct Model {
 
 pub fn run(launch: Launch) -> ExitCode {
     crate::log_to_stderr();
+    // (a Bot's, started by Copy Sign-ins, has that thread's signals: macOS blocks them on its background ones, and it
+    // stayed when told to stop)
+    #[cfg(unix)]
+    // SAFETY: an empty set of this thread's own; no others are running yet.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
     let package = match gpui_theme::load(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
@@ -319,7 +335,13 @@ pub fn run(launch: Launch) -> ExitCode {
                     if !launch.dark {
                         gpui_theme::follow_appearance(window);
                     }
-                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
+                    let view = cx.new(|cx| {
+                        let mut view = EmissionView::new(m, c, dress, window, cx);
+                        if launch.settings_theme {
+                            view.follow_theme(launch.theme.clone(), window, cx);
+                        }
+                        view
+                    });
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
@@ -660,6 +682,7 @@ impl Model {
             hosted,
             hidden: Cell::new(false),
             covered: Cell::new(false),
+            focus: cx.focus_handle(),
             unseen: Cell::new(false),
             freezes: Cell::new(0),
             away: Cell::new(false),
@@ -931,7 +954,18 @@ impl Model {
                     }
                     wry::NewWindowResponse::Deny
                 });
-            let completed = move |url: String, path: Option<std::path::PathBuf>, ok: bool| {
+            // (where each download under way was put, by its address: WebKit doesn't say once it's done, so on a Mac
+            // nothing was ever said of one. Two of one address at once can be said in each other's place: the address
+            // is all there is to tell them by)
+            let going: Rc<RefCell<Vec<(String, PathBuf)>>> = Rc::default();
+            #[cfg(not(target_os = "linux"))]
+            let put = Rc::clone(&going);
+            let completed = move |url: String, path: Option<PathBuf>, ok: bool| {
+                let kept = {
+                    let mut going = going.borrow_mut();
+                    going.iter().position(|(u, _)| *u == url).map(|at| going.remove(at).1)
+                };
+                let path = path.or(kept);
                 // (failed with nowhere to show for it: said, by the name its address gives)
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
@@ -964,6 +998,7 @@ impl Model {
                         url.rsplit('/').next().unwrap_or("download").to_string()
                     });
                     *path = download_path(&name);
+                    put.borrow_mut().push((url, path.clone()));
                     true
                 })
                 .with_download_completed_handler(completed);
@@ -1020,6 +1055,7 @@ impl Model {
                 use wry::WebViewExtMacOS;
                 // The native child has just been created on the AppKit thread.
                 let page = v.webview();
+                edit::keys(v);
                 unsafe { page.setAllowsMagnification(true) };
                 debug_assert!(unsafe { page.allowsMagnification() && page.allowsBackForwardNavigationGestures() });
                 if me.upgrade().is_some_and(|m| m.agent && !m.hosted) {
@@ -1353,6 +1389,8 @@ pub struct EmissionView {
     dress: crate::scene::Dress,
     backdrop: Option<crate::scene::Backdrop>,
     frame: Option<Arc<gpui::RenderImage>>,
+    /// The theme's scene's frames taken as they come: dropped with it, so none of one theme's is shown in another.
+    frames: Option<gpui::Task<()>>,
     typing: bool,
     told: Option<(String, Option<PathBuf>)>,
     /// Which time the banner was told, so an older one's timer doesn't take a newer one away.
@@ -1428,32 +1466,80 @@ impl EmissionView {
             dress,
             backdrop: None,
             frame: None,
+            frames: None,
             typing: false,
             told: None,
             told_at: 0,
             told_seen: None,
             offer_pick: None,
         };
-        if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = crate::scene::start(path);
-            me.backdrop = Some(backdrop);
-            cx.spawn(async move |this, cx| {
-                use futures::StreamExt;
-                while let Some(frame) = frames.next().await {
-                    if this
-                        .update(cx, |this, cx| {
-                            this.frame = Some(frame);
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
+        me.start_scene(window, cx);
         me
+    }
+
+    /// The theme's scene behind the window, its frames shown as they come (none: the plain background).
+    fn start_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.backdrop, self.frames) = (None, None);
+        // (each frame let go of once it's no longer shown: gpui keeps a picture it's drawn till it's told)
+        if let Some(old) = self.frame.take() {
+            let _ = window.drop_image(old);
+        }
+        let Some(path) = self.dress.scene.clone() else { return };
+        let (backdrop, mut frames) = crate::scene::start(path);
+        self.backdrop = Some(backdrop);
+        self.frames = Some(cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(frame) = frames.next().await {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    if let Some(old) = this.frame.replace(frame) {
+                        let _ = window.drop_image(old);
+                    }
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Settings' theme followed: another picked (in Baude, or any app) while this window's open is taken at once.
+    /// on: the one it's in now.
+    fn follow_theme(&mut self, mut on: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(file) = client_core::state::SettingsFile::open_default() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let mut changes = file.subscribe();
+            // (one picked as it was starting, too)
+            changes.mark_changed();
+            while changes.changed().await.is_ok() {
+                let picked = client_core::themes::picked_in(&changes.borrow_and_update());
+                if picked == on {
+                    continue;
+                }
+                if this.update_in(cx, |this, window, cx| this.take_theme(picked.as_deref(), window, cx)).is_err() {
+                    return;
+                }
+                on = picked;
+            }
+        })
+        .detach();
+    }
+
+    fn take_theme(&mut self, path: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = gpui_theme::asked_mode(cx);
+        let taken = gpui_theme::load(path).map_err(|e| e.to_string()).and_then(|package| {
+            gpui_theme::apply(&package, mode, Some(window), cx).map_err(|e| e.to_string())?;
+            Ok(package)
+        });
+        match taken {
+            Ok(package) => {
+                self.dress = crate::scene::dress(&package, path, cx);
+                self.start_scene(window, cx);
+                window.refresh();
+            }
+            // (one that can't be read: the window stays as it is)
+            Err(error) => eprintln!("emission: the theme: {error}"),
+        }
     }
 
     fn change_route(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1916,7 +2002,8 @@ impl Render for EmissionView {
                 .rounded(px(8.))
                 .p(px(4.))
                 .flex()
-                .flex_col();
+                .flex_col()
+                .occlude();
             for (i, o) in self.offers.iter().enumerate() {
                 let (url, m) = (o.url.clone(), Rc::clone(&self.model));
                 let me = cx.entity().downgrade();
@@ -2147,7 +2234,7 @@ impl EmissionView {
         let (drawn, painted) = (Rc::clone(&self.model), Rc::clone(&self.model));
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().relative().children(frozen).child(
+            div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
                         // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's

@@ -388,13 +388,15 @@ pub(crate) struct ServerLock {
     pub fixed: Fixed,
 }
 
-/// What's settled as the host starts and never written after: the Server's own fields of the same names, for what
-/// needs only these.
+/// What's settled as the host starts and never put in another's place: the Server's own fields of the same names, for
+/// what needs only these. (An area with state of its own changes within it.)
 pub(crate) struct Fixed {
     pub id: String,
     pub name: String,
     pub dir: PathBuf,
     pub deciders: Arc<crate::deciders::Deciders>,
+    /// (its own state in it, kept apart from the lock's)
+    pub shared: Arc<crate::shared::Shared>,
 }
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).
@@ -447,6 +449,7 @@ impl ServerLock {
             name: server.name().to_owned(),
             dir: server.dir.clone(),
             deciders: server.deciders.clone(),
+            shared: server.shared.clone(),
         };
         Self { server: Mutex::new(server), runtime: Handle::try_current().ok(), fixed }
     }

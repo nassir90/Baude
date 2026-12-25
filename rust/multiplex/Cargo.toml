@@ -13,6 +13,8 @@ path = "src/main.rs"
 required-features = ["gpui"]
 
 [features]
+# --snapshot PATH: the window's own frame saved once it's settled (frontend_gpui::snapshot)
+snapshot = ["gpui", "frontend-gpui/snapshot"]
 # The GPUI frontend (alacritty_terminal's grid, drawn by GPUI).
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec", "dep:baude-scene", "dep:futures-util"]

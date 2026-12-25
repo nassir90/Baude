@@ -5,7 +5,7 @@
 //! scroll sideways: a touchpad's by its pixels, a wheel's clicks eased; the one in front scrolled into view as it's
 //! picked.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, RenderOnce,
@@ -13,6 +13,8 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::{ActiveTheme as _, menu::{ContextMenuExt as _, PopupMenu}};
+
+use crate::wheel_glide::Glide;
 
 /// A tab as the bar draws it.
 pub struct TabLook {
@@ -74,8 +76,6 @@ pub struct TabActions<H: 'static> {
 
 /// A tab's least width, where there are more than fit.
 const LEAST: f32 = 120.;
-/// How long a click of a wheel takes to scroll what it does.
-const EASE: Duration = Duration::from_millis(150);
 
 /// Where a bar's scrolled, kept from frame to frame.
 #[derive(Default)]
@@ -83,21 +83,16 @@ struct Scrolled {
     row: ScrollHandle,
     /// The tab last brought into view: which, of how many, in how wide a bar.
     seen: Option<(usize, usize, i32)>,
-    /// A wheel's click under way: when it began, from where, to where.
-    glide: Option<(Instant, f32, f32)>,
+    /// A wheel's click under way.
+    glide: Glide,
 }
 
 impl Scrolled {
     /// This frame's place, a click of the wheel's under way; whether there's more to come.
     fn step(&mut self, now: Instant) -> bool {
-        let Some((began, from, to)) = self.glide else { return false };
-        let done = (now.saturating_duration_since(began).as_secs_f32() / EASE.as_secs_f32()).min(1.);
-        let at = from + (to - from) * (1. - (1. - done).powi(3));
+        let Some(at) = self.glide.step(now) else { return false };
         self.row.set_offset(point(px(-at), px(0.)));
-        if done >= 1. {
-            self.glide = None;
-        }
-        self.glide.is_some()
+        self.glide.under_way()
     }
 
     /// The tab in front brought into view, once per tab, number of them and width; whether that's still to do.
@@ -113,18 +108,18 @@ impl Scrolled {
         // (as it's laid out with this many: a tab just opened, from the next frame)
         let shown = self.row.children_count() == count && super::side_pages::bring_in_view(&self.row, selected);
         if shown {
-            self.glide = None;
+            self.glide.stop();
             self.seen = Some(key);
         }
         !shown
     }
 
     /// A wheel's click, by pixels: on from where the one before it was going, never past either end.
-    fn click(&mut self, by: f32, now: Instant) {
+    fn click(&mut self, by: f32, now: Instant, still: bool) {
         let at = -f32::from(self.row.offset().x);
         let end = f32::from(self.row.max_offset().x);
-        let to = (self.glide.map_or(at, |(_, _, to)| to) - by).clamp(0., end.max(0.));
-        self.glide = Some((now, at, to));
+        let to = (self.glide.end().unwrap_or(at) - by).clamp(0., end.max(0.));
+        self.glide.go(at, to, now, still);
     }
 }
 
@@ -183,9 +178,7 @@ impl RenderOnce for Strip {
                             }
                             // (the system set to reduce motion: there at once)
                             let still = cx.reduce_motion();
-                            let now = Instant::now();
-                            let began = if still { now.checked_sub(EASE).unwrap_or(now) } else { now };
-                            scrolled.update(cx, |this, _| this.click(by * CLICK, began));
+                            scrolled.update(cx, |this, _| this.click(by * CLICK, Instant::now(), still));
                             cx.stop_propagation();
                             cx.notify(view);
                         });
@@ -254,6 +247,8 @@ pub fn strip<H: 'static>(tabs: Vec<TabLook>, selected: usize, me: Entity<H>, act
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wheel_glide::EASE;
+    use std::time::Duration;
 
     thread_local! {
         /// The row last drawn.
@@ -331,10 +326,10 @@ mod tests {
         let mut bar = Scrolled::default();
         let start = Instant::now();
         // (nothing to scroll: it stays)
-        bar.click(-72., start);
+        bar.click(-72., start, false);
         assert!(!bar.step(start + EASE));
         assert_eq!(bar.row.offset().x, px(0.));
-        bar.glide = Some((start, 0., 72.));
+        bar.glide.go(0., 72., start, false);
         assert!(bar.step(start + EASE / 2));
         let half = -f32::from(bar.row.offset().x);
         assert!(half > 36. && half < 72., "{half}");

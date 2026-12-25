@@ -526,6 +526,10 @@ impl Render for Shell {
             self.meta_tools_run(calls, cx);
         }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
+        // (the left bar narrower where the window has no room for it, the panel at its least and the chat at its)
+        if self.sidebar {
+            self.sidebar_width = self.sidebar_width.min(self.sidebar_most(f32::from(window.viewport_size().width)));
+        }
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
@@ -559,10 +563,6 @@ impl Render for Shell {
         }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let whole = f32::from(window.viewport_size().width);
-        // (the left bar narrower where the window has no room for it, the panel at its least and the chat at its)
-        if self.sidebar {
-            self.sidebar_width = self.sidebar_width.min(self.sidebar_most(whole));
-        }
         let split = whole - self.left_edge() - 8.;
         let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)

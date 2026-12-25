@@ -135,7 +135,10 @@ case $case in
             record-place-wide) export BAUDE_POINTER="600:400 wheel=-1500 wait=500" ;;
             record-place) export BAUDE_POINTER="600:400 wheel=-1500 wait=500 key=f9 wait=1000" ;;
         esac
-        draw "$bin/record-gpui" --chat "$trail/$chat.jsonl" --snapshot "$sandbox/check.png" --size 1000x800 \
+        # (narrow enough for the chat's lines to be another length with the bar shut)
+        size=1000x800
+        case $case in record-place*) size=760x800 ;; esac
+        draw "$bin/record-gpui" --chat "$trail/$chat.jsonl" --snapshot "$sandbox/check.png" --size "$size" \
             --scene "$theme" --scene right-shut --scene wait:4000
         exit
         ;;
@@ -144,12 +147,12 @@ id=$marks
 serve
 case $case in lone) id=$lone ;; code* | cards*) id=$code ;; items*) id=$items ;; older* | place* | narrow*) id=$long ;; esac
 case $case in
-    place-wide) export BAUDE_POINTER="600:400 wheel=1500 wait=500" ;;
-    place) export BAUDE_POINTER="600:400 wheel=1500 wait=500 key=f9 wait=1000" ;;
-    narrow*) export BAUDE_POINTER="left@${EDGE:-253}:500 400:500 700:500 up" ;;
+    place-wide) export BAUDE_POINTER="600:400 wheel=300 wheel=300 wheel=300 wait=500" ;;
+    place) export BAUDE_POINTER="600:400 wheel=300 wheel=300 wheel=300 wait=500 key=f9 wait=1000" ;;
+    narrow*) export BAUDE_POINTER="left@${EDGE:-248}:500 400:500 700:500 up" ;;
 esac
 size=1100x800
-case $case in narrow*) size=860x700 ;; esac
+case $case in narrow*) size=860x700 ;; place*) size=800x800 ;; esac
 set -- --session "$id" --snapshot "$sandbox/check.png" --size "$size" "--$theme"
 # (the chat's top for its prompt; past its mark for its summary)
 case $case in start*) set -- "$@" --scene to-top:3 ;; code* | items* | place*) ;; older*) set -- "$@" --scene to-top:60 --scene older-after:60 ;; narrow*) set -- "$@" --panel ;; cards*) set -- "$@" --scene tools ;; list) set -- "$@" --scene "queued:And after that:

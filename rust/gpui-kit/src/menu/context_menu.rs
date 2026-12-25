@@ -4,8 +4,9 @@ use gpui::{
     AnyElement, App, Context, Anchor, DismissEvent, Element, ElementId, Entity, Focusable,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, StyleRefinement, Styled, Subscription, Window,
-    anchored, deferred, div, prelude::FluentBuilder, px,
+    deferred, div, prelude::FluentBuilder, px,
 };
+use crate::anchored;
 
 use crate::menu::PopupMenu;
 
@@ -160,7 +161,8 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                     if has_menu_item {
                         menu_element = Some(
                             deferred(
-                                anchored().child(
+                                // (gpui's own: only what takes the clicks beside the menu, not over the page)
+                                gpui::anchored().child(
                                     div()
                                         .w(window.bounds().size.width)
                                         .h(window.bounds().size.height)

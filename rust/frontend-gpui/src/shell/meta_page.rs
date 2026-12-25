@@ -1443,7 +1443,7 @@ impl Shell{
                 .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .relative().when(self.voice.menu && self.voice.pick_meta,|el|el.child(div().absolute().bottom(px(30.)).right_0().child(
-                    gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomRight).snap_to_window_with_margin(px(8.)).child(self.voice_picker(cx))).with_priority(2)
+                    gpui::deferred(gpui_kit::anchored().anchor(gpui::Anchor::BottomRight).snap_to_window_with_margin(px(8.)).child(self.voice_picker(cx))).with_priority(2)
                 )))
                 .on_click(cx.listener(move|this,_,_,cx|{
                     if this.voice.held{this.voice.held=false;return}

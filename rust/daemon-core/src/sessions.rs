@@ -2059,9 +2059,7 @@ fn input(
                 &json!({"type":role,"uuid":uuid,"message":message})), true, None);
             session.process.as_ref().unwrap().send(value.clone());
             if role == "user" {
-                if std::mem::take(&mut session.meta.draft) && session.meta.prompt.as_deref().is_none_or(str::is_empty) {
-                    session.meta.prompt = Some(text.into());
-                }
+                written_in(&mut session.meta, || text.into());
                 reuse(session);
                 session.meta.said = Some(now());
                 session.save(&server.dir)?;
@@ -2093,24 +2091,8 @@ fn input(
             meta.cut = None;
             meta.resume_at = None;
             // A start's own prompt leaves its draft mark as it is; written in, it's a chat.
-            if !start
-                && std::mem::take(&mut meta.draft)
-                && meta.prompt.as_deref().is_none_or(str::is_empty)
-            {
-                // (Claude Code's content, read where it lies: not copied)
-                let content = &value["message"]["content"];
-                let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
-                    content
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|b| b["type"] == "text")
-                        .filter_map(|b| b["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                session.meta.prompt = Some(prompt);
-                session.meta.bot_child_reused = true;
+            if !start {
+                written_in(meta, || said_text(&value["message"]["content"], "\n"));
             }
             let sender = msg
                 .get("_sender")
@@ -3075,22 +3057,37 @@ fn said_by(sender: &Value, content: &Value) -> Value {
     json!(blocks)
 }
 
-/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
-/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
-// value is the user message in the agent's own stream protocol, including any attachment blocks.
-fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
-    let said = crate::agentmsg::HeadSaid::of(value);
-    let content = value["message"]["content"].clone();
-    let text = match &content {
+/// A message's words: its text, or its text blocks' with `between` them.
+// (content: Claude Code's message content as a head sent it, any JSON)
+fn said_text(content: &Value, between: &str) -> String {
+    match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
             .filter_map(|b| b["text"].as_str())
             .collect::<Vec<_>>()
-            .join("\n\n"),
+            .join(between),
         _ => String::new(),
-    };
+    }
+}
+
+/// A new chat written in for the first time, its message sent or waiting in its queue: a chat of its own from now on,
+/// listed and kept, titled by what was said. Nothing for one that's been written in.
+fn written_in(meta: &mut crate::meta::SessionMeta, said: impl FnOnce() -> String) {
+    if std::mem::take(&mut meta.draft) && meta.prompt.as_deref().is_none_or(str::is_empty) {
+        meta.prompt = Some(said());
+        meta.bot_child_reused = true;
+    }
+}
+
+/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
+/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
+// value is the user message in the agent's own stream protocol, including any attachment blocks.
+fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
+    let said = crate::agentmsg::HeadSaid::of(value);
+    let content = value["message"]["content"].clone();
+    let text = said_text(&content, "\n\n");
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
     let ChatQueue { mut turns, upto, .. } = queue(session);
     let id = given.map_or_else(new_id, str::to_owned);
@@ -3257,7 +3254,17 @@ fn write_queue(
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
     let parsed = ChatQueue { turns: turns.to_vec(), upto: Some(upto.map(str::to_owned)), rev: rev.into() };
     session.meta.queue = Some(parsed.clone());
+    // (a new chat's first message waiting here, its subscription out: BaudeInternal#787)
+    let new = session.meta.draft.then(|| (session.meta.prompt.clone(), session.meta.bot_child_reused));
+    if let Some(first) = turns.first() {
+        written_in(&mut session.meta, || first.text.clone());
+    }
     if let Err(issue) = session.save(&server.dir) {
+        if let Some((prompt, reused)) = new {
+            session.meta.draft = true;
+            session.meta.prompt = prompt;
+            session.meta.bot_child_reused = reused;
+        }
         session.meta.queue = before;
         session.meta.queue_writers = previous;
         return Err(issue);

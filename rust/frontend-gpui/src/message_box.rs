@@ -1,45 +1,21 @@
 //! A box a message is written in, the same wherever there's one: a chat's, Meta's (Baude's and Record's), a side
-//! question's, an Inbox ask's reply. Its Markdown's styled as it's typed (markdown_style), "- " made a real bullet, a
+//! question's, an Inbox ask's reply. Its Markdown's drawn as the chat will show it (page_looks), "- " made a real bullet, a
 //! quote's > drawn as its rule. Enter is a new line, a list's next item in a list; Shift+Enter a plain one; Tab and
 //! Shift+Tab a list item in or out; ⌘Enter (Ctrl+Enter elsewhere) sends (BaudeInternal#588: P238-1, P772-1).
 
-use client_core::{copy::say, markdown_box::{self as md, LineLook, Mark}};
-use gpui::{App, Context, Entity, InteractiveElement, SharedString, Window, px};
+use client_core::{copy::say, markdown_box as md};
+use gpui::{App, Context, Entity, InteractiveElement, SharedString, Window};
 use std::{cell::RefCell, rc::Rc};
-use gpui_kit::{ActiveTheme, input::{Enter, IndentInline, InputEvent, InputState, LineMark, OutdentInline, PageLine}};
+use gpui_kit::input::{Enter, IndentInline, InputEvent, InputState, OutdentInline};
 
 /// The keys that send, as they're said: "⌘Enter", or "Ctrl+Enter".
 pub fn send_key() -> String {
     say(if cfg!(target_os = "macos") { "composer.send_key_mac" } else { "composer.send_key" }, &[])
 }
 
-/// A message box's text, growing up to `rows` lines.
+/// A message box's text, growing up to `rows` lines, its Markdown as the chat will show it (page_looks::message).
 pub fn dress(input: InputState, rows: usize) -> InputState {
-    input
-        .auto_grow(1, rows)
-        .styled(crate::markdown_style::styler())
-        .format_paste(md::pasted_list)
-        .page_layout(|text, _, cx| quotes(text, cx))
-        // (a table stays as it's written: a message box draws none)
-        .page_changes(|input| vec![0..input.value().len()])
-}
-
-/// A quote's lines: their > hidden, always, its rule in its place. Every other line as it's written.
-fn quotes(text: &str, cx: &App) -> Vec<PageLine> {
-    let theme = cx.theme();
-    md::marks(text, None)
-        .into_iter()
-        .map(|line| {
-            let mut out = PageLine::default();
-            let marker = line.marks.iter().find(|(_, mark)| *mark == Mark::QuoteMarker).map(|(range, _)| range.end);
-            if let (Some(LineLook::Quote), Some(marker)) = (line.look, marker) {
-                out.inset = px(theme.quote_width + theme.quote_padding);
-                out.mark = LineMark::Quote(1);
-                out.spans.lead(marker, 0);
-            }
-            out
-        })
-        .collect()
+    crate::page_looks::message(input.auto_grow(1, rows)).format_paste(md::pasted_list)
 }
 
 /// "- " made a real bullet as it's written in input: a box whose text is given back as Markdown as it's sent
@@ -126,7 +102,7 @@ pub fn keys<E: InteractiveElement, T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, IntoElement, ParentElement, Render, Styled, TestAppContext, div};
+    use gpui::{AppContext as _, IntoElement, ParentElement, Render, Styled, TestAppContext, div, px};
     use gpui_kit::input::Input;
 
     struct Box {

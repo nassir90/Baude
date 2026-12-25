@@ -100,6 +100,17 @@ fn notebook_requests_keep_host_and_prefer_ids() {
     assert_eq!(notebook_id("missing", &[], &hosted), None);
 }
 
+/// Whether a Record is running here.
+#[cfg(unix)]
+pub fn running() -> bool {
+    std::os::unix::net::UnixStream::connect(crate::record::listen::socket_path()).is_ok()
+}
+
+#[cfg(not(unix))]
+pub fn running() -> bool {
+    false
+}
+
 /// The request handed to the Record running here: its pid (0 if it didn't say) if it took it, None if none runs.
 #[cfg(unix)]
 pub fn hand_over(what: Open) -> Option<u32> {
@@ -128,6 +139,9 @@ pub fn log_path() -> PathBuf {
 /// Record opened on what: the one running here handed it (None), else one started on it (its app's command where
 /// that's this checkout's), or what's said if it couldn't be.
 pub fn open(what: Open) -> Result<Option<Child>, String> {
+    if let Some(why) = crate::links::kept_in() {
+        return Err(why.into());
+    }
     if hand_over(what).is_some() {
         return Ok(None);
     }

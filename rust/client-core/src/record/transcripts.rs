@@ -413,7 +413,7 @@ impl Reader {
                 continue;
             }
             let msg = d.message;
-            if d.is_compact_summary == Some(true) {
+            if d.is_compact_summary == Some(true) && d.is_sidechain != Some(true) {
                 let (said, used) = crate::history::summary_tools(&raw_text(msg.as_ref().and_then(|m| m.content.as_ref())));
                 let mark = self.items.iter_mut().rev().find(|i| matches!(i, Said::Compact { .. }));
                 match mark {
@@ -1014,7 +1014,9 @@ mod tests {
         let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"c1","compactMetadata":{"trigger":"auto","preTokens":167000,"postTokens":18000}}"#;
         let (first, second) = (summary("s1", "We painted the shed."), summary("s2", "We planted the beans."));
         let mut r = Reader::default();
-        r.take([mark, first.as_str(), second.as_str()].into_iter());
+        // (a subagent's own, in the same file: not this chat's)
+        let aside = summary("s0", "Counted the pots.").replacen('{', r#"{"isSidechain":true,"#, 1);
+        r.take([aside.as_str(), mark, first.as_str(), second.as_str()].into_iter());
         assert_eq!(r.items.len(), 2);
         let Said::Compact { text, summary: Some(said), id, .. } = &r.items[0] else { panic!("expected a compaction") };
         assert!(text.contains("167k") && !text.contains("shed"), "{text}");

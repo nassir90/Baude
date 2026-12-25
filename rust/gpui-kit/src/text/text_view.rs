@@ -822,6 +822,8 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
+            // (what's in sight of it: a press over lines a box has scrolled past isn't on them)
+            let seen = bounds.intersect(&window.content_mask().bounds);
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
@@ -829,7 +831,7 @@ impl Element for TextView {
                 let state = self.state.clone();
                 move |event: &MouseDownEvent, phase, _, cx| {
                     // (another button's leaves what's selected: a menu may copy it)
-                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
@@ -877,7 +879,7 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseDownEvent, _, _, cx| {
-                        if event.button != gpui::MouseButton::Left || bounds.contains(&event.position) {
+                        if event.button != gpui::MouseButton::Left || seen.contains(&event.position) {
                             return;
                         }
 

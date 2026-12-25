@@ -99,8 +99,9 @@ impl Controls {
         }
         self.stopping = (working || speaking) && !self.cancelled;
     }
-    pub fn pulse(&self) -> f32 {
-        if self.stopping {
+    /// How strong the listening microphone is drawn now, breathing; steady with the system set to reduce motion (still).
+    pub fn pulse(&self, still: bool) -> f32 {
+        if self.stopping || still {
             return 1.;
         }
         let Some(start) = self.steady_until else {
@@ -131,7 +132,7 @@ mod tests {
         c.cancel();
         c.update(true, false);
         assert!(!c.stopping);
-        assert_eq!(c.pulse(), 1.);
+        assert_eq!(c.pulse(false), 1.);
         c.update(false, false);
         c.update(true, false);
         assert!(c.stopping);

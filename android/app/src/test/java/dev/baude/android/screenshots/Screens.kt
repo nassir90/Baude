@@ -2933,6 +2933,27 @@ Which one leads the listing?
 
     // (the phone turned on its side: the chat, and Meta, their pickers in the bar; then side by side, the bar's
     // side panel toggle pressed: Meta, or the Subagents page, beside the chat)
+    /** A Bot's page changed on the phone and by the Bot: both versions, what differs in them marked. */
+    private fun docConflict(name: String) {
+        val lines = listOf("# Release plan", "", "Ship the phone build on Friday.") +
+            (1..24).map { "Step $it of the checklist is the same in both." } + listOf("", "Ask Ada before the announcement.")
+        val d = dev.baude.android.DocsState.of("h1", "conflict")
+        d.pages = listOf("Home", "Plan")
+        d.doc = "Plan"
+        d.refresh {}
+        val page = d.current!!
+        page.accept(dev.baude.android.DocVersion(lines.joinToString("\n"), lines.joinToString("\n"), "1"))
+        page.text = lines.joinToString("\n").replace("Friday", "Monday").replace("Ask Ada", "Ask Ada and Grace")
+        page.seen = page.text
+        page.edits = 1
+        page.conflict = dev.baude.android.DocVersion(lines.joinToString("\n").replace("Friday", "Thursday") + "\nThe notes are in Work.", "", "2", "edited")
+        show { dev.baude.android.MemoryPage("h1", "conflict", false) }
+        repeat(10) { Thread.sleep(20); laidOut() } // (what differs is found off the main thread)
+        screen(name)
+    }
+    @Test fun botDocConflict() = docConflict("05zc-bot-doc-conflict")
+    @Test @Config(qualifiers = "+land") fun botDocConflictLand() = docConflict("05zd-bot-doc-conflict-land")
+
     @Test @Config(qualifiers = "+land") fun landChat() = chatAt("30-land-chat", "chat")
     @Test @Config(qualifiers = "+land") fun landMeta() = render("31-land-meta") { dev.baude.android.MetaScreen({}, { _, _ -> }) }
     @Test @Config(qualifiers = "+land") fun landSplit() = chatAt("32-land-split-meta", "chat", split = true)

@@ -199,11 +199,6 @@ struct Chat {
     unexplained: unexplained::Marks,
 }
 
-enum SignalView {
-    Cluster(frontend_gpui::resources::kube::KubeScene),
-    Diagram(client_core::db_view::Target),
-}
-
 use client_core::record::meta::PageMark;
 
 /// An exported file's size, as the file manager will say it.
@@ -307,10 +302,8 @@ pub struct Record {
     at_list: Option<frontend_gpui::ref_list::AtList>,
     at_page: Option<String>,
     at_last: Option<(String, usize)>,
-    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state, and a
-    /// view a name's link asked for, opened as the window's next drawn (it needs the window).
+    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state.
     signal: frontend_gpui::signal_ui::State,
-    signal_view: Option<SignalView>,
     /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
     /// they're being asked for (asked once a # asks).
     issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
@@ -530,7 +523,6 @@ impl Record {
             at_page: None,
             at_last: None,
             signal: Default::default(),
-            signal_view: None,
             issues: None,
             issues_asked: None,
             name_card: None,
@@ -3796,19 +3788,12 @@ impl Record {
         // scene's: its switches on, for a shot of them)
         frontend_gpui::signal_ui::enter(cx.entity_id());
         frontend_gpui::signal_ui::window(self, cx);
+        frontend_gpui::signal_ui::show_view(self, window, cx);
         if let Some(at) = self.scene.iter().position(|s| s == "signal-on")
             && matches!(self.tabs.get(self.selected), Some(Tab::Chat(_)))
         {
             self.scene.remove(at);
             frontend_gpui::signal_ui::set_signal(self, Some(true), Some(true), false, cx);
-        }
-        if let Some(view) = self.signal_view.take() {
-            use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, kube::KubeOps};
-            let host = self.res_local();
-            match view {
-                SignalView::Cluster(scene) => self.open_kube(host, Some(scene), window, cx),
-                SignalView::Diagram(target) => self.open_diagram(host, false, Some(target), window, cx),
-            }
         }
         let theme = cx.theme().clone();
         let full = self.store.full_width;
@@ -5868,22 +5853,6 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         } else {
             self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
         }
-    }
-
-    fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {
-        let workload = kind.zip(name).map(|(kind, name)| (client_core::kube_view::resource_of(kind), name.to_owned()));
-        self.signal_view = Some(SignalView::Cluster(frontend_gpui::resources::kube::KubeScene::target(
-            Some(context.to_owned()), ns.map(str::to_owned), workload,
-        )));
-        true
-    }
-
-    fn signal_open_database(&mut self, container: &str, database: &str, schema: &str, table: Option<&str>, column: Option<&str>) -> bool {
-        self.signal_view = Some(SignalView::Diagram(client_core::db_view::Target {
-            container: container.to_owned(), database: database.to_owned(), schema: schema.to_owned(),
-            table: table.map(str::to_owned), column: column.map(str::to_owned),
-        }));
-        true
     }
 
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {

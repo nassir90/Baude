@@ -41,7 +41,7 @@ use crate::{
 /// The window a chat's Signal is drawn in (Baude's, Record's reader): its chat (the one shown, its folder, its history
 /// as the reader reads it), the hosts it reaches, its Git and Files pages, where a name's link goes, and a name's
 /// menu.
-pub trait SignalHost: Sized + 'static {
+pub trait SignalHost: crate::resources::ResourcesHost {
     /// The Signal page's state (its filter, the card shown, the toast).
     fn signal_state(&mut self) -> &mut State;
     /// The chat shown, and its folder (the chat's own, else the window's).
@@ -75,14 +75,6 @@ pub trait SignalHost: Sized + 'static {
     fn signal_relink(&mut self) {}
     /// A file at its line, in the code viewer.
     fn signal_open_code(&mut self, path: &str, line: Option<i64>, cx: &mut Context<Self>);
-    /// A name run in a local cluster, or a table, shown in the window's own view; false: it has none (the name's popover
-    /// instead).
-    fn signal_open_kubernetes(&mut self, _context: &str, _ns: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
-        false
-    }
-    fn signal_open_database(&mut self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
-        false
-    }
     /// A name's page on the web opened.
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App);
     /// A name in a reply right-clicked: its menu (what it copies) shown at a point of the window.
@@ -205,10 +197,30 @@ pub struct State {
     picks: client_core::ref_search::Picks,
     looking: Option<String>,
     tables: Option<(Option<String>, Vec<client_core::db_view::Target>)>,
+    /// What a link clicked is shown in, opened as the window's next drawn.
+    view: Option<View>,
     search: Option<Entity<InputState>>,
     card: Option<String>,
     scened: BTreeSet<String>,
     toast: Option<(String, bool, std::time::Instant)>,
+}
+
+/// The window's own view of a name run in a local cluster, or of a table.
+enum View {
+    Cluster(crate::resources::kube::KubeScene),
+    Diagram(client_core::db_view::Target),
+}
+
+/// The view a link clicked asked for, opened: as the window's drawn (it needs the window).
+pub fn show_view<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Context<H>) {
+    if let Some(view) = shell.signal_state().view.take() {
+        use crate::resources::{databases::DatabasesOps, kube::KubeOps};
+        let host = shell.signal_chat().map(|chat| chat.host).or_else(|| shell.res_local());
+        match view {
+            View::Cluster(scene) => shell.open_kube(host, Some(scene), window, cx),
+            View::Diagram(target) => shell.open_diagram(host, false, Some(target), window, cx),
+        }
+    }
 }
 
 /// The window's Signal as the chat shown says (apply_chat_signal): something happens only when the chat or its
@@ -221,12 +233,10 @@ pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
         OPEN_KUBE.with(|f| {
             f.borrow_mut().insert(me, Box::new(move |r: core::resolve::Running, cx: &mut App| {
                 let _ = weak.update(cx, |this, cx| {
-                    if this.signal_open_kubernetes(
-                        &r.context,
-                        Some(&r.namespace),
-                        Some(&r.kind),
-                        Some(&r.name),
-                    ) { cx.notify(); }
+                    let workload = (client_core::kube_view::resource_of(&r.kind), r.name);
+                    let scene = crate::resources::kube::KubeScene::target(Some(r.context), Some(r.namespace), Some(workload));
+                    this.signal_state().view = Some(View::Cluster(scene));
+                    cx.notify();
                 });
             }))
         });
@@ -836,16 +846,11 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
         let _ = weak.update(cx, |this, cx| {
             if !this.signal_state().picks.finish(id) { return; }
             this.signal_state().looking = None;
-            let opened = found.is_some_and(|(t, c)| {
-                this.signal_open_database(
-                    &t.container,
-                    &t.database,
-                    &t.schema,
-                    Some(&t.name),
-                    c.as_deref(),
-                )
-            });
-            if !opened {
+            if let Some((t, column)) = found {
+                this.signal_state().view = Some(View::Diagram(client_core::db_view::Target {
+                    container: t.container, database: t.database, schema: t.schema, table: Some(t.name), column,
+                }));
+            } else {
                 with(|w| {
                     w.pop = Some(Pop {
                         surface: name.clone(),
@@ -1165,7 +1170,8 @@ fn names_popover_of<H: SignalHost>(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 with(|w| w.pop = None);
-                this.signal_open_kubernetes(&context, None, None, None);
+                let scene = crate::resources::kube::KubeScene::target(Some(context.clone()), None, None);
+                this.signal_state().view = Some(View::Cluster(scene));
                 cx.notify();
             })),
         );

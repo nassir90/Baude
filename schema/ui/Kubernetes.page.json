@@ -735,7 +735,7 @@
       "copy": [
         "deps.needs",
         "common.try_again",
-        "kube.copied_try_again"
+        "deps.copied_try_again"
       ],
       "decisions": [
         {
@@ -777,7 +777,7 @@
         "kube.unreachable",
         "kube.signin_failed",
         "kube.kubectl_failed",
-        "kube.copied_try_again",
+        "deps.copied_try_again",
         "kube.kubectl_output",
         "common.copy",
         "common.try_again"

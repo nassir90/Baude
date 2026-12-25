@@ -1027,7 +1027,7 @@ private fun ErrorState(st: KubeState, f: Msg.KubeFault) {
             SelectionContainer(Modifier.weight(1f, fill = false)) { Text(f.fix, style = Type.mono, color = c.fg) }
             IconButton(Adwaita.EditCopy, Wording.Common.copy) {
                 clip.setText(AnnotatedString(f.fix))
-                toast(Wording.Kube.copiedTryAgain)
+                toast(Wording.Deps.copiedTryAgain)
             }
         }
         Button(Wording.Common.tryAgain) { st.tryAgain() }

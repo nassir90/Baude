@@ -102,7 +102,7 @@ pub(crate) fn git_raw(cwd: Option<&Path>, args: &[&str], timeout: u64) -> Option
     {
         return None;
     }
-    let mut cmd = Command::new(git_exe());
+    let mut cmd = crate::gitread::git_reader();
     if let Some(cwd) = cwd {
         cmd.arg("-C").arg(cwd);
     }

@@ -233,15 +233,15 @@ pub(crate) struct SessionMeta {
 
 impl SessionMeta {
     /// What an operator has seen of it (None, or this machine's own: seen).
-    pub fn seen_of(&self, who: Option<&str>, own: Option<&str>) -> Option<TurnEnd> {
-        match who.filter(|who| Some(*who) != own) {
+    pub fn seen_of(&self, who: Option<&str>) -> Option<TurnEnd> {
+        match who {
             Some(who) => self.seen_by.get(who).cloned(),
             None => self.seen.clone(),
         }
     }
 
-    pub fn set_seen(&mut self, who: Option<&str>, own: Option<&str>, seen: Option<TurnEnd>) {
-        match who.filter(|who| Some(*who) != own) {
+    pub fn set_seen(&mut self, who: Option<&str>, seen: Option<TurnEnd>) {
+        match who {
             Some(who) => {
                 if let Some(seen) = seen {
                     self.seen_by.insert(who.to_owned(), seen);
@@ -260,8 +260,8 @@ impl SessionMeta {
         }
     }
 
-    pub fn set_draft(&mut self, who: Option<&str>, own: Option<&str>, draft: ChatDraft) {
-        match who.filter(|who| Some(*who) != own) {
+    pub fn set_draft(&mut self, who: Option<&str>, draft: ChatDraft) {
+        match who {
             Some(who) => {
                 self.drafts.insert(who.to_owned(), draft);
             }
@@ -270,8 +270,8 @@ impl SessionMeta {
     }
 
     /// An operator's draft in its box.
-    pub fn draft_of(&self, who: Option<&str>, own: Option<&str>) -> Option<&ChatDraft> {
-        match who.filter(|who| Some(*who) != own) {
+    pub fn draft_of(&self, who: Option<&str>) -> Option<&ChatDraft> {
+        match who {
             Some(who) => self.drafts.get(who),
             None => self.composer.as_ref(),
         }
@@ -368,6 +368,9 @@ pub(crate) struct StartedBy {
     pub chat: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub ours: bool,
+    /// That chat: it may always write in itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl StartedBy {
@@ -380,6 +383,7 @@ impl StartedBy {
             most: origin.most,
             chat: origin.chat,
             ours: origin.ours,
+            session: origin.session.clone(),
         }
     }
 
@@ -393,6 +397,7 @@ impl StartedBy {
             most: self.most,
             chat: self.chat,
             ours: self.ours,
+            session: self.session.clone(),
             ..Default::default()
         }
     }
@@ -531,11 +536,11 @@ mod tests {
     #[test]
     fn drafts_and_whats_read_are_each_operators() {
         let draft = |text: &str| -> ChatDraft { serde_json::from_value(serde_json::json!({"rev": 1, "text": text})).unwrap() };
-        let text = |m: &SessionMeta, who| m.draft_of(who, Some("ada")).map(|d| serde_json::json!(d)["text"].clone());
+        let text = |m: &SessionMeta, who| m.draft_of(who).map(|d| serde_json::json!(d)["text"].clone());
         let mut meta = SessionMeta::default();
-        meta.set_draft(Some("ada"), Some("ada"), draft("mine"));
-        meta.set_draft(Some("sam"), Some("ada"), draft("theirs"));
-        assert_eq!(text(&meta, Some("ada")), Some("mine".into()));
+        meta.set_draft(None, draft("mine"));
+        meta.set_draft(Some("sam"), draft("theirs"));
+        assert_eq!(text(&meta, None), Some("mine".into()));
         assert_eq!(text(&meta, Some("sam")), Some("theirs".into()));
         assert_eq!(text(&meta, Some("mina")), None);
         assert_eq!(serde_json::json!(meta.composer)["text"], "mine");
@@ -544,9 +549,9 @@ mod tests {
 
         let end = |uuid: &str| -> TurnEnd { serde_json::from_value(serde_json::json!({"uuid": uuid, "size": 1})).unwrap() };
         meta.ended = Some(end("one"));
-        meta.set_seen(Some("sam"), Some("ada"), Some(end("one")));
-        assert!(meta.seen_of(Some("ada"), Some("ada")).is_none());
-        assert_eq!(meta.seen_of(Some("sam"), Some("ada")), meta.ended);
+        meta.set_seen(Some("sam"), Some(end("one")));
+        assert!(meta.seen_of(None).is_none());
+        assert_eq!(meta.seen_of(Some("sam")), meta.ended);
     }
 
     /// Every chat file this machine's host has kept loads, and saved again says all it said (but fields no host

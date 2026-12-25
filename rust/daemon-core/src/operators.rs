@@ -204,6 +204,18 @@ impl Operators {
         self.own = self.of_member(member).map(str::to_owned);
     }
 
+    /// The certificates of the members that aren't known any more let go of: whoever comes by an id next isn't who it was.
+    pub fn keep(&mut self, known: impl Fn(&str) -> bool) {
+        let had = self.kept.certs.len();
+        self.kept.certs.retain(|member, _| known(member));
+        self.certs.retain(|member, _| known(member));
+        if self.kept.certs.len() != had
+            && let Err(issue) = self.save()
+        {
+            eprintln!("operators: {issue}");
+        }
+    }
+
     /// Who this machine acts for.
     pub fn own(&self) -> Option<&str> {
         self.own.as_deref()
@@ -427,6 +439,7 @@ fn take_own(server: &mut Server, card: wire::OperatorCard) -> Result<(), String>
 /// Who operates what has changed: the access rules follow it, and it's said again to the apps and the mesh.
 pub(crate) fn changed(server: &mut Server) {
     server.access.owner = server.operators.own().map(str::to_owned);
+    crate::policy::hold(server);
     server.info_dirty = true;
     server.dirty = true;
     crate::mesh::Mesh::publish(server);
@@ -497,7 +510,7 @@ fn claim(server: &mut Server, conn: u64, req: Req, asked: &wire::OperatorClaim) 
             if own.as_deref().is_some_and(|own| own != of.operator) {
                 return Err(say("operators.taken", &[]));
             }
-            if origin.chat || origin.who() != Some(of.operator.as_str()) {
+            if origin.chat || server.access.who(origin) != Some(of.operator.as_str()) {
                 return Err(say("operators.not_yours", &[]));
             }
         }
@@ -546,7 +559,7 @@ fn invite(server: &mut Server, conn: u64, req: Req, asked: &wire::OperatorInvite
     SystemRandom::new().fill(&mut secret).map_err(|_| "no random numbers".to_owned())?;
     let (id, secret, until) = (new_id(), URL_SAFE_NO_PAD.encode(secret), (at + INVITE_S).floor());
     let by = server.connections.get(&conn).map(|c| match &c.origin {
-        Some(o) => o.who().map(str::to_owned),
+        Some(o) => server.access.who(o).map(str::to_owned),
         None => server.operators.own().map(str::to_owned),
     });
     let invite = Invite { secret: secret.clone(), level: Level::of(&asked.level), until, by: by.flatten() };
@@ -631,6 +644,10 @@ pub(crate) mod tests {
         assert_eq!(host.name(&id), "Ada");
         assert!(!host.take(MAC, &mac.public(), &card), "the same again changes nothing");
         assert_eq!(Operators::load(dir.path()).of_member(MAC), Some(id.as_str()), "kept");
+        // (its key forgotten: whoever comes by its id next isn't Ada's)
+        host.keep(|member| member != MAC);
+        assert_eq!(host.of_member(MAC), None);
+        assert_eq!(Operators::load(dir.path()).of_member(MAC), None);
     }
 
     /// Nobody else can say they're an operator: the id is the key's.

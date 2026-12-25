@@ -267,7 +267,8 @@ pub(crate) struct Origin {
     pub verified: bool,
     /// The operator the member acts for.
     pub operator: Option<String>,
-    /// The operator a chat there acts for, whose tools these are.
+    /// The operator a chat there acts for, whose tools these are, as that machine says (Access::who: whether it's
+    /// believed).
     pub acting: Option<String>,
     /// The most that chat's tools may do.
     pub most: Option<Level>,
@@ -279,13 +280,6 @@ pub(crate) struct Origin {
     pub session: Option<String>,
     /// Who it says its messages are from (a mesh member's tunnel's), as the wire has a sender.
     pub sender: Option<wire::Sender>,
-}
-
-impl Origin {
-    /// Whose doing it is.
-    pub fn who(&self) -> Option<&str> {
-        self.acting.as_deref().or(self.operator.as_deref())
-    }
 }
 
 pub(crate) struct Connection {
@@ -463,10 +457,10 @@ impl Server {
             Right::Ask => wire::SessionCan::Ask,
             Right::Write => wire::SessionCan::Write,
         };
-        let who = access::operator_of(self, conn);
-        let seen = session.meta.seen_of(who.as_deref(), self.operators.own());
+        let reader = access::reader(self, conn);
+        let seen = session.meta.seen_of(reader.as_deref());
         // (somebody else's chat that they've never opened isn't unread to them)
-        let theirs = who.is_some() && who != session.meta.operator && who.as_deref() != self.operators.own();
+        let theirs = reader.is_some() && reader != session.meta.operator;
         Some(crate::outbox::View { can, seen: seen.or_else(|| session.meta.ended.clone().filter(|_| theirs)) })
     }
 
@@ -500,6 +494,7 @@ impl Server {
             key: Some(self.mesh.public_key()),
             addresses: Some(self.mesh.addresses()).filter(|a| !a.is_empty()),
             parts: Some(true),
+            acts: Some(true),
             operator: self.operators.card(self.id()),
         }
     }
@@ -1037,7 +1032,9 @@ fn restore_wanted(server: &Server, conn: u64, request: &Request) -> Option<Resto
         .get(sid)
         .filter(|s| runs && crate::state::is_id(sid) && s.deleting.is_none())?;
     let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).filter(|c| !Path::new(c).is_dir())?;
-    server.allowed(conn, Level::BaudeWrite, Some(session)).then(|| Restoring {
+    // (a contained agent's: git making it again runs the repository's own programs, with nothing round them)
+    let runs = server.allowed(conn, Level::BaudeWrite, Some(session)) && !crate::policy::contained(server, session);
+    runs.then(|| Restoring {
         sid: sid.clone(),
         cwd: cwd.to_owned(),
         transcript: session.transcript(&server.dir),
@@ -1377,7 +1374,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::Link(_) | Request::Unlink(_) | Request::Activate(_) | Request::Deactivate(_) => {
             drop(server);
             return {
-                let result = Mesh::change(host, &request);
+                let result = Mesh::change(host, conn, &request);
                 host.lock().unwrap().send(conn, result);
                 Dispatch::Continue
             };
@@ -1836,8 +1833,9 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
     let mesh = Mesh::load(&options.state, options.isolated())?;
     let mut operators = crate::operators::Operators::load(&options.state);
-    operators.begin(identity.id.as_deref().unwrap_or_default());
     let known = mesh.known();
+    operators.keep(|member| Some(member) == identity.id.as_deref() || known.iter().any(|k| k == member));
+    operators.begin(identity.id.as_deref().unwrap_or_default());
     let (mut access, old_rules) = Access::load(&options.state, &known);
     access.owner = operators.own().map(str::to_owned);
     if let Some(old) = old_rules {

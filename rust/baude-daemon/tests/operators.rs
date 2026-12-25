@@ -233,6 +233,22 @@ fn an_agent_is_no_way_past_its_starters_level() {
     assert!(refused["detail"].as_str().unwrap().contains("shared with you"), "a share would do: {refused}");
     p.denied("sam", json!({"op": "set_cwd", "session": adas, "cwd": "/tmp", "req": 1}));
 
+    // an agent with no sandbox, started while its starter had Host Write, is stopped once they haven't, and has one next
+    let sam = format!("operator:{}", p.sam_op);
+    p.set(json!({"who": sam, "level": "host_write"}));
+    let free = id(&p.start("sam", json!({"title": "Free"})));
+    p.idle(&free);
+    fs::write(p.lab.home("ada").join("agent.log"), "").unwrap();
+    p.done("sam", People::says(&free, "still the same agent"));
+    p.idle(&free);
+    assert!(!p.log().contains("START"), "{}", p.log());
+    p.set(json!({"who": sam, "level": "baude_write"}));
+    p.done("sam", People::says(&free, "and now"));
+    p.lab.until(20, "it's started again", || p.log().contains("and now"));
+    let log = p.log();
+    assert!(log.lines().any(|l| l.starts_with("START") && l.contains("\"failIfUnavailable\":true")), "{log}");
+    p.idle(&free);
+
     // a level taken away holds for what's already running
     p.set(json!({"who": format!("operator:{}", p.sam_op), "level": "baude_read"}));
     p.idle(&chat);

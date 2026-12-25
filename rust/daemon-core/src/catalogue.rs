@@ -715,12 +715,7 @@ impl Names {
         let tp = Path::new(top);
         let head = git(Some(tp), &["rev-parse", "HEAD"], 20).unwrap_or_default();
         let head = head.trim();
-        let raw = git(
-            Some(tp),
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            20,
-        )
-        .unwrap_or_default();
+        let raw = crate::gitread::status(tp, &["--porcelain=v1", "-z", "--untracked-files=all"], 20).unwrap_or_default();
         let parts: Vec<&str> = raw.split('\0').collect();
         let (mut status, mut i) = (Vec::new(), 0);
         while i < parts.len() {
@@ -1447,7 +1442,7 @@ impl Names {
 
 /// git's output for a grep (exit 1: nothing found), or "".
 fn git_ok(root: &str, args: &[&str]) -> String {
-    let mut cmd = std::process::Command::new(lookupgit::git_exe());
+    let mut cmd = crate::gitread::git_reader();
     cmd.arg("-C").arg(root).args(args);
     match lookupgit::output(&mut cmd, 60) {
         Some((0 | 1, out, _)) => String::from_utf8_lossy(&out).into_owned(),

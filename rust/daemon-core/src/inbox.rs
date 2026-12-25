@@ -286,9 +286,9 @@ impl KeptAsk {
     /// What a connection's operator has written in its box (None: they may not write back).
     fn draft_for(&self, server: &Server, conn: u64) -> Option<Option<wire::ChatDraft>> {
         let writes = server.allowed(conn, Level::BaudeWrite, server.sessions.get(&self.session));
-        writes.then(|| match crate::access::operator_of(server, conn) {
-            Some(who) if Some(who.as_str()) != server.operators.own() => self.drafts.get(&who).cloned(),
-            _ => self.draft.clone(),
+        writes.then(|| match crate::access::reader(server, conn) {
+            Some(who) => self.drafts.get(&who).cloned(),
+            None => self.draft.clone(),
         })
     }
 
@@ -2405,7 +2405,7 @@ pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
 fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> Result<Outgoing> {
     let aid = find(server, conn, d.ask.as_deref().unwrap_or_default(), None, true)?;
     let was = server.inbox.get(&aid).unwrap().draft_for(server, conn).flatten();
-    let who = crate::access::operator_of(server, conn);
+    let who = crate::access::reader(server, conn);
     match crate::drafts::save(was.as_ref(), d) {
         crate::drafts::SaveOutcome::Invalid => Ok(wire::Error {
             req,
@@ -2425,11 +2425,10 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
         .into()),
         crate::drafts::SaveOutcome::Saved { draft, keep } => {
             if let Some(kept) = keep {
-                let theirs = who.clone().filter(|w| Some(w.as_str()) != server.operators.own());
                 let ask = mut_ask(server, &aid);
-                match theirs {
+                match &who {
                     Some(who) => {
-                        ask.drafts.insert(who, kept.clone());
+                        ask.drafts.insert(who.clone(), kept.clone());
                     }
                     None => ask.draft = Some(kept.clone()),
                 }
@@ -2439,7 +2438,7 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
                 for (&other, c) in &server.connections {
                     if other != conn
                         && c.subscribed
-                        && crate::access::operator_of(server, other) == who
+                        && crate::access::reader(server, other) == who
                         && server.allowed(other, Level::BaudeWrite, session)
                     {
                         server.send(other, changed.clone());

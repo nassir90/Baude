@@ -44,6 +44,7 @@
     "needs_share": "This chat needs to be shared with you to write in it, or {$level} on {$host}",
     "no_sandbox_program": "{$program} has no sandbox, and Baude Write starts only sandboxed chats",
     "reads_keys": "{$program}'s sandbox can still read this host's keys, so Baude Write can't start it",
+    "host_older": "{$host} runs older code that can't limit an agent: update it first",
     "not_in_home": "Baude Write can't start a chat in the home folder or above it",
     "profiles": "Agent Profiles",
     "profile": "Agent Profile",

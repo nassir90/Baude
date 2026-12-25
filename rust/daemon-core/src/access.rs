@@ -249,6 +249,11 @@ impl Party<'_> {
 }
 
 impl Origin {
+    /// Is it this machine's own user's, through a chat of theirs here?
+    fn own_users(&self) -> bool {
+        self.chat && self.ours && self.verified
+    }
+
     /// Those whose rights it needs: its machine's, and the operator a chat there acts for, if that's another.
     fn parties(&self) -> impl Iterator<Item = Party<'_>> {
         let machine = Party { operator: self.operator.as_deref(), member: Some(self.member.as_str()) };
@@ -264,8 +269,15 @@ impl Access {
     /// The rules kept, or those an older host kept, as the levels they really reached: known, the members pinned.
     pub fn load(dir: &Path, known: &[String]) -> (Self, Option<old::Rules>) {
         let path = dir.join("access.json");
-        let text = fs::read(&path).unwrap_or_default();
         let mut access = Self { dir: dir.to_owned(), owner: None, grants: Vec::new() };
+        let text = match fs::read(&path) {
+            Ok(text) => text,
+            Err(issue) if issue.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(issue) => {
+                eprintln!("access: {}: {issue}: nobody else has access here", path.display());
+                return (access, None);
+            }
+        };
         if let Ok(kept) = serde_json::from_slice::<Lenients>(&text) {
             access.grants = kept.grants.into_iter().filter_map(|Lenient(g)| g).collect();
             return (access, None);
@@ -281,7 +293,7 @@ impl Access {
         access.grants = known
             .iter()
             .map(|m| Grant { who: Who::Machine(m.clone()), level: rules.level(m), by: None, at: Some(now()) })
-            .filter(|g| g.level > Level::None)
+            // (one those rules left with nothing is kept as that: linking over ssh gives what isn't said)
             .collect();
         if !text.is_empty() {
             let _ = crate::state::write_atomic(&dir.join("access-before-operators.json"), &text);
@@ -313,6 +325,14 @@ impl Access {
         operator.is_some_and(|id| Some(id) == self.owner.as_deref() || self.grants.iter().any(|g| g.who == Who::Operator(id.to_owned())))
     }
 
+    /// Whose doing a connection's is: the operator a chat's tools act for, where it's a chat here or its machine could do
+    /// it all here anyway (one with less could name anybody), or else its machine's.
+    pub fn who<'a>(&self, origin: &'a Origin) -> Option<&'a str> {
+        let machine = Party { operator: origin.operator.as_deref(), member: Some(&origin.member) };
+        let believed = origin.chat || origin.verified && self.level_of(machine) == Level::HostWrite;
+        origin.acting.as_deref().filter(|_| believed).or(origin.operator.as_deref())
+    }
+
     fn level_of(&self, party: Party) -> Level {
         if party.operator.is_some() && party.operator == self.owner.as_deref() {
             return Level::HostWrite;
@@ -327,7 +347,11 @@ impl Access {
         if !origin.verified {
             return Level::None;
         }
-        let least = origin.parties().map(|p| self.level_of(p)).min().unwrap_or_default();
+        let least = if origin.own_users() {
+            Level::HostWrite
+        } else {
+            origin.parties().map(|p| self.level_of(p)).min().unwrap_or_default()
+        };
         origin.most.map_or(least, |most| least.min(most))
     }
 
@@ -376,10 +400,27 @@ impl Access {
         if origin.chat && origin.session.as_deref() == Some(session.session_id()) {
             return Right::Write;
         }
-        let least = origin.parties().map(|p| self.right_of(p, session)).min().unwrap_or_default();
+        let own = origin.own_users();
+        let by = session.meta.started_by.as_ref();
+        let least = if own {
+            Right::Write
+        } else if origin.acting.is_some()
+            && by.is_some_and(|by| by.id == origin.member && by.acting == origin.acting)
+            && self.level(Some(origin)) >= Level::BaudeWrite
+        {
+            // (one a chat of the same operator's, on the same machine, started here)
+            Right::Write
+        } else {
+            origin.parties().map(|p| self.right_of(p, session)).min().unwrap_or_default()
+        };
         let most = match origin.most {
             Some(Level::None) => Right::None,
             Some(Level::BaudeRead | Level::HostRead) => Right::Read,
+            // (a sandboxed agent of somebody's with Host Write: writing in a chat with no sandbox would be its way out)
+            Some(Level::BaudeWrite) if own || origin.parties().all(|p| self.level_of(p) == Level::HostWrite) => {
+                let kept_in = by.and_then(|by| by.most).is_some_and(|most| most <= Level::BaudeWrite);
+                if kept_in { Right::Write } else { Right::Ask }
+            }
             Some(Level::BaudeWrite | Level::HostWrite) | None => Right::Write,
         };
         least.min(most)
@@ -426,6 +467,16 @@ impl Access {
                 return;
             }
             self.log(&Change::new(self.owner.clone(), None, Some(who), None, Some(Level::HostWrite.id())));
+        }
+    }
+
+    /// A machine unlinked: what its own id was given goes too, as another could come by the id.
+    pub fn unlinked(&mut self, member: &str, by: Option<String>) {
+        let who = Who::Machine(member.to_owned());
+        let Some(was) = self.grants.iter().find(|g| g.who == who).map(|g| g.level) else { return };
+        match self.put(&who, None, by.clone()) {
+            Ok(()) => self.log(&Change::new(by, None, Some(who), Some(was.id()), None)),
+            Err(issue) => eprintln!("access: {issue}"),
         }
     }
 
@@ -486,10 +537,22 @@ impl Change {
 /// Who a connection acts for, as what it does is recorded: an operator, if one's known.
 pub(crate) fn operator_of(server: &Server, conn: u64) -> Option<String> {
     match server.connections.get(&conn).map(|c| &c.origin) {
-        Some(Some(origin)) => origin.who().map(str::to_owned),
+        Some(Some(origin)) => server.access.who(origin).map(str::to_owned),
         // (its own user's, or the host itself)
         _ => server.operators.own().map(str::to_owned),
     }
+}
+
+/// Whose drafts and unread marks a connection's are: None for this machine's own user's (till it has an operator, whoever
+/// has Host Write here is them), or an operator, or a machine with none.
+pub(crate) fn reader(server: &Server, conn: u64) -> Option<String> {
+    let origin = server.connections.get(&conn)?.origin.as_ref()?;
+    let who = server.access.who(origin);
+    let own = match server.operators.own() {
+        Some(own) => who == Some(own),
+        None => server.access.level(Some(origin)) == Level::HostWrite,
+    };
+    (!own).then(|| who.unwrap_or(&origin.member).to_owned())
 }
 
 /// The request numbered req refused: the level its asker needs here.
@@ -543,6 +606,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request) -> Outgo
         Request::AccessExplain(asked) => return explain(server, req.clone(), sid.as_deref(), asked).unwrap_or_else(error),
         Request::AccessSet(set) => match change(server, conn, sid.as_deref(), set) {
             Ok(change) => {
+                crate::policy::hold(server);
                 server.dirty = true;
                 server.info_dirty = true;
                 Some(change)
@@ -999,12 +1063,20 @@ pub(crate) mod old {
     }
 }
 
-/// The chats' older rules made shares, as the host's become grants.
+/// The chats' older rules made shares, as the host's become grants. One started from a machine that's no longer known is
+/// this machine's own from now on: it ran as that till now, and nobody has a level to hold it to.
 pub(crate) fn shares_of_old_rules(dir: &Path, sessions: &mut BTreeMap<String, Session>, old: &old::Rules, known: &[String]) {
     for session in sessions.values_mut() {
-        let Some(rules) = &session.meta.old_access else { continue };
-        let made = old.shares(rules, known);
-        (session.meta.shares, session.meta.only) = (made.shares, made.only);
+        let unknown = session.meta.started_by.as_ref().is_some_and(|by| !known.contains(&by.id));
+        if unknown {
+            session.meta.started_by = None;
+        }
+        if let Some(rules) = &session.meta.old_access {
+            let made = old.shares(rules, known);
+            (session.meta.shares, session.meta.only) = (made.shares, made.only);
+        } else if !unknown {
+            continue;
+        }
         if let Err(issue) = session.save(dir) {
             eprintln!("access: {}: {issue}", session.session_id());
         }
@@ -1096,6 +1168,38 @@ mod tests {
         assert_eq!(access.right(Some(&from(Some(MINA), OTHER)), &hidden), Right::Read);
     }
 
+    /// A machine with less than Host Write can say it acts for anybody: what it does is its own operator's all the same.
+    #[test]
+    fn only_a_machine_that_may_do_it_all_is_believed_about_who_it_acts_for() {
+        let access = host(&[(op(SAM), Level::BaudeWrite), (op(MINA), Level::HostWrite)]);
+        let says = |operator, member: &str| Origin { acting: Some(ADA.into()), ..from(Some(operator), member) };
+        assert_eq!(access.who(&says(SAM, THEM)), Some(SAM));
+        assert_eq!(access.who(&says(MINA, OTHER)), Some(ADA));
+        let here = Origin { chat: true, acting: Some(SAM.into()), member: MAC.into(), verified: true, ..Default::default() };
+        assert_eq!(access.who(&here), Some(SAM), "a chat's here is known");
+    }
+
+    /// A sandboxed agent of somebody with Host Write asks of the chats with no sandbox, and writes in those it started.
+    #[test]
+    fn a_sandboxed_agent_has_no_way_out_through_another_chat() {
+        let mut access = host(&[(op(SAM), Level::BaudeWrite)]);
+        let agent = Origin { chat: true, acting: Some(ADA.into()), most: Some(Level::BaudeWrite), session: Some("own".into()), ..from(None, MAC) };
+        let free = chat(ADA, &[], false);
+        let mut kept_in = chat(ADA, &[], false);
+        kept_in.meta.started_by = Some(crate::meta::StartedBy::of(&agent));
+        assert_eq!(access.right(Some(&agent), &free), Right::Ask);
+        assert_eq!(access.right(Some(&agent), &kept_in), Right::Write);
+        // (this machine's own user's, before it has an operator)
+        access.owner = None;
+        let ours = Origin { acting: None, ours: true, ..agent };
+        assert_eq!((access.level(Some(&ours)), access.right(Some(&ours), &free)), (Level::BaudeWrite, Right::Ask));
+        let reads = Origin { most: Some(Level::HostRead), ..ours };
+        assert_eq!((access.level(Some(&reads)), access.right(Some(&reads), &free)), (Level::HostRead, Right::Read));
+        // (somebody's with Baude Write: every chat of theirs has a sandbox)
+        let sams = Origin { chat: true, acting: Some(SAM.into()), most: Some(Level::BaudeWrite), ..from(None, THEM) };
+        assert_eq!(access.right(Some(&sams), &chat(SAM, &[], false)), Right::Write);
+    }
+
     /// Rules that can't be read let nobody in, and the file's left to be mended.
     #[test]
     fn rules_that_cant_be_read_are_nobodys() {
@@ -1133,5 +1237,17 @@ mod tests {
         assert!(shares.only && shares.shares.len() == 1 && shares.shares[0].level == Right::Write);
         let (again, old) = Access::load(dir.path(), &known);
         assert!(old.is_none() && again.grants == access.grants, "made once");
+        // (one they left with nothing stays so, linked over ssh or not)
+        let dir = tempfile::tempdir().unwrap();
+        let nobody = |cap: &str| format!("\"{cap}\": {{\"who\": \"nobody\"}}");
+        let all = ["shell", "access", "access_write", "spawn", "manage", "providers", "kube", "docker", "databases", "files"].map(nobody);
+        fs::write(dir.path().join("access.json"), format!("{{\"rules\": {{{}}}}}", all.join(","))).unwrap();
+        let (mut access, _) = Access::load(dir.path(), &known);
+        let was = access.level(Some(&from(None, MAC)));
+        access.has_shell(MAC);
+        assert_eq!(access.level(Some(&from(None, MAC))), was);
+        assert!(was < Level::HostWrite);
+        access.unlinked(MAC, None);
+        assert!(!access.names(MAC));
     }
 }

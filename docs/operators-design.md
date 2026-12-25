@@ -43,6 +43,13 @@ Every host has to agree on these, whatever it's written in.
 - **A tunnel's `signed`** also has `card` (the opener's), `acting` (the id of the operator a chat there acts for, when a
   chat opened it) and `most` (that chat's level). What's allowed is the least of what the opening machine may do, what
   `acting` may do and `most`. `sender` only names; nothing is allowed by it.
+- **`acting` is the opening machine's word.** What's done is recorded as that operator's only if the machine itself has
+  Host Write here (it could do it all anyway); otherwise it's the machine's own operator's.
+- **`acts: true`** in a host's `HostHello` and its record says it goes by `acting` and `most`. A tunnel that has either is
+  never opened to a host that doesn't say so: it would take the chat's tools for the machine's own user.
+- **A card lasts as long as its machine's key is pinned.** Once the key is forgotten or the machine unlinked, the card goes,
+  and with an unlink the level its id was given, so nobody who comes by the id later is taken for it. A card kept for a
+  machine with no pinned key is dropped at start.
 
 ### An invitation, exactly
 
@@ -71,11 +78,16 @@ the wire's words (`none`, `baude_read`, `host_read`, `baude_write`, `host_write`
   turn), `shares` (`[{who, level, by, at}]`), `only`, `profile`, `policy` (`{sandbox, level}`), `asks` (true: a copy that
   only answers questions), `drafts` (operator id to draft) and `seen_by` (operator id to `{uuid, size}`). The machine's
   own operator isn't in those last two: theirs stay in `composer` and `seen`, where a host from before reads them.
-  `started_by` has, beside `id` and `verified`, the `operator`, `acting`, `most`, `chat` and `ours` of the connection.
+  Until the host has an operator, those two are also whoever has Host Write here's. A machine with no operator and less
+  has its own, by its member id.
+  `started_by` has, beside `id` and `verified`, the `operator`, `acting`, `most`, `chat`, `ours` and `session` (the chat
+  whose tools they were) of the connection. One whose machine isn't known at the changeover is dropped: that chat is
+  this machine's own.
   `access`, the older rules of a chat, is read once, as `access.json` is changed over, and left where it is.
 - **`senders/<id>.json`**: as before, by message uuid; `kind` may be `operator`, with `operator` its id.
 - **`access.json`**: `{"grants": [{who, level, by, at}]}`. One without `grants` is an older host's: its rules are made into
-  grants and it's kept as `access-before-operators.json`. The owner isn't in it: they're whoever this machine's own
+  grants (`none` too, where they left a machine nothing) and it's kept as `access-before-operators.json`. One that's there
+  and can't be read gives nobody anything but the owner, and is left as it is. The owner isn't in it: they're whoever this machine's own
   certificate is from.
 - **`access-log.jsonl`**: a line for each change, oldest first: `{id, at, by, session, title, who, was, now, undoes}`.
   `was` and `now` are a level or a right, null for none; with `who` null it's `only` that changed, and they're `"only"` or
@@ -150,8 +162,12 @@ and **Read Only**.
   open the host's socket. The app shows that instead of the level.
 - **A contained agent** is started with Baude's settings and nobody else's (not the project's or the user's: their hooks
   and MCP servers run outside the sandbox, and their lists of exceptions would be added to it), an environment cut down to a short list, no way to the host's socket, and the folders
-  of keys denied to its commands and its file tools. What it may do is worked out again at every launch, so a level
-  taken away holds from then on.
+  of keys denied to its commands and its file tools. What it may do is worked out again at every launch. When a level is
+  lowered, an agent running with less round it than it may now have is stopped at once.
+- **A contained agent only asks of chats with no sandbox**, even its own operator's: writing in one would be its way out.
+  It writes in itself and in the contained chats started like it.
+- **Git reads a chat's folder with nothing the repository names** (hooks, its file monitor, its own filters): whoever may
+  write there may write its config. A contained chat's folder that's gone isn't made again by itself.
 - **A permission answered** by somebody below Host Write is rebuilt from the prompt itself: they can say yes or no to what
   was asked, not change it, nor allow more like it.
 - The CLIs have sandboxes of their own. `SandboxState` says what the running program really does (`on`, `by`, `why`),

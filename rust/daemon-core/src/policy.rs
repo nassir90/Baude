@@ -124,12 +124,13 @@ fn starter(server: &Server, session: &Session) -> Option<Origin> {
     let meta = &session.meta;
     let own = server.operators.own();
     match &meta.started_by {
-        // (this machine's own operator's, from any machine of theirs and no chat with less)
-        Some(by) if meta.operator.is_some() && meta.operator.as_deref() == own && by.most.is_none_or(|m| m == Level::HostWrite) => None,
         // (a member's: a grant to that machine counts too, and the operator it's known to act for by now)
         Some(by) => {
             let known = by.operator.clone().or_else(|| server.operators.of_member(&by.id).map(str::to_owned));
-            Some(Origin { operator: known, ..by.origin() })
+            let origin = Origin { operator: known, ..by.origin() };
+            // (this machine's own user's, from any machine of theirs that may do it all here and no chat with less)
+            let ours = by.ours || own.is_some() && server.access.who(&origin) == own;
+            (!ours || server.access.level(Some(&origin)) < Level::HostWrite).then_some(origin)
         }
         None => meta.operator.as_deref().filter(|id| Some(*id) != own).map(|id| Origin {
             verified: true,
@@ -276,17 +277,22 @@ pub(crate) fn claude_settings(dir: &Path, sandbox: Sandbox, cwd: &str, own: Opti
     }
     let secrets: Vec<String> = secrets.iter().map(|p| p.display().to_string()).collect();
     let deny = secrets.iter().flat_map(|p| ["Read", "Edit"].map(|tool| [format!("{tool}(/{p})"), format!("{tool}(/{p}/**)")])).flatten();
-    let deny: Vec<String> = if sandbox == Sandbox::ReadOnly {
+    let mut deny: Vec<String> = if sandbox == Sandbox::ReadOnly {
         deny.chain(["Edit", "Write", "NotebookEdit"].map(str::to_owned)).collect()
     } else {
         deny.collect()
     };
     // (what git and the programs run by themselves later, outside any sandbox)
     let mut no_write: Vec<String> =
-        [".git/config", ".git/hooks", ".mcp.json", ".claude", ".vscode", ".idea"].iter().map(|p| format!("{cwd}/{p}")).collect();
+        [".git/config", ".git/config.worktree", ".git/hooks", ".mcp.json", ".claude", ".vscode", ".idea"]
+            .iter()
+            .map(|p| format!("{cwd}/{p}"))
+            .collect();
     if sandbox == Sandbox::ReadOnly {
         no_write = vec![cwd.to_owned()];
     }
+    // (its own file tools ask before they change some of these: whoever started it isn't who may say yes)
+    deny.extend(no_write.iter().flat_map(|p| [format!("Edit(/{p})"), format!("Edit(/{p}/**)")]));
     no_write.extend(secrets.iter().cloned());
     json!({
         "sandbox": {
@@ -324,16 +330,41 @@ pub(crate) fn state(server: &Server, session: &Session) -> wire::SandboxState {
     }
 }
 
-/// Who a chat's tools act for, and no more than its policy lets them (None: this machine's own user, with no limit).
+/// Those whose agents run with less round them than they now may (somebody's level lowered, a machine let go of):
+/// stopped at once. Their next launch is contained as it should be.
+pub(crate) fn hold(server: &mut Server) {
+    let loose: Vec<String> = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| s.process.as_ref().is_some_and(|p| !p.stopping) && outgrown(server, s))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in loose {
+        if let Some(process) = server.sessions.get_mut(&id).and_then(|s| s.process.as_mut()) {
+            process.stop(true, true);
+        }
+    }
+}
+
+/// Was a chat's agent started with less round it than it would be now?
+pub(crate) fn outgrown(server: &Server, session: &Session) -> bool {
+    session.contained.is_some_and(|had| had < policy(server, session).sandbox)
+}
+
+/// Who a chat's tools act for, and no more than its policy lets them (None: this machine's own user, with no limit). A
+/// chat that isn't here is nobody's.
 pub(crate) fn acting(server: &Server, sid: &str) -> Option<Origin> {
-    let session = server.sessions.get(sid)?;
+    let Some(session) = server.sessions.get(sid) else { return Some(Origin::default()) };
     let policy = policy(server, session);
     let who = starter(server, session);
     if who.is_none() && policy.level == Level::HostWrite {
         return None;
     }
     let ours = who.is_none();
-    let (member, verified, operator) = who.map_or((server.id().to_owned(), true, None), |o| (o.member, o.verified, o.operator));
+    let (member, verified, operator) = who.map_or((server.id().to_owned(), true, None), |o| {
+        let operator = server.access.who(&o).map(str::to_owned);
+        (o.member, o.verified, operator)
+    });
     Some(Origin {
         member,
         verified,

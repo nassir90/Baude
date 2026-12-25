@@ -230,7 +230,7 @@ fn login() -> Result<String, GhFailed> {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    Command::new("git")
+    crate::gitread::git_reader()
         .arg("-C")
         .arg(cwd)
         .args(args)

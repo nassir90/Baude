@@ -757,7 +757,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         meta.started_by = c.by.clone();
     }
     meta.operator = match (&came, &meta.started_by) {
-        (Some(_), Some(by)) => by.origin().who().map(str::to_owned),
+        (Some(_), Some(by)) => server.access.who(&by.origin()).map(str::to_owned),
         _ => crate::access::operator_of(server, conn),
     };
     // (a chat a contained one starts here is contained as it is: its own policy would be the host's default)
@@ -1046,7 +1046,7 @@ fn session_request(
                 draft: Some(
                     session
                         .meta
-                        .draft_of(crate::access::operator_of(server, conn).as_deref(), server.operators.own())
+                        .draft_of(crate::access::reader(server, conn).as_deref())
                         .filter(|_| writes)
                         .cloned(),
                 ),
@@ -1291,16 +1291,16 @@ fn session_request(
             }));
         }
         Request::Seen(seen) => {
-            let (who, own) = (crate::access::operator_of(server, conn), server.operators.own());
-            let had = session.meta.seen_of(who.as_deref(), own);
+            let who = crate::access::reader(server, conn);
+            let had = session.meta.seen_of(who.as_deref());
             if let Some(ended) = session.meta.ended.clone()
                 && had.as_ref() != Some(&ended)
                 && seen.upto.as_i64().unwrap_or(0) >= ended.size.as_i64().unwrap_or(i64::MAX)
             {
-                session.meta.set_seen(who.as_deref(), own, Some(ended));
+                session.meta.set_seen(who.as_deref(), Some(ended));
                 changed = true;
             }
-            let seen = session.meta.seen_of(who.as_deref(), own);
+            let seen = session.meta.seen_of(who.as_deref());
             Outgoing::from(wire::SeenSet { req, session: sid, seen: Some(seen), ..Default::default() })
         }
         Request::Peek(_) => {
@@ -1580,9 +1580,8 @@ fn save_draft(
 ) -> Result<Outgoing, Failure> {
     let sid = session.session_id().to_owned();
     let req = Some(d.req.clone().flatten());
-    let who = crate::access::operator_of(server, conn);
-    let own = server.operators.own();
-    match crate::drafts::save(session.meta.draft_of(who.as_deref(), own), d) {
+    let who = crate::access::reader(server, conn);
+    match crate::drafts::save(session.meta.draft_of(who.as_deref()), d) {
         crate::drafts::SaveOutcome::Invalid => Ok(Outgoing::from(wire::Error {
             req,
             error: "invalid data type".into(),
@@ -1599,7 +1598,7 @@ fn save_draft(
         })),
         crate::drafts::SaveOutcome::Saved { draft, keep } => {
             if let Some(kept) = keep {
-                session.meta.set_draft(who.as_deref(), own, kept.clone());
+                session.meta.set_draft(who.as_deref(), kept.clone());
                 session.save(&server.dir)?;
                 let changed = Outgoing::from(wire::DraftChanged {
                     session: Some(sid.clone()),
@@ -1609,7 +1608,7 @@ fn save_draft(
                 for &viewer in session.viewers.keys() {
                     // (each operator's draft is told their own apps alone)
                     if viewer != conn
-                        && crate::access::operator_of(server, viewer) == who
+                        && crate::access::reader(server, viewer) == who
                         && server.allowed(viewer, Level::BaudeWrite, Some(session))
                     {
                         server.send(viewer, changed.clone());
@@ -1909,8 +1908,12 @@ fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
 }
 
 fn needs_launch(server: &Server, session: &Session) -> bool {
+    // (one with less round it than it may have now isn't waited for)
+    let sandbox = crate::policy::policy(server, session).sandbox;
+    let changed = session.tools_changed || session.contained.is_some_and(|had| had != sandbox);
     session.process.as_ref().is_none_or(|proc| proc.stopping)
-        || (session.tools_changed && !bot::at_work(server, session, 0))
+        || crate::policy::outgrown(server, session)
+        || (changed && !bot::at_work(server, session, 0))
 }
 
 fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
@@ -2190,9 +2193,8 @@ fn input(
                 .unwrap_or_else(|| serde_json::to_value(sender_of(server, conn, msg)).unwrap_or_default());
             let speaks = sender["kind"] == "operator";
             if conn != 0 && (sender.is_null() || speaks) && session.meta.ended.is_some() {
-                let who = crate::access::operator_of(server, conn);
                 let ended = session.meta.ended.clone();
-                session.meta.set_seen(who.as_deref(), server.operators.own(), ended);
+                session.meta.set_seen(crate::access::reader(server, conn).as_deref(), ended);
             }
             // (a turn is theirs whose message began it: what its tokens are counted to, and who its questions are for)
             if !at_turn {
@@ -2203,7 +2205,9 @@ fn input(
                     value["message"] = json!({});
                 }
                 // (its agent's told who's speaking when it isn't the one whose chat it is)
-                let owner = session.meta.operator.as_deref();
+                // (one from before there were operators is this machine's own)
+                let own = server.operators.own().filter(|_| session.meta.started_by.is_none());
+                let owner = session.meta.operator.as_deref().or(own);
                 if !speaks {
                     value["message"]["content"] = said_by(&sender, None, &value["message"]["content"]);
                 } else if owner.is_some() && sender["operator"].as_str() != owner {

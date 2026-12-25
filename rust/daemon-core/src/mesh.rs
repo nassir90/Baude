@@ -316,6 +316,7 @@ pub(crate) struct HelloGiven {
     #[serde(deserialize_with = "crate::given::each")]
     addresses: Vec<String>,
     parts: Option<crate::given::Scalar>,
+    acts: Option<crate::given::Scalar>,
     /// Its operator's card (checked by operators::take before it says anything).
     #[serde(deserialize_with = "crate::given::lenient")]
     operator: Option<wire::OperatorCard>,
@@ -718,6 +719,9 @@ impl Mesh {
             eprintln!("mesh: links.json: {issue}");
         }
         let forgot = mesh.forget_gone(&server.dir, &routes, at, |member| server.access.names(member));
+        if forgot {
+            Self::let_go(server, &local);
+        }
         old |= forgot;
         let mesh = &server.mesh;
         for (&token, out) in &mesh.configured {
@@ -729,6 +733,13 @@ impl Mesh {
             server.info_dirty = true;
             Self::changed(server);
         }
+    }
+
+    /// Pins forgotten: with a member's key goes what was known of it by it, who it acts for.
+    fn let_go(server: &mut Server, local: &str) {
+        let pins = &server.mesh.pins;
+        server.operators.keep(|member| member == local || pins.contains_key(member));
+        crate::policy::hold(server);
     }
 
     /// Is a link straight to member still wanted: it's known (its record here, or it's been
@@ -1444,6 +1455,7 @@ impl Mesh {
             dial: hello.dial,
             key: hello.key,
             addresses: hello.addresses,
+            acts: hello.acts,
             providers: Some(crate::hostsetup::providers_published(server)),
             deciders: Some(crate::deciders::published(server)),
             commit: Some(server.commit.clone()),
@@ -1465,7 +1477,7 @@ impl Mesh {
     }
 
     /// link, unlink, activate and deactivate: what they change, answered.
-    pub fn change(host: &Host, request: &baude_wire::Request) -> baude_wire::Outgoing {
+    pub fn change(host: &Host, conn: u64, request: &baude_wire::Request) -> baude_wire::Outgoing {
         use baude_wire::Request as Q;
         let mut server = host.lock().unwrap();
         let dir = server.dir.clone();
@@ -1611,6 +1623,14 @@ impl Mesh {
                     mesh.frame_to(link, tunnel, Frame::close(Some(detail.clone())));
                     mesh.close_tunnel(link, tunnel, Some(&detail));
                 }
+            }
+            if op == "unlink" {
+                let by = crate::access::operator_of(&server, conn);
+                for member in &members {
+                    server.access.unlinked(member, by.clone());
+                }
+                let local = server.id().to_owned();
+                Self::let_go(&mut server, &local);
             }
             let _ = server.mesh.save(&dir);
             Self::publish(&mut server);
@@ -2283,6 +2303,7 @@ impl Mesh {
                 dial: hello.dial,
                 key: hello.key,
                 addresses: hello.addresses,
+                acts: hello.acts,
                 providers: Some(given.providers.into_iter().take(32).collect()),
                 deciders: Some(given.deciders.into_iter().take(32).collect()),
                 heads: Some(given.heads.into_iter().take(32).collect()),
@@ -2527,7 +2548,11 @@ impl Mesh {
         let name = server.name().to_owned();
         let card = server.operators.card(&local);
         // (a chat's of somebody with no operator: nobody that a host elsewhere knows)
-        let acting = acts.filter(|a| !a.ours).map(|a| a.who().unwrap_or(NOBODY));
+        // (a chat's from a machine with no operator that may do it all here: as it may on this machine, so with this
+        // machine's name elsewhere. Else a machine of the owner's not yet said to be theirs has no mesh)
+        let acts = acts.filter(|a| !(a.chat && a.acting.is_none() && server.access.level(Some(a)) == crate::access::Level::HostWrite));
+        let who = acts.and_then(|a| server.access.who(a));
+        let acting = acts.filter(|a| !a.ours).map(|_| who.unwrap_or(NOBODY));
         let mesh = &mut server.mesh;
         match to {
             None => Err(NotOpened::Never("no such host".to_owned())),
@@ -2548,6 +2573,12 @@ impl Mesh {
                         || mesh.started.elapsed() < JUST_LOST && mesh.pins.contains_key(to);
                     return Err(if soon { NotOpened::Yet(detail) } else { NotOpened::Never(detail) });
                 };
+                // (a host whose code is from before operators would take this chat's tools for this machine's own)
+                let told = mesh.records.get(to).is_some_and(|r| r.info.acts == Some(true))
+                    || mesh.links.get(&link).is_some_and(|l| l.peer.id == to && l.peer.acts == Some(true));
+                if acts.is_some() && !told {
+                    return Err(NotOpened::Never(say_with("access.host_older", &[("host", label.into())])));
+                }
                 let mut others = avoid.clone();
                 others.insert(link);
                 let another = mesh.routes_but(&local, &others).contains_key(to);
@@ -2915,6 +2946,7 @@ impl From<&wire::HostHello> for HelloGiven {
             key: h.key.clone(),
             addresses: h.addresses.clone().unwrap_or_default(),
             parts: h.parts.map(crate::given::Scalar::Flag),
+            acts: h.acts.map(crate::given::Scalar::Flag),
             operator: h.operator.clone(),
         }
     }
@@ -2938,6 +2970,7 @@ fn peer_hello(value: &HelloGiven) -> Option<wire::HostHello> {
         addresses: Some(value.addresses.iter().filter(|a| crate::tailnet::valid(a).is_some()).take(4).cloned().collect::<Vec<_>>())
             .filter(|a| !a.is_empty()),
         parts: (value.parts == Some(crate::given::Scalar::Flag(true))).then_some(true),
+        acts: (value.acts == Some(crate::given::Scalar::Flag(true))).then_some(true),
         operator: value.operator.clone(),
     })
 }

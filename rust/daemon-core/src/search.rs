@@ -366,7 +366,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
         .collect();
     // (and the chats this machine's Claude Code has that the host hasn't taken up (a terminal's, Claude Desktop's): every
     // chat searched, not only those taken up; not for Bots only)
-    let plain: Vec<(String, Option<String>, Option<String>, PathBuf)> = if bots || !server.allowed(conn, Level::BaudeRead, None) {
+    let plain: Vec<(String, Option<String>, Option<String>, PathBuf)> = if bots || !server.allowed(conn, Level::HostRead, None) {
         Vec::new()
     } else {
         crate::plain_chats::listed_all()

@@ -913,7 +913,7 @@ fn from_routine(routine: &Routine) -> (KeptTask, String) {
 }
 
 fn git(repo: &str, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git")
+    let out = crate::gitread::git_reader()
         .arg("-C")
         .arg(repo)
         .args(args)

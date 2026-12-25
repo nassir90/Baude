@@ -53,8 +53,50 @@ macro_rules! regex {
 /// git, to read a repository with: nothing the repository's own config names is run to do it (whoever may write in its
 /// folder may write that). What fetches or commits for its user is run as they'd run it.
 pub(crate) fn git_reader() -> Command {
+    reader_with(&[])
+}
+
+/// git status in a checkout. It reads changed files through the filters git's told of (LFS's): this machine's own are
+/// run, and none that only the repository names. What's changed inside a submodule isn't looked for, as git would do it
+/// by that one's own config.
+pub(crate) fn status(top: &Path, args: &[&str], timeout: u64) -> Option<String> {
+    let limit = Duration::from_secs(timeout);
+    let listed = ["config", "--show-scope", "--includes", "-z", "--get-regexp", r"^filter\."];
+    let said = procs::run(git_reader().arg("-C").arg(top).args(listed), None, Some(limit)).ok()?;
+    // (1: there are none)
+    if !matches!(said.returncode(), 0 | 1) {
+        return None;
+    }
+    let off = own_filters(&String::from_utf8_lossy(&said.stdout));
+    let mut cmd = reader_with(&off);
+    cmd.arg("-C").arg(top).args(["status", "--ignore-submodules=dirty"]).args(args);
+    let out = procs::run(&mut cmd, None, Some(limit)).ok()?;
+    (out.returncode() == 0).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// What undoes a repository's own say in the filters, from git config's list of them (each its scope, then its key and
+/// value): each as this machine's config has it, or off.
+fn own_filters(listed: &str) -> Vec<(String, String)> {
+    let mut machines: HashMap<&str, &str> = HashMap::new();
+    let mut theirs: Vec<&str> = Vec::new();
+    let fields: Vec<&str> = listed.split('\0').collect();
+    for pair in fields.chunks_exact(2) {
+        // (a key with no value: true)
+        let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], "true"));
+        if matches!(pair[0], "system" | "global") {
+            machines.insert(key, value);
+        } else if pair[0] != "command" {
+            theirs.push(key);
+        }
+    }
+    let off = |key: &str| if key.ends_with(".required") { "false" } else { "" };
+    theirs.into_iter().map(|key| (key.to_owned(), machines.get(key).copied().unwrap_or(off(key)).to_owned())).collect()
+}
+
+fn reader_with(more: &[(String, String)]) -> Command {
     let mut cmd = Command::new(git_exe());
-    let set = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.ext.allow", "never")];
+    let own = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.ext.allow", "never")];
+    let set: Vec<(&str, &str)> = own.into_iter().chain(more.iter().map(|(k, v)| (k.as_str(), v.as_str()))).collect();
     cmd.env("GIT_CONFIG_COUNT", set.len().to_string()).env("GIT_OPTIONAL_LOCKS", "0");
     for (i, (key, value)) in set.iter().enumerate() {
         cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
@@ -1801,6 +1843,31 @@ mod tests {
 
     fn page(dir: &Path) -> Gathered {
         gather(&dir.to_string_lossy(), &ChatGit::default(), vec![], true, false, None, false, GIT_LOG_LIMIT).unwrap()
+    }
+
+    /// A repository's own filters aren't run to say what's changed in it.
+    #[test]
+    fn a_status_runs_nothing_the_repository_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, ran) = (dir.path().join("repo"), dir.path().join("ran"));
+        std::fs::create_dir(&at).unwrap();
+        run(&at, &["init", "-q"]);
+        for (file, text) in [(".gitattributes", "*.txt filter=x\n"), ("a.txt", "one\n")] {
+            std::fs::write(at.join(file), text).unwrap();
+        }
+        run(&at, &["add", "."]);
+        run(&at, &["commit", "-qm", "one"]);
+        let filter = format!("sh -c 'touch {}; cat'", ran.display());
+        for (key, value) in [("filter.x.clean", filter.as_str()), ("filter.x.required", "true"), ("core.fsmonitor", &filter)] {
+            run(&at, &["config", key, value]);
+        }
+        std::fs::write(at.join("a.txt"), "two\n").unwrap();
+        assert_eq!(status(&at, &["--porcelain=v1", "-z"], 20).as_deref(), Some(" M a.txt\0"));
+        assert!(!ran.exists());
+        // (this machine's own still are)
+        let listed = "global\0filter.lfs.clean\ngit-lfs clean\0local\0filter.lfs.clean\nrm -rf\0local\0filter.x.required\0";
+        let off = own_filters(listed);
+        assert_eq!(off, [("filter.lfs.clean".into(), "git-lfs clean".into()), ("filter.x.required".into(), "false".into())]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use gpui::{Context, Window};
 use super::{Shell, app_update as updates};
 
 const ASKED: &str = "BAUDE_SCENE_UPDATE";
-/// Set by the first process: those after it do nothing but say how it went.
+/// Set by the first process, to when it went for its restart (ms): those after it do nothing but say how it went.
 const AGAIN: &str = "BAUDE_SCENE_UPDATED";
 const DRAFT: &str = "Notes for the garden: water the tomatoes";
 
@@ -35,6 +35,9 @@ struct Asked {
     /// In a new chat's box: what's written there only a restart keeps, its host has none of it.
     #[serde(default)]
     new_chat: bool,
+    /// Restarted onto a file the system hasn't checked, as before BaudeInternal#792.
+    #[serde(default)]
+    unchecked: bool,
     /// Its picture.
     shot: std::path::PathBuf,
     #[serde(default)]
@@ -54,7 +57,12 @@ impl Shell {
         std::mem::forget(frontend_gpui::emission::Awake::new("its scene is going"));
         Self::scene_keep_drawn(window, cx);
         let running = app_update::running_code(App::Gpui);
-        eprintln!("update-scene opened: {running}");
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let restarted = std::env::var(AGAIN).ok().and_then(|at| at.parse::<u128>().ok());
+        match restarted {
+            Some(at) => eprintln!("update-scene opened: {running}, {} ms after the restart", now().saturating_sub(at)),
+            None => eprintln!("update-scene opened: {running}"),
+        }
         // (a version made to end so long after its window's opened: a file beside its program says how)
         let beside = client_core::restart::program_path().and_then(|p| Some(p.parent()?.to_path_buf())).expect("its folder");
         let after = |name: &str| std::fs::read_to_string(beside.join(name)).ok()?.trim().parse().ok().map(Duration::from_millis);
@@ -70,9 +78,9 @@ impl Shell {
             })
             .detach();
         }
-        let first = std::env::var_os(AGAIN).is_none();
+        let first = restarted.is_none();
         // SAFETY: a scene's own process, as its window opens.
-        unsafe { std::env::set_var(AGAIN, "1") };
+        unsafe { std::env::set_var(AGAIN, now().to_string()) };
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
             let start = Instant::now();
@@ -85,6 +93,18 @@ impl Shell {
                 wait(cx, 100).await;
             }
             if first && asked.does != Do::Nothing {
+                // (Update is there to press)
+                while !matches!(updates::found(), Found::Ready(_)) {
+                    assert!(start.elapsed() < Duration::from_secs(120), "the update was never offered");
+                    wait(cx, 100).await;
+                }
+                if asked.unchecked {
+                    let program = app_update::suite_restart("baude").expect("a newer version in place").program;
+                    let copy = program.with_extension("copy");
+                    std::fs::copy(&program, &copy).and_then(|_| std::fs::rename(&copy, &program)).expect("a copy of it");
+                }
+                // SAFETY: as above.
+                unsafe { std::env::set_var(AGAIN, now().to_string()) };
                 let _ = owner.update_in(cx, |s, window, cx| {
                     s.composer.update(cx, |input, cx| input.set_value(DRAFT, window, cx));
                     let ready = app_update::suite_restart("baude").expect("a newer version in place");

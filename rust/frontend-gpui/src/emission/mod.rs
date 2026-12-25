@@ -147,7 +147,7 @@ impl Model {
             let _ = view.set_visible(self.shows());
         }
         let (Some(tab), Some(cx), true) = (tab, cx, self.owed.get()) else { return };
-        let (shot, me, id) = (tab.web.stand_in(), self.weak.clone(), tab.id.clone());
+        let (shot, me, id) = (tab.web.snapshot(), self.weak.clone(), tab.id.clone());
         cx.spawn(async move |cx| {
             // (still covered, by the same turn, the same tab in front)
             let still = || me.upgrade().filter(|me| me.covered.get() && me.freezes.get() == turn && me.current().is_some_and(|t| t.id == id));

@@ -169,7 +169,7 @@ impl Model {
             return;
         }
         // (a picture of the page behind the dialog: the page itself is put out of sight)
-        let shot = self.current().map(|t| t.web.stand_in());
+        let shot = self.current().map(|t| t.web.snapshot());
         *self.dialog.borrow_mut() = Some(about.id.clone());
         let model = Rc::downgrade(self);
         self.with_window(move |window, cx| {

@@ -189,6 +189,16 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_whose_first_message_waits_may_still_change_program() {
+        let untold = |json: serde_json::Value| crate::chat::untold(&serde_json::from_value::<Session>(json).unwrap());
+        assert!(untold(serde_json::json!({"id": "a", "draft": true})));
+        assert!(untold(serde_json::json!({"id": "a", "draft": false, "size": 0, "state": "stopped"})), "its message waiting");
+        assert!(!untold(serde_json::json!({"id": "a", "draft": false, "size": 0, "state": "working"})), "just given it");
+        assert!(!untold(serde_json::json!({"id": "a", "draft": false, "size": 120, "state": "stopped"})));
+        assert!(!untold(serde_json::json!({"id": "a"})), "a host that doesn't say");
+    }
+
+    #[test]
     fn a_used_up_subscription_is_greyed_as_a_disabled_one_is() {
         let r = reply(serde_json::json!({"op": "accounts", "what": "list", "accounts": [
             {"id": "a1", "provider": "claude", "name": "Fun Account", "kind": "token"}

@@ -50,6 +50,10 @@ impl Lab {
         Head::new(&self.socket, None)
     }
 
+    pub(super) fn restart(&mut self) {
+        self._daemon.restart(&self.socket);
+    }
+
     /// How many times the agent was told words, once it has had time to be told again.
     pub(super) fn told(&self, words: &str) -> usize {
         std::thread::sleep(Duration::from_millis(700));

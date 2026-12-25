@@ -3081,7 +3081,7 @@ fn written_in(meta: &mut crate::meta::SessionMeta, said: impl FnOnce() -> String
     }
 }
 
-/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
+/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled or used up), the queue
 /// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
 // value is the user message in the agent's own stream protocol, including any attachment blocks.
 fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
@@ -3099,9 +3099,10 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
         at: Some(Some(crate::state::number(now()))),
         sender: sender.map(Some),
     });
-    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))?;
-    session.meta.queue_paused = true;
-    session.save(&server.dir)?;
+    // (saved with the queue, in one: a message refused is never one kept as well)
+    let was = std::mem::replace(&mut session.meta.queue_paused, true);
+    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))
+        .inspect_err(|_| session.meta.queue_paused = was)?;
     server.dirty = true;
     Ok(())
 }
@@ -3186,16 +3187,16 @@ fn queue_change(
     }
     let was_upto = was.upto.clone().flatten();
     let upto = send_now.as_deref().or(was_upto.as_deref());
+    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
+    if paused {
+        // (what's queued waits for the subscription: send_ready, as it's back)
+        session.meta.queue_paused = true;
+    }
     if was.turns != turns || was_upto.as_deref() != upto {
         write_queue(server, session, &turns, upto, None, Writer::from_connection(server, conn))?;
         server.dirty = true;
     } else if noted {
         session.save(&server.dir)?;
-    }
-    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
-    if paused {
-        // (what's queued waits for the subscription: send_ready, as it's back)
-        session.meta.queue_paused = true;
     }
     // (a send-now while a turn's going, to a program that takes a message mid-turn: given to the turn now, not
     // waiting for it to end; never an interrupt, which stops the tool call the agent's in and tells it to wait)
@@ -3254,7 +3255,7 @@ fn write_queue(
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
     let parsed = ChatQueue { turns: turns.to_vec(), upto: Some(upto.map(str::to_owned)), rev: rev.into() };
     session.meta.queue = Some(parsed.clone());
-    // (a new chat's first message waiting here, its subscription out: BaudeInternal#787)
+    // (a new chat's first message: written in, whether it waits here or goes at once, BaudeInternal#787)
     let new = session.meta.draft.then(|| (session.meta.prompt.clone(), session.meta.bot_child_reused));
     if let Some(first) = turns.first() {
         written_in(&mut session.meta, || first.text.clone());

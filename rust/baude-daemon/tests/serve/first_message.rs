@@ -2,7 +2,7 @@
 //! empty chat it was sent in (BaudeInternal#787).
 use super::lost_answer::{FIRST, Lab, message, queued};
 use serde_json::{Value, json};
-use std::{fs, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
@@ -35,6 +35,7 @@ impl Lab {
         assert_eq!(open["session"]["title"], words, "{open}");
         let kept = self.kept(sid).expect("kept on disk");
         assert_eq!(kept["queue"]["turns"][0]["text"], words, "{kept}");
+        assert_eq!(kept["queue_paused"], true, "{kept}");
         assert_eq!(self.told(words), 0, "not sent while its subscription is out");
     }
 
@@ -49,12 +50,14 @@ impl Lab {
 
 #[test]
 fn a_new_chats_first_message_waits_for_a_disabled_subscription() {
-    let lab = Lab::new();
+    let mut lab = Lab::new();
     let sid = lab.unwritten();
     assert!(lab.kept(&sid).is_none(), "nothing said in it: not kept");
     lab.disable(true);
     let sent = lab.head().ask(message(&sid, FIRST, "Order twelve batteries"));
     assert_eq!(sent["op"], "accepted", "{sent}");
+    lab.waits(&sid, "Order twelve batteries");
+    lab.restart();
     lab.waits(&sid, "Order twelve batteries");
     lab.disable(false);
     assert_eq!(lab.told_within("Order twelve batteries", 30), 1, "sent once, as it's enabled again");
@@ -63,16 +66,19 @@ fn a_new_chats_first_message_waits_for_a_disabled_subscription() {
 
 #[test]
 fn a_new_chats_first_message_waits_for_a_used_up_subscription() {
-    let resets = now() + 25.0;
-    let lab = Lab::with(|home| {
-        fs::create_dir_all(home.join("state")).unwrap();
+    let used_up = |home: &Path, resets: f64| {
         let seen = json!({"":{"five_hour":{"percent":100.0,"resets":resets,"seen":now()}}});
         fs::write(home.join("state/usage_seen.json"), seen.to_string()).unwrap();
+    };
+    let lab = Lab::with(|home| {
+        fs::create_dir_all(home.join("state")).unwrap();
+        used_up(home, now() + 3600.0);
     });
     let sid = lab.unwritten();
     let sent = lab.head().ask(message(&sid, FIRST, "Read the clocks"));
     assert_eq!(sent["op"], "accepted", "{sent}");
     lab.waits(&sid, "Read the clocks");
+    used_up(&lab.home, now() + 1.0);
     assert_eq!(lab.told_within("Read the clocks", 90), 1, "sent once, as its limit resets");
 }
 
@@ -100,6 +106,7 @@ fn a_bot_made_of_a_new_chat_is_kept_before_its_written_in() {
     assert_eq!(sent["op"], "accepted", "{sent}");
     let kept = lab.kept(&sid).unwrap();
     assert_eq!(kept["queue"]["turns"][0]["text"], "Sort the seeds", "{kept}");
+    assert_eq!(kept["bot_child_reused"], true, "{kept}");
 }
 
 /// A chat started with its message (another chat's start_session, a task's session, a head's own) isn't an empty one:

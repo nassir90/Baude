@@ -1079,6 +1079,14 @@ pub fn end_lines(chat: &crate::wire::types::Session) -> Vec<EndLine> {
     out
 }
 
+/// Whether a chat's agent has been given nothing yet: a new chat, or one whose first message waits for its
+/// subscription. Any program's model may still be picked for it.
+pub fn untold(chat: &crate::wire::types::Session) -> bool {
+    use crate::wire::types::SessionState::{Waiting, Working};
+    chat.draft == Some(true)
+        || (chat.size.as_ref().is_some_and(|n| n.as_i64() == Some(0)) && !matches!(chat.state, Some(Working | Waiting)))
+}
+
 fn account_resets(chat: &crate::wire::types::Session) -> Option<f64> {
     chat.account_resets.as_ref()?.as_ref()?.as_f64()
 }

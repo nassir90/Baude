@@ -639,7 +639,7 @@ impl Shell {
                 let given = given.clone();
                 async move { client.send_chat_as(&given.0, &given.1, &given.2, &given.3).await }
             }).await.map_err(|e| e.to_string())?;
-            // (or its host found its subscription out as it came, and has told of its queue already)
+            // (or its host queued it: its subscription found out only as it came; a queue told later takes it back, unsay)
             let held = held || network.read(|app| client_core::queue::queued(app, &item).iter().any(|t| t.id == uuid));
             if !held {
                 if let Some(line) = resumes {

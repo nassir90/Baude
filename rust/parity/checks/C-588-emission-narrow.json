@@ -1,0 +1,7 @@
+{
+ "id": "C-588-emission-narrow",
+ "rows": [],
+ "feature": "Emission's address keeps clear of its buttons in a narrow window",
+ "check": "Open Emission and make its window narrower, step by step. The address stays in the middle of the bar while it fits there; narrower, it moves and shrinks into the space between the buttons, and is never drawn over or under one. Under 640 pixels wide Exit Node is its icon alone, its words in the tooltip.",
+ "gpui": "emission about:blank --size 500x300, 620x300, 740x300 and 1100x300 with --snapshot; test frontend_gpui::header::tests"
+}

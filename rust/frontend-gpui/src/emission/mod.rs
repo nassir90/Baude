@@ -1550,6 +1550,9 @@ impl EmissionView {
     }
 }
 
+/// A window narrower than this has Exit Node's icon alone.
+const NARROW: f32 = 640.;
+
 impl Render for EmissionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (a download's word, from its handler: said in the banner)
@@ -1649,10 +1652,13 @@ impl Render for EmissionView {
         };
         let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
+        let route = self.model.routing.borrow().title("Exit Node");
         let exit = crate::host_list::picker(
             "exit-picker",
-            Button::new("exit-button").ghost().label(self.model.routing.borrow().title("Exit Node"))
-                .tooltip("Exit Node").icon(gpui_kit::Icon::empty().path("adwaita/network-server-symbolic.svg")),
+            // (a narrow window: its icon alone, its words the tooltip's, the address given their room)
+            Button::new("exit-button").ghost()
+                .when(window.viewport_size().width >= px(NARROW), |b| b.label(route.clone()))
+                .tooltip(route).icon(gpui_kit::Icon::empty().path("adwaita/network-server-symbolic.svg")),
             &self.exit_search,
             move || {
                 let selected = owner.upgrade().map(|m| m.routing.borrow().label().to_string()).unwrap_or_default();

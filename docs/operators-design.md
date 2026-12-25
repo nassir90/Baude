@@ -60,6 +60,34 @@ Every host has to agree on these, whatever it's written in.
 - The inviter keeps the secret (it's needed to check the proof) in a file only its user can read.
 - A host with no Tailscale address can't invite: it says so (`operators.no_address`).
 
+### Files, exactly
+
+What a host keeps in its state folder, so any daemon can open it. A field that's empty may be left out, one not known is
+left alone, and one entry that can't be read doesn't lose the others. Times are seconds since the epoch, levels and rights
+the wire's words (`none`, `baude_read`, `host_read`, `baude_write`, `host_write`; `read`, `ask`, `write`), and `who` is
+`operator:<id>`, `machine:<member id>` or `operators`.
+
+- **`sessions/<id>.json`**, beside what it had: `operator` (who it was started for), `turn_by` (whose message began the
+  turn), `shares` (`[{who, level, by, at}]`), `only`, `profile`, `policy` (`{sandbox, level}`), `asks` (true: a copy that
+  only answers questions), `drafts` (operator id to draft) and `seen_by` (operator id to `{uuid, size}`). The machine's
+  own operator isn't in those last two: theirs stay in `composer` and `seen`, where a host from before reads them.
+  `started_by` has, beside `id` and `verified`, the `operator`, `acting`, `most`, `chat` and `ours` of the connection.
+  `access`, the older rules of a chat, is read once, as `access.json` is changed over, and left where it is.
+- **`senders/<id>.json`**: as before, by message uuid; `kind` may be `operator`, with `operator` its id.
+- **`access.json`**: `{"grants": [{who, level, by, at}]}`. One without `grants` is an older host's: its rules are made into
+  grants and it's kept as `access-before-operators.json`. The owner isn't in it: they're whoever this machine's own
+  certificate is from.
+- **`access-log.jsonl`**: a line for each change, oldest first: `{id, at, by, session, title, who, was, now, undoes}`.
+  `was` and `now` are a level or a right, null for none; with `who` null it's `only` that changed, and they're `"only"` or
+  null.
+- **`agent-profiles.json`**: `[{name, policy}]`, those made here. The built-in ones aren't in it.
+- **`operators.json`**: `{"profiles": {<operator id>: {text, sig}}, "certs": {<member id>: {"cert": {text, sig}, taken}}}`:
+  the card's texts as they were signed, byte for byte, with their signatures. This machine's own certificate is among them.
+- **`operator-key`**: the 32-byte Ed25519 seed in hex, readable by its user only. Only on the machine the operator was
+  set up on.
+- **`operator-invites.json`**, readable by its user only: `{<invitation id>: {secret, level, until, by}}`.
+- **`operator-pictures/<sha-256 in hex>`**: a picture's bytes.
+
 ## Access: one ladder
 
 The 17 capabilities pretended to separate things that aren't separate. Docker could be refused to somebody with a

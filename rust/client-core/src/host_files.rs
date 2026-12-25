@@ -17,7 +17,7 @@ use baude_wire::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::connection::Client;
+use crate::connection::{Client, Error};
 
 /// What's at a path on a host.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,32 +96,53 @@ pub async fn there(host: &str, client: &Client, paths: &[PathBuf]) -> HashMap<Pa
     out
 }
 
-/// A file on a host read a part at a time, each given to take; why it can't be. session: the chat that links it (what
-/// lets one outside the chats' folders be read). most: larger is refused.
+/// Part of a file on a host, as it answered.
+pub(crate) struct Part {
+    pub(crate) bytes: Vec<u8>,
+    /// How big the whole file is.
+    pub(crate) size: u64,
+    /// Whether there's more of it, and where this part starts, as far as it said.
+    pub(crate) more: bool,
+    pub(crate) offset: Option<u64>,
+}
+
+/// Up to limit bytes of a file on a host from offset on; the inner error, why the host won't. session: the chat that
+/// links it (what lets one outside the chats' folders be read).
+pub(crate) async fn part(client: &Client, session: &str, path: &Path, offset: u64, limit: u64) -> Result<Result<Part, String>, Error> {
+    let ask = ReadFile {
+        op: ReadFileOp::Value,
+        req: None,
+        trace: None,
+        path: Some(path.to_string_lossy().into_owned()),
+        limit: Some(Integer::from(limit as i64)),
+        offset: Some(Integer::from(offset as i64)),
+        session: (!session.is_empty()).then(|| session.to_owned()),
+    };
+    let got: File = client.call(&ask).await?;
+    if let Some(why) = got.error {
+        return Ok(Err(why));
+    }
+    let number = |n: Option<&Integer>| n.and_then(Integer::as_i64).and_then(|n| u64::try_from(n).ok());
+    Ok(STANDARD.decode(got.data.as_deref().unwrap_or_default()).map_err(|e| e.to_string()).map(|bytes| Part {
+        bytes,
+        size: number(got.size.as_ref()).unwrap_or(0),
+        more: got.truncated == Some(true),
+        offset: number(got.offset.as_ref()),
+    }))
+}
+
+/// A file on a host read a part at a time, each given to take; why it can't be. most: larger is refused.
 pub(crate) async fn read(client: &Client, session: &str, path: &Path, most: u64, mut take: impl FnMut(&[u8], u64) -> Result<(), String>) -> Result<(), String> {
     let mut done = 0u64;
     loop {
-        let ask = ReadFile {
-            op: ReadFileOp::Value,
-            req: None,
-            trace: None,
-            path: Some(path.to_string_lossy().into_owned()),
-            limit: Some(Integer::from(PART as i64)),
-            offset: Some(Integer::from(done as i64)),
-            session: (!session.is_empty()).then(|| session.to_owned()),
-        };
-        let got: File = client.call(&ask).await.map_err(|e| e.to_string())?;
-        if let Some(why) = got.error {
-            return Err(why);
-        }
-        let part = STANDARD.decode(got.data.as_deref().unwrap_or_default()).map_err(|e| e.to_string())?;
-        let size = got.size.as_ref().and_then(Integer::as_i64).unwrap_or(0).max(0) as u64;
-        if size > most {
+        let got = part(client, session, path, done, PART).await.map_err(|e| e.to_string())??;
+        if got.size > most {
             return Err(format!("{} is too big to open here", path.display()));
         }
-        done += part.len() as u64;
-        take(&part, size)?;
-        if part.is_empty() || done >= size || got.truncated != Some(true) && (part.len() as u64) < PART {
+        let come = got.bytes.len() as u64;
+        done += come;
+        take(&got.bytes, got.size)?;
+        if come == 0 || done >= got.size || !got.more && come < PART {
             return Ok(());
         }
     }

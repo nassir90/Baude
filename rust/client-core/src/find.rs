@@ -10,7 +10,7 @@ use crate::{copy::say, history::ChatBlock};
 /// card shows its name, its input and output only opened, so it isn't looked in.
 pub fn block_text(block: &ChatBlock) -> &str {
     match block {
-        ChatBlock::User(t) | ChatBlock::StartPrompt(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) => t,
+        ChatBlock::User(t) | ChatBlock::StartPrompt { text: t, .. } | ChatBlock::Reply(t) | ChatBlock::Thinking(t) => t,
         ChatBlock::Tool(_) => "",
         ChatBlock::Compaction(c) => c.summary.as_deref().unwrap_or(""),
         ChatBlock::TaskNote(n) => &n.desc,

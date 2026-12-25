@@ -9,6 +9,7 @@
     "changed": "{$name} changed while it was being sent: send it again",
     "not_kept": "{$name} couldn't be saved on {$host}: {$why}",
     "unread": "{$name} couldn't be read: {$why}",
+    "pick_again": "{$name} has to be picked again: the page was loaded again since",
     "folder": "{$name} is a folder on this computer, and this chat is on {$host}: attach its files instead",
     "asker_gone": "{$name} can't be sent: the chat that asked isn't here any more",
     "host_old": "Baude on {$host} has to be updated before it can take files like {$name}",

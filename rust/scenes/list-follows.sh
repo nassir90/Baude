@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# What's done to a chat, or typed, and what the left bar and Open folder then show (BaudeInternal#825): the real app
+# driven by --scene list-follows:CASE (frontend-gpui/src/shell/list_follows_scene.rs, which says what each CASE is) on
+# the two throwaway hosts of two-hosts.sh.
+#
+#   rust/scenes/list-follows.sh CASE…     group, away, typed, folder; OUT=DIR: DIR/CASE.png, the window after
+#
+# Fails unless each shows what was done. Needs what new-host.sh needs.
+set -uo pipefail
+source "$(dirname "$0")/two-hosts.sh"
+
+try() (
+    case=$1 out=${OUT:-}
+    two_hosts
+    mkdir -p "$box/desk/home/"{alpha,beta} "$box/studio/config/baude"
+    echo '{"group_names":["Review"]}' >"$box/studio/config/baude/settings.json"
+    echo '{"folders": {"home": ""}, "chats": [{"key": "tea", "folder": "home", "title": "Tea history", "prompts": ["Where does tea come from?"]}, {"key": "bread", "folder": "home", "title": "Bread recipe", "prompts": ["How long does bread rise?"]}], "answers": {}}' >"$box/studio.json"
+    echo '{"folders": {"home": ""}, "chats": [{"key": "notes", "folder": "home", "title": "Desk notes", "prompts": ["What is on the desk?"]}], "answers": {}}' >"$box/desk.json"
+    seed studio "$box/studio.json"
+    seed desk "$box/desk.json"
+    args=(--light --scene "list-follows:$case" --cwd "$box/studio/home")
+    [ -n "$out" ] && OUT=$out/$case.png && args+=(--size 1100x640 --snapshot "$OUT")
+    [ "$case" = away ] && away="list-follows away"
+    drive list-follows "${args[@]}"
+    said=$(grep -E "list-follows $case:|panicked" "$box/app.log" || tail -3 "$box/app.log")
+    echo "$said"
+    now=${said#*, now }
+    case $case in
+        group) [[ $said == *"done true"* && $now == '["Tea history"]' ]] ;;
+        away) [[ $said == *"done true"*'"Desk notes"'*", now "* && $now != *"Desk notes"* && $now == *"Tea history"* ]] ;;
+        typed) [[ $now == *'"New session"'* ]] ;;
+        folder) [[ $said == *'opened "beta"' ]] ;;
+        *) false ;;
+    esac
+)
+
+wrong=0
+for case in "$@"; do
+    if try "$case"; then echo "$case: as it should be"; else echo "$case: wrong"; wrong=1; fi
+done
+exit $wrong

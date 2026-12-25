@@ -79,6 +79,8 @@ mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
 #[cfg(feature = "snapshot")]
+mod list_follows_scene;
+#[cfg(feature = "snapshot")]
 mod names_scene;
 #[cfg(feature = "snapshot")]
 mod stream_scene;
@@ -1651,6 +1653,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
             shell.scene_new_host(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("list-follows:")) {
+            shell.scene_list_follows(case.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(step) = launch.scene.iter().find_map(|s| s.strip_prefix("names:")) {

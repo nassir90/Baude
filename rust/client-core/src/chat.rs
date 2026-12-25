@@ -608,26 +608,18 @@ impl Client {
         Ok(())
     }
 
+    /// The chat attached, its app's tools (start's app_tools) answered by this window from now.
+    pub async fn take_app_tools(&self, session: &str) -> Result<(), Error> {
+        let _: Attached = self.call(&Attach {
+            session: session.into(), app_tools: Some(true), answers: Some(true),
+            live: Some(true), ..Default::default()
+        }).await?;
+        Ok(())
+    }
+
+    /// take_app_tools, its transcript read with it.
     pub async fn attach_app_tools(&self, session: &str) -> Result<(), Error> {
-        let (attached, read) = tokio::join!(
-            async {
-                let _: Attached = self
-                    .call(&Attach {
-                        op: AttachOp::Value,
-                        req: None,
-                        trace: None,
-                        session: session.to_owned(),
-                        live: Some(true),
-                        answers: Some(true),
-                        app_tools: Some(true),
-                        always_allow: None,
-                        env: None,
-                    })
-                    .await?;
-                Ok::<(), Error>(())
-            },
-            self.read_chat(session)
-        );
+        let (attached, read) = tokio::join!(self.take_app_tools(session), self.read_chat(session));
         attached.and(read)
     }
 

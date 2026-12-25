@@ -1416,6 +1416,9 @@ settings! {
     group_names: Vec<String>,
     /// Chats of hosts not there, taken off the list (Delete), by id.
     hidden_remote: std::collections::BTreeMap<String, HiddenChat>,
+    /// Hosts deactivated in Baude for the Web, by key, on every page of the account's (the desktop keeps its own with
+    /// its hosts).
+    deactivated_hosts: BTreeSet<String>,
     /// How a file's link opens in the person's editor: a command with {path} and {line}.
     editor: String,
     /// How the sidebar groups regular chats.
@@ -1682,6 +1685,15 @@ pub enum SidebarGrouping {
     Updated,
 }
 
+impl HiddenChat {
+    /// Whether chat, its host away, stays off the list: not once its host has been heard from since (seen), nor once
+    /// it's been updated since.
+    pub fn still(&self, chat: &crate::wire::types::Session, seen: f64) -> bool {
+        let updated = chat.updated.as_ref().and_then(Option::as_ref).and_then(|n| n.as_f64());
+        self.at.is_none_or(|at| seen <= at) && updated.is_none_or(|now| self.updated.is_none_or(|was| now <= was))
+    }
+}
+
 impl SidebarGrouping {
     pub fn from_setting(settings: &Settings) -> Self {
         settings.sidebar_group.unwrap_or_default()
@@ -1696,6 +1708,13 @@ impl SidebarGrouping {
     }
 }
 
+/// What the main area can show in place of the Inbox and the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainPage {
+    Meta,
+}
+
 /// One window's navigation state, independent of host connections and widget instances.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1703,6 +1722,9 @@ pub struct ViewState {
     pub chats: Vec<ChatPane>,
     pub selected_chat: Option<HostItem>,
     pub inbox_open: bool,
+    /// A page shown in the main area in place of the Inbox and the chat, which are as they were once it's closed (the
+    /// web's; a desktop window keeps its own).
+    pub page: Option<MainPage>,
     pub inbox_tabs: Vec<HostItem>,
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
@@ -1710,8 +1732,9 @@ pub struct ViewState {
     /// The group each chat's been put in, by its id ("" for none), over the one it was started in (settings'
     /// chat_groups, as the window last read them).
     pub chat_groups: BTreeMap<String, String>,
-    /// Chats of hosts not there that were taken off the list (Delete): not listed while their host's away.
-    pub hidden_chats: BTreeSet<String>,
+    /// Chats of hosts not there that were taken off the list (Delete; settings' hidden_remote): not listed while
+    /// their host's away.
+    pub hidden_remote: BTreeMap<String, HiddenChat>,
     pub sidebar_hosts: BTreeSet<String>,
     pub sidebar_grouping: SidebarGrouping,
     pub inbox_hosts: BTreeSet<String>,
@@ -1742,6 +1765,24 @@ pub enum ScrollAnchor {
 }
 
 impl ViewState {
+    /// What the settings say of the left bar's list, taken as the window reads them (at first, and as they change
+    /// here or in another window): which group each chat's in, the groups picked, how it's grouped, the chats taken
+    /// off it. True if any of it's another than it was: the list is to be made again.
+    pub fn take_settings(&mut self, settings: &Settings) -> bool {
+        fn put<T: PartialEq>(slot: &mut T, now: T) -> bool {
+            let another = *slot != now;
+            *slot = now;
+            another
+        }
+        [
+            put(&mut self.chat_groups, settings.chat_groups.clone().unwrap_or_default()),
+            put(&mut self.hidden_remote, settings.hidden_remote.clone().unwrap_or_default()),
+            put(&mut self.sidebar_groups, settings.sidebar_groups.clone().unwrap_or_default()),
+            put(&mut self.sidebar_grouping, SidebarGrouping::from_setting(settings)),
+        ]
+        .contains(&true)
+    }
+
     pub fn open_chat(&mut self, chat: HostItem) {
         if !self.chats.iter().any(|pane| pane.chat == chat) {
             self.chats.push(ChatPane {
@@ -1752,14 +1793,30 @@ impl ViewState {
         self.selected_chat = Some(chat);
         // (a chat picked shows the chat again; the Inbox's tabs are kept for next time)
         self.inbox_open = false;
+        self.page = None;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {
         if !self.inbox_tabs.contains(&ask) {
             self.inbox_tabs.push(ask.clone());
         }
-        self.inbox_open = true;
+        self.show_inbox();
         self.selected_ask = Some(ask);
+    }
+
+    pub fn show_inbox(&mut self) {
+        self.inbox_open = true;
+        self.page = None;
+    }
+
+    /// Whether what's in the main area is the Inbox, with nothing over it.
+    pub fn inbox_shown(&self) -> bool {
+        self.inbox_open && self.page.is_none()
+    }
+
+    /// Whether what's in the main area is the chat picked: there's one, with no page over it.
+    pub fn chat_shown(&self) -> bool {
+        self.selected_chat.is_some() && !self.inbox_open && self.page.is_none()
     }
 }
 

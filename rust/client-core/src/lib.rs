@@ -1,7 +1,6 @@
 //! Baude's protocol client and shared application and view state, for every frontend: the desktop ones
 //! natively, and the web one in WebAssembly.
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod access_rules;
 pub mod account_picker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,7 +24,6 @@ pub mod folder_browser;
 pub mod folders;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod paste;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;
 pub mod butterbench;
 pub mod botmemory;
@@ -119,19 +117,14 @@ pub mod host_stream;
 pub mod attach;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lines;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markdown_page;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mesh_versions;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_access;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_models;
 pub mod meta_settings;
 pub mod models;
@@ -173,6 +166,7 @@ pub mod tool_view;
 pub mod transcript_report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_search;
+pub mod tree_lines;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsaved_pages;
 #[cfg(not(target_arch = "wasm32"))]
@@ -182,7 +176,6 @@ pub mod when;
 pub use baude_wire as wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod voice_route;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod frame;

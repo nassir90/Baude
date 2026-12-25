@@ -3,14 +3,36 @@
 //! (P288-1, P400-1). A window adds to it, drops from it (a message deleted, or taken back into the box to edit), or
 //! sends one now: the turn's interrupted, and that message and those before it go as it ends.
 
-use baude_wire::types::{ChatQueue, QueueOp, QueueOpOp, QueueReply, QueuedMessage, QueuedMessageContent};
+use baude_wire::types::{AccountsReply, ChatQueue, QueueOp, QueueOpOp, QueueReply, QueuedMessage, QueuedMessageContent, Session, SessionState};
 use uuid::Uuid;
 
 use crate::{
     chat::ControlRequest,
     connection::{Client, Error},
+    network::Network,
+    resend::Sent,
     state::{AppState, HostItem},
 };
+
+/// Whether a chat's agent is at a turn, or waiting on the person in one.
+pub fn busy(chat: &Session) -> bool {
+    matches!(chat.state, Some(SessionState::Working | SessionState::Waiting))
+}
+
+/// Whether a message to a chat is queued, not sent at once: its agent's at a turn (its host sends it as the turn ends:
+/// P288-1), or its subscription's disabled or used up (held by its host till it's back).
+pub fn waits(chat: &Session, accounts: Option<&AccountsReply>) -> bool {
+    busy(chat) || crate::account_picker::asleep(chat, accounts)
+}
+
+/// A message its host has taken into a chat's queue (Network::queue_message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// It's in the queue still: else its agent has it already.
+    pub kept: bool,
+    /// Sent more than once: it may have gone meanwhile, joined with others by an id of its own.
+    pub resent: bool,
+}
 
 /// The messages queued in a chat now, oldest first: its host's queue, then those this window's queued that its host
 /// hasn't answered for yet (shown from the moment they're sent, BaudeInternal#694).
@@ -100,6 +122,51 @@ impl Client {
             self.control(session, &ControlRequest::Interrupt).await?;
         }
         Ok(queue)
+    }
+}
+
+impl Network {
+    /// A message queued in a chat, sent by its id till its host says it has it. Told of first (queue_adding), so it's
+    /// shown queued from the moment it's sent; its host's queue is kept before that's let go: no frame without it.
+    pub async fn queue_message(&self, chat: &HostItem, queued: &QueuedMessage, again: bool) -> Result<Taken, Error> {
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let sent = Sent { host: &chat.host, id: &queued.id, again, needs_once: true };
+        let answer = self.answered(sent, |client, _| {
+            tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move { client.queue_add(&chat.id, queued.clone()).await }
+        }).await;
+        let taken = answer.map(|queue| {
+            let kept = queue.turns.iter().any(|m| m.id == queued.id);
+            self.queue_now(&chat.host, &chat.id, queue);
+            Taken { kept, resent: again || tries.into_inner() > 1 }
+        });
+        self.queue_added(&chat.host, &chat.id, &queued.id);
+        taken
+    }
+
+    /// A queued message taken out of its chat's queue, told till its host answers: one out already is no different
+    /// taken out again.
+    pub async fn queue_dropped(&self, chat: &HostItem, id: &str, again: bool) -> Result<(), Error> {
+        let sent = Sent { host: &chat.host, id: &format!("drop {id}"), again, needs_once: false };
+        let queue = self.answered(sent, |client, _| async move { client.queue_drop(&chat.id, id).await }).await?;
+        self.queue_now(&chat.host, &chat.id, queue);
+        Ok(())
+    }
+
+    /// A queued message sent now, and those before it: shown said as they leave the queue, as its host may tell them
+    /// only once its agent takes them in (BaudeInternal#694). moving: the commands and subagents running in the
+    /// foreground (ChatHistory::backgroundable), moved to the background first, so the turn takes in what's sent now
+    /// (this may stop the turn, and a command stopped can't go on in the background).
+    pub async fn queue_send(&self, chat: &HostItem, id: &str, moving: Vec<String>) -> Result<(), Error> {
+        let client = self.client(&chat.host).ok_or(Error::Closed)?;
+        let before = self.read(|app| queued(app, chat));
+        for tool_use_id in moving {
+            let _ = client.control(&chat.id, &ControlRequest::BackgroundTasks { tool_use_id }).await;
+        }
+        let queue = client.queue_send_now(&chat.id, id).await?;
+        self.said_now(&chat.host, &chat.id, &sent_now(&before, id, &queue));
+        self.queue_now(&chat.host, &chat.id, queue);
+        Ok(())
     }
 }
 

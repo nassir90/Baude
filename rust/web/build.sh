@@ -19,7 +19,7 @@ if command -v wasm-opt >/dev/null 2>&1; then
         "$out/baude_bg.wasm" -o "$out/baude_bg.wasm"
 fi
 cp "$here/index.html" "$out/"
-for set in adwaita baude; do
+for set in adwaita baude lucide; do
     cp "$here/../../schema/icons/$set/"*.svg "$out/icons/"
 done
 for file in "$out/baude_bg.wasm" "$out/baude.js"; do

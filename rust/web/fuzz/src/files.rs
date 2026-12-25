@@ -9,11 +9,11 @@ use sha2::{Digest, Sha256};
 use crate::{Walk, click_text, rig};
 
 /// How many of your messages say `words`: on the way or in the transcript, each counts.
-fn said(words: &str) -> String {
+pub fn said(words: &str) -> String {
     format!("[...document.querySelectorAll('.message.user')].filter(m => m.textContent.includes({})).length", json!(words))
 }
 
-fn send(words: &str) -> String {
+pub fn send(words: &str) -> String {
     format!("(() => {{ const t = document.querySelector('.composer textarea'); t.value = {}; t.dispatchEvent(new Event('input', {{bubbles: true}}));
         document.querySelector('.composer .send').click(); return true; }})()", json!(words))
 }

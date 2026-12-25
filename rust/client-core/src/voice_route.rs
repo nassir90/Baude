@@ -1,5 +1,6 @@
 //! The current call owner accepts structured voice actions from its agent.
 use crate::state::{AppState, HostItem};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{io, path::PathBuf};
 
 #[derive(Debug, PartialEq)]
@@ -172,6 +173,7 @@ pub enum Chooser {
     Default,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The settings a Bot or Meta would have of its own, and whose they'd be. None: any other chat, on the default.
 fn own(default: &std::path::Path, bot: Option<&HostItem>, meta: bool) -> Option<(Chooser, PathBuf)> {
     if meta {
@@ -182,6 +184,7 @@ fn own(default: &std::path::Path, bot: Option<&HostItem>, meta: bool) -> Option<
     Some((Chooser::Bot, default.with_file_name("voice-bots").join(hex(&item.host)).join(hex(&item.id))))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result<PathBuf> {
     let default = crate::network::default_home()?.with_file_name("voice-default");
     Ok(match own(&default, bot, meta) {
@@ -190,6 +193,7 @@ pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Whose settings `preference` reads for it.
 pub fn chooser(bot: Option<&HostItem>, meta: bool) -> io::Result<Chooser> {
     let default = crate::network::default_home()?.with_file_name("voice-default");

@@ -19,6 +19,12 @@ pub struct Whose {
     pub key: String,
 }
 
+impl Whose {
+    pub fn chat(chat: &client_core::state::HostItem) -> Self {
+        Self { host: chat.host.clone(), field: "session", key: chat.id.clone() }
+    }
+}
+
 struct Inner {
     draft: BoxDraft,
     /// Bumped whenever a timer is set or cancelled: a timer that fires late finds it changed and does nothing.

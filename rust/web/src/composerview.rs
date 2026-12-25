@@ -43,8 +43,14 @@ pub fn Composer(
     send: OnSend,
     /// Whose draft it is, kept by its host (a chat's, an ask's); none: the box's own.
     draft: Option<crate::boxdraft::Whose>,
+    /// Whether things can be attached (+, and pasting files): Meta's box takes words only.
+    #[prop(default = true)]
+    attach: bool,
+    /// Its words, where two boxes write the same thing (Meta's page and the shell); none: the box's own.
+    #[prop(optional)]
+    shared_text: Option<RwSignal<String>>,
 ) -> impl IntoView {
-    let text = RwSignal::new(String::new());
+    let text = shared_text.unwrap_or_else(|| RwSignal::new(String::new()));
     let kept = StoredValue::new_local(crate::boxdraft::HostDraft::open(draft.clone(), text));
     let attached = RwSignal::new(Vec::<Attached>::new());
     let note = RwSignal::new(None::<String>);
@@ -76,13 +82,23 @@ pub fn Composer(
             let back = outgoing.taken(&whose);
             if back.is_empty() { return; }
             let why = back.iter().rev().find_map(|b| b.why.clone());
-            let (mut words, files): (Vec<_>, Vec<_>) = back.into_iter().map(|b| (b.words, b.files)).unzip();
+            // (yours to go on with, not refused: the box has the keyboard)
+            let yours = back.iter().any(|b| b.why.is_none());
+            let (after, before): (Vec<_>, Vec<_>) = back.into_iter().partition(|b| b.after);
+            let mut words: Vec<_> = before.iter().map(|b| b.words.clone()).collect();
             words.push(text.get_untracked());
+            words.extend(after.iter().map(|b| b.words.clone()));
+            let files = before.into_iter().chain(after).map(|b| b.files);
             words.retain(|t| !t.trim().is_empty());
             text.set(words.join("\n\n"));
             kept.with_value(|k| k.typed(None));
-            attached.update(|a| { a.splice(0..0, files.into_iter().flatten()); });
+            attached.update(|a| { a.splice(0..0, files.flatten()); });
             note.set(why);
+            if yours && let Some(area) = area.get_untracked() {
+                area.set_value(&text.get_untracked());
+                let end = text.with_untracked(|t| to_utf16(t, usize::MAX));
+                let _ = (area.focus(), area.set_selection_range(end, end));
+            }
         });
     }
     // (a box edit put in: the text, and the caret where it goes)
@@ -169,7 +185,7 @@ pub fn Composer(
         if let Some(files) = event
             .clipboard_data()
             .and_then(|d| d.files())
-            .filter(|f| f.length() > 0)
+            .filter(|f| attach && f.length() > 0)
         {
             event.prevent_default();
             take(files);
@@ -204,8 +220,10 @@ pub fn Composer(
                 on:input=move |e| { text.set(event_target_value(&e)); kept.with_value(|k| k.typed(None)); } on:keydown=on_key on:paste=on_paste></textarea>
             <input type="file" node_ref=picker hidden multiple
                 on:change=on_pick/>
-            <IconButton icon="list-add-symbolic" tip=say("attachments.attach_tip", &[]) class="attach"
-                on_click=move || { if let Some(p) = picker.get_untracked() { p.click(); } }/>
+            {attach.then(|| view! {
+                <IconButton icon="list-add-symbolic" tip=say("attachments.attach_tip", &[]) class="attach"
+                    on_click=move || { if let Some(p) = picker.get_untracked() { p.click(); } }/>
+            })}
             <button type="submit" class="send" title=send_tip.clone() aria-label=send_tip>
                 <Icon name="baude-return-symbolic"/>
             </button>

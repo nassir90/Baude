@@ -1806,13 +1806,8 @@ impl Shell {
                 })));
         }
         let line_ink = theme.foreground.opacity(0.35);
-        let lines = tree::Geometry::of_depths(
-            depths,
-            i,
-            |j| tree::anchor_x(depths[j]),
-            |_| FACE / 2.,
-        )
-        .segments_filling(tree::SPACE + FACE_PAD + FACE / 2., line_ink);
+        let lines = tree::Geometry::of_depths(depths, i, |j| tree::anchor_x(depths[j]), |_| FACE / 2.);
+        let lines = tree::drawn_filling(&lines, tree::SPACE + FACE_PAD + FACE / 2., line_ink);
         // (the lines over the row's hover shade; the row's first line at its top, where the lines meet it)
         tree::wrap(div().flex().items_start().gap(px(tree::GAP)).child(open).child(actions).into_any_element(), lines)
     }

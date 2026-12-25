@@ -1664,7 +1664,7 @@ pub struct PendingPrompt {
     replies: usize,
     saw_work: bool,
     /// When it was sent: stopped with no turn seen ends it only once STALL_S has gone (its agent never started).
-    begun: Option<std::time::Instant>,
+    begun: Option<crate::rt::Instant>,
 }
 
 impl PendingPrompt {
@@ -1673,7 +1673,7 @@ impl PendingPrompt {
         self.text = text.lines().collect::<Vec<_>>().join(" ");
         self.replies = replies;
         self.saw_work = false;
-        self.begun = Some(std::time::Instant::now());
+        self.begun = Some(crate::rt::Instant::now());
         self.sequence
     }
 
@@ -1684,13 +1684,13 @@ impl PendingPrompt {
     }
 
     pub fn update(&mut self, state: Option<wire::SessionState>, replies: usize) {
-        self.update_at(state, replies, std::time::Instant::now());
+        self.update_at(state, replies, crate::rt::Instant::now());
     }
 
     /// How long a message to a stopped conversation waits for its turn before it's taken as never started.
     pub const STALL_S: u64 = 45;
 
-    fn update_at(&mut self, state: Option<wire::SessionState>, replies: usize, now: std::time::Instant) {
+    fn update_at(&mut self, state: Option<wire::SessionState>, replies: usize, now: crate::rt::Instant) {
         use wire::SessionState::{Stopped, Waiting, Working};
         // (sent to a conversation whose agent isn't running (rotated, the host restarted): stopped till it's started
         // for this message, which isn't its end: the message stays shown till its turn's worked and ended, or

@@ -465,6 +465,17 @@ impl Picks {
     }
 }
 
+/// The chats a drag of item's row carries: every one picked, if it's one of them, else it alone.
+pub fn dragged<'a>(item: &'a HostItem, picked: &'a [HostItem]) -> &'a [HostItem] {
+    if picked.contains(item) { picked } else { std::slice::from_ref(item) }
+}
+
+/// Whether chats dragged may go under target: each on its host, none it itself or one of those it's under (parents).
+pub fn can_nest(dragged: &[HostItem], target: &HostItem, parents: &[HostItem]) -> bool {
+    !target.id.is_empty()
+        && dragged.iter().all(|i| !i.id.is_empty() && i.host == target.host && i != target && !parents.contains(i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

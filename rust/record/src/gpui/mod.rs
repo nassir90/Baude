@@ -834,7 +834,12 @@ impl Record {
         }
         #[cfg(feature = "snapshot")]
         if let Some(chat) = frontend_gpui::opening_probe::chat(&launch.scene) {
-            me.meta_open_scene(chat, window, cx);
+            me.meta_open_scene(chat, true, window, cx);
+        }
+        // (meta-back:CHAT: that conversation in Meta come back to, for a shot of it)
+        #[cfg(feature = "snapshot")]
+        if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-back:")) {
+            me.meta_open_scene(chat.to_owned(), false, window, cx);
         }
         // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
         #[cfg(feature = "snapshot")]

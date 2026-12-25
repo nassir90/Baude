@@ -213,8 +213,8 @@ fun SettingsScreen(back: () -> Unit, feedback: () -> Unit, chat: List<String> = 
         Page("dependencies", Wording.Deps.title, Adwaita.PackageXGeneric),
         Page("telemetry", Wording.Telemetry.title, Adwaita.DocumentOpenRecent),
         Page("access", Wording.Access.title, Adwaita.DialogPassword),
-        Page("operator", Wording.Operators.title, Adwaita.KubeUsers),
-        Page("usage", Wording.Subscriptions.sortUsage, Adwaita.KubeMonitoring))
+        Page("operator", Wording.Operators.title, Adwaita.Operator),
+        Page("usage", Wording.Subscriptions.sortUsage, Adwaita.Usage))
     val state = rememberPagerState(initialPage = page.coerceIn(0, pages.lastIndex)) { pages.size }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().background(c.frame).imePadding()) { // (the keyboard up: its pages over it, a

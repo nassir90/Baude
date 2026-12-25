@@ -802,7 +802,12 @@ abstract class Screens(private val theme: String) {
 
     /** A chat three people write in. */
     private fun shared(sid: String = "a"): Chat {
+        // (no other scene's chat, nor what was left in its box)
+        Mesh.opened.removeAll { it.sid == sid }
+        Mesh.drafts.remove("h1/$sid")
         val chat = Mesh.openChat("h1", sid)
+        chat.lines.clear()
+        chat.draft.value = null
         chat.lines.addAll(listOf(
             Line("you", "Tidy the release notes for 0.9: group them by area and drop the internal ones.", uuid = "u1"),
             Line("bot", "Grouped by area, without the three internal refactors:\n\n**Sync**\n- Uploads resume after a dropped connection\n- Faster first sync on large folders\n\n**Settings**\n- A larger default size on phones"),

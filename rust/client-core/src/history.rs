@@ -166,6 +166,21 @@ pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Ite
     }).collect()
 }
 
+/// blocks each shared, those that are as they were in before being the same ones: matched from the start, or, read again
+/// from the start (rebuilt: an earlier page come in front), from the end.
+pub fn kept_blocks(blocks: &[ChatBlock], before: &[std::sync::Arc<ChatBlock>], rebuilt: bool) -> Vec<std::sync::Arc<ChatBlock>> {
+    let (n, was) = (blocks.len(), before.len());
+    let kept = |i: usize| if rebuilt { (i + was).checked_sub(n) } else { Some(i) };
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, block)| match kept(i).and_then(|j| before.get(j)).filter(|old| old.as_ref() == block) {
+            Some(old) => std::sync::Arc::clone(old),
+            None => std::sync::Arc::new(block.clone()),
+        })
+        .collect()
+}
+
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
 /// so it's seen unchanged and not drawn again.
@@ -925,6 +940,8 @@ pub struct ChatHistory {
     pub publications: Publications,
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
+    /// A subagent's own transcript: its lines, marked as a side chain's of its chat, are what's shown.
+    agent: bool,
     seen: BTreeSet<String>,
     /// Every call's block, by its id: a result finds its call by it, even one that comes after its turn ended.
     tools: BTreeMap<String, usize>,
@@ -1068,6 +1085,11 @@ impl ChatHistory {
         history
     }
 
+    /// One for the transcript held by id: a chat's, or a subagent's (state::agent_transcript).
+    pub fn of(id: &str) -> Self {
+        Self { agent: crate::state::of_agent(id).is_some(), ..Self::default() }
+    }
+
     /// How many blocks lead the stream's (those streaming in, last, may change on the next update).
     pub fn settled(&self) -> usize {
         self.blocks.len() - self.streamed
@@ -1118,7 +1140,7 @@ impl ChatHistory {
             return None;
         }
         if self.revision.is_none() {
-            return Some(Self::default());
+            return Some(Self { agent: self.agent, ..Self::default() });
         }
         // An attach can first deliver an empty transcript, setting revision
         // before any persisted page arrives.
@@ -1128,6 +1150,7 @@ impl ChatHistory {
             pages: self.pages.clone(),
             seen: self.seen.clone(),
             early: self.early,
+            agent: self.agent,
             rebuilds: self.rebuilds,
             ..Self::default()
         })
@@ -1166,6 +1189,7 @@ impl ChatHistory {
             previously_seen = std::mem::take(&mut self.seen);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
+                agent: self.agent,
                 ..Self::default()
             };
         }
@@ -1204,7 +1228,10 @@ impl ChatHistory {
             }
             let rest = rest.map(<[u8]>::to_vec).unwrap_or_default();
             for line in lines {
-                if let Ok(row) = serde_json::from_slice(line) {
+                if let Ok(mut row) = serde_json::from_slice::<TranscriptRow>(line) {
+                    if self.agent {
+                        (row.is_sidechain, row.parent_tool_use_id) = (None, None);
+                    }
                     self.take(row, false);
                 }
             }

@@ -40,6 +40,7 @@ use client_core::outbox::To;
 
 mod account_menu;
 mod agent_pane;
+mod agent_talk;
 mod app_dialogs;
 mod app_update;
 mod area;
@@ -2543,19 +2544,8 @@ impl Shell {
             // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
             // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
             // 50-70 ms on each older page)
-            // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
-            // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
-            // joined across the page's edge)
-            let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
-            let following = self.list.is_following_tail();
-            self.reshape_rebuilt();
-            if !following && old > 0 {
-                let from_end = old.saturating_sub(top.item_ix);
-                self.list.scroll_to(gpui::ListOffset {
-                    item_ix: self.shown.len().saturating_sub(from_end),
-                    offset_in_item: top.offset_in_item,
-                });
-            }
+            let list = self.list.clone();
+            wells::keep_in_sight(&list, || self.reshape_rebuilt());
         } else if grew {
             // (the blocks streaming in again too: a reply grows in place)
             self.reshape(Some(settled.min(before).min(now)));
@@ -2877,19 +2867,10 @@ impl Shell {
         }
     }
 
-    /// What each block drawn keeps its views by (view::block_key), a block saying what another nearer the end says
-    /// told apart by how many do, counted from the end (an older page in front doesn't move it); made as the blocks
-    /// are, not hashed every frame.
+    /// What each block drawn keeps its views by, and which turns can be reverted: made as the blocks are, not hashed
+    /// every frame.
     fn rekey(&mut self) {
-        let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-        let mut keys = vec![0usize; self.shown.len()];
-        for (i, block) in self.shown.iter().enumerate().rev() {
-            let base = view::block_key(block);
-            let n = seen.entry(base).or_default();
-            keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            *n += 1;
-        }
-        self.shown_keys = Rc::new(keys);
+        self.shown_keys = Rc::new(view::block_keys(&self.shown));
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
@@ -2898,23 +2879,11 @@ impl Shell {
     fn reshape_rebuilt(&mut self) {
         use client_core::history;
         use std::sync::Arc;
-        let blocks = &self.history.blocks;
-        let (n_new, n_old) = (blocks.len(), self.arcs.len());
-        let mut arcs: Vec<Arc<history::ChatBlock>> = Vec::with_capacity(n_new);
-        for (i, block) in blocks.iter().enumerate() {
-            // (its place counted from the end, in the blocks held before)
-            let from_end = n_new - i;
-            let kept = n_old.checked_sub(from_end).map(|j| &self.arcs[j]).filter(|a| a.as_ref() == block);
-            arcs.push(kept.cloned().unwrap_or_else(|| Arc::new(block.clone())));
-        }
-        self.arcs = arcs;
+        self.arcs = history::kept_blocks(&self.history.blocks, &self.arcs, true);
         let old = Rc::clone(&self.shown);
         let new = history::grouped(&self.arcs, &old);
         self.open_picture_runs(&new);
-        // (what's the same at the start, then at the end, by identity: the rest spliced)
-        let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        wells::splice_rows(&self.list, old.len(), new.len(), head, tail);
+        wells::reshape_rows(&self.list, &old, &new);
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
             self.list.reset(blocks.len());
@@ -3084,13 +3053,9 @@ impl Shell {
                 self.scene_to_top = None;
             }
         }
-        // (and while the chat doesn't fill its view, its newest page short: the list's still following its end then)
-        let unfilled = self.list.viewport_bounds().size.height > px(1.)
-            && f32::from(self.list.max_offset_for_scrollbar().y) <= 1.;
-        let near_top = !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2;
         // (or its find's looking in it)
         let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
-        if !self.shown.is_empty() && (unfilled || near_top || wanted.is_some()) {
+        if !self.shown.is_empty() && (wells::near_top(&self.list) || wanted.is_some()) {
             self.fetch_older(cx);
         }
         if let Some(find) = wanted {

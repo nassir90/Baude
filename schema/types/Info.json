@@ -35,6 +35,10 @@
       "type": "boolean",
       "description": "true: it takes files sent for a chat's agent (attach_file); one that doesn't say has to be updated for that."
     },
+    "agent_pages": {
+      "type": "boolean",
+      "description": "true: it takes a transcript's agent and negative offset, and a subagents' before: a subagent's page opens at its end. One that doesn't say is asked for all of it, from its start."
+    },
     "models": {
       "type": "array",
       "items": {

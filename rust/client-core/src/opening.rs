@@ -38,6 +38,28 @@ pub async fn open(
     ChatOpenError::check(attached, read)
 }
 
+/// Opens a subagent's transcript (agent: state::agent_transcript's) as a chat's is, one its host isn't asked to attach,
+/// nor lists the size of. anew: its newest first, whatever's held of it; else read on from that. (Only of a host with
+/// Info's agent_pages; what's passed over is fill_holes's.)
+pub(crate) async fn open_agent(network: &Network, client: &Client, agent: &HostItem, lifetime: &Weak<()>, anew: bool) -> Result<(), Error> {
+    if !anew && let Some((_, end)) = of(network, agent, Transcript::held) {
+        let (to, _) = client.read_on_from(&agent.id, end).await?;
+        landed(network, agent, to).await;
+        return Ok(());
+    }
+    network.at_newest(agent, 0);
+    let end = client.read_end(&agent.id, TRANSCRIPT_NEWEST).await?;
+    let [from, next, size] = [&end.offset, &end.next, &end.size].map(|n| unsigned(n).unwrap_or(0));
+    if next < size {
+        // (it was written to meanwhile, or its last line's still being)
+        client.read_on_from(&agent.id, next).await?;
+    }
+    if next > from {
+        landed(network, agent, next).await;
+    }
+    fill(network, client, agent, lifetime, Newest::of(size).rest, unsigned(&end.line)).await
+}
+
 async fn read(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>, copy: bool, anew: bool) -> Result<(), Error> {
     let mut at = match network.read(|app| what_to_read(app, chat, copy, anew)) {
         FirstRead::On { from } => {
@@ -142,7 +164,7 @@ async fn fill(
 /// What was passed over of chat's transcript, the newest first, a small piece at a time: what's asked for meanwhile (the
 /// next chat clicked) comes after the piece on its way, not after a whole picture. (One that doesn't come is read as it's scrolled up to:
 /// the chat's open without it.)
-async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) {
+pub(crate) async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) {
     let (mut last, mut piece) = (None, TRANSCRIPT_FIRST);
     while let Some((from, to)) = of(network, chat, Transcript::hole).filter(|hole| last != Some(*hole)) {
         last = Some((from, to));
@@ -184,7 +206,7 @@ fn shows(network: &Network, chat: &HostItem) -> bool {
     if of(network, chat, Transcript::held).is_some_and(|(first, end)| first == 0 || end - first > 4 * TRANSCRIPT_PAGE) {
         return true;
     }
-    let mut history = ChatHistory::default();
+    let mut history = ChatHistory::of(&chat.id);
     let page = network.read(|app| {
         Some(history.snapshot(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))
     });

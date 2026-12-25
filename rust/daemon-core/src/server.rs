@@ -526,6 +526,7 @@ impl Server {
             lists_changes: Some(true),
             takes_once: Some(true),
             takes_files: Some(true),
+            agent_pages: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
             models: Some(self.listed_models()),
             host: Some(self.host.clone()),

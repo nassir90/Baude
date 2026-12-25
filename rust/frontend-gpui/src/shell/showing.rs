@@ -1,4 +1,4 @@
-//! The chat a window (a well, a call) shows, its host in reach or not: its transcript's held while anyone shows it, and
+//! The chat a window (a well, a call) shows, or a subagent's transcript a pane or the side panel does (agent_talk), its host in reach or not: its transcript's held while anyone shows it, and
 //! only for a while once no one does (Network::chat_left). Apart from the chat being attached at its host (held_attach),
 //! which ends as its host goes out of reach, the chat still on screen.
 
@@ -78,7 +78,7 @@ impl Showing {
             return;
         }
         let (network, chat, copied) = (self.network.clone(), self.chat.clone(), Arc::clone(&self.shown.copied));
-        let lifetime = Arc::downgrade(&self.shown.lifetime);
+        let lifetime = self.lifetime();
         runtime.spawn(async move {
             let mut copied = copied.lock().await;
             *copied |= mirror::restore(&network, &chat, &lifetime).await;
@@ -93,6 +93,11 @@ impl Showing {
     pub fn unlisted_for(&mut self, long: std::time::Duration) -> Result<(), std::time::Duration> {
         let since = self.unlisted.get_or_insert_with(std::time::Instant::now).elapsed();
         if since >= long { Ok(()) } else { Err(long - since) }
+    }
+
+    /// Gone once no one shows it.
+    pub fn lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.shown.lifetime)
     }
 
     /// For its attach to know whether what's held is this machine's copy, for its host to confirm.

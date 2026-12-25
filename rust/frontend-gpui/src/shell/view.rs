@@ -917,6 +917,20 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
     h.finish() as usize
 }
 
+/// Each block's key, one saying what another nearer the end says told apart by how many do, counted from the end (an
+/// older page in front doesn't move it).
+pub(super) fn block_keys(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<usize> {
+    let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut keys = vec![0usize; blocks.len()];
+    for (i, block) in blocks.iter().enumerate().rev() {
+        let base = block_key(block);
+        let n = seen.entry(base).or_default();
+        keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        *n += 1;
+    }
+    keys
+}
+
 #[test]
 fn sender_expansion_distinguishes_messages_with_the_same_header() {
     let header = format!("<baude-sender kind=\"chat\">{} </baude-sender>", "x".repeat(90));

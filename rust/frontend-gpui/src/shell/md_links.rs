@@ -572,7 +572,7 @@ impl super::Shell {
             Menu::File(linked) => self.file_items(linked, from, cx),
             Menu::Copy(copied) => vec![frontend_gpui::link_pills::copy_item(copied)],
         };
-        if self.chat_sel_text().is_some() {
+        if self.chat_sel_any(cx) {
             items.extend(self.selection_items(from, cx));
         }
         items

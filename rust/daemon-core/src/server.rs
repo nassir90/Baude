@@ -523,6 +523,7 @@ impl Server {
             traces: Some(true),
             lists_changes: Some(true),
             takes_once: Some(true),
+            takes_files: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
             models: Some(self.listed_models()),
             host: Some(self.host.clone()),
@@ -992,6 +993,8 @@ enum Dispatch {
     Stop,
     /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
     Restore(Value, Restoring),
+    /// A piece of a file for a chat, written off the lock and then answered: the connection's next waits, so they're in order (not one that only asks).
+    Attach(Box<crate::attached::Piece>, Req),
 }
 
 /// The removed worktree a message to a chat makes again first: one that runs its
@@ -1174,6 +1177,14 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         return Dispatch::Continue;
     }
     let req = Some(request.req().cloned());
+    if let Request::AttachFile(file) = &request {
+        let refused = crate::sessions::taken_up(&mut server, conn, &file.session, &msg);
+        match refused.map_or_else(|| crate::attached::asked(&server, conn, file), Err) {
+            Ok(piece) => return Dispatch::Attach(Box::new(piece), req),
+            Err(refused) => server.send(conn, refused),
+        }
+        return Dispatch::Continue;
+    }
     let result = match &request {
         Request::Join(j) if server.connections[&conn].origin.is_some() => {
             let _ = j;
@@ -1655,6 +1666,15 @@ where
                         Dispatch::Continue
                     };
                 }
+                if let Dispatch::Attach(piece, req) = next {
+                    let asks = piece.asks();
+                    let (to, answered) = (host.clone(), tokio::task::spawn_blocking(move || piece.answer(req)));
+                    let answered = async move {
+                        if let Ok(answer) = answered.await { to.lock().unwrap().send(conn, answer); }
+                    };
+                    if asks { tokio::spawn(answered); } else { answered.await; }
+                    next = Dispatch::Continue;
+                }
                 // (counted with how long its handling took here)
                 crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                 match next {
@@ -1894,6 +1914,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     // (queues a restart cut short: sent as at a turn's end)
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
+    let files = options.state.clone();
+    tokio::task::spawn_blocking(move || crate::attached::sweep(&files, std::time::SystemTime::now()));
     tokio::spawn(watch_health(local.clone()));
     // (an update's binary kept once it's served a while: release.rs)
     tokio::spawn(async {

@@ -42,6 +42,8 @@ mod account_menu;
 mod app_dialogs;
 mod app_update;
 mod area;
+#[cfg(feature = "snapshot")]
+mod attach_scene;
 mod attachments;
 mod resources_host;
 mod bookmarks;
@@ -96,6 +98,7 @@ use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod cycle_probe;
+mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
 mod scroll_probe;
@@ -271,7 +274,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || cycle_probe::rest(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -755,6 +758,8 @@ struct Shell {
     drawing_well: client_core::wells::WellId,
     /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
     sidebar_width: f32,
+    /// The left bar sliding open or shut: the width drawn meanwhile.
+    sidebar_slide: Option<client_core::side_panel::slide::Slide>,
     sidebar_drag: Option<(f32, f32)>,
     /// Words to go back in a chat's box (a message refused, a call hung up with words not sent) as the window's next
     /// drawn, in whichever well shows it.
@@ -1217,10 +1222,12 @@ impl Shell {
                 return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
                 #[cfg(not(feature = "snapshot"))]
                 None
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools")).map(|which| {
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools") || s.starts_with("copy-tags")).map(|which| {
                 let (blocks, open) = match which.as_str() {
                     #[cfg(feature = "snapshot")]
-                    "copy-tools" | "copy-tools:frame" => copied_text::scene_blocks(),
+                    s if s.starts_with("copy-tools") => copied_text::scene_blocks(),
+                    #[cfg(feature = "snapshot")]
+                    s if s.starts_with("copy-tags") => copied_text::scene_tags(),
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
                     _ => tool_cards::scene_blocks(),
@@ -1335,6 +1342,7 @@ impl Shell {
             pane_picker: None,
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
+            sidebar_slide: None,
             sidebar_drag: None,
             put_in_box: Vec::new(),
             coming_back: Vec::new(),
@@ -1537,6 +1545,14 @@ impl Shell {
                 shell.scene_copy_tools(window, cx);
             } else if scene == "copy-tools:frame" {
                 shell.scene_in_frame(Self::scene_copy_tools, window, cx);
+            } else if scene == "copy-tools:meta" {
+                shell.scene_copy_meta(Self::scene_copy_tools, window, cx);
+            } else if scene == "copy-tags" {
+                shell.scene_copy_tags(window, cx);
+            } else if scene == "copy-tags:frame" {
+                shell.scene_in_frame(Self::scene_copy_tags, window, cx);
+            } else if scene == "copy-tags:meta" {
+                shell.scene_copy_meta(Self::scene_copy_tags, window, cx);
             } else if scene == "voice:files-picture" {
                 shell.scene_files_picture(window, cx);
             } else if scene == "voice:send-on" {
@@ -1566,6 +1582,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("send-file:")) {
+            shell.scene_attach_file(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("stream:")) {
@@ -1752,6 +1772,8 @@ impl Shell {
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
+        Self::panels_scene(&launch.scene, window.window_handle(), cx);
+        shell.side.scene_running = panels_scene::running(&launch.scene);
         if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
@@ -3591,8 +3613,6 @@ impl Shell {
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
             self.view.open_chat(chat);
-            // (a chat opened: its tab in front, a file's code left open beside it)
-            self.show_chat_tab(cx);
             self.failure = None;
             self.disclosed.clear();
             self.history = Rc::new(ChatHistory::default());
@@ -3600,7 +3620,16 @@ impl Shell {
             self.reshape(None);
             self.refresh(cx);
         }
+        self.chat_to_front(cx);
         cx.notify();
+    }
+
+    /// A chat opened, the one open picked again too: its tab in front, a file's code or Ongoing Feedback left open
+    /// beside it. (One opened in another pane leaves the main area's tabs as they are.)
+    fn chat_to_front(&mut self, cx: &mut Context<Self>) {
+        if self.active_well() == wells::MAIN {
+            self.show_chat_tab(cx);
+        }
     }
 
     /// The folder at the foot of the chat clicked: another picked (as GTK's change_folder).
@@ -3820,6 +3849,10 @@ impl Shell {
         if parent.is_none() && sent.is_none() && carries.is_none() {
             self.save_box_before_switch(cx);
             self.draft_put = Some(String::new());
+            // (New session pressed: its tab in front from the press, a failed start's reason with it)
+            if !launch {
+                self.chat_to_front(cx);
+            }
         }
         self.pending = true;
         self.failure = None;
@@ -3895,6 +3928,7 @@ impl Shell {
                                 });
                             }
                             this.pending_chat = Some(chat.clone());
+                            this.chat_to_front(cx);
                         }
                         if let Some(old) = carries.filter(|old| this.view.selected_chat.as_ref() == Some(old)) {
                             this.carry_box(&old, &chat, cx);

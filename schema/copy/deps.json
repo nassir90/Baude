@@ -11,6 +11,7 @@
     "install_page": "Install Page",
     "copied": "Copied: run it in a terminal",
     "copied_restart": "Copied: run it in a terminal, then Restart",
+    "copied_try_again": "Copied: run it in a terminal, then Try Again",
     "providers": "Providers",
     "voice": "Voice",
     "git_github": "Git and GitHub",

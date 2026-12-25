@@ -12,7 +12,7 @@ use baude_wire::types::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::resend::{KeptFile, SentTo, Unanswered};
+pub use crate::resend::{Attached, KeptFile, SentTo, Unanswered};
 use crate::{
     connection::Client,
     copy::say,
@@ -182,6 +182,21 @@ pub struct RestartState {
     /// Messages given to their hosts, not answered for yet: sent again by the next process, by the ids they have.
     #[serde(default)]
     pub unanswered: Vec<Unanswered>,
+    /// What was attached in the chats' boxes, or to a message put back in one, each box's in order (None: a new chat's).
+    #[serde(default)]
+    pub attached: Vec<(Option<HostItem>, KeptFile)>,
+}
+
+impl RestartState {
+    /// What's attached in the boxes that are this window's to have back, taken: those of its chat, and those of a chat no
+    /// window's on (so none is in two windows).
+    pub fn take_attached(&mut self, session: Option<&str>) -> Vec<(Option<HostItem>, KeptFile)> {
+        let elsewhere = |chat: &HostItem| self.windows.iter().any(|w| w.session.as_deref() == Some(chat.id.as_str()));
+        let (mine, left) = std::mem::take(&mut self.attached).into_iter()
+            .partition(|(chat, _)| chat.as_ref().is_none_or(|c| Some(c.id.as_str()) == session || !elsewhere(c)));
+        self.attached = left;
+        mine
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -369,6 +384,8 @@ pub struct RestartDrafts {
     /// told it.
     unsent: Vec<(Option<HostItem>, String, (i64, String))>,
     pub unanswered: Vec<Unanswered>,
+    /// (those of messages put back in a box before those attached there since)
+    pub attached: Vec<(Option<HostItem>, KeptFile)>,
 }
 
 impl RestartDrafts {
@@ -411,7 +428,7 @@ impl RestartDrafts {
             }
         }
         let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
-        RestartState { windows, drafts, pending: self.pending, unanswered: self.unanswered }
+        RestartState { windows, drafts, pending: self.pending, unanswered: self.unanswered, attached: self.attached }
     }
 }
 
@@ -427,6 +444,24 @@ fn messages_on_their_way_come_back_before_the_draft_in_order() {
     let state = kept.finish(vec![]);
     assert_eq!(state.drafts, vec![(None, "new".into()), (Some(chat.clone()), "one\n\ntwo\n\ntyping".into())]);
     assert_eq!(state.pending, vec![(chat, 3, String::new())]);
+}
+
+#[test]
+fn whats_attached_comes_back_once_in_its_chats_window() {
+    let chat = |id: &str| Some(HostItem { host: "h".into(), id: id.into() });
+    let file = |name: &str| {
+        let file = crate::filesend::GivenFile::new(name.into(), 5_000_000_000, PathBuf::from("/films").join(name));
+        KeptFile::from(Attached::File(file))
+    };
+    let mut kept = RestartDrafts::default();
+    kept.attached = vec![(chat("a"), file("a.mp4")), (chat("b"), file("b.mp4")), (chat("c"), file("c.mp4")), (None, file("new.mp4"))];
+    let window = |id: &str| WindowState { session: Some(id.into()), ..Default::default() };
+    let state = kept.finish(vec![window("a"), window("b")]);
+    let mut state: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut names = |session| state.take_attached(Some(session)).into_iter().map(|(_, f)| f.attached().unwrap().name().to_owned()).collect::<Vec<_>>();
+    assert_eq!(names("a"), ["a.mp4", "c.mp4", "new.mp4"]);
+    assert_eq!(names("b"), ["b.mp4"]);
+    assert_eq!(names("b"), [""; 0]);
 }
 
 #[test]
@@ -773,7 +808,7 @@ fn a_message_not_answered_for_is_kept_whole_and_is_no_draft() {
     assert!(state.drafts.is_empty());
     let back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     assert_eq!(back.unanswered, vec![sent]);
-    assert_eq!(back.unanswered[0].files[0].clone().attachment(), Some(file));
+    assert_eq!(back.unanswered[0].files[0].clone().attached(), Some(Attached::Inline(file)));
     // (an older build's file has none)
     assert!(serde_json::from_str::<RestartState>(r#"{"windows":[],"drafts":[]}"#).unwrap().unanswered.is_empty());
 }

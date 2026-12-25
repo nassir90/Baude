@@ -1372,7 +1372,7 @@ impl ChatHistory {
             // a skill's text, come as blocks too)
             Some(RowContent::Blocks(blocks)) => {
                 let text = blocks.iter().filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n\n");
-                if row.is_compact_summary != Some(true) && !text.starts_with(SUMMARY_OPENS) && !self.awaits_summary() {
+                if row.is_compact_summary != Some(true) && !text.starts_with(SUMMARY_OPENS) && (text.trim().is_empty() || !self.awaits_summary()) {
                     return false;
                 }
                 text
@@ -1716,6 +1716,10 @@ impl ChatHistory {
         }
         if self.compaction(&row, live) {
             return;
+        }
+        // (it went on with no summary said: what comes later isn't one)
+        if row.kind == "assistant" && self.awaits_summary() {
+            self.compacting = None;
         }
         if self.event_note(&row, live) {
             return;
@@ -3005,8 +3009,9 @@ mod turn_tests {
         assert!(matches!(&read(&[live])[..], [ChatBlock::Compaction(c)] if c.state == CompactState::Unmarked));
         // (worded another way, it's still what comes after the mark)
         assert!(matches!(&read(&[mark, other])[..], [ChatBlock::Compaction(c)] if c.summary.as_deref() == Some("Worded\n\nanew")));
-        // (a skill's text is no summary)
-        for rows in [&[skill][..], &[mark, live, skill]] {
+        // (a skill's text is no summary, nor when the mark's never came)
+        let reply = r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"On"}]}}"#;
+        for rows in [&[skill][..], &[mark, live, skill], &[mark, reply, skill]] {
             let blocks = read(rows);
             assert!(!blocks.iter().any(|b| matches!(b, ChatBlock::Compaction(c) if c.summary.as_deref() == Some("How to paint"))), "{blocks:?}");
         }

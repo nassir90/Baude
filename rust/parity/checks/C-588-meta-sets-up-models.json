@@ -1,0 +1,10 @@
+{
+ "id": "C-588-meta-sets-up-models",
+ "rows": [
+  "P165-1",
+  "P268-1"
+ ],
+ "feature": "Meta sets up local models, and copies one from another host",
+ "check": "Two linked hosts, each running Ollama, the second with a model the first hasn't; on the first, one of Ollama's models is broken, and an MLX model is in the Hugging Face cache. In Meta on the first host: (1) Ask what models are here: it answers with Ollama and its models, MLX's, Apple's adapter, the model servers, and the other host with its models. (2) Ask which don't work: the broken one is named with Ollama's own reason, and nothing is removed. (3) Ask it to remove the broken one: a card over the box names the model and its size, with Remove and Deny. Deny leaves the model and Meta says so; Remove removes only that one. Stopping Meta while the card is up takes the card away and removes nothing. (4) Ask it to add the MLX model, or a model server on this machine: it's in the model picker at once, and the call's card has Keep and Undo; Undo takes it out of the picker again. A server elsewhere, or one sent a key, is asked about first. (5) Ask where the other host's model is: its folder and files there are said. (6) Ask it to copy that model here: the card says the model, its size and the host, with Copy and Deny. After Copy the chat goes on while it copies, asking what models are here says how far it is, and once it's over the first host's Ollama has the model under the same name and Meta is told with your next message.",
+ "gpui": "rust/scenes/models.sh OUT report check prune pruned copy copied server mlx, with BAUDE_OLLAMA (a real Ollama's command) and BAUDE_PI; it prints which models each host's Ollama has at the end"
+}

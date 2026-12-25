@@ -7,11 +7,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A JSON-RPC (or control request) id: a number or a string, sent back as it came.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(untagged)]
 pub(crate) enum RpcId {
     Num(i64),
+    /// Any other number, such as 1.5 or one past 64 bits.
+    Odd(serde_json::Number),
     Text(String),
+}
+
+impl<'de> Deserialize<'de> for RpcId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // (any JSON first: an untagged enum can't read every number)
+        match Value::deserialize(d)? {
+            Value::Number(n) => Ok(n.as_i64().map_or(RpcId::Odd(n), RpcId::Num)),
+            Value::String(s) => Ok(RpcId::Text(s)),
+            _ => Err(serde::de::Error::custom("an id is a number or text")),
+        }
+    }
 }
 
 impl RpcId {
@@ -19,6 +32,7 @@ impl RpcId {
     pub(crate) fn key(&self) -> String {
         match self {
             RpcId::Num(n) => n.to_string(),
+            RpcId::Odd(n) => n.to_string(),
             RpcId::Text(s) => s.clone(),
         }
     }

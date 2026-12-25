@@ -70,9 +70,6 @@ pub(crate) struct Said {
     /// A control_response's: the request it answers, how it went, and what it gave.
     #[serde(deserialize_with = "given::object")]
     pub response: Option<ControlResponse>,
-    /// A control_request's: what it asks (its request_id is said back as it came, so it's read from the line).
-    #[serde(deserialize_with = "given::object")]
-    pub request: Option<ControlRequest>,
     // (an adapter's notes for the host)
     #[serde(deserialize_with = "given::number")]
     pub reset: Option<f64>,
@@ -438,6 +435,12 @@ mod tests {
         let allowed = |request: Value| json!(Held::of(json!({"request_id": "r", "request": request})).asked.allowed())["updatedInput"].clone();
         assert_eq!((allowed(json!({})), allowed(json!({"input": null}))), (json!({}), Value::Null));
         assert!(Held::of(json!({"request": {"tool_name": "AskUserQuestion"}})).question());
+        // (any number is an id, and is said back as it came)
+        for id in ["1.5", "7.0", "18446744073709551616", "340282366920938463463374607431768211456"] {
+            let held = Held::of(serde_json::from_str(&format!(r#"{{"request_id":{id}}}"#)).unwrap());
+            assert_eq!(held.id.as_ref().map(RpcId::key).as_deref(), Some(id));
+            assert_eq!(json!(held.id).to_string(), id);
+        }
         assert!(Held::of(json!([1])).id.is_none() && Held::of(Value::Null).input().is_null());
         let id = || Some(RpcId::Text("r".into()));
         let done = |response: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r", "response": response}});
@@ -472,14 +475,13 @@ mod tests {
         // (a response or request given as an array, or a whole line that is one, says nothing)
         let said = Said::of(&json!({"type": "control_response", "response": ["baude_1", "success", {}]}));
         assert!(said.response.is_none());
-        let said = Said::of(&json!({"type": "control_request", "request": ["can_use_tool", "Bash", {}]}));
-        assert!(said.request.is_none());
+        assert!(Held::of(json!({"type": "control_request", "request": ["can_use_tool", "Bash", {}]})).asked.subtype.is_none());
         assert!(Said::of(&json!(["control_response", "x"])).kind.is_none());
         // (an input given as null is kept as null, one not given as none)
-        let said = Said::of(&json!({"type": "control_request", "request": {"subtype": "can_use_tool", "input": null}}));
-        assert_eq!(said.request.unwrap().input, Some(None));
-        let said = Said::of(&json!({"type": "control_request", "request": {"subtype": "can_use_tool"}}));
-        assert_eq!(said.request.unwrap().input, None);
+        let held = Held::of(json!({"type": "control_request", "request": {"subtype": "can_use_tool", "input": null}}));
+        assert_eq!(held.asked.input, Some(None));
+        let held = Held::of(json!({"type": "control_request", "request": {"subtype": "can_use_tool"}}));
+        assert_eq!(held.asked.input, None);
         let said = Said::of(&json!({"type": "control_response", "response": {"request_id": 5, "subtype": "success"}}));
         let response = said.response.unwrap();
         assert!(response.succeeded() && response.request_id.is_none());

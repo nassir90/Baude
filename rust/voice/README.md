@@ -149,6 +149,7 @@ Apple Silicon and uv. It downloads mlx-community/parakeet-tdt-0.6b-v3 to the
 Hugging Face cache. Recognition runs locally. The original Pocket installers
 remain separate for calls. Existing selections are preserved.
 
-To run the offline audio checks after installing both CPU models, run
+To run the offline audio checks after installing both CPU models, put
+test_wavs/en.wav from the v3 model's Hugging Face page in its folder and run
 `cargo test -p baude-voice parakeet_audio -- --ignored --nocapture`.
 The dictation and call checks use the v3 English sample without a microphone.

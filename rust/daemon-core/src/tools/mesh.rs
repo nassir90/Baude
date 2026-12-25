@@ -193,6 +193,9 @@ struct AgentMsg {
     is_meta: bool,
     #[serde(rename = "turnCompanion", deserialize_with = "args::truthy")]
     turn_companion: bool,
+    /// The summary claude wrote as it compacted: in its user's place, not theirs.
+    #[serde(rename = "isCompactSummary", deserialize_with = "args::truthy")]
+    is_compact_summary: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -267,7 +270,7 @@ fn said_of(rec: &AgentMsg) -> Option<(String, String, bool)> {
         .kind
         .as_deref()
         .filter(|t| matches!(*t, "user" | "assistant"))?;
-    if rec.is_meta || rec.turn_companion {
+    if rec.is_meta || rec.turn_companion || rec.is_compact_summary {
         return None;
     }
     let (text, tool) = match &rec.message.content {
@@ -2930,6 +2933,7 @@ mod tests {
         let note = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]";
         assert_eq!(record(&format!(r#"{{"type":"user","isMeta":true,"message":{{"content":"{note}"}}}}"#)), None);
         assert_eq!(record(r#"{"type":"user","turnCompanion":true,"message":{"content":"x"}}"#), None);
+        assert_eq!(record(r#"{"type":"user","isCompactSummary":true,"message":{"content":"x"}}"#), None);
         assert_eq!(
             record(&format!(r#"{{"type":"user","message":{{"content":"{note}\n{note}"}}}}"#)),
             Some(("user".into(), String::new(), false))

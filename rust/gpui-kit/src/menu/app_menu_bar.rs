@@ -8,9 +8,10 @@ use crate::{
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, OwnedMenu, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, 
     deferred, div, prelude::FluentBuilder, px,
 };
+use crate::anchored;
 
 const CONTEXT: &str = "AppMenuBar";
 pub fn init(cx: &mut App) {

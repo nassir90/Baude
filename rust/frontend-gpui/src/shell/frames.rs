@@ -350,7 +350,7 @@ impl Render for Frame {
                     .flex_col()
                     .children({
                         b.read(cx).visible(true);
-                        EmissionView::frame_page(b, false, window, cx)
+                        EmissionView::frame_page(b, window, cx)
                     })
                     .into_any_element(),
                 Pane::Terminal(t) => t.clone().into_any_element(),
@@ -498,10 +498,10 @@ impl Render for Frame {
                     ),
             )
             .children(drawer)
-            .children(viewer)
+            .children(viewer.map(gpui_kit::above::above))
             .children(menu)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
-            .children(viewer_over)
+            .children(viewer_over.map(gpui_kit::above::above))
     }
 }
 impl Shell {
@@ -1635,7 +1635,6 @@ impl Shell {
 
     /// What's in a pane, under its bar.
     fn pane_body(&mut self, id: PaneId, main: &mut Option<AnyElement>, width: i32, shown: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let over = self.over_browser();
         let skin = self.skin.clone();
         let empty = || div().into_any_element();
         match id {
@@ -1647,12 +1646,11 @@ impl Shell {
                 Some(Browser::Here(view, ..)) => {
                     let view = view.clone();
                     view.read(cx).visible(shown);
-                    div().size_full().flex().flex_col().children(EmissionView::frame_page(&view, over, window, cx)).into_any_element()
+                    div().size_full().flex().flex_col().children(EmissionView::frame_page(&view, window, cx)).into_any_element()
                 }
                 Some(Browser::There(view, _)) => {
                     let view = view.clone();
                     view.update(cx, |pane, cx| {
-                        pane.shell_overlay = over;
                         pane.skin = Some(skin);
                         pane.dock_width = width as f32;
                         pane.after(cx);

@@ -166,19 +166,43 @@ pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Ite
     }).collect()
 }
 
-/// blocks each shared, those that are as they were in before being the same ones: matched from the start, or, read again
-/// from the start (rebuilt: an earlier page come in front), from the end.
-pub fn kept_blocks(blocks: &[ChatBlock], before: &[std::sync::Arc<ChatBlock>], rebuilt: bool) -> Vec<std::sync::Arc<ChatBlock>> {
-    let (n, was) = (blocks.len(), before.len());
-    let kept = |i: usize| if rebuilt { (i + was).checked_sub(n) } else { Some(i) };
-    blocks
-        .iter()
-        .enumerate()
-        .map(|(i, block)| match kept(i).and_then(|j| before.get(j)).filter(|old| old.as_ref() == block) {
-            Some(old) => std::sync::Arc::clone(old),
-            None => std::sync::Arc::new(block.clone()),
+/// held, what a view keeps of the history's blocks, brought up to them after an update: a block that's as it was stays
+/// the very same one, so what's drawn of it is kept. keep: those before it are as they were but for those the update
+/// touched; None, it was read again from its start, and they're matched by what they say, from both ends (what's new may
+/// have come in front, or its end been cut off). shown: a block as this view has it, where that isn't as it is.
+pub fn share(
+    held: &mut Vec<std::sync::Arc<ChatBlock>>,
+    history: &ChatHistory,
+    keep: Option<usize>,
+    shown: impl Fn(&ChatBlock) -> Option<ChatBlock>,
+) {
+    use std::sync::Arc;
+    let blocks = &history.blocks;
+    let made = |block: &ChatBlock| Arc::new(shown(block).unwrap_or_else(|| block.clone()));
+    if let Some(keep) = keep {
+        let keep = keep.min(blocks.len()).min(held.len());
+        held.truncate(keep);
+        for &i in history.touched.range(..keep) {
+            held[i] = made(&blocks[i]);
+        }
+        held.extend(blocks[keep..].iter().map(made));
+        return;
+    }
+    let same = |old: &Arc<ChatBlock>, new: &ChatBlock| match shown(new) {
+        Some(new) => **old == new,
+        None => **old == *new,
+    };
+    let head = held.iter().zip(blocks).take_while(|(old, new)| same(old, new)).count();
+    let (n_new, n_old) = (blocks.len(), held.len());
+    let rest: Vec<Arc<ChatBlock>> = (head..n_new)
+        .map(|i| {
+            // (its place counted from the end, in those held before)
+            let from_end = n_old.checked_sub(n_new - i).filter(|at| *at >= head).map(|at| &held[at]);
+            from_end.filter(|old| same(old, &blocks[i])).cloned().unwrap_or_else(|| made(&blocks[i]))
         })
-        .collect()
+        .collect();
+    held.truncate(head);
+    held.extend(rest);
 }
 
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
@@ -558,6 +582,9 @@ impl CompactMeta {
         parts.join(" · ")
     }
 }
+
+/// How Claude Code opens the summary it writes of a conversation it compacted.
+pub const SUMMARY_OPENS: &str = "This session is being continued from a previous conversation";
 
 /// A compaction's summary as it's read: its text without the list of tools the
 /// conversation had used that Claude Code puts in it (<tools-used-before-summary>, in a <system-reminder> or not;
@@ -1146,6 +1173,12 @@ impl ChatHistory {
         replaced || earlier || before
     }
 
+    /// Whether the transcript has a page not read yet, though what was said live has been: read now, the page's would go
+    /// after what came later (a new conversation's first message, which its host says only there, under its answer).
+    pub fn page_after_live(&self, transcript: &Transcript) -> bool {
+        self.live > 0 && transcript.chunks.keys().any(|offset| !self.pages.contains_key(offset))
+    }
+
     /// Take under the network lock, then apply to this same history after releasing it.
     /// No JSON or images are decoded while taking the snapshot.
     pub fn snapshot(&self, transcript: &Transcript) -> HistoryUpdate {
@@ -1421,11 +1454,16 @@ impl ChatHistory {
         }
         let text = match row.message.as_ref().and_then(|m| m.content.as_ref()) {
             Some(RowContent::Text(text)) => text.clone(),
-            Some(RowContent::Blocks(blocks)) if row.is_compact_summary == Some(true) => {
-                blocks.iter().find_map(|b| b.text.clone()).unwrap_or_default()
+            // (streamed as a string for /compact, as blocks for one claude did itself, mid-turn. Other synthetic rows,
+            // a skill's text, come as blocks too)
+            Some(RowContent::Blocks(blocks)) => {
+                let text = blocks.iter().filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n\n");
+                if row.is_compact_summary != Some(true) && !text.starts_with(SUMMARY_OPENS) && (text.trim().is_empty() || !self.awaits_summary()) {
+                    return false;
+                }
+                text
             }
-            // (a synthetic row whose content isn't a string isn't a summary: drawn as any other)
-            _ => return false,
+            None => return false,
         };
         if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return true;
@@ -1449,6 +1487,12 @@ impl ChatHistory {
         let Some(ChatBlock::Compaction(c)) = self.blocks.get_mut(at) else { return None };
         self.touched.insert(at);
         Some(c)
+    }
+
+    /// Whether the last compaction is done and its summary hasn't come.
+    fn awaits_summary(&self) -> bool {
+        let mark = self.compacting.and_then(|at| self.blocks.get(at));
+        matches!(mark, Some(ChatBlock::Compaction(c)) if c.state == CompactState::Done && c.summary.is_none())
     }
 
     /// The mark of a compaction still under way.
@@ -1758,6 +1802,10 @@ impl ChatHistory {
         }
         if self.compaction(&row, live) {
             return;
+        }
+        // (it went on with no summary said: what comes later isn't one)
+        if row.kind == "assistant" && self.awaits_summary() {
+            self.compacting = None;
         }
         if self.event_note(&row, live) {
             return;
@@ -3046,6 +3094,42 @@ mod turn_tests {
             matches!(&history.blocks[..], [ChatBlock::Compaction(c), ChatBlock::Reply(_)] if c.state == CompactState::Done && c.summary.is_some()),
             "{:?}", history.blocks
         );
+    }
+
+    #[test]
+    fn a_summary_streamed_as_blocks_is_the_marks_own_not_a_message() {
+        let begun = r#"{"type":"system","subtype":"status","status":"compacting"}"#;
+        let ended = r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#;
+        let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compact_metadata":{"trigger":"auto"}}"#;
+        let words = r#""message":{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation.\n<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\nSummary: did things"}]}}"#;
+        let live = &format!(r#"{{"type":"user","uuid":"s1","isSynthetic":true,{words}"#);
+        let kept = &format!(r#"{{"type":"user","uuid":"s1","isCompactSummary":true,{words}"#);
+        let other = r#"{"type":"user","uuid":"s1","isSynthetic":true,"message":{"content":[{"type":"text","text":"Worded"},{"type":"text","text":"anew"}]}}"#;
+        let skill = r#"{"type":"user","uuid":"k1","isSynthetic":true,"message":{"content":[{"type":"text","text":"How to paint"}]}}"#;
+        let read = |rows: &[&str]| {
+            let mut transcript = Transcript::default();
+            for row in rows {
+                transcript.push_live(serde_json::from_str(row).unwrap());
+            }
+            ChatHistory::read(&transcript).blocks
+        };
+        // (live; its transcript read after; and reopened)
+        for rows in [&[begun, ended, mark, live][..], &[begun, ended, mark, live, mark, kept], &[mark, kept]] {
+            let blocks = read(rows);
+            let [ChatBlock::Compaction(c)] = &blocks[..] else { panic!("{blocks:?}") };
+            assert_eq!(c.tools, ["Bash", "Read"]);
+            assert!(c.summary.as_deref().is_some_and(|s| s.ends_with("Summary: did things")), "{c:?}");
+        }
+        // (attached after the mark: alone, still no message)
+        assert!(matches!(&read(&[live])[..], [ChatBlock::Compaction(c)] if c.state == CompactState::Unmarked));
+        // (worded another way, it's still what comes after the mark)
+        assert!(matches!(&read(&[mark, other])[..], [ChatBlock::Compaction(c)] if c.summary.as_deref() == Some("Worded\n\nanew")));
+        // (a skill's text is no summary, nor when the mark's never came)
+        let reply = r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"On"}]}}"#;
+        for rows in [&[skill][..], &[mark, live, skill], &[mark, reply, skill]] {
+            let blocks = read(rows);
+            assert!(!blocks.iter().any(|b| matches!(b, ChatBlock::Compaction(c) if c.summary.as_deref() == Some("How to paint"))), "{blocks:?}");
+        }
     }
 
     #[test]

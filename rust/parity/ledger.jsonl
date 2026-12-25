@@ -942,7 +942,7 @@
 {"id": "P814-1", "pr": 814, "area": "desktop", "feature": "A chat's own ask shown in it has a quiet ↩ Reply; a muted reply bar (sign, subject, ×) over the box sends the words to the ask (desktop and phone)", "overridden_by": null, "schema_ui": "InboxAsk.page"}
 {"id": "P815-1", "pr": 815, "area": "Emission", "feature": "On macOS a dialog's sheet is cut out of a native page (page blocked while modal) instead of the page being hidden", "overridden_by": null, "schema_ui": "Browser.panel"}
 {"id": "P816-1", "pr": 816, "area": "desktop", "feature": "Desktop chats have no End strip (the scrollbar does it)", "overridden_by": null, "schema_ui": "EndStrip.element"}
-{"id": "P817-1", "pr": 817, "area": "desktop", "feature": "The health light has 12px of room from the sidebar button", "overridden_by": null, "schema_ui": "HealthLight.element"}
+{"id": "P817-1", "pr": 817, "area": "desktop", "feature": "The health light has 12px of room from the sidebar button", "overridden_by": 951, "schema_ui": "HealthLight.element"}
 {"id": "P818-1", "pr": 818, "area": "daemon", "feature": "Inbox say/dismiss reply first and deliver on a thread just after; slow replies logged with where the time went", "overridden_by": null, "schema_ui": "InboxAsk.page"}
 {"id": "P819-1", "pr": 819, "area": "daemon", "feature": "Baude's own state goes through one atomic writer; on a full disk the old file is kept, the failure logged once, and Baude carries on in memory", "overridden_by": null, "schema_ui": null}
 {"id": "P820-1", "pr": 820, "area": "desktop", "feature": "Send Feedback with the disk full files the note straight from memory, or stays open with a toast saying why", "overridden_by": null, "schema_ui": "SendFeedback.dialog"}

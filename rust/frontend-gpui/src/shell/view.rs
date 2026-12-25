@@ -200,7 +200,7 @@ impl Shell {
         if self.escape_chat(modifiers, window, cx) {
             return true;
         }
-        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0
+        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0 && self.may_write()
             && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
         {
             self.stop_turn(cx);
@@ -243,6 +243,8 @@ impl Render for Shell {
         self.focus_drawn(window, cx);
         // (the open chat told seen once you're looking at its end: its unread dot cleared everywhere)
         self.tell_seen(cx);
+        // (and to its host as the one I'm in, for the others in it)
+        self.tell_presence();
         // (another model picked: its context usage asked again, Context Exhausted following it)
         self.usage_follow_model(cx);
         // (a Continue pressed: done once the chat's host lists it as carried on)
@@ -1073,6 +1075,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         {
             return cx.notify();
         }
+        // (a chat shared with me to read or ask about: its model, effort and mode aren't mine to pick)
+        if matches!(menu, Menu::Model | Menu::Effort | Menu::Mode | Menu::Provider | Menu::Account) && !self.may_write() {
+            return;
+        }
         self.menu = if self.menu == Some(menu) {
             None
         } else {
@@ -1300,9 +1306,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 })
         };
         let ink_of = |look: &super::skin::CssLook| look.rest.color.map(hsla).unwrap_or(button_ink);
+        // (a chat I may only read or ask about: its model, effort and mode said, not mine to pick)
+        let writes = self.may_write();
         let dropdown =
             |id: &'static str, look: &super::skin::CssLook, label: String, enabled: bool| {
-                let ink = if enabled {
+                let ink = if enabled && writes {
                     ink_of(look)
                 } else {
                     ink_of(look).opacity(0.45)
@@ -1315,6 +1323,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
                 )
             };
+        let here = self.view.selected_chat.as_ref().filter(|_| self.aside.is_none() && !self.view.inbox_open).and_then(|chat| self.frame.here.get(chat));
         let title_font = skin.font("title");
         let (l, r) = (self.header_left.get(), self.header_right.get());
         let (title_left, title_right) = if self.header_width.get() - 2. * l.max(r) - 16. >= 160. {
@@ -1468,6 +1477,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     ink_of(&model_look),
                                 )),
                         )
+                        .when(!writes, |b| b.opacity(0.45))
                         .cursor_pointer().opens_on_press(self.menu == Some(Menu::Model), cx.listener(|this, _, window, cx| {
                             this.toggle_menu(Menu::Model, cx);
                             if this.menu == Some(Menu::Model) {
@@ -1574,6 +1584,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .gap(px(8.))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -1583,7 +1594,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                             el.font_family(font).text_size(px(metrics.body * 1.5))
                                         })
                                         .child(title),
-                                ),
+                                )
+                                .children(here.map(|here| people_here("header-here".into(), here, 20., header_css.background_color.map_or(theme.background, hsla)))),
                         )
                         // (a sidebar the window's whole height (the skin's): the start drawn at its top, the bar's own
                         // start empty)
@@ -1675,6 +1687,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .start_in
             .clone()
             .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || self.sidebar_dirs.exists(folder))
+            // (nor on a host where I may not start one)
+            .filter(|(host, _)| self.network.read(|app| client_core::access::has(app, host, client_core::access::Level::BaudeWrite)))
             .map(|(host, folder)| {
                 let mine = self.frame.local.as_ref() == Some(&host);
                 let tip = if mine {
@@ -2172,6 +2186,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 }),
                         )
                     })
+                    // (who else is in it now)
+                    .children(self.frame.here.get(chat).map(|here| {
+                        let id = SharedString::from(format!("here:{}:{}", chat.host, chat.id));
+                        people_here(id, here, 16., theme.sidebar)
+                    }))
                     .children(dot.map(|(colour, tip)| {
                         let colour = if chat_row.asleep { dim } else { colour };
                         // (a working chat's pulsing: a view of its own, so its frames draw it
@@ -3007,7 +3026,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     let _ = weak.update(cx, |this, cx| {
                         this.activate_well(well, false, window, cx);
                         if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
-                            this.start_revert(uuid.clone(), text.clone(), window, cx);
+                            this.start_revert(uuid.clone(), client_core::sender::words(text).to_owned(), window, cx);
                         }
                     });
                 };
@@ -3037,6 +3056,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         .w_full()
         .pb(px(padding))
         .pt(px(8.));
+        let here = self.view.selected_chat.as_ref().and_then(|chat| self.frame.here.get(chat)).cloned();
         let working = (self.scene_busy && (self.voice.dictation.is_some() || self.voice.menu || self.jump_hold.is_some())) || self
             .current()
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
@@ -3499,6 +3519,23 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         c.child(div().px(px(10.)).pb(px(4.)).text_size(px(metrics.caption))
                             .text_color(theme.muted_foreground).child(why))
                     })
+                    // (who's typing in it; its room kept while anyone else is here, so the box doesn't move as they do)
+                    .children(here.map(|here| typing_row(&here, metrics.caption, cx)))
+                    // (shared with me: only to read, no box; or to ask, what's written going to the side)
+                    .when(self.shared() != client_core::access::Shared::Write, |c| {
+                        let shared = self.shared();
+                        let said = if shared == client_core::access::Shared::Read { "operators.read_only" } else { "operators.ask_instead" };
+                        c.child(
+                            div()
+                                .id("shared-with-me")
+                                .px(px(10.))
+                                .pb(px(4.))
+                                .text_size(px(metrics.caption))
+                                .text_color(theme.muted_foreground)
+                                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(shared.means()).build(window, cx))
+                                .child(say(said, &[])),
+                        )
+                    })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey)
@@ -3738,6 +3775,41 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
     assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
 }
 
+/// The faces of whoever else is in a chat, the first on top, their names on hover; past three, how many more.
+fn people_here(id: SharedString, here: &[client_core::presence::Here], size: f32, ground: Hsla) -> gpui::Stateful<Div> {
+    const SHOWN: usize = 3;
+    let more = here.len().saturating_sub(SHOWN);
+    let faces = here.iter().take(SHOWN).map(|h| frontend_gpui::faces::person(&h.person, size)).collect();
+    let tip = client_core::presence::here_line(here).unwrap_or_default();
+    row()
+        .id(id)
+        .flex_shrink_0()
+        .gap(px(3.))
+        .child(frontend_gpui::faces::stack(faces, size, ground))
+        .when(more > 0, |el| el.child(div().text_size(px(11.)).opacity(0.6).child(format!("+{more}"))))
+        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+}
+
+/// Who's typing, over the box: their faces and "Sam is typing"; empty while nobody is.
+fn typing_row(here: &[client_core::presence::Here], caption: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+    let typing: Vec<_> = here.iter().filter(|h| h.typing).take(3).map(|h| frontend_gpui::faces::person(&h.person, 16.)).collect();
+    row()
+        .h(px(22.))
+        .px(px(10.))
+        .gap(px(6.))
+        .text_size(px(caption))
+        .text_color(theme.muted_foreground)
+        .children(client_core::presence::typing_line(here).map(|said| {
+            row().gap(px(6.)).child(frontend_gpui::faces::stack(typing, 16., theme.background)).child(said)
+        }))
+}
+
+/// What a person's messages are filled with: their colour, as faint as the accent is behind yours.
+pub(super) fn person_tint(person: &client_core::operators::Person) -> gpui::Hsla {
+    frontend_gpui::faces::hex(&person.color).opacity(0.15)
+}
+
 /// What the views of messages just sent are kept by, apart from the chat's own blocks' (Shell::rekey) and Meta's.
 pub(super) const SAID_KEYS: usize = 1 << 47;
 
@@ -3783,7 +3855,7 @@ pub(super) fn transcript_item_beside(
     let sent = theme.foreground.opacity(0.08);
     let mine = theme.primary.opacity(0.15);
     let over = match item {
-        ChatBlock::User(text) if client_core::sender::said_by(text).is_some() => Some(sent),
+        ChatBlock::User(text) if let Some((person, _)) = super::tool_cards::sender_of(asks, key, text) => Some(person.map_or(sent, |p| person_tint(&p))),
         ChatBlock::User(_) | ChatBlock::InboxReply(_) => Some(bubble.background_color.map_or(mine, frontend_gpui::skin::hsla)),
         _ => None,
     };
@@ -3831,11 +3903,19 @@ pub(super) fn transcript_item_beside(
     let item = match item {
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)
-        ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {
+        ChatBlock::User(text) if let Some((person, sender)) = super::tool_cards::sender_of(asks, key, text) => {
+            let said = client_core::sender::words(text);
             let chat = sender.chat();
             let shell = shell.clone();
             let mut parts = sender.from_line().into_iter();
             let who = parts.next().unwrap_or_default();
+            // (another person's: their name and face over it, their colour behind it)
+            let who = person.as_ref().map_or(who, |p| say("operators.from", &[("name", p.name.as_str().into())]));
+            let face = match &person {
+                Some(person) => Some(frontend_gpui::faces::person(person, 18.)),
+                None => sender_face(&shell, sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref(), sender.kind == "bot", cx),
+            };
+            let ground = person.as_ref().map_or(sent, person_tint);
             let mut heading = row()
                 .min_w_0()
                 .flex_wrap()
@@ -3844,7 +3924,7 @@ pub(super) fn transcript_item_beside(
                 .gap(px(6.))
                 .text_size(px(metrics.caption))
                 .text_color(theme.muted_foreground)
-                .children(sender_face(&shell, sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref(), sender.kind == "bot", cx));
+                .children(face);
             if let Some(chat) = chat {
                 heading = heading.child(
                     div()
@@ -3875,7 +3955,7 @@ pub(super) fn transcript_item_beside(
                 .max_w(relative(0.86))
                 .gap(px(4.))
                 .rounded(px(metrics.bubble))
-                .bg(theme.foreground.opacity(0.08))
+                .bg(ground)
                 .px(px(12.))
                 .py(px(8.))
                 .child(heading);
@@ -3900,7 +3980,8 @@ pub(super) fn transcript_item_beside(
                     .py(px(8.)),
                 &bubble,
             )
-            .child(markdown("user", text, window, cx)),
+            // (sent from another of my machines, it's tagged: the tag never shown)
+            .child(markdown("user", client_core::sender::words(text), window, cx)),
         ),
         ChatBlock::Reply(text) => {
             let decorated = artifact_links(text, &asks.publications);

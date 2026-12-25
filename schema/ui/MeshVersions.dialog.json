@@ -1,8 +1,20 @@
 {
   "description": "☰ → Mesh: a dialog (640 x 720 px, title \"Mesh\") that shows what code every host's daemon in the mesh runs, and every app connected to each host, against the newest in the mesh. Baude's and Record's; the phone has the same under ⋮ → Mesh.",
-  "apps": ["baude", "record"],
-  "opens": ["☰ → Mesh"],
-  "copy": ["mesh_versions", "host_menu", "updates", "hosts"],
+  "apps": [
+    "baude",
+    "record"
+  ],
+  "opens": [
+    "☰ → Mesh"
+  ],
+  "copy": [
+    "mesh_versions",
+    "host_menu",
+    "updates",
+    "hosts",
+    "operators",
+    "access"
+  ],
   "parts": [
     {
       "name": "Header bar",
@@ -15,41 +27,92 @@
         {
           "name": "Daemon row",
           "shows": "Row titled \"Daemon\" (host_menu.daemon), the host process's code version at the right (see Version cell and Standing cell).",
-          "copy": ["host_menu.daemon"]
+          "copy": [
+            "host_menu.daemon"
+          ]
         },
         {
           "name": "App row",
           "shows": "One row per app connected to that host (a head), titled by the app: \"Baude\", \"Record\", \"Emission\", \"Android\" (for the Android app). An app whose kind isn't known is titled by its own client name as sent.",
-          "copy": ["mesh_versions.baude", "mesh_versions.record", "mesh_versions.emission", "mesh_versions.android"]
+          "copy": [
+            "mesh_versions.baude",
+            "mesh_versions.record",
+            "mesh_versions.emission",
+            "mesh_versions.android"
+          ]
         },
         {
           "name": "Version cell",
           "shows": "At the right of every row: the commit as its first 7 characters, as a flat monospace link in the accent colour. With no commit known: \"Version unknown\", dimmed.",
-          "copy": ["updates.version_unknown"],
-          "actions": [{"by": "click the commit", "does": "opens ☰ → Changelog's dialog (Changelog.dialog.json) for that commit, over this one"}]
+          "copy": [
+            "updates.version_unknown"
+          ],
+          "actions": [
+            {
+              "by": "click the commit",
+              "does": "opens ☰ → Changelog's dialog (Changelog.dialog.json) for that commit, over this one"
+            }
+          ]
         },
         {
           "name": "Standing cell",
           "shows": "Right of the commit, a 16-character-wide right-aligned label: \"Newest\" (dimmed) when it is the newest commit in the mesh; \"N commit behind\" / \"N commits behind\" (warning colour) when N > 0 commits behind the newest; \"Older code\" (warning colour) when it isn't known how many behind but it was made before the newest; empty otherwise (no newest known, or unknown commit).",
-          "copy": ["mesh_versions.newest", "mesh_versions.behind", "mesh_versions.older"]
+          "copy": [
+            "mesh_versions.newest",
+            "mesh_versions.behind",
+            "mesh_versions.older"
+          ]
         },
         {
           "name": "Restart lines",
           "shows": "Under the group's rows, dim, never a banner: the version that host has ready and what its restart onto it waits for (\"7d71fac is ready: it starts once 3 things running there are done\"), then the first three of them by name and how many more. Said of every host, this machine's and the others alike, each asked itself (the wire's restart_status) as the dialog opens and every 2 seconds after. Nothing while no restart is waiting; a host whose code is older than the question has the same lines where its info says a restart waits, and otherwise says that it can't say, and one that didn't answer says why, neither as nothing waiting.",
-          "copy": ["mesh_versions.update_waiting", "mesh_versions.update_ready", "mesh_versions.update_held", "mesh_versions.holding_more", "hosts.restart_waiting", "hosts.restart_paused", "hosts.restart_older", "hosts.restart_unanswered"]
+          "copy": [
+            "mesh_versions.update_waiting",
+            "mesh_versions.update_ready",
+            "mesh_versions.update_held",
+            "mesh_versions.holding_more",
+            "hosts.restart_waiting",
+            "hosts.restart_paused",
+            "hosts.restart_older",
+            "hosts.restart_unanswered"
+          ]
         },
         {
           "name": "Restart…",
           "shows": "In the group's heading, a flat button, on each host that's reached and has a host process. On the phone, first in the host's ⋮.",
-          "copy": ["mesh_versions.restart"],
-          "actions": [{"by": "click", "does": "opens the restart dialog for that host over this one (Sidebar.region.json's Daemon restart toast, its Details), which says what a restart waits for and what Force Restart would stop before either is pressed"}]
+          "copy": [
+            "mesh_versions.restart"
+          ],
+          "actions": [
+            {
+              "by": "click",
+              "does": "opens the restart dialog for that host over this one (Sidebar.region.json's Daemon restart toast, its Details), which says what a restart waits for and what Force Restart would stop before either is pressed"
+            }
+          ]
         }
+      ]
+    },
+    {
+      "name": "Operator",
+      "shows": "The hosts under whose they are, yours first, then each other operator's under their picture and name, then those with no operator. On another operator's host, the level you have there. On one with none, This Is Mine. Update All updates yours only.",
+      "copy": [
+        "operators.no_operator",
+        "operators.claim"
       ]
     }
   ],
   "states": [
-    {"name": "no host reached", "shows": "One line, \"Not connected to a host process\", no groups", "copy": ["mesh_versions.none"]},
-    {"name": "live", "shows": "Looked at again every 2 seconds while the dialog is open; rows come and go and standings change as hosts report (a host's record, an app connecting or leaving), without closing it. Left alone if nothing changed."}
+    {
+      "name": "no host reached",
+      "shows": "One line, \"Not connected to a host process\", no groups",
+      "copy": [
+        "mesh_versions.none"
+      ]
+    },
+    {
+      "name": "live",
+      "shows": "Looked at again every 2 seconds while the dialog is open; rows come and go and standings change as hosts report (a host's record, an app connecting or leaving), without closing it. Left alone if nothing changed."
+    }
   ],
   "scenes": []
 }

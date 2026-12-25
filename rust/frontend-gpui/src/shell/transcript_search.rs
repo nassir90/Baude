@@ -46,6 +46,17 @@ pub(super) struct TranscriptSearch {
 }
 
 impl Shell {
+    /// Who wrote a chat's messages, as a result says it: You, or whose chat it is.
+    fn said_by(&self, chat: &client_core::state::HostItem) -> String {
+        use client_core::operators;
+        self.network
+            .read(|app| {
+                let operator = app.session(chat)?.operator.clone().flatten()?;
+                (!operators::mine(app, Some(&operator))).then(|| operators::Roster::read(app).person(&operator).name)
+            })
+            .unwrap_or_else(|| say("transcript_search.you", &[]))
+    }
+
     /// ⌘⇧F's dialog opened (one at a time: pressed again in it, it's left be), query typed in it (a scene's).
     pub(super) fn open_transcript_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.area.overlays.iter().any(|o| matches!(o, Overlay::TranscriptSearch)) {
@@ -331,7 +342,7 @@ impl Shell {
         let rows = shown.iter().enumerate().map(|(i, hit)| {
             let when = if hit.at > 0. { client_core::when::time_ago(hit.at) } else { String::new() };
             // (yours marked You; a reply in the chat is the chat's: its name already says whose)
-            let who = if hit.user { say("transcript_search.you", &[]) } else { String::new() };
+            let who = if hit.user { self.said_by(&hit.chat) } else { String::new() };
             // (its host as the chat's own pill bottom left draws it, before the rest: BaudeInternal#673)
             let host = if hit.chat.host == "local" { say("senders.local", &[]) } else { hit.host.clone() };
             let head = [hit.title.as_str(), who.as_str(), when.as_str()]

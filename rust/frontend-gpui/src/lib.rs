@@ -90,6 +90,8 @@ pub mod model_palette;
 pub mod pick_list;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+/// Access, a chat's Share, Operator and Usage.
+pub mod operators_ui;
 /// Find in a conversation (⌘F), Baude's and Record's.
 pub mod chat_find;
 /// A message of yours with its ⟳.

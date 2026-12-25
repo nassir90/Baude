@@ -831,7 +831,7 @@ impl Record {
             drop(bots_runtime().spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
         let mut own = match self.meta.first_said {
-            None => client_core::history::revert_targets(&uuids, &blocks),
+            None => client_core::history::revert_targets(&uuids, &Default::default(), &blocks),
             Some(_) => Default::default(),
         };
         // (one taken back, still in what's read of its transcript)

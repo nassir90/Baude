@@ -46,8 +46,8 @@ pub(super) enum Shown {
     None,
     /// A setting's row: its title, opening Settings.
     Setting(String),
-    /// A capability's access rules, a row a host.
-    Access { capability: String, hosts: Vec<client_core::host_filter::HostChoice> },
+    /// Who may do what on these hosts.
+    Access(Vec<client_core::host_filter::HostChoice>),
     /// Chats to open, as rows.
     Chats(Vec<HostItem>),
     /// Its changelog's link (show changelog).
@@ -337,18 +337,12 @@ impl meta::Env for GpuiEnv {
         });
     }
 
-    fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice], now: Option<client_core::access_rules::State>) {
+    fn show_access(&self, hosts: &[client_core::host_filter::HostChoice]) {
         self.cx.update(|cx| {
-            let Some(window) = self.shell.upgrade().map(|s| s.read(cx).window) else { return };
-            let _ = window.update(cx, |_, window, cx| {
-                self.shell.update(cx, |this, cx| {
-                    frontend_gpui::host_pages::HostPagesOps::access_want(this, hosts, window, cx);
-                    if let ([host], Some(now)) = (hosts, now) {
-                        frontend_gpui::host_pages::HostPagesOps::access_now(this, host, now);
-                    }
-                    this.meta.shown = Shown::Access { capability: capability.to_owned(), hosts: hosts.to_vec() };
-                    cx.notify();
-                })
+            let _ = self.shell.update(cx, |this, cx| {
+                frontend_gpui::operators_ui::OperatorsOps::access_want(this, hosts, cx);
+                this.meta.shown = Shown::Access(hosts.to_vec());
+                cx.notify();
             });
         });
     }
@@ -879,7 +873,7 @@ impl Shell {
         let mut grouped = client_core::history::grouped(&blocks, &old);
         // (none while the first's shown as said only: the transcript hasn't it, so they don't line up)
         let mut own = match self.meta.first_said {
-            None => client_core::history::revert_targets(&uuids, grouped.iter().map(|b| b.as_ref())),
+            None => client_core::history::revert_targets(&uuids, &Default::default(), grouped.iter().map(|b| b.as_ref())),
             Some(_) => Default::default(),
         };
         // (one taken back, still in what's read of its transcript)
@@ -1074,11 +1068,16 @@ impl Shell {
                     .into_any_element(),
             ),
             // (not while Settings, which has the same fields, is open over it)
-            Shown::Access { capability, hosts } => {
-                use frontend_gpui::host_pages::{HostPagesHost as _, HostPagesOps as _};
+            Shown::Access(hosts) => {
+                use frontend_gpui::{host_pages::HostPagesHost as _, operators_ui::OperatorsOps as _};
                 let look = frontend_gpui::prefs_kit::Look::of(cx);
-                let rows = if self.hp_open() { vec![] } else { self.access_rows(&hosts, &capability, look, cx) };
-                (!rows.is_empty()).then(|| div().mb(px(6.)).child(frontend_gpui::prefs_kit::group(None, None, rows, look)).into_any_element())
+                let mut groups = vec![];
+                if !self.hp_open() {
+                    for host in &hosts {
+                        groups.extend(self.host_access(host, hosts.len() > 1, false, look, cx));
+                    }
+                }
+                (!groups.is_empty()).then(|| column().gap(px(12.)).mb(px(6.)).children(groups).into_any_element())
             }
             // (Meta's changelog: its link, opening the app's changelog)
             Shown::Changelog => Some(

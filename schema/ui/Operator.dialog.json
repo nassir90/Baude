@@ -1,0 +1,73 @@
+{
+  "description": "Settings → Operator: the person this machine acts for. Their name, colour and picture, their machines, the other operators known, and invitations.",
+  "apps": [
+    "baude",
+    "record",
+    "phone"
+  ],
+  "opens": [
+    "Settings… → Operator"
+  ],
+  "code": [
+    "operators_ui.rs:OperatorsOps"
+  ],
+  "copy": [
+    "operators",
+    "bot_settings",
+    "inbox",
+    "common"
+  ],
+  "parts": [
+    {
+      "name": "Profile",
+      "shows": "The picture large (initials on the colour with none), the name's box, Save once it's changed (Set Up while there's no operator); Colour, eight swatches, yours ringed; Picture, with Choose Picture… and Remove Picture.",
+      "copy": [
+        "operators.set_up",
+        "operators.color",
+        "operators.choose_picture",
+        "bot_settings.remove_picture"
+      ],
+      "decisions": [
+        {
+          "said": "Each user should be assigned a colour … profile pictures (paraphrased)",
+          "rule": "Every app draws an operator with the same picture, or initials on their colour, and one without a colour of their own has one picked by their id, the same in every app",
+          "decided": "2026-12-25",
+          "source": [
+            {
+              "doc": "docs/operators-design.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Your Machines",
+      "shows": "Each machine that acts for you."
+    },
+    {
+      "name": "Other Operators",
+      "shows": "Each operator known, their machines' names under theirs."
+    },
+    {
+      "name": "Machines with no operator",
+      "shows": "Each with This Is Mine, where it can be reached.",
+      "copy": [
+        "access.unclaimed",
+        "operators.claim"
+      ]
+    },
+    {
+      "name": "Invitations",
+      "shows": "Use an Invitation… (its code pasted) and Invite an Operator… (their level here, then a code to copy that works once within a day).",
+      "copy": [
+        "operators.join",
+        "operators.invite",
+        "operators.invite_level",
+        "operators.invite_until"
+      ]
+    }
+  ],
+  "scenes": [
+    "settings-operator"
+  ]
+}

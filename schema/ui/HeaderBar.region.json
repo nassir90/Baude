@@ -8,7 +8,9 @@
     "mode_effort",
     "model_picker",
     "window",
-    "sidebar"
+    "sidebar",
+    "operators",
+    "access"
   ],
   "parts": [
     {
@@ -216,6 +218,10 @@
           "does": "Opens the ☰ main menu (see MainMenu)"
         }
       ]
+    },
+    {
+      "name": "People here",
+      "shows": "After the title, the pictures of the other operators with this chat in front, as the session list's."
     }
   ],
   "states": [
@@ -238,6 +244,10 @@
     {
       "name": "new chat",
       "shows": "Title reads \"New session\""
+    },
+    {
+      "name": "shared with you to read or ask",
+      "shows": "The provider, model, effort, account and mode are greyed and open nothing."
     }
   ],
   "decisions": [

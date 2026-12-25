@@ -1097,6 +1097,10 @@ impl Shell {
                 Ok(PaneId::Browser(n))
             }
             Kind::Terminal => {
+                use client_core::access::{Level, has};
+                if !self.network.read(|app| has(app, &host, Level::HostWrite)) {
+                    return Err(say("access.needs", &[("level", Level::HostWrite.named().into()), ("host", self.res_host_name(&host).into())]));
+                }
                 let n = self.next_pane();
                 let runs = self.terminal_runs();
                 let term = cx.new(|cx| {

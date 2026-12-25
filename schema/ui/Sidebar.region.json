@@ -24,7 +24,9 @@
     "asks",
     "update_bar",
     "inbox",
-    "shared_docs"
+    "shared_docs",
+    "operators",
+    "access"
   ],
   "phone": {
     "does": "The session list is the phone's home screen; opening a session replaces it, back returns to it",
@@ -763,6 +765,27 @@
         "Inactive"
       ],
       "actions": []
+    },
+    {
+      "name": "People here",
+      "shows": "Before a row's dot, the pictures of the other operators with that chat in front now, overlapping, three at most and then \"+n\"; their names on hover.",
+      "copy": [
+        "operators.here",
+        "operators.here_two",
+        "operators.here_more"
+      ],
+      "decisions": [
+        {
+          "said": "live presence indicators … who is in a chat … typing indicators (paraphrased)",
+          "rule": "Every app shows who else has a chat open, in the session list and the chat's header, and who's typing over the message box",
+          "decided": "2026-12-25",
+          "source": [
+            {
+              "doc": "docs/operators-design.md"
+            }
+          ]
+        }
+      ]
     }
   ],
   "states": [

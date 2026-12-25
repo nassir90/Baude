@@ -957,22 +957,6 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
-                    // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
-                    "group-editor" => {
-                        use frontend_gpui::host_pages::HostPagesOps as _;
-                        this.settings(window, cx);
-                        this.host_pages.page = frontend_gpui::host_pages::Page::Access;
-                        this.page_shown(window, cx);
-                        cx.spawn_in(window, async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_secs(2)).await;
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                if let Some(host) = this.host_pages.access_listed.first().cloned() {
-                                    this.edit_group(&host, None, window, cx);
-                                }
-                            });
-                        })
-                        .detach();
-                    }
                     // (add-subscription, add-account[:PROVIDER]: Settings → Subscriptions, then Add Subscription, or its
                     // account form, the provider's (claude unless given), once the host's answered)
                     act if act == "add-subscription" || act.starts_with("add-account") => {
@@ -4315,14 +4299,14 @@ impl Render for Record {
             let look = frontend_gpui::prefs_kit::Look::of(cx);
             frontend_gpui::palette::PaletteOps::palette_view(self, look, cx)
         });
-        // (the host pages' dialogs over Settings (frontend_gpui::host_pages, Baude's): Access's host group editor,
+        // (the host pages' dialogs over Settings (Baude's): Access's and Operator's (frontend_gpui::operators_ui),
         // Subscriptions' Add Subscription, account forms and Remove)
-        let group_editor = self
+        let page_dialog = self
             .settings_open
             .then(|| {
-                use frontend_gpui::host_pages::HostPagesOps;
+                use frontend_gpui::{host_pages::HostPagesOps, operators_ui::OperatorsOps};
                 let look = frontend_gpui::prefs_kit::Look::of(cx);
-                self.group_view(look, cx).or_else(|| self.sub_dialog_view(look, cx))
+                self.operators_dialog(look, cx).or_else(|| self.sub_dialog_view(look, cx))
             })
             .flatten();
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
@@ -4785,7 +4769,7 @@ impl Render for Record {
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
             .children(settings)
-            .children(group_editor)
+            .children(page_dialog)
             .children(palette)
             .children(capture_bar)
             .children(feedback)

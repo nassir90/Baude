@@ -57,6 +57,20 @@ pub(super) struct Asks {
     /// A permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): the chat's host takes circumvent
     /// and lists Codex models, and the chat isn't on Codex itself.
     pub circumvent: bool,
+    /// Which of the chat's messages are somebody else's (Shell::theirs).
+    pub theirs: std::rc::Rc<Theirs>,
+}
+
+/// Whose messages are, where they're somebody else's, by their blocks' keys: the person, where it's a person's.
+pub(super) type Theirs = std::collections::BTreeMap<usize, (Option<client_core::operators::Person>, client_core::sender::Sender)>;
+
+/// Who a message is from, where it isn't yours: what's known of the chat's, else what its own tag says (another chat's,
+/// a task's). A person's tag with nothing known of it is yours, sent from another machine.
+pub(super) fn sender_of(asks: &Asks, key: usize, text: &str) -> Option<(Option<client_core::operators::Person>, client_core::sender::Sender)> {
+    asks.theirs.get(&key).cloned().or_else(|| {
+        let (sender, _) = client_core::sender::said_by(text)?;
+        (sender.kind != "operator").then_some((None, sender))
+    })
 }
 
 /// What an ask_user or revise_ask call's card draws its ask from (Shell::chat_asks).

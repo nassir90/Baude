@@ -273,6 +273,18 @@ pub fn option_row(
     picked: bool,
     look: Look,
 ) -> Stateful<Div> {
+    option_row_noted(id, label, None, prefix, picked, look)
+}
+
+/// An option with what it means under its label.
+pub fn option_row_noted(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    note: Option<String>,
+    prefix: Option<AnyElement>,
+    picked: bool,
+    look: Look,
+) -> Stateful<Div> {
     row()
         .id(id)
         .gap(px(8.))
@@ -282,7 +294,13 @@ pub fn option_row(
         .cursor_pointer()
         .hover(|s| s.bg(look.fg.opacity(0.08)))
         .children(prefix)
-        .child(div().flex_1().child(label.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(label.into())
+                .children(note.map(|n| div().text_size(px(12.)).text_color(look.dim).whitespace_normal().child(n))),
+        )
         .child(
             icon("adwaita/object-select-symbolic.svg", 16.)
                 .text_color(look.fg)

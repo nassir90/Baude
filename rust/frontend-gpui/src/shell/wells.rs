@@ -56,6 +56,8 @@ pub(super) struct Well {
     shown: Rc<Vec<Arc<ChatBlock>>>,
     shown_keys: Rc<Vec<usize>>,
     revert_targets: Rc<std::collections::BTreeMap<usize, String>>,
+    theirs: Rc<super::tool_cards::Theirs>,
+    whose: client_core::sender::Look,
     pub(super) attached: Option<HostItem>,
     showing: Option<super::showing::Showing>,
     composer: Entity<InputState>,
@@ -118,6 +120,8 @@ impl Shell {
         swap(&mut self.shown, &mut w.shown);
         swap(&mut self.shown_keys, &mut w.shown_keys);
         swap(&mut self.revert_targets, &mut w.revert_targets);
+        swap(&mut self.theirs, &mut w.theirs);
+        swap(&mut self.whose, &mut w.whose);
         swap(&mut self.attached, &mut w.attached);
         swap(&mut self.showing, &mut w.showing);
         swap(&mut self.composer, &mut w.composer);
@@ -245,6 +249,8 @@ impl Shell {
             shown: Rc::default(),
             shown_keys: Rc::default(),
             revert_targets: Rc::default(),
+            theirs: Rc::default(),
+            whose: Default::default(),
             attached: None,
             showing: None,
             composer,

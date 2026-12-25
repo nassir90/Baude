@@ -1,13 +1,12 @@
 //! Settings' host pages, Baude's and Record's: Subscriptions (the ledger, Group By, Sort By, Add Subscription, the Hosts
 //! filter, each card's ⋮), Dependencies (with Deciders), Telemetry (every group, its year grid, the processes' table)
-//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's
-//! models; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
+//! drawn from client-core's models; the page switcher over them. Usage, Access and Operator are crate::operators_ui's.
+//! The window keeps their state (HostPages) and opens their dialogs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::{sync::Arc, time::Instant};
 
 use client_core::{
-    access_rules as ar,
     copy::say,
     deps_page::{self, DepEnd},
     host_filter::{self, HostChoice, HostsKey, Picked},
@@ -15,7 +14,7 @@ use client_core::{
     subscriptions::{self as subs, AddWords, Card, CardAction, Heading, HostSubs, Lines, SignIn, SignInCard, SignInEvent, Source, View},
     telemetry_page::{self as tp, Row, Telemetry, TelemetryRequest},
     wire::types::{
-        AccessReply, AccessSet, AccessSetReply, AccountKind, AccountsReply, Deciders,
+        AccountKind, AccountsReply, Deciders,
         DecidersReply, Dep, DepsReply, Account,
     },
 };
@@ -27,6 +26,7 @@ use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, input::{Input, InputState}};
 
 use crate::{
+    operators_ui::{OperatorsOps as _, OperatorsUi},
     prefs_kit::{self as kit, Look, Response},
     resources::{ResCore, ResourcesHost},
     settings_ui::SettingsHost,
@@ -39,16 +39,20 @@ pub enum Page {
     Subscriptions,
     Dependencies,
     Telemetry,
+    Usage,
     Access,
+    Operator,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [
+    pub const ALL: [Page; 7] = [
         Page::General,
+        Page::Operator,
+        Page::Access,
+        Page::Usage,
         Page::Subscriptions,
         Page::Dependencies,
         Page::Telemetry,
-        Page::Access,
     ];
 
     pub fn of(name: &str) -> Page {
@@ -57,6 +61,8 @@ impl Page {
             "dependencies" => Page::Dependencies,
             "telemetry" => Page::Telemetry,
             "access" => Page::Access,
+            "operator" => Page::Operator,
+            "usage" => Page::Usage,
             _ => Page::General,
         }
     }
@@ -68,6 +74,8 @@ impl Page {
             Page::Dependencies => "package-x-generic-symbolic",
             Page::Telemetry => "document-open-recent-symbolic",
             Page::Access => "dialog-password-symbolic",
+            Page::Operator => "baude-operator-symbolic",
+            Page::Usage => "baude-usage-symbolic",
         }
     }
 
@@ -79,6 +87,8 @@ impl Page {
                 Page::Dependencies => "deps.title",
                 Page::Telemetry => "telemetry.title",
                 Page::Access => "access.title",
+                Page::Operator => "operators.title",
+                Page::Usage => "subscriptions.sort_usage",
             },
             &[],
         )
@@ -92,34 +102,6 @@ pub enum FormKind {
     Rename,
     Token,
     SignInAgain,
-}
-
-/// One host's access rows (Settings → Access).
-pub struct AccessHost {
-    pub host: HostChoice,
-    pub state: Option<ar::State>,
-    pub error: Option<String>,
-    /// Each rule's pills as shown (a change of its own drawn at once).
-    pub keys: BTreeMap<String, Vec<String>>,
-    /// Its requests so far, and its changes not answered yet: a read asked before a later request is let go of, and
-    /// the pills are as drawn till the last change is answered.
-    pub asked: u64,
-    pub setting: usize,
-}
-
-impl AccessHost {
-    fn now(&mut self, state: ar::State) {
-        self.state = Some(state);
-        self.error = None;
-        self.settle();
-    }
-
-    /// Its pills as its rules are, unless a change is on its way.
-    fn settle(&mut self) {
-        if let Some(state) = self.state.as_ref().filter(|_| self.setting == 0) {
-            self.keys = field_keys(state);
-        }
-    }
 }
 
 pub struct DepsHost {
@@ -150,22 +132,8 @@ pub struct HostPages {
     pub telemetry_host: Option<HostChoice>,
     /// Telemetry's expanders opened or closed from how they start.
     pub expanded: BTreeSet<String>,
-    /// Every host whose rules are drawn, on Settings' page or a row Meta showed.
-    pub access: Vec<AccessHost>,
-    /// The hosts Settings' page lists.
-    pub access_listed: Vec<HostChoice>,
-    /// The access field being typed in: (host key, rule), and its text.
-    pub access_typing: Option<(String, String)>,
-    /// Each Access field's fold as last measured (by its host and rule): the width it was measured at, and how many
-    /// of its pills go on its one line before "<n> more", of how many it had.
-    pub access_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, (f32, usize, usize)>>>,
-    pub access_text: Option<Entity<InputState>>,
-    /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
-    pub access_pick: Option<usize>,
-    /// What was typed in the Access field when its pick was made (a change forgets the pick, as GTK's list redrawn).
-    pub access_typed: String,
-    /// A host group's editor (Access's), open over Settings.
-    pub group_editor: Option<GroupEditor>,
+    /// Access's, Operator's and Usage's, and a chat's Share dialog (crate::operators_ui).
+    pub operators: OperatorsUi,
     /// Subscriptions' dialog open over Settings: Add Subscription's, OpenRouter's, an account's form, Remove's ask.
     pub sub_dialog: Option<SubDialog>,
 }
@@ -216,14 +184,6 @@ pub struct OpenRouterForm {
     pub busy: bool,
 }
 
-/// A host group's editor: its host, the group's name as it was (None: a new one), the name's box, the hosts ticked.
-pub struct GroupEditor {
-    pub host: HostChoice,
-    pub old: Option<String>,
-    pub name: Entity<InputState>,
-    pub picked: Vec<String>,
-}
-
 impl Default for HostPages {
     fn default() -> Self {
         Self {
@@ -243,22 +203,10 @@ impl Default for HostPages {
             telemetry_pending: None,
             telemetry_host: None,
             expanded: BTreeSet::new(),
-            access: vec![],
-            access_listed: vec![],
-            access_typing: None,
-            access_fold: Default::default(),
-            access_text: None,
-            access_pick: None,
-            access_typed: String::new(),
-            group_editor: None,
+            operators: Default::default(),
             sub_dialog: None,
         }
     }
-}
-
-/// Each rule's field's pills.
-fn field_keys(state: &ar::State) -> std::collections::BTreeMap<String, Vec<String>> {
-    ar::RULES.iter().map(|r| (r.to_string(), state.keys(r, false))).collect()
 }
 
 /// An input made for a page or dialog, with its placeholder and first text.
@@ -286,10 +234,8 @@ pub trait HostPagesHost: ResourcesHost + SettingsHost {
     }
     /// A Subscriptions dialog opened or closed (Baude's dialogs' stack keeps its place).
     fn hp_sub_dialog(&mut self, _open: bool, _cx: &mut Context<Self>) {}
-    /// The group editor opened or closed (Baude's dialogs' stack keeps its place).
-    fn hp_group_editor(&mut self, _open: bool, _cx: &mut Context<Self>) {}
-    /// A chat's Access field changed (the chat's own Access dialog's).
-    fn hp_chat_access(&mut self, _rule: &str, _value: Option<client_core::wire::types::AccessRule>, _cx: &mut Context<Self>) {}
+    /// A dialog of crate::operators_ui's opened or closed (Baude's dialogs' stack keeps its place).
+    fn hp_operators_dialog(&mut self, _open: bool, _cx: &mut Context<Self>) {}
 }
 
 /// The host pages drawn and asked for, for every HostPagesHost.
@@ -305,7 +251,8 @@ pub trait HostPagesOps: HostPagesHost {
         pages.telemetry_host = None;
         pages.telemetry_pending = None;
         pages.sub_dialog = None;
-        pages.group_editor = None;
+        pages.operators.dialog = None;
+        pages.operators.trying = None;
     }
 
     fn accepts_settings(&self, visit: &client_core::host_ask::SettingsVisit) -> bool {
@@ -357,7 +304,9 @@ pub trait HostPagesOps: HostPagesHost {
             Page::Subscriptions => self.subs_shown(cx),
             Page::Dependencies => self.deps_shown(window, cx),
             Page::Telemetry => self.telemetry_shown(cx),
-            Page::Access => self.access_shown(window, cx),
+            Page::Access => self.access_shown(cx),
+            Page::Operator => self.operator_shown(window, cx),
+            Page::Usage => self.usage_shown(cx),
         }
     }
 
@@ -392,7 +341,9 @@ pub trait HostPagesOps: HostPagesHost {
             Page::Subscriptions => self.subs_page(look, cx),
             Page::Dependencies => self.deps_page(look, window, cx),
             Page::Telemetry => self.telemetry_page(look, cx),
-            Page::Access => self.access_page(look, window, cx),
+            Page::Access => self.access_page(look, cx),
+            Page::Operator => self.operator_page(look, cx),
+            Page::Usage => self.usage_page(look, cx),
         })
     }
 
@@ -401,106 +352,11 @@ pub trait HostPagesOps: HostPagesHost {
         match self.hp().page {
             Page::Telemetry if n % tp::REFRESH_S == 0 => self.telemetry_tick(cx),
             Page::Subscriptions if n % subs::USAGE_S == 0 => self.read_all_usage(cx),
+            Page::Usage if n % client_core::usage::REFRESH_S == 0 => self.usage_shown(cx),
             _ => {}
         }
     }
 
-
-    // ---- Access's host groups
-
-    /// A host group's editor opened (None: a new group): its name, the hosts it holds ticked.
-    fn edit_group(&mut self, host: &HostChoice, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.state.clone()) else {
-            return;
-        };
-        let picked = name.and_then(|n| state.groups.get(n)).cloned().unwrap_or_default();
-        let entry = input(&say("access.group_name", &[]), name.unwrap_or_default(), window, cx);
-        self.hp_mut().group_editor = Some(GroupEditor { host: host.clone(), old: name.map(str::to_owned), name: entry, picked });
-        self.hp_group_editor(true, cx);
-        cx.notify();
-    }
-
-    /// The group editor closed, unanswered.
-    fn group_closed(&mut self, cx: &mut Context<Self>) {
-        if self.hp_mut().group_editor.take().is_some() {
-            self.hp_group_editor(false, cx);
-        }
-        cx.notify();
-    }
-
-    /// The group editor answered (saved, or the group removed): the groups sent.
-    fn group_saved(&mut self, remove: bool, cx: &mut Context<Self>) {
-        let Some(GroupEditor { host, old, name, picked }) = self.hp_mut().group_editor.take() else { return };
-        self.hp_group_editor(false, cx);
-        let Some(state) = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.state.clone()) else {
-            return;
-        };
-        let text = name.read(cx).value().trim().to_owned();
-        let save = (!remove).then(|| (text.as_str(), picked.clone()));
-        let groups = ar::edited_groups(&state.groups, old.as_deref(), save);
-        self.access_set(&host, ar::groups_msg(groups), cx);
-        cx.notify();
-    }
-
-    /// The group editor's dialog, while it's open: its name, then each of the host's hosts to tick; Cancel, Remove
-    /// (a group there was), Save.
-    fn group_view(&mut self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let editor = self.hp().group_editor.as_ref()?;
-        let (host, old, name, picked) = (editor.host.clone(), editor.old.clone(), editor.name.clone(), editor.picked.clone());
-        let state = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.state.clone());
-        let mut rows: Vec<AnyElement> = vec![
-            kit::action_row("", None, vec![], vec![div().flex_1().child(Input::new(&name)).into_any_element()], look)
-                .into_any_element(),
-        ];
-        for (id, hname) in state.map(|s| s.hosts).unwrap_or_default() {
-            let on = picked.contains(&id);
-            let id2 = id.clone();
-            let check = div()
-                .size(px(16.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(look.fg.opacity(0.4))
-                .when(on, |d| d.bg(look.accent));
-            rows.push(
-                kit::action_row(hname, None, vec![check.into_any_element()], vec![], look)
-                    .id(SharedString::from(format!("gcheck-{id}")))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(GroupEditor { picked, .. }) = this.hp_mut().group_editor.as_mut() {
-                            if !picked.contains(&id2) {
-                                picked.push(id2.clone());
-                            } else {
-                                picked.retain(|p| *p != id2);
-                            }
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let mut responses = vec![
-            kit::response("group-cancel", say("common.cancel", &[]), kit::Response::Plain)
-                .on_click(cx.listener(|this, _, _, cx| this.group_closed(cx)))
-                .into_any_element(),
-        ];
-        if old.is_some() {
-            responses.push(
-                kit::response("group-remove", say("common.remove", &[]), kit::Response::Destructive)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
-                    .into_any_element(),
-            );
-        }
-        responses.push(
-            kit::response("group-save", say("common.save", &[]), kit::Response::Suggested)
-                .on_click(cx.listener(|this, _, _, cx| this.group_saved(false, cx)))
-                .into_any_element(),
-        );
-        Some(
-            kit::alert("group-editor", say("access.groups", &[]), None, Some(kit::boxed(rows, look).into_any_element()), responses, 420., look)
-                .into_any_element(),
-        )
-    }
 
     // ---- Subscriptions' dialogs
 
@@ -2556,551 +2412,6 @@ pub trait HostPagesOps: HostPagesHost {
             );
         kit::boxed(vec![grid.into_any_element()], look).into_any_element()
     }
-
-    // ---- Access
-
-    fn access_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.filter_shown(HostsKey::Access);
-        self.hp_mut().access_listed = shown.clone();
-        self.access_want(&shown, window, cx);
-    }
-
-    /// These hosts' rules asked for, to be drawn (access_row).
-    fn access_want(&mut self, hosts: &[HostChoice], window: &mut Window, cx: &mut Context<Self>) {
-        if self.hp().access_text.is_none() {
-            self.hp_mut().access_text = Some(input("", "", window, cx));
-        }
-        for host in hosts {
-            let known = &mut self.hp_mut().access;
-            match known.iter_mut().find(|a| a.host.key == host.key) {
-                Some(a) => a.host = host.clone(),
-                None => known.push(AccessHost { host: host.clone(), state: None, error: None, keys: Default::default(), asked: 0, setting: 0 }),
-            }
-            self.access_load(host, cx);
-        }
-    }
-
-    fn access_load(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
-        let key = host.key.clone();
-        let Some(a) = self.access_of(&key) else { return };
-        a.asked += 1;
-        let n = a.asked;
-        self.res_call_host::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
-            let Some(a) = this.access_of(&key).filter(|a| a.asked == n) else { return };
-            match reply {
-                Ok(r) => a.now(ar::state_from_access(&r)),
-                // (what's shown stays, as it was last read)
-                Err(why) if a.state.is_some() => this.res_toast(why, cx),
-                Err(why) => a.error = Some(why),
-            }
-        });
-    }
-
-    fn access_set(&mut self, host: &HostChoice, msg: AccessSet, cx: &mut Context<Self>) {
-        let key = host.key.clone();
-        let Some(a) = self.access_of(&key) else { return };
-        a.asked += 1;
-        a.setting += 1;
-        self.res_call_host::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
-            let Some(a) = this.access_of(&key) else { return };
-            a.setting = a.setting.saturating_sub(1);
-            match reply {
-                Ok(r) => a.now(ar::state_from_set(&r)),
-                // (refused: its pills as its rules still are)
-                Err(why) => {
-                    a.settle();
-                    this.res_toast(ar::failed(&why), cx);
-                }
-            }
-        });
-    }
-
-    fn access_of(&mut self, key: &str) -> Option<&mut AccessHost> {
-        self.hp_mut().access.iter_mut().find(|a| a.host.key == key)
-    }
-
-    /// A host's rules as Meta's change left them.
-    fn access_now(&mut self, host: &HostChoice, state: ar::State) {
-        if let Some(a) = self.access_of(&host.key) {
-            a.now(state);
-        }
-    }
-
-    fn access_page(
-        &mut self,
-        look: Look,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let filter = self.hosts_filter(HostsKey::Access, look, cx);
-        let mut out = vec![
-            kit::row()
-                .w_full()
-                .justify_end()
-                .child(filter)
-                .into_any_element(),
-        ];
-        let listed = self.hp().access_listed.clone();
-        let many = listed.len() > 1;
-        for host in listed {
-            let Some((state, error)) = self.hp().access.iter().find(|a| a.host.key == host.key).map(|a| (a.state.clone(), a.error.clone())) else {
-                continue;
-            };
-            if many {
-                out.push(kit::heading(host.name.clone()).into_any_element());
-            }
-            let mut rows: Vec<AnyElement> = vec![];
-            if let Some(e) = error {
-                rows.push(
-                    kit::greyed(kit::action_row(e, None, vec![], vec![], look), true)
-                        .into_any_element(),
-                );
-            }
-            rows.extend(ar::capabilities().into_iter().filter_map(|cap| self.access_row(&host, cap, None, look, cx)));
-            out.push(kit::group(None, None, rows, look).into_any_element());
-            if let Some(state) = state {
-                let mut grows: Vec<AnyElement> = vec![];
-                for name in state.groups.keys() {
-                    let (n, h) = (name.clone(), host.clone());
-                    let row = kit::action_row(
-                        name.clone(),
-                        Some(state.group_line(name).into()),
-                        vec![],
-                        vec![
-                            kit::icon("adwaita/go-next-symbolic.svg", 16.)
-                                .text_color(look.fg)
-                                .into_any_element(),
-                        ],
-                        look,
-                    )
-                    .id(SharedString::from(format!("group-{}-{name}", host.key)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_group(&h, Some(&n), window, cx)
-                    }));
-                    grows.push(row.into_any_element());
-                }
-                if state.editable {
-                    let h = host.clone();
-                    grows.push(
-                        kit::row()
-                            .id(SharedString::from(format!("new-group-{}", host.key)))
-                            .w_full()
-                            .min_h(px(kit::ROW_MIN_H))
-                            .justify_center()
-                            .gap(px(8.))
-                            .cursor_pointer()
-                            .child(say("access.new_group", &[]))
-                            .child(
-                                kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit_group(&h, None, window, cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                out.push(
-                    kit::group(Some(say("access.groups", &[]).into()), None, grows, look)
-                        .into_any_element(),
-                );
-            }
-        }
-        out
-    }
-
-    /// A capability's rules on a host, a field each, once it's answered: its name beside them, or `over` them.
-    fn access_row(&mut self, host: &HostChoice, cap: &str, over: Option<String>, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let known = self.hp().access.iter().find(|a| a.host.key == host.key)?;
-        let (state, keys) = (known.state.clone().filter(|s| s.has(cap))?, known.keys.clone());
-        let mut lines = kit::column().flex_1().min_w_0().gap(px(4.));
-        for rule in ar::rules_of(cap) {
-            let pills = keys.get(&rule).cloned().unwrap_or_default();
-            let field = self.access_field(host, &rule, &pills, &state, false, look, cx);
-            let side = ar::side(&rule);
-            // (over its fields, its name lines nothing up beside them: no room kept for a side it hasn't)
-            let side = (over.is_none() || !side.is_empty()).then(|| div().w(px(48.)).flex_none().text_color(look.dim).child(side));
-            lines = lines.child(kit::row().gap(px(8.)).children(side).child(field));
-        }
-        let row = match over {
-            Some(title) => kit::column().gap(px(6.)).child(title),
-            None => kit::row().items_start().gap(px(12.)).child(div().w(px(150.)).pt(px(8.)).truncate().child(ar::named(cap))),
-        };
-        Some(row.px(px(12.)).py(px(6.)).child(lines).into_any_element())
-    }
-
-    /// Rows Meta showed: a capability's rules on each of these hosts, or why a host's can't be read.
-    fn access_rows(&mut self, hosts: &[HostChoice], cap: &str, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        hosts
-            .iter()
-            .filter_map(|host| {
-                let title = say("access.setting", &[("host", host.name.as_str().into()), ("capability", ar::named(cap).as_str().into())]);
-                let why = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.error.clone());
-                match why {
-                    Some(why) => Some(kit::greyed(kit::action_row(title, Some(why.into()), vec![], vec![], look), true).into_any_element()),
-                    None => self.access_row(host, cap, Some(title), look, cx),
-                }
-            })
-            .collect()
-    }
-
-    /// A rule's email-To field: its pills with ×, Everybody accent, none Nobody; clicked, typing lists who may be added.
-    #[allow(clippy::too_many_arguments)]
-    fn access_field(
-        &mut self,
-        host: &HostChoice,
-        rule: &str,
-        keys: &[String],
-        state: &ar::State,
-        chat: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let typing = self.hp_mut().access_typing.as_ref() == Some(&(host.key.clone(), rule.to_owned()));
-        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest;
-        // typed in, all of them, wrapped. How many fit is measured as it's laid out: one not measured at this width
-        // drawn whole once, then folded)
-        // (each place it's drawn its own: Settings', a chat's Access dialog over it, another window's, each its width)
-        let fold_key = format!("{}\u{0}{rule}\u{0}{chat}\u{0}{:?}", host.key, cx.entity_id());
-        let folding = !typing && keys.len() > 1;
-        let shown = if folding {
-            self.hp()
-                .access_fold
-                .borrow()
-                .get(&fold_key)
-                .filter(|(_, _, of)| *of == keys.len())
-                .map_or(keys.len(), |(_, n, _)| (*n).min(keys.len()))
-        } else {
-            keys.len()
-        };
-        let hidden = keys.len() - shown;
-        // (what this draw's pills came to: on the first line, of all drawn)
-        let line_one = std::rc::Rc::new(std::cell::Cell::new(0usize));
-        let seen = std::rc::Rc::clone(&line_one);
-        let mut field = div()
-            .on_children_prepainted(move |bounds, _, _| {
-                let first = bounds.first().map(|b| b.origin.y);
-                seen.set(bounds.iter().take_while(|b| Some(b.origin.y) == first).count());
-            })
-            .id(SharedString::from(format!("field-{}-{rule}", host.key)))
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.))
-            .flex_1()
-            // (an entry's fill, accent_color's ring while typed in, faded when locked)
-            .min_h(px(28.))
-            .px(px(4.))
-            .py(px(3.))
-            .rounded(px(6.))
-            .bg(look.fg.opacity(0.1))
-            .border_2()
-            .border_color(if typing {
-                look.ring.opacity(0.5)
-            } else {
-                look.border.opacity(0.0)
-            })
-            .when(!state.editable, |f| f.opacity(0.55));
-        for key in keys.iter().take(shown) {
-            let name = ar::pill_name(key, &state.members);
-            let everybody = key == ar::EVERYBODY;
-            // (.access-pill; Everybody and Same as Host .access-all: accent_bg_color's tint under accent_color's
-            // words and icon, which a theme can set apart, as Christmas's red and gold)
-            let all = everybody || key == ar::SAME;
-            let mut pill = kit::row()
-                .gap(px(4.))
-                .pl(px(if all { 7. } else { 3. }))
-                .pr(px(if state.editable { 1. } else { 10. }))
-                .py(px(1.))
-                .min_h(px(22.))
-                .rounded_full()
-                .bg(if all {
-                    look.accent.opacity(0.22)
-                } else {
-                    look.fg.opacity(0.1)
-                })
-                .text_color(if all { look.ring } else { look.fg });
-            pill = if all {
-                pill.child(
-                    kit::icon(
-                        if everybody {
-                            "adwaita/system-users-symbolic.svg"
-                        } else {
-                            "adwaita/network-server-symbolic.svg"
-                        },
-                        16.,
-                    )
-                    .text_color(look.ring),
-                )
-            } else {
-                pill.child(crate::side_pages::git::avatar(&name, None, 18.))
-            };
-            pill = pill.child(name.clone());
-            if state.editable {
-                let (h, r, k, keys2, chat2) = (
-                    host.clone(),
-                    rule.to_owned(),
-                    key.clone(),
-                    keys.to_vec(),
-                    chat,
-                );
-                pill = pill.child(
-                    div()
-                        .id(SharedString::from(format!("x-{}-{rule}-{key}", host.key)))
-                        .cursor_pointer()
-                        // (a flat round button in the window's ink, 20 px)
-                        .size(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .text_color(look.fg)
-                        .hover(|st| st.bg(look.fg.opacity(0.1)))
-                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.remove", &[])).build(window, cx))
-                        .child("×")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.access_change(&h, &r, ar::remove(&keys2, &k), chat2, cx);
-                        })),
-                );
-            }
-            field = field.child(pill);
-        }
-        if hidden > 0 {
-            field = field.child(
-                kit::row()
-                    .px(px(8.))
-                    .py(px(1.))
-                    .min_h(px(22.))
-                    .rounded_full()
-                    .bg(look.fg.opacity(0.06))
-                    .text_color(look.fg.opacity(0.75))
-                    .child(ar::n_more(hidden)),
-            );
-        }
-        if keys.is_empty() && !typing {
-            field = field.child(kit::dim(say("access.nobody", &[]), look));
-        }
-        if typing && let Some(input) = self.hp_mut().access_text.clone() {
-            // (its keys, as GTK's: ↑ ↓ through what's offered, Return or Tab adds the one picked, Esc closes the list,
-            // Backspace in an empty box takes the last pill off)
-            let (members, keys_now, h, r) = (state.members.clone(), keys.to_vec(), host.clone(), rule.to_owned());
-            let offered = move |this: &Self, cx: &gpui::App| {
-                let typed = this.hp().access_text.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
-                (ar::offered(&keys_now, &members, chat, &typed), typed)
-            };
-            let (o1, o2, o3) = (offered.clone(), offered.clone(), offered.clone());
-            let (h1, r1, k1) = (h.clone(), r.clone(), keys.to_vec());
-            let (h2, r2, k2) = (h.clone(), r.clone(), keys.to_vec());
-            let (h3, r3, k3) = (h.clone(), r.clone(), keys.to_vec());
-            field = field.child(
-                div()
-                    .min_w(px(80.))
-                    .flex_1()
-                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveDown, _, cx| {
-                        let (found, typed) = o1(this, cx);
-                        let n = found.len();
-                        if n > 0 {
-                            // (from the one lit: the first once something's typed, none before)
-                            let lit = this.hp_mut().access_pick.filter(|i| *i < n).or((!typed.is_empty()).then_some(0));
-                            this.hp_mut().access_pick = Some(lit.map_or(0, |i| (i + 1).min(n - 1)));
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, _, cx| {
-                        this.hp_mut().access_pick = this.hp_mut().access_pick.and_then(|i| i.checked_sub(1));
-                        cx.notify();
-                        cx.stop_propagation();
-                    }))
-                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
-                        this.access_take_pick(o2(this, cx), &h1, &r1, &k1, chat, window, cx);
-                        cx.stop_propagation();
-                    }))
-                    // (Backspace in an empty box: the last pill off. The box's own Backspace runs before any key's
-                    // listener, so it's caught as its action)
-                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Backspace, _, cx| {
-                        let empty = this.hp_mut().access_text.as_ref().is_none_or(|i| i.read(cx).value().is_empty());
-                        if empty && let Some(last) = k3.last() {
-                            this.access_change(&h3, &r3, ar::remove(&k3, last), chat, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
-                        match ev.keystroke.key.as_str() {
-                            // (Tab takes the one picked; none picked, it moves on as Tab does)
-                            "tab" if !ev.keystroke.modifiers.shift => {
-                                if this.access_take_pick(o3(this, cx), &h2, &r2, &k2, chat, window, cx) {
-                                    cx.stop_propagation();
-                                }
-                            }
-                            "escape" => {
-                                this.hp_mut().access_typing = None;
-                                this.hp_mut().access_pick = None;
-                                cx.notify();
-                                cx.stop_propagation();
-                            }
-                            _ => {}
-                        }
-                    }))
-                    .child(Input::new(&input).appearance(false).h_auto()),
-            );
-        }
-        let (h, r) = (host.key.clone(), rule.to_owned());
-        let editable = state.editable;
-        field = field.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-            if editable {
-                this.hp_mut().access_typing = Some((h.clone(), r.clone()));
-                this.hp_mut().access_pick = None;
-                cx.notify();
-            }
-        }));
-        let list = typing.then(|| {
-            let typed = self.hp_mut().access_text
-                .as_ref()
-                .map(|i| i.read(cx).value().to_string())
-                .unwrap_or_default();
-            let found = ar::offered(keys, &state.members, chat, &typed);
-            // (what's typed changed: the pick forgotten, the first lit again, as GTK's list redrawn)
-            if self.hp_mut().access_typed != typed {
-                self.hp_mut().access_typed = typed.clone();
-                self.hp_mut().access_pick = None;
-            }
-            let lit = self.hp_mut().access_pick.filter(|i| *i < found.len()).or((!typed.is_empty()).then_some(0));
-            let mut rows: Vec<AnyElement> = vec![];
-            for (n, (key, name)) in found.into_iter().enumerate() {
-                let (h, r, keys2) = (host.clone(), rule.to_owned(), keys.to_vec());
-                let k = key.clone();
-                let prefix = if key == ar::EVERYBODY || key == ar::SAME {
-                    kit::icon(
-                        if key == ar::EVERYBODY {
-                            "adwaita/system-users-symbolic.svg"
-                        } else {
-                            "adwaita/network-server-symbolic.svg"
-                        },
-                        16.,
-                    )
-                    .text_color(look.fg)
-                    .into_any_element()
-                } else {
-                    crate::side_pages::git::avatar(&name, None, 24.)
-                };
-                rows.push(
-                    kit::option_row(
-                        SharedString::from(format!("offer-{}-{rule}-{key}", host.key)),
-                        name,
-                        Some(prefix),
-                        lit == Some(n),
-                        look,
-                    )
-                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(input) = this.hp_mut().access_text.clone() {
-                            input.update(cx, |s, cx| s.set_value("", window, cx));
-                        }
-                        this.hp_mut().access_typing = None;
-                        this.hp_mut().access_pick = None;
-                        this.access_change(&h, &r, ar::add(&keys2, &k), chat, cx);
-                    }))
-                    .into_any_element(),
-                );
-            }
-            if rows.is_empty() && state.members.is_empty() {
-                rows.push(
-                    kit::dim(say("access.no_members", &[]), look)
-                        .px(px(8.))
-                        .py(px(4.))
-                        .into_any_element(),
-                );
-            }
-            deferred(
-                anchored()
-                    .snap_to_window_with_margin(px(8.))
-                    .child(kit::drop_list(rows, look, 300.)),
-            )
-            .with_priority(2)
-        });
-        let (folds, total) = (std::rc::Rc::clone(&self.hp_mut().access_fold), keys.len());
-        div()
-            // (the field's width, and its first line, against what was kept: measured again as either changes)
-            .on_children_prepainted(move |bounds, window, _| {
-                if !folding {
-                    return;
-                }
-                let Some(width) = bounds.first().map(|b| f32::from(b.size.width)) else { return };
-                let on_line = line_one.get();
-                let mut all = folds.borrow_mut();
-                let kept = all.get(&fold_key).copied();
-                let next = match kept {
-                    // (wider, or pills added or taken off: drawn whole again, to be measured; narrower, what fitted as the
-                    // start, fewer as "<n> more" wraps: not drawn whole on every frame of a resize)
-                    Some((w, _, of)) if width > w + 1. || of != total => None,
-                    Some((w, n, _)) if width < w - 1. => Some(n),
-                    // (drawn whole: as many as the line held, less one for "<n> more" if they didn't all fit)
-                    None => Some(if on_line >= total { total } else { on_line.saturating_sub(1).max(1) }),
-                    // (folded: "<n> more" pushed to a line of its own, one fewer)
-                    Some((_, n, _)) if n < total && on_line < n + 1 && n > 1 => Some(n - 1),
-                    Some((_, n, _)) => Some(n),
-                };
-                let changed = match next {
-                    None => all.remove(&fold_key).is_some(),
-                    Some(n) => all.insert(fold_key.clone(), (width, n, total)) != Some((width, n, total)),
-                };
-                if changed {
-                    window.on_next_frame(|window, _| window.refresh());
-                }
-            })
-            .relative()
-            .flex_1()
-            .child(field)
-            .children(list)
-            .into_any_element()
-    }
-
-    /// Return or Tab in an Access field: the offer picked (the first, once something's typed) added, the box emptied.
-    #[allow(clippy::too_many_arguments)]
-    fn access_take_pick(
-        &mut self,
-        (found, typed): (Vec<(String, String)>, String),
-        host: &HostChoice,
-        rule: &str,
-        keys: &[String],
-        chat: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let at = self.hp_mut().access_pick.filter(|i| *i < found.len()).or((!typed.is_empty()).then_some(0));
-        let Some((key, _)) = at.and_then(|i| found.get(i)) else { return false };
-        let key = key.clone();
-        if let Some(input) = self.hp_mut().access_text.clone() {
-            input.update(cx, |s, cx| s.set_value("", window, cx));
-        }
-        self.hp_mut().access_pick = None;
-        self.access_change(host, rule, ar::add(keys, &key), chat, cx);
-        true
-    }
-
-    /// A field's pills changed: drawn at once, sent (access_set; a chat's own for a chat's dialog).
-    fn access_change(
-        &mut self,
-        host: &HostChoice,
-        rule: &str,
-        keys: Vec<String>,
-        chat: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let value = ar::rule_of(&keys);
-        if chat {
-            self.hp_chat_access(rule, value, cx);
-            return;
-        }
-        if let Some(a) = self.hp_mut().access.iter_mut().find(|a| a.host.key == host.key) {
-            a.keys.insert(rule.to_owned(), keys);
-        }
-        self.access_set(host, ar::set_msg(rule, value), cx);
-        cx.notify();
-    }
-
 }
 
 impl<T: HostPagesHost> HostPagesOps for T {}

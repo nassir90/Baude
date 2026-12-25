@@ -1,133 +1,363 @@
 {
   "description": "The menu on a session row in the sessions sidebar, opened by right-click (press and hold on touch) at the pointer. Its items depend on whether the session is on this machine or on a host, its state, and whether it can be a Bot. A Bot row has the same menu.",
-  "apps": ["baude"],
-  "opens": ["right-click a session row (not the open unsaved chat, not a ghost)", "key F2 (Rename… only)"],
-  "copy": ["common", "trash", "new_session", "sidebar"],
-  "phone": {"does": "Opened by a long-press on a session or Bot row, at the finger; Move to Group's list opens in place of the items, with a back row first", "why": "Touch's right-click", "decided": "2026-11-21"},
+  "apps": [
+    "baude"
+  ],
+  "opens": [
+    "right-click a session row (not the open unsaved chat, not a ghost)",
+    "key F2 (Rename… only)"
+  ],
+  "copy": [
+    "common",
+    "trash",
+    "new_session",
+    "sidebar",
+    "operators",
+    "access"
+  ],
+  "phone": {
+    "does": "Opened by a long-press on a session or Bot row, at the finger; Move to Group's list opens in place of the items, with a back row first",
+    "why": "Touch's right-click",
+    "decided": "2026-11-21"
+  },
   "parts": [
     {
       "name": "Rename…",
       "shows": "\"Rename…\". Shown for every session except a gone host's. Opens the Rename dialog (RenameSession.dialog.json).",
-      "copy": ["common.rename"],
+      "copy": [
+        "common.rename"
+      ],
       "actions": [
-        {"by": "click", "does": "Opens Rename session / Rename Bot."},
-        {"by": "key F2", "does": "Same, on the focused or selected row."}
+        {
+          "by": "click",
+          "does": "Opens Rename session / Rename Bot."
+        },
+        {
+          "by": "key F2",
+          "does": "Same, on the focused or selected row."
+        }
       ]
     },
     {
       "name": "New session",
       "shows": "\"New session\", for any live chat (Bot or plain chat, on a live host or this machine): first in a Bot's menu, right after Rename… in a plain chat's. No dialog or form.",
-      "copy": ["sidebar.new_session", "new_session.host_refused"],
+      "copy": [
+        "sidebar.new_session",
+        "new_session.host_refused"
+      ],
       "actions": [
-        {"by": "click", "does": "Opens a blank chat for a new child chat under that chat, on its host, in its folder and group, on its model and effort, with the usual text box and header controls. It is nested under its parent (spawned_by) once its host has it, and is a draft till something is sent in it: left empty, it leaves nothing behind. A Bot's child inherits the Bot's memory and tools immediately while still blank; a plain chat's child has no bot_of. What is written in it goes only to that new chat, never to a plain one: the host starts the chat before its first message goes, and if the host doesn't start it the text stays in the box (on the phone the host starts the draft as it's opened, so nothing is written before it has) and \"<host> didn't start it: <why>\" is said in a toast. On the desktop the draft opens in the open window, its row \"New session\" is listed under its parent once something is typed without changing the parent's last-used time or reordering the sidebar until a prompt is actually sent, and the status line shows the parent's folder on its host, this machine or another. Until the chat is open, the text stays in the box, the send button is off, and the draft stays; leaving for another chat or a new one keeps the text in the box it goes to."}
+        {
+          "by": "click",
+          "does": "Opens a blank chat for a new child chat under that chat, on its host, in its folder and group, on its model and effort, with the usual text box and header controls. It is nested under its parent (spawned_by) once its host has it, and is a draft till something is sent in it: left empty, it leaves nothing behind. A Bot's child inherits the Bot's memory and tools immediately while still blank; a plain chat's child has no bot_of. What is written in it goes only to that new chat, never to a plain one: the host starts the chat before its first message goes, and if the host doesn't start it the text stays in the box (on the phone the host starts the draft as it's opened, so nothing is written before it has) and \"<host> didn't start it: <why>\" is said in a toast. On the desktop the draft opens in the open window, its row \"New session\" is listed under its parent once something is typed without changing the parent's last-used time or reordering the sidebar until a prompt is actually sent, and the status line shows the parent's folder on its host, this machine or another. Until the chat is open, the text stays in the box, the send button is off, and the draft stays; leaving for another chat or a new one keeps the text in the box it goes to."
+        }
       ],
       "decisions": [
-        {"said": "The agent that built New session added a setup dialog the owner hadn't asked for; New session should open a normal lazy draft, with no modal (paraphrased, relayed by the coordinator, the owner's own message not found by owner_said.py)", "rule": "A chat's New session opens a normal lazy draft for one of its child chats, on every app: no modal and no setup dialog; the host, model and folder are picked in the header like any new chat's, and the chat is made on its host only on the first send", "decided": "2026-11-28", "source": [{"relayed_by": "coordinator", "about": "nassir90/Baude#578"}]},
-        {"said": "(BaudeInternal#452, paraphrased) when a Bot's subscription runs out, a new session under it can't be started even with another subscription that has quota picked", "rule": "A child New session draft starts on the subscription its picker shows: the parent's own at first (shown picked), any other picked for it, or the CLI sign-in of another provider whose model is picked", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#452"}]},
-        {"said": "(BaudeInternal#439, paraphrased) typing into a new session under a Bot jumps the Bot to the top of the sidebar as most recently modified; show the new session under the Bot when typing, but do not update last-modified time or reorder the sidebar until a prompt is actually sent", "rule": "An unsaved child draft shown under its parent in the sidebar never updates its parent's last-used timestamp or reorders sidebar groups until a prompt is sent", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#439"}]},
-        {"said": "(BaudeInternal#463, paraphrased) should be able to manually start a new session under any chat even before promoting it to a Bot", "rule": "Every app offers New session in the row menu of any live chat (not only Bots), starting a nested child draft under it without requiring the parent to be promoted to a Bot first", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#463"}]}
+        {
+          "said": "The agent that built New session added a setup dialog the owner hadn't asked for; New session should open a normal lazy draft, with no modal (paraphrased, relayed by the coordinator, the owner's own message not found by owner_said.py)",
+          "rule": "A chat's New session opens a normal lazy draft for one of its child chats, on every app: no modal and no setup dialog; the host, model and folder are picked in the header like any new chat's, and the chat is made on its host only on the first send",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "relayed_by": "coordinator",
+              "about": "nassir90/Baude#578"
+            }
+          ]
+        },
+        {
+          "said": "(BaudeInternal#452, paraphrased) when a Bot's subscription runs out, a new session under it can't be started even with another subscription that has quota picked",
+          "rule": "A child New session draft starts on the subscription its picker shows: the parent's own at first (shown picked), any other picked for it, or the CLI sign-in of another provider whose model is picked",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#452"
+            }
+          ]
+        },
+        {
+          "said": "(BaudeInternal#439, paraphrased) typing into a new session under a Bot jumps the Bot to the top of the sidebar as most recently modified; show the new session under the Bot when typing, but do not update last-modified time or reorder the sidebar until a prompt is actually sent",
+          "rule": "An unsaved child draft shown under its parent in the sidebar never updates its parent's last-used timestamp or reorders sidebar groups until a prompt is sent",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#439"
+            }
+          ]
+        },
+        {
+          "said": "(BaudeInternal#463, paraphrased) should be able to manually start a new session under any chat even before promoting it to a Bot",
+          "rule": "Every app offers New session in the row menu of any live chat (not only Bots), starting a nested child draft under it without requiring the parent to be promoted to a Bot first",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#463"
+            }
+          ]
+        }
       ]
     },
     {
       "name": "Bot items",
       "shows": "Only for a top-level session on a host that is alive, supports Bots, and runs a model of Claude's, pi's or Codex's program (not a fork): either \"Promote…\" (a plain chat) or both \"Bot Settings…\" and \"Turn Back into a Chat\" (a Bot). They sit right after Rename…, before Move to Group.",
-      "copy": ["bot_settings.promote", "bot_settings.settings", "sidebar.unbot"],
-      "actions": [
-        {"by": "click Promote… / Bot Settings…", "does": "Opens the Promote / Bot Settings dialog (BotSettings.dialog.json)."},
-        {"by": "click Turn Back into a Chat", "does": "The host lists it as a plain chat again; its memory and picture stay on the host for if it is made a Bot again."}
+      "copy": [
+        "bot_settings.promote",
+        "bot_settings.settings",
+        "sidebar.unbot"
       ],
-      "decisions": [{"said": "Can a codex agent become a bot? … Yes", "rule": "Every app offers Promote…, Bot Settings… and Turn Back into a Chat on a Codex chat as on a Claude or pi one; a Codex Bot is told its name and memory, has Baude's chat tools and the mesh's tools, and may write its memory's folder without being asked", "decided": "2026-11-27", "source": [{"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message": "ceb54a99-30f3-4f30-9321-ef6ef10ed186"}, {"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message": "ec231658-1ba1-47f8-8a4f-3dbbeb9634b5"}]}]
+      "actions": [
+        {
+          "by": "click Promote… / Bot Settings…",
+          "does": "Opens the Promote / Bot Settings dialog (BotSettings.dialog.json)."
+        },
+        {
+          "by": "click Turn Back into a Chat",
+          "does": "The host lists it as a plain chat again; its memory and picture stay on the host for if it is made a Bot again."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "Can a codex agent become a bot? … Yes",
+          "rule": "Every app offers Promote…, Bot Settings… and Turn Back into a Chat on a Codex chat as on a Claude or pi one; a Codex Bot is told its name and memory, has Baude's chat tools and the mesh's tools, and may write its memory's folder without being asked",
+          "decided": "2026-11-27",
+          "source": [
+            {
+              "session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685",
+              "message": "ceb54a99-30f3-4f30-9321-ef6ef10ed186"
+            },
+            {
+              "session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685",
+              "message": "ec231658-1ba1-47f8-8a4f-3dbbeb9634b5"
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "Rotate",
       "shows": "\"Rotate\", for a Bot on a host that's up and takes rotate, whatever its model: right after Bot Settings… (before Turn Back into a Chat), or right after Rename… for a Bot that has no other Bot items. No confirmation, as Archive has none. Shown greyed out (disabled) while the Bot is working or waiting, as Archive is.",
-      "copy": ["sidebar.rotate", "trash.host_refused"],
+      "copy": [
+        "sidebar.rotate",
+        "trash.host_refused"
+      ],
       "actions": [
-        {"by": "click", "does": "Its host archives the Bot's conversation as a past thread named \"<Bot name> / <its title>\" (its date if it has no title), and the Bot carries on in a new, empty chat with a new agent. The Bot keeps its id, name, picture, memory, tasks and their runs, browser, rules and the chats it started, and its place in the list: it isn't moved up till something's said in its new chat. A window or phone with the Bot open shows the new, empty chat. The past thread is listed under Archived and found by a search (by the Bot's name or its title); opened, it is read-only, as every archived chat is; it isn't a Bot. A Bot at a turn, asking, running a command or agent in the background, or answering one of its tasks' asks is refused: \"<host> didn't rotate it: <why>\" in a toast."}
+        {
+          "by": "click",
+          "does": "Its host archives the Bot's conversation as a past thread named \"<Bot name> / <its title>\" (its date if it has no title), and the Bot carries on in a new, empty chat with a new agent. The Bot keeps its id, name, picture, memory, tasks and their runs, browser, rules and the chats it started, and its place in the list: it isn't moved up till something's said in its new chat. A window or phone with the Bot open shows the new, empty chat. The past thread is listed under Archived and found by a search (by the Bot's name or its title); opened, it is read-only, as every archived chat is; it isn't a Bot. A Bot at a turn, asking, running a command or agent in the background, or answering one of its tasks' asks is refused: \"<host> didn't rotate it: <why>\" in a toast."
+        }
       ],
       "decisions": [
-        {"said": "Once a Bot has committed its chat to memory, the owner wants to archive that chat and roll the Bot over to a fresh one with right-click → Rotate; the old threads stay searchable as Bot name / thread title (paraphrased)", "rule": "A Bot's row menu has Rotate, on every app: the Bot's conversation becomes an archived, read-only past thread named \"<Bot> / <title>\", findable by search and under Archived, and the Bot keeps everything else in a new, empty chat", "decided": "2026-11-27", "source": [{"issue": "BaudeInternal#276"}]},
-        {"said": "Rotating a Bot's chat shouldn't bring it to the top; the message sent right after it should (paraphrased)", "rule": "Rotate leaves the Bot where it was in the list, on every app: the Bot is listed as last used when its old conversation was; the first message said in its new chat moves it up, as any message does", "decided": "2026-11-27", "source": [{"issue": "BaudeInternal#297"}]},
-        {"said": "Rotate and Archive shouldn't be hidden while the agent is working; both should stay shown and be greyed out instead (paraphrased)", "rule": "Every app keeps Rotate and Archive visible in a session's row menu while the agent is working or waiting, disabled (greyed out) rather than hidden", "decided": "2026-11-28", "source": [{"issue": "BaudeInternal#325"}]}
+        {
+          "said": "Once a Bot has committed its chat to memory, the owner wants to archive that chat and roll the Bot over to a fresh one with right-click → Rotate; the old threads stay searchable as Bot name / thread title (paraphrased)",
+          "rule": "A Bot's row menu has Rotate, on every app: the Bot's conversation becomes an archived, read-only past thread named \"<Bot> / <title>\", findable by search and under Archived, and the Bot keeps everything else in a new, empty chat",
+          "decided": "2026-11-27",
+          "source": [
+            {
+              "issue": "BaudeInternal#276"
+            }
+          ]
+        },
+        {
+          "said": "Rotating a Bot's chat shouldn't bring it to the top; the message sent right after it should (paraphrased)",
+          "rule": "Rotate leaves the Bot where it was in the list, on every app: the Bot is listed as last used when its old conversation was; the first message said in its new chat moves it up, as any message does",
+          "decided": "2026-11-27",
+          "source": [
+            {
+              "issue": "BaudeInternal#297"
+            }
+          ]
+        },
+        {
+          "said": "Rotate and Archive shouldn't be hidden while the agent is working; both should stay shown and be greyed out instead (paraphrased)",
+          "rule": "Every app keeps Rotate and Archive visible in a session's row menu while the agent is working or waiting, disabled (greyed out) rather than hidden",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "issue": "BaudeInternal#325"
+            }
+          ]
+        }
       ]
     },
     {
       "name": "Move to Group",
       "shows": "A submenu, for any chat (this machine's or a host's), after Rename… and any Bot items (first if there is no Rename…). Lists each group by name (those made, those chats are put in, and those hosts' sessions were started in), alphabetical, the chat's own ticked; then \"No Group\"; then, in a separate section, \"New Group…\".",
-      "copy": ["sidebar.move_to_group", "sidebar.no_group_item", "sidebar.new_group_ellipsis"],
+      "copy": [
+        "sidebar.move_to_group",
+        "sidebar.no_group_item",
+        "sidebar.new_group_ellipsis"
+      ],
       "actions": [
-        {"by": "click a group or No Group", "does": "Puts the chat in that group (or none); the list and the ⋮ → Groups list refresh. Undo is not offered."},
-        {"by": "click New Group…", "does": "Asks for a name (GroupName.dialog.json); the group is made and this chat moved into it."}
+        {
+          "by": "click a group or No Group",
+          "does": "Puts the chat in that group (or none); the list and the ⋮ → Groups list refresh. Undo is not offered."
+        },
+        {
+          "by": "click New Group…",
+          "does": "Asks for a name (GroupName.dialog.json); the group is made and this chat moved into it."
+        }
       ]
     },
     {
       "name": "Archive / Unarchive",
       "shows": "\"Archive\" for a normal session, \"Unarchive\" for one that is already archived (here, in Claude Desktop, or on its host). While a session is at a turn (working or waiting), Archive stays shown greyed out (disabled), with Stop offered after it for a host session. For a session of this machine's own: archived only in Baude's settings, listed under Archived. On a host: archived there, for every app.",
-      "copy": ["sidebar.archive", "sidebar.unarchive"],
+      "copy": [
+        "sidebar.archive",
+        "sidebar.unarchive"
+      ],
       "actions": [
-        {"by": "click", "does": "Moves it to the Archived group (or back). An archived chat is read-only, its text box gone, until it's unarchived (MenuActions, Read-only session). A host that refuses says \"<host> didn't archive it: <why>\" / \"…didn't unarchive it: <why>\" in a toast."}
+        {
+          "by": "click",
+          "does": "Moves it to the Archived group (or back). An archived chat is read-only, its text box gone, until it's unarchived (MenuActions, Read-only session). A host that refuses says \"<host> didn't archive it: <why>\" / \"…didn't unarchive it: <why>\" in a toast."
+        }
       ],
       "decisions": [
-        {"said": "Rotate and Archive shouldn't be hidden while the agent is working; both should stay shown and be greyed out instead (paraphrased)", "rule": "Every app keeps Rotate and Archive visible in a session's row menu while the agent is working or waiting, disabled (greyed out) rather than hidden", "decided": "2026-11-28", "source": [{"issue": "BaudeInternal#325"}]}
+        {
+          "said": "Rotate and Archive shouldn't be hidden while the agent is working; both should stay shown and be greyed out instead (paraphrased)",
+          "rule": "Every app keeps Rotate and Archive visible in a session's row menu while the agent is working or waiting, disabled (greyed out) rather than hidden",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "issue": "BaudeInternal#325"
+            }
+          ]
+        }
       ]
     },
     {
       "name": "Stop",
       "shows": "Only for a session on a host that is working or waiting (and not gone): \"Stop\".",
-      "copy": ["common.stop"],
+      "copy": [
+        "common.stop"
+      ],
       "actions": [
-        {"by": "click", "does": "Stops its claude (its host keeps the session to carry on with)."}
+        {
+          "by": "click",
+          "does": "Stops its claude (its host keeps the session to carry on with)."
+        }
       ]
     },
     {
-      "name": "Access…",
-      "shows": "\"Access…\", for a chat on a host that's up, just before Move to Trash…; not for a Claude Desktop chat the host only lists (taken_up false), which goes by the host's rule. Opens Chat Access (ChatAccess.dialog.json).",
-      "copy": ["access.title"],
-      "actions": [{"by": "click", "does": "Opens Chat Access."}],
-      "decisions": [{"said": "Individual chats should have override policies for agent management (paraphrased)", "rule": "A host chat's row menu has Access…, before Move to Trash…, on every app", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#231"}]}]
+      "name": "Share…",
+      "shows": "Opens the chat's Share dialog (ChatAccess.dialog). The items a chat's shared level doesn't allow aren't in the menu.",
+      "copy": [
+        "file_view.share"
+      ]
     },
     {
       "name": "Move to Trash…",
       "shows": "\"Move to Trash…\" Opens the confirmation (MoveToTrash.dialog.json). Not shown for a session on a gone host (see Delete).",
-      "copy": ["trash.move"],
+      "copy": [
+        "trash.move"
+      ],
       "actions": [
-        {"by": "click", "does": "Opens Move “<title>” to the trash?"}
+        {
+          "by": "click",
+          "does": "Opens Move “<title>” to the trash?"
+        }
       ]
     },
     {
       "name": "Delete",
       "shows": "Only for a session whose host is gone (dead) or not alive: the sole item: \"Delete\". Its transcript is the host's, so it's only hidden from the list until it shows up again (used since, at a turn, or its host back); Archive keeps a session out for good.",
-      "copy": ["common.delete"],
+      "copy": [
+        "common.delete"
+      ],
       "actions": [
-        {"by": "click", "does": "The session is hidden from the list; if it's the open chat, a new session opens in its place."}
+        {
+          "by": "click",
+          "does": "The session is hidden from the list; if it's the open chat, a new session opens in its place."
+        }
       ]
     }
   ],
   "decisions": [
-    {"said": "Bot Settings, Rename and the other right-click actions on the sidebar's rows seemed broken (paraphrased)", "rule": "What a row's menu does shows in its row as soon as the host answers (a Bot made, renamed, its picture changed, or a chat again included), and the list isn't rebuilt while a row's menu is open, so the menu stays open while any chat on any host changes", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#272"}]},
-    {"said": "Right-click menus jitter and sometimes close as the button comes up; they should show on the press and go on the release (paraphrased)", "rule": "A row's menu opens as the right button goes down and stays open as it comes up; held and let go over an item, that item is chosen", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#273"}]},
-    {"said": "(BaudeInternal#495, paraphrased) right-click a chat, then A should archive it and R rename it", "rule": "Every desktop right-click menu (widgets.key_menu, in Baude and Record) gives each item a key pressed alone while it's open: the first letter of its label no item above it took, else of a later word, else any free letter of it (Rename R, Archive A, Move to Trash T past Move to Group's M).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#495"}]},
+    {
+      "said": "Bot Settings, Rename and the other right-click actions on the sidebar's rows seemed broken (paraphrased)",
+      "rule": "What a row's menu does shows in its row as soon as the host answers (a Bot made, renamed, its picture changed, or a chat again included), and the list isn't rebuilt while a row's menu is open, so the menu stays open while any chat on any host changes",
+      "decided": "2026-11-26",
+      "source": [
+        {
+          "issue": "BaudeInternal#272"
+        }
+      ]
+    },
+    {
+      "said": "Right-click menus jitter and sometimes close as the button comes up; they should show on the press and go on the release (paraphrased)",
+      "rule": "A row's menu opens as the right button goes down and stays open as it comes up; held and let go over an item, that item is chosen",
+      "decided": "2026-11-26",
+      "source": [
+        {
+          "issue": "BaudeInternal#273"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#495, paraphrased) right-click a chat, then A should archive it and R rename it",
+      "rule": "Every desktop right-click menu (widgets.key_menu, in Baude and Record) gives each item a key pressed alone while it's open: the first letter of its label no item above it took, else of a later word, else any free letter of it (Rename R, Archive A, Move to Trash T past Move to Group's M).",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#495"
+        }
+      ]
+    },
     {
       "said": "(BaudeInternal#451, paraphrased) \"Make Bot\" is going to be called \"Promote\" from here on",
       "rule": "A chat's menu item that makes it a Bot, its dialog's heading and its button say Promote (bot_settings.promote), on desktop and the phone; its opposite stays Demote.",
       "decided": "2026-12-04",
-      "source": [{"issue": "BaudeInternal#451"}]
+      "source": [
+        {
+          "issue": "BaudeInternal#451"
+        }
+      ]
     },
     {
       "said": "(BaudeInternal#451, paraphrased) sub-Bots: a Bot's chat promoted under it, with a name, rotation and demotion; \"Promote to sub-bot\" should just be \"Promote\"; the sub-Bot's picture shaded; no Demote on a plain chat for now",
       "rule": "A Bot's chat (desktop and phone) offers Promote, as a top-level chat does: it becomes a sub-Bot, listed under its Bot with its picture (shaded, as a Bot's) and name at a chat row's height, its own chats under it; it has a Bot's menu (Rotate, Demote), is told its own memory and its Bot's, and is never auto-archived as a Bot's finished chat is. A plain chat has no Demote.",
       "decided": "2026-12-04",
-      "source": [{"issue": "BaudeInternal#451"}]
+      "source": [
+        {
+          "issue": "BaudeInternal#451"
+        }
+      ]
     }
   ],
   "states": [
-    {"name": "this machine's session (plain)", "shows": "Rename…, New session, Move to Group ▸, Archive (or Unarchive), Move to Trash…."},
-    {"name": "host session, idle", "shows": "Plain chat: Rename…, New session, [Promote…], Move to Group ▸, Archive, Access…, Move to Trash…. Bot: New session, Bot Settings…, Edit ▸, Turn Back into a Chat; Demote, Rotate; Move to Group ▸, Access…; Archive, Move to Trash…."},
-    {"name": "host session, working or waiting", "shows": "Same as idle, with Archive and Rotate greyed out and Stop offered."},
-    {"name": "host session, host gone", "shows": "Move to Group ▸, Delete. (Rename… and New session are absent.)"},
-    {"name": "host session, deactivated", "shows": "As gone: Move to Group ▸, Delete."}
+    {
+      "name": "this machine's session (plain)",
+      "shows": "Rename…, New session, Move to Group ▸, Archive (or Unarchive), Move to Trash…."
+    },
+    {
+      "name": "host session, idle",
+      "shows": "Plain chat: Rename…, New session, [Promote…], Move to Group ▸, Archive, Access…, Move to Trash…. Bot: New session, Bot Settings…, Edit ▸, Turn Back into a Chat; Demote, Rotate; Move to Group ▸, Access…; Archive, Move to Trash…."
+    },
+    {
+      "name": "host session, working or waiting",
+      "shows": "Same as idle, with Archive and Rotate greyed out and Stop offered."
+    },
+    {
+      "name": "host session, host gone",
+      "shows": "Move to Group ▸, Delete. (Rename… and New session are absent.)"
+    },
+    {
+      "name": "host session, deactivated",
+      "shows": "As gone: Move to Group ▸, Delete."
+    }
   ],
   "removed": [
-    {"name": "Give Mesh Tools / Remove Mesh Tools", "apps": ["baude", "phone"], "why": "Mesh tools are not handed to chats one by one: a Bot has them and Meta has them, always, and no other chat does", "decided": "2026-11-22", "source": [{"session": "f24332de-9555-4279-8489-ffa7dbcf54c9", "message": "30af64bb-6804-4040-984b-d3fd2a444e53"}]}
+    {
+      "name": "Give Mesh Tools / Remove Mesh Tools",
+      "apps": [
+        "baude",
+        "phone"
+      ],
+      "why": "Mesh tools are not handed to chats one by one: a Bot has them and Meta has them, always, and no other chat does",
+      "decided": "2026-11-22",
+      "source": [
+        {
+          "session": "f24332de-9555-4279-8489-ffa7dbcf54c9",
+          "message": "30af64bb-6804-4040-984b-d3fd2a444e53"
+        }
+      ]
+    }
   ]
 }

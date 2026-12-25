@@ -132,6 +132,17 @@ impl Shell {
         if self.no_send() || self.read_only().0 { return; }
         let owner = self.box_key();
         let raw = self.composer.read(cx).value().to_string();
+        // (shared with me to ask: a copy of the chat's asked, on the side; nothing enters the chat)
+        if !self.may_write() {
+            let question = client_core::markdown_box::to_markdown(&raw);
+            let question = client_core::side_panel::side_questions::btw(&question).flatten().unwrap_or(question);
+            if !question.trim().is_empty() {
+                self.empty_box(window, cx);
+                side_panel::side_questions::ask(self, question.trim(), cx);
+                self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+            }
+            return;
+        }
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
         let text = client_core::markdown_box::to_markdown(&raw);
         let speaking = self.voice.dictating_into(owner.as_ref(), false);

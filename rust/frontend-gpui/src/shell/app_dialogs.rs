@@ -8,7 +8,7 @@ use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docke
 use std::{sync::Arc, time::Duration};
 
 use client_core::{
-    access_rules as ar, bot_settings,
+    bot_settings,
     copy::say,
     feedback, host_filter, restart,
     transcript_report,
@@ -60,13 +60,12 @@ impl Shell {
                 Overlay::Feedback => frontend_gpui::feedback_ui::dialog(self, look, cx),
                 Overlay::MarkRegions => frontend_gpui::feedback_ui::regions(self, look, cx),
                 Overlay::BotSettings { .. } => self.bot_view(i, look, cx),
-                Overlay::ChatAccess { .. } => self.chat_access_view(i, look, cx),
                 Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_dialog_view(self, look, cx).unwrap_or_else(|| div().into_any_element()),
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::Circumvent { .. } => self.circumvent_view(i, look, cx),
                 Overlay::Bookmark(_) => self.bookmark_view(i, look, cx),
                 Overlay::Update(..) => self.update_dialog_view(i, look, window, cx),
-                Overlay::GroupEditor => frontend_gpui::host_pages::HostPagesOps::group_view(self, look, cx).unwrap_or_else(|| div().into_any_element()),
+                Overlay::Operators => frontend_gpui::operators_ui::OperatorsOps::operators_dialog(self, look, cx).unwrap_or_else(|| div().into_any_element()),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::RenameGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
                 Overlay::HostFolder { .. } => self.host_folder_view(i, look, cx),
@@ -678,9 +677,27 @@ impl Shell {
         );
     }
 
+    /// What I may do with the open chat, as its host shares it with me.
+    pub(super) fn shared(&self) -> client_core::access::Shared {
+        self.current().map_or(client_core::access::Shared::Write, client_core::access::can)
+    }
+
+    /// Whether the open chat's host lets me read its files (this machine's own, with no chat open).
+    pub(super) fn reads_host(&self) -> bool {
+        use client_core::access::{Level, has};
+        self.view.selected_chat.as_ref().is_none_or(|item| self.network.read(|app| has(app, &item.host, Level::HostRead)))
+    }
+
+    pub(super) fn may_write(&self) -> bool {
+        self.shared() == client_core::access::Shared::Write
+    }
+
     /// Whether read-only is on and whether the host requires it (archive or active Desktop writer).
     pub(super) fn read_only(&self) -> (bool, bool) {
         if client_core::main_menu::active_elsewhere(self.current()) {
+            return (true, true);
+        }
+        if self.shared() == client_core::access::Shared::Read {
             return (true, true);
         }
         let Some(item) = self.view.selected_chat.clone() else {
@@ -881,94 +898,6 @@ impl Shell {
             Some(extra.into_any_element()),
             responses,
             400.,
-            look,
-        )
-        .into_any_element()
-    }
-
-    pub(super) fn open_chat_access(
-        &mut self,
-        host: &str,
-        session: &str,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.area.pages.access_text.is_none() {
-            self.area.pages.access_text = Some(self.input("", "", window, cx));
-        }
-        let request = std::sync::Arc::new(());
-        self.area.overlays.push(Overlay::ChatAccess {
-            request: request.clone(),
-            host: host.to_owned(),
-            session: session.to_owned(),
-            title: title.to_owned(),
-            state: None,
-        });
-        self.call_host::<_, client_core::wire::types::AccessReply>(
-            host,
-            ar::chat_msg(session),
-            cx,
-            move |this, reply, cx| {
-                this.chat_access_took(&request, reply.map(|r| ar::state_from_access(&r)), cx)
-            },
-        );
-        cx.notify();
-    }
-
-    fn chat_access_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Overlay::ChatAccess {
-            host, title, state, ..
-        } = &self.area.overlays[i]
-        else {
-            return div().into_any_element();
-        };
-        let (host_key, title, state) = (host.clone(), title.clone(), state.clone());
-        let host = host_filter::HostChoice {
-            key: host_key.clone(),
-            remote: host_key.clone(),
-            name: String::new(),
-            alive: true,
-        };
-        let mut lines = kit::column().gap(px(4.)).child(
-            div()
-                .font_weight(gpui::FontWeight::BOLD)
-                .child(ar::named("manage")),
-        );
-        if let Some(state) = &state {
-            for rule in ar::rules_of("manage") {
-                let keys = state.keys(&rule, true);
-                let field = self.access_field(&host, &rule, &keys, state, true, look, cx);
-                lines = lines.child(
-                    kit::row()
-                        .gap(px(8.))
-                        .child(div().w(px(48.)).text_color(look.dim).child(ar::side(&rule)))
-                        .child(field),
-                );
-            }
-        }
-        let responses = vec![
-            kit::response(
-                "chat-access-close",
-                say("common.close", &[]),
-                Response::Plain,
-            )
-            .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                this.area.pages.access_typing = None;
-                this.close_overlay(cx);
-            }))
-            .into_any_element(),
-        ];
-        kit::alert(
-            "chat-access",
-            say("access.chat_access", &[]),
-            Some(title.into()),
-            Some(
-                kit::boxed(vec![lines.px(px(12.)).py(px(8.)).into_any_element()], look)
-                    .into_any_element(),
-            ),
-            responses,
-            420.,
             look,
         )
         .into_any_element()
@@ -1449,7 +1378,25 @@ impl Shell {
             }
             // (trash:<id>: Move to Trash asked of a chat of this host's)
             "trash" => self.ask_trash(client_core::state::HostItem { host, id: arg.unwrap_or_default() }, "", cx),
-            "chat-access" => {
+            // (access-try:<operator>:<level>: Settings → Access, that level picked for them on this machine's host and
+            // not applied: what it would do)
+            "access-try" => {
+                use client_core::access::{Level, Wanted, Who};
+                use frontend_gpui::operators_ui::{OperatorsOps as _, Place};
+                let Some((who, level)) = arg.as_deref().and_then(|a| a.split_once(':')).map(|(w, l)| (w.to_owned(), Level::of(l))) else { return };
+                self.open_settings(Some("access"), window, cx);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(host) = this.area.pages.operators.listed.first().cloned() {
+                            this.access_try(&Place::Host(host), Wanted::Level { who: Who::Operator(who), level }, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            // (share:<id>: a chat's Share)
+            "share" => {
                 let id = arg.unwrap_or_default();
                 let title = self
                     .network
@@ -1469,7 +1416,7 @@ impl Shell {
                             .map(str::to_owned)
                     })
                     .unwrap_or_default();
-                self.open_chat_access(&host, &id, &title, window, cx);
+                frontend_gpui::operators_ui::OperatorsOps::open_share(self, client_core::state::HostItem { host, id }, &title, cx);
             }
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →

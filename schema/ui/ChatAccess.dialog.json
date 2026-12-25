@@ -1,98 +1,83 @@
 {
-  "description": "A chat's Access…: its own rules for who in the mesh may read it (list, attach, read its transcript and folder) and write it (send to it, answer it, stop, rename, archive, delete it), which go before its host's Agent Management rules. Title \"Chat Access\", the chat's title (a Bot's name) under it.",
+  "description": "A chat's or a Bot's Share…: who it's shared with and how far (Read, Ask, Write), beyond what its host lets them do, whether only they may see it, and what its agent may do. Title \"Share…\", the chat's title (a Bot's name) under it.",
   "apps": [
     "baude",
     "phone"
   ],
   "opens": [
-    "session row right-click → Access… (a chat on a host that's up)",
-    "phone: session row long-press → Access…"
+    "session row right-click → Share…",
+    "phone: session row long-press → Share…"
   ],
   "code": [
-    "Access.kt:ChatAccess",
-    "SessionMenu.kt:SessionMenu"
+    "operators_ui.rs:OperatorsOps"
   ],
   "copy": [
     "access",
+    "file_view",
     "common"
   ],
   "parts": [
     {
-      "name": "Agent Management row",
-      "shows": "The capability's row as Settings → Access has it, its name over two lines, Read and Write, each with its email-To-style field. While the chat has no rule of its own for a side, that field holds one accent pill \"Same as Host\" (the server icon). The field's list offers Same as Host first, then Everybody, then the members.",
+      "name": "Shared with",
+      "shows": "A row for each person it's shared with: picture, name, and Read, Ask or Write as a drop-down, each with what it means under it, then Remove. Add an Operator offers everyone else the host knows, and Every operator invited here. A pick is tried first, as Settings → Access's.",
       "copy": [
-        "access.manage",
-        "access.same_as_host",
-        "access.everybody",
-        "access.nobody",
-        "access.no_members",
-        "access.read",
-        "access.write",
-        "access.n_more"
-      ],
-      "actions": [
-        {
-          "by": "add or take out a pill (as Settings' fields)",
-          "does": "Sends access_set {session, capability: manage_read or manage_write, rule} at once: Same as Host added sends rule null, the host's rule again, in place of every pill; Everybody or a member added gives the chat its own rule for that side in place of Same as Host; taking out the last pill (Same as Host too) is Nobody. The host keeps the sides together as Settings' are."
-        }
+        "access.share_read",
+        "access.share_ask",
+        "access.share_write",
+        "access.share_means_read",
+        "access.share_means_ask",
+        "access.share_means_write",
+        "access.add_operator",
+        "access.every_operator"
       ],
       "decisions": [
         {
-          "said": "Existing agent management, with individual chats able to override the policy (paraphrased)",
-          "rule": "Every app that lists a host's chats with a row menu offers Access… on a chat, setting that chat's own manage rule, kept by its host and enforced there",
-          "decided": "2026-11-26",
+          "said": "sharing individual chats … sharing bots … to varying degrees (paraphrased)",
+          "rule": "Every app shares a chat or a Bot with an operator to read, to ask a copy of it questions, or to write to it",
+          "decided": "2026-12-25",
           "source": [
             {
-              "issue": "BaudeInternal#231"
-            }
-          ]
-        },
-        {
-          "said": "Each capability showing two dropdowns is odd; who may should be read off a group-like list (paraphrased)",
-          "rule": "A chat's own access rule is the same one control as the host's: Same as Host is a check above the members' checklist, not a dropdown entry",
-          "decided": "2026-11-26",
-          "source": [
-            {
-              "issue": "BaudeInternal#238"
-            }
-          ]
-        },
-        {
-          "said": "Access policies should be split into read and write where that applies (paraphrased)",
-          "rule": "A chat's own Agent Management rules are split as the host's are: Read and Write, each Same as Host or its own",
-          "decided": "2026-11-26",
-          "source": [
-            {
-              "issue": "BaudeInternal#246"
-            }
-          ]
-        },
-        {
-          "said": "For now none of these look that nice. id say we just stick with something like email \"to \" lists where you get a nice drop-down, auto complete combined with pills-likes for added hosts and an \"N more\" suffix.",
-          "rule": "A chat's own access rules use the same To-style fields as Settings → Access; Same as Host is a pill, offered first in the list, in place of the others",
-          "decided": "2026-11-27",
-          "source": [
-            {
-              "session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685",
-              "message": "a0907a25-207a-43de-b530-25de510ac3ea"
-            },
-            {
-              "issue": "BaudeInternal#310"
+              "doc": "docs/operators-design.md"
             }
           ]
         }
       ]
     },
     {
+      "name": "What writing lends",
+      "shows": "While anybody may write to it, a dim line: with no sandbox, that it's Host Write on that host; in a sandbox, that its agent does for them what it may do for its owner.",
+      "copy": [
+        "access.lends_host",
+        "access.lends_sandbox"
+      ]
+    },
+    {
+      "name": "Only people it's shared with",
+      "shows": "A switch: on, a level on the host doesn't open it.",
+      "copy": [
+        "access.only_shared",
+        "access.only_shared_note"
+      ]
+    },
+    {
+      "name": "Agent Profile",
+      "shows": "The profile its agent has, to pick another of the host's; under it, dim, how it's really contained now, as its program says (why on hover).",
+      "copy": [
+        "access.profile",
+        "access.sandbox_on",
+        "access.sandbox_off",
+        "access.sandbox_unknown"
+      ]
+    },
+    {
       "name": "Close",
-      "shows": "\"Close\": the dialog has nothing to save, each change is sent as it is made.",
+      "shows": "\"Close\".",
       "copy": [
         "common.close"
       ]
     }
   ],
   "scenes": [
-    "40h-chat-access",
-    "40h-chat-access-open"
+    "share"
   ]
 }

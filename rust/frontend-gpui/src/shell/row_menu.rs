@@ -131,7 +131,7 @@ impl Shell {
             RowAction::NewGroup => self.ask_new_group(Some(item.id.clone()), window, cx),
             RowAction::Access => {
                 let title = f.bot.clone().unwrap_or_else(|| f.title.clone());
-                self.open_chat_access(&item.host, &item.id, &title, window, cx);
+                frontend_gpui::operators_ui::OperatorsOps::open_share(self, item, &title, cx);
             }
             RowAction::Stop => self.host_does(item, "stop", cx, |c, id| async move { c.stop_chat(&id).await }),
             RowAction::Persist => self.host_does(item, "persist", cx, |c, id| async move { c.persist_chat(&id).await }),

@@ -539,16 +539,16 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val call = Voice.call?.takeIf { it.chat === chat }
             var spill by remember { mutableIntStateOf(0) }
             // (two places, whatever voice is doing: the microphone is on the right while it's on, as the desktop's, and
-            // what there is to send or stop takes the ＋'s place, there being no Enter to send with)
+            // what there is to send or stop takes the ＋'s place, there being no Enter to send with; a box with no ＋ has the
+            // one, its microphone stopped before it's sent)
             @Composable fun actions() {
                 val empty = text.isBlank() && files.isEmpty()
                 val stopping = busy && stop != null && empty
                 val own = LocalSkin.current?.send
                 val sendInk = if (stopping) c.destructive else own?.ink ?: c.fg
                 val sendFill = if (stopping) c.destructive.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f)
-                val on = dictation != null || call != null
-                BoxButtons(if (attach || on) 2 else 1, { spill = it }) {
-                    if (dictation != null || (call != null && (stopping || !empty)))
+                BoxButtons(if (attach) 2 else 1, { spill = it }) {
+                    if (attach && (dictation != null || (call != null && (stopping || !empty))))
                         BoxButton(if (stopping) Adwaita.MediaPlaybackStop else Adwaita.Return,
                             if (stopping) Wording.Composer.stop else Wording.Common.send, sendInk, sendFill,
                             enabled = stopping || (sendable && !empty),

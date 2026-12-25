@@ -78,6 +78,8 @@ mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
 #[cfg(feature = "snapshot")]
+mod names_scene;
+#[cfg(feature = "snapshot")]
 mod stream_scene;
 #[cfg(feature = "snapshot")]
 mod notes_scene;
@@ -625,6 +627,8 @@ struct Shell {
     /// ⌘⇧F open (transcript_search.rs).
     transcript_search: Option<transcript_search::TranscriptSearch>,
     at_list: Option<palette::AtList>,
+    /// The open chat's folder's names, as @ and ⌘K list them.
+    folder_names: client_core::folder_names::FolderNames,
     /// The / list over the box (palette::SlashList).
     slash_list: Option<palette::SlashList>,
     at_last: Option<(String, usize)>,
@@ -1216,6 +1220,7 @@ impl Shell {
             palette: None,
             transcript_search: None,
             at_list: None,
+            folder_names: Default::default(),
             slash_list: None,
             at_last: None,
             scene_palette: launch.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))).map(str::to_owned),
@@ -1543,6 +1548,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
             shell.scene_new_host(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(step) = launch.scene.iter().find_map(|s| s.strip_prefix("names:")) {
+            shell.scene_names(step.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(steps) = launch.scene.iter().find_map(|s| s.strip_prefix("notes:")) {

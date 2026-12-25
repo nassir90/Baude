@@ -8,7 +8,10 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde_json::Value;
+
+use crate::given::{self, Each, Lenient};
 
 const SERVICE: &str = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
 const BUCKETS: [(&str, &str); 4] = [
@@ -202,7 +205,87 @@ fn servers(home: &str) -> Vec<(u16, Option<String>)> {
 enum Summary {
     Tls,
     Failed,
-    Body(Option<Value>),
+    Body(Option<Quota>),
+}
+
+/// What the language server answers: the summary, or one within response, summary or both.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Answer {
+    response: Lenient<Option<Box<Answer>>>,
+    summary: Lenient<Option<Box<Answer>>>,
+    #[serde(flatten)]
+    quota: Quota,
+}
+
+impl Answer {
+    /// Its summary: what's in response, and in that (or in it) summary, where they're there.
+    fn quota(self) -> Quota {
+        let inner = match self.response.0 {
+            Some(response) => *response,
+            None => self,
+        };
+        match inner.summary.0 {
+            Some(summary) => summary.quota,
+            None => inner.quota,
+        }
+    }
+}
+
+/// An account's quota, as Google's own answer has it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Quota {
+    groups: Lenient<Option<Each<Group>>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Group {
+    buckets: Each<Bucket>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Bucket {
+    #[serde(deserialize_with = "given::string")]
+    bucket_id: Option<String>,
+    /// Some(None): said, but not as a number (none: left out).
+    #[serde(deserialize_with = "said_number")]
+    remaining_fraction: Option<Option<f64>>,
+    remaining: Lenient<Remaining>,
+    // (a time in any of the ways one's said: read by reset_time)
+    reset_time: Value,
+    #[serde(deserialize_with = "given::truthy")]
+    disabled: bool,
+}
+
+/// What's left, said the other way: a field of its own, or a named case and its value.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Remaining {
+    #[serde(deserialize_with = "given::number")]
+    remaining_fraction: Option<f64>,
+    #[serde(deserialize_with = "given::string")]
+    case: Option<String>,
+    #[serde(deserialize_with = "given::number")]
+    value: Option<f64>,
+}
+
+fn said_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
+    given::number(d).map(Some)
+}
+
+impl Bucket {
+    /// The share of it that's left.
+    fn left(&self) -> Option<f64> {
+        let within = &self.remaining.0;
+        let named = || within.value.filter(|_| within.case.as_deref() == Some("remainingFraction"));
+        self.remaining_fraction.flatten().or(within.remaining_fraction).or_else(named).or_else(|| {
+            // (proto3 JSON leaves out a numeric zero, an exhausted bucket's included)
+            (self.remaining_fraction.is_none() && crate::state::truthy(&self.reset_time)).then_some(0.0)
+        })
+    }
 }
 
 fn summary(port: u16, csrf: Option<&str>, secure: bool, force: bool, timeout: Duration) -> Summary {
@@ -247,67 +330,21 @@ fn summary(port: u16, csrf: Option<&str>, secure: bool, force: bool, timeout: Du
     let Ok(bytes) = resp.body_mut().with_config().limit(4 << 20).read_to_vec() else {
         return Summary::Failed;
     };
-    let Ok(mut body) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(answer) = given::parse::<Answer>(&bytes) else {
         return Summary::Failed;
     };
-    for key in ["response", "summary"] {
-        if body[key].is_object() {
-            body = body[key].clone();
-        }
-    }
-    Summary::Body(body["groups"].is_array().then_some(body))
+    Summary::Body(Some(answer.quota()).filter(|q| q.groups.0.is_some()))
 }
 
 /// The quota buckets a summary says, as [(key, percent used, resets)], in BUCKETS' order; None for none.
-/// (any JSON: Google's quota answer, read here)
-pub(crate) fn parse_buckets(body: &Value) -> Option<Vec<baude_accounts::Limit>> {
-    let groups = body["groups"].as_array()?;
+fn parse_buckets(body: &Quota) -> Option<Vec<baude_accounts::Limit>> {
     let mut found: HashMap<&str, baude_accounts::Limit> = HashMap::new();
-    for group in groups.iter().filter(|g| g.is_object()) {
-        for bucket in group["buckets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b.is_object())
-        {
-            let key = BUCKETS
-                .iter()
-                .find(|(id, _)| bucket["bucketId"] == *id)
-                .map(|(_, k)| *k);
-            let mut fraction = bucket
-                .get("remainingFraction")
-                .cloned()
-                .unwrap_or(Value::Null);
-            let remaining = &bucket["remaining"];
-            if fraction.is_null() && remaining.is_object() {
-                fraction = remaining
-                    .get("remainingFraction")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                if fraction.is_null() && remaining["case"] == "remainingFraction" {
-                    fraction = remaining.get("value").cloned().unwrap_or(Value::Null);
-                }
-            }
-            if fraction.is_null()
-                && bucket.get("remainingFraction").is_none()
-                && crate::state::truthy(&bucket["resetTime"])
-            {
-                fraction = json!(0); // (proto3 JSON leaves out a numeric zero, an exhausted bucket's included)
-            }
-            if let (Some(key), Some(f)) = (key, fraction.as_f64().filter(|_| fraction.is_number()))
-                && (0.0..=1.0).contains(&f)
-                && !crate::state::truthy(&bucket["disabled"])
-            {
-                let used: f64 = format!("{:.1}", (1.0 - f) * 100.0).parse().unwrap_or(0.0);
-                found.insert(
-                    key,
-                    (
-                        key.to_owned(),
-                        used,
-                        baude_accounts::reset_time(&bucket["resetTime"]),
-                    ),
-                );
-            }
+    for bucket in body.groups.0.iter().flat_map(|g| &g.0).flat_map(|g| &g.buckets.0).filter(|b| !b.disabled) {
+        let id = bucket.bucket_id.as_deref();
+        let key = BUCKETS.iter().find(|(name, _)| id == Some(name)).map(|(_, k)| *k);
+        if let (Some(key), Some(left)) = (key, bucket.left().filter(|f| (0.0..=1.0).contains(f))) {
+            let used: f64 = format!("{:.1}", (1.0 - left) * 100.0).parse().unwrap_or(0.0);
+            found.insert(key, (key.to_owned(), used, baude_accounts::reset_time(&bucket.reset_time)));
         }
     }
     if found.is_empty() {
@@ -349,6 +386,47 @@ fn query(servers: &[(u16, Option<String>)]) -> Option<Vec<baude_accounts::Limit>
     None
 }
 
+/// A request to agy over its ACP (JSON-RPC, a line each).
+#[derive(Serialize)]
+struct Rpc<P> {
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'static str,
+    params: P,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Initialize {
+    protocol_version: u64,
+    client_capabilities: Nothing,
+}
+
+/// {}
+#[derive(Serialize)]
+struct Nothing {}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewSession<'a> {
+    cwd: &'a std::path::Path,
+    mcp_servers: [(); 0],
+}
+
+fn send(stdin: &mut impl std::io::Write, asked: Rpc<impl Serialize>) -> Option<()> {
+    let mut line = serde_json::to_vec(&asked).ok()?;
+    line.push(b'\n');
+    stdin.write_all(&line).ok()
+}
+
+/// agy's answer to one: which, and whether it's a refusal.
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(default, deserialize_with = "given::whole")]
+    id: Option<i64>,
+    error: Option<IgnoredAny>,
+}
+
 /// A short-lived `agy acp` of the account's, its quota read once it listens, where none of its is running.
 fn read_disposable(home: &str, timeout: Duration) -> Option<Vec<baude_accounts::Limit>> {
     let exe = crate::antigravity::exe()?;
@@ -382,39 +460,32 @@ fn read_disposable(home: &str, timeout: Duration) -> Option<Vec<baude_accounts::
         let result = (|| {
             let mut stdin = child.stdin.take()?;
             let stdout = child.stdout.take()?;
-            let (tx, rx) = std::sync::mpsc::channel::<Value>();
+            let (tx, rx) = std::sync::mpsc::channel::<Reply>();
             std::thread::spawn(move || {
                 for line in
                     std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok)
                 {
-                    if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    if let Some(v) = given::parse::<Reply>(line.as_bytes())
                         && tx.send(v).is_err()
                     {
                         return;
                     }
                 }
             });
-            let mut send = |v: Value| {
-                let mut line = serde_json::to_vec(&v).unwrap();
-                line.push(b'\n');
-                std::io::Write::write_all(&mut stdin, &line).ok()
-            };
-            let reply = |id: u64| loop {
+            let reply = |id: i64| loop {
                 match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(v) if v.is_object() && v["id"] == id => return Some(v),
+                    Ok(v) if v.id == Some(id) => return Some(v),
                     Ok(_) => continue,
                     Err(_) => return None,
                 }
             };
-            send(
-                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}}),
-            )?;
+            let hello = Initialize { protocol_version: 1, client_capabilities: Nothing {} };
+            send(&mut stdin, Rpc { jsonrpc: "2.0", id: 1, method: "initialize", params: hello })?;
             reply(1)?;
-            send(
-                json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": cwd, "mcpServers": []}}),
-            )?;
+            let new = NewSession { cwd: &cwd, mcp_servers: [] };
+            send(&mut stdin, Rpc { jsonrpc: "2.0", id: 2, method: "session/new", params: new })?;
             let opened = reply(2)?;
-            if opened.get("error").is_some() {
+            if opened.error.is_some() {
                 return None;
             }
             // (looked at till agy listens on its local Connect RPC port)
@@ -459,6 +530,11 @@ pub(crate) fn read(home: &str, allow_spawn: bool) -> Option<Vec<baude_accounts::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn parsed(body: Value) -> Option<Vec<baude_accounts::Limit>> {
+        parse_buckets(&given::read_as::<Answer>(&body).unwrap().quota())
+    }
 
     #[test]
     fn reads_buckets_as_antigravityquota_py_does() {
@@ -470,7 +546,7 @@ mod tests {
             {"bucketId": "gemini-5h", "remainingFraction": 0.75, "resetTime": 1999999999},
             {"bucketId": "3p-weekly", "remainingFraction": 0.5, "disabled": true},
             {"bucketId": "other", "remainingFraction": 0.1}]}]});
-        let got = parse_buckets(&body).unwrap();
+        let got = parsed(body.clone()).unwrap();
         assert_eq!(
             got.iter().map(|l| (l.0.as_str(), l.1)).collect::<Vec<_>>(),
             [
@@ -479,7 +555,20 @@ mod tests {
                 ("claude_gpt_5_hour", 66.7)
             ]
         );
-        assert_eq!(parse_buckets(&json!({"groups": []})), None);
+        // (within response, summary or both; not one within anything else)
+        let within = [json!({"response": body}), json!({"summary": body}), json!({"response": {"summary": body}}), json!({"response": 5, "summary": null, "groups": body["groups"]})];
+        for w in within {
+            assert_eq!(parsed(w).as_ref(), Some(&got));
+        }
+        assert_eq!(parsed(json!({"summary": {"response": body}})), None);
+        assert_eq!(parsed(json!({"groups": []})), None);
+        let one = |bucket: Value| parsed(json!({"groups": [3, {"buckets": "no"}, {"buckets": [7, bucket]}]})).map(|l| l[0].1);
+        assert_eq!(one(json!({"bucketId": "3p-5h", "remaining": {"remainingFraction": 0.25}})), Some(75.0));
+        assert_eq!(one(json!({"bucketId": "3p-5h", "remainingFraction": null, "remaining": {"remainingFraction": 1}})), Some(0.0));
+        assert_eq!(one(json!({"bucketId": "3p-5h", "remainingFraction": null, "resetTime": 5})), None);
+        assert_eq!(one(json!({"bucketId": "3p-5h", "remaining": {"case": "other", "value": 0.5}})), None);
+        assert_eq!(one(json!({"bucketId": "3p-5h", "remainingFraction": 1.5})), None);
+        assert_eq!(one(json!({"bucketId": "3p-5h"})), None);
         assert_eq!(
             gemini_dir("agy acp --gemini-dir /nonexistent/x --app-data-dir y").as_deref(),
             Some("/nonexistent/x")

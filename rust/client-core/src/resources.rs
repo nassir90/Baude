@@ -13,7 +13,7 @@ use crate::{
     copy::say,
     wire::types::{
         Docker, DockerColumn, DockerFollow, DockerFollowOp, DockerFollowWhat, DockerFormat, DockerOp, DockerRow,
-        DockerWhat,
+        DockerRowKeysItem, DockerWhat,
     },
 };
 
@@ -27,14 +27,11 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    /// From a row's keys as the host sends them (schema: a number or text; Kubernetes' a list of numbers too).
-    pub fn of(value: &Value) -> Self {
-        match value {
-            Value::Number(n) => n.as_f64().map_or(Self::Nothing, Self::Number),
-            Value::Bool(b) => Self::Number(f64::from(u8::from(*b))),
-            Value::String(s) => Self::text(s),
-            Value::Array(a) => Self::Numbers(a.iter().filter_map(Value::as_f64).collect()),
-            _ => Self::Nothing,
+    fn docker(key: &Option<DockerRowKeysItem>) -> Self {
+        match key {
+            Some(DockerRowKeysItem::Number(n)) => n.as_f64().map_or(Self::Nothing, Self::Number),
+            Some(DockerRowKeysItem::String(s)) => Self::text(s),
+            None => Self::Nothing,
         }
     }
 
@@ -142,7 +139,7 @@ impl Row {
             id: row.id.clone(),
             name: row.name.clone(),
             cells: row.cells.clone().unwrap_or_default(),
-            keys: row.keys.iter().flatten().map(SortKey::of).collect(),
+            keys: row.keys.iter().flatten().map(SortKey::docker).collect(),
             tones: row.tones.clone().unwrap_or_default(),
             tips: row.tips.clone().unwrap_or_default(),
             filters: row.filters.clone().unwrap_or_default(),

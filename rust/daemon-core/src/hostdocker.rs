@@ -616,11 +616,21 @@ fn state_text(state: &str, status: &str) -> String {
     }
 }
 
+use wire::DockerRowKeysItem as Key;
+
+fn number(n: f64) -> Option<Key> {
+    serde_json::Number::from_f64(n).map(Key::Number)
+}
+
+fn worded(text: &str) -> Option<Key> {
+    Some(Key::String(text.to_owned()))
+}
+
 /// One of a row's cells: what it shows, what it sorts by, its tone and its tip.
 struct Cell {
     text: String,
-    // (a sort key: its text, a number, or none, as the schema's DockerRow keys are any JSON)
-    key: Value,
+    /// What it sorts by: a number, its text, or nothing.
+    key: Option<Key>,
     tone: &'static str,
     tip: String,
 }
@@ -630,13 +640,13 @@ fn age(at: Option<i64>, t: f64) -> Cell {
     match at {
         Some(at) => Cell {
             text: baude_units::age(t - at as f64),
-            key: Value::from(t - at as f64),
+            key: number(t - at as f64),
             tone: "",
             tip: full_time(at as f64),
         },
         None => Cell {
             text: String::new(),
-            key: Value::Null,
+            key: None,
             tone: "",
             tip: String::new(),
         },
@@ -674,7 +684,7 @@ fn row(r: Row) -> wire::DockerRow {
 fn plain(text: &str) -> Cell {
     Cell {
         text: text.to_owned(),
-        key: json!(text),
+        key: worded(text),
         tone: "",
         tip: String::new(),
     }
@@ -683,7 +693,7 @@ fn plain(text: &str) -> Cell {
 fn short(text: &str, key: &str) -> Cell {
     Cell {
         text: text.to_owned(),
-        key: json!(key),
+        key: worded(key),
         tone: "",
         tip: String::new(),
     }
@@ -762,7 +772,7 @@ fn containers_of(out: &str, args: &[String], cols: Columns, t: f64, executable: 
         ];
         let status_cell = Cell {
             text: shown.clone(),
-            key: json!(shown),
+            key: worded(&shown),
             tone: tone(&state, &status),
             tip: String::new(),
         };
@@ -830,7 +840,7 @@ fn images_of(out: &str, cols: Columns, t: f64) -> Listed {
             .collect();
         let size_cell = Cell {
             text: size.clone(),
-            key: bytes_of(&size).map_or(Value::Null, Value::from),
+            key: bytes_of(&size).and_then(number),
             tone: "",
             tip: String::new(),
         };
@@ -987,7 +997,7 @@ fn compose_of(out: &str, cols: Columns) -> Listed {
         };
         let status_cell = Cell {
             text: status.clone(),
-            key: json!(status),
+            key: worded(&status),
             tone,
             tip: String::new(),
         };

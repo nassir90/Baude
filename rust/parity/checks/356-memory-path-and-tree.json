@@ -1,0 +1,12 @@
+{
+  "id": "356-memory-path-and-tree",
+  "rows": [
+    "P647-1",
+    "P650-1"
+  ],
+  "feature": "A Bot's docs on the phone: the path along the bottom, and the tree",
+  "check": "Given a Bot with pages in folders, when its Memory page is opened on the phone, then the path of the page shown is along the bottom, its parts with / between them, scrolling sideways when it's longer than the screen. When a part's tapped, then a menu of what's in that folder opens above it, and one picked is shown with its path. When the icon at the bar's right end is tapped, then every page is listed as a tree, the one shown marked, and one tapped is opened and the tree gone.",
+  "gtk": "",
+  "gpui": "",
+  "android": "Docs.kt DocsBar, DocTree; DocsTest"
+}

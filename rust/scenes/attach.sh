@@ -8,7 +8,7 @@
 #
 #   rust/scenes/attach.sh FILE [HOST] [RATE]     HOST: Desk (the far one) or Studio; SHOTS=DIR: the window drawn there at
 #   each step; DARK=1; CUT=SECONDS: the link goes quiet that long after 3 s; STATE=DIR: Desk's state kept there (a small
-#   disk's folder, say); KEEP=DIR: the logs copied there; OLD=1: Desk answers as a host that takes no files does
+#   disk's folder, say); CANCEL=1: Cancel pressed under it on its way, and it sent again; KEEP=DIR: the logs copied there; OLD=1: Desk answers as a host that takes no files does
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
 # runtime-shaders), and python3. Make a file with ffmpeg; never one of a person's.
@@ -63,7 +63,7 @@ done
 args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "attach:$to:$file")
 [ -n "${DARK:-}" ] && args+=(--dark) || args+=(--light)
 [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && SHOTS=$(cd "$SHOTS" && pwd)
-(cd "$box" && as studio BAUDE_SSH=false BAUDE_SCENE_SENT="$box/sent" ${SHOTS:+BAUDE_SCENE_SHOTS="$SHOTS"} \
+(cd "$box" && as studio BAUDE_SSH=false BAUDE_SCENE_SENT="$box/sent" ${CANCEL:+BAUDE_SCENE_CANCEL=1} ${SHOTS:+BAUDE_SCENE_SHOTS="$SHOTS"} \
     "$app" "${args[@]}") >"$box/app.log" 2>&1 </dev/null & ui=$!; pids+=("$ui")
 rss() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; }
 most=(0 0 0) first=()

@@ -1,7 +1,7 @@
 //! `attach:HOST:PATH` (BaudeInternal#771): a file attached to a chat on one of a throwaway mesh's hosts as one dropped on
 //! the box is, and sent with a line written: how long each took, what the link had carried by then (BAUDE_SCENE_SENT: a
 //! file the throttled link keeps its count in), and what the box and the chat said. BAUDE_SCENE_SHOTS=DIR: the window
-//! drawn there at each step. BAUDE_SCENE_KEYS: "cancel" pressed under it on its way, or "quit" then. Run by
+//! drawn there at each step. BAUDE_SCENE_CANCEL=1: Cancel pressed under it on its way, and it sent again. Run by
 //! rust/scenes/attach.sh, which looks at what the chat's agent was given.
 
 use std::{path::PathBuf, time::{Duration, Instant}};
@@ -74,7 +74,7 @@ impl Shell {
             shoot("1-attached", cx);
             let from = Instant::now();
             let _ = owner.update_in(cx, |s, window, cx| s.send(window, cx));
-            let mut shots = 0;
+            let (mut shots, mut cancels) = (0, std::env::var_os("BAUDE_SCENE_CANCEL").is_some());
             loop {
                 wait(cx, 50).await;
                 let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -83,6 +83,21 @@ impl Shell {
                 if from.elapsed() > Duration::from_millis([700, 4000, 12000].get(shots).copied().unwrap_or(u64::MAX)) {
                     shots += 1;
                     shoot(&format!("2-going-{shots}"), cx);
+                }
+                if cancels && shots > 0 {
+                    // (Cancel under it: back in its box, its file with it; sent again, it goes on from there)
+                    cancels = false;
+                    let cancelled = owner.update(cx, |s, cx| {
+                        let id = s.outbox.iter().find_map(|m| s.unanswered(m)?.cancel);
+                        if let Some(id) = &id { s.cancel_unanswered(id, cx); }
+                        id.is_some()
+                    });
+                    wait(cx, 1000).await;
+                    said(&format!("cancelled: {cancelled:?}"), from);
+                    eprintln!("attach: box then: {:?}", owner.update(cx, boxed).ok());
+                    shoot("2-cancelled", cx);
+                    let _ = owner.update_in(cx, |s, window, cx| s.send(window, cx));
+                    continue;
                 }
                 if from.elapsed() > MOST {
                     eprintln!("attach: never sent");

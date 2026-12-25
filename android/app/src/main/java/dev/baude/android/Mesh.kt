@@ -261,6 +261,7 @@ object Mesh {
             hosts.firstOrNull { machine != null && HostStore.machine(app, it) == machine }?.id
                 ?: machine?.let { "mesh:$it" } ?: moved[host] ?: host
         }
+        BigFiles.start(app.filesDir, drafts.values.flatMap { d -> d.files + d.queue.flatMap { it.files } } + Replies.files())
         channel()
         hosts.forEach { connect(it) }
         start(PhoneHost.connection(app, ::heard) { conn -> main.post { changed(conn) } }) // (this phone's own agents)
@@ -1112,13 +1113,15 @@ object Mesh {
         val c = conns[chat.hostId] ?: return
         q.hosted = 1
         io.execute {
-            val content = try { build(id, q.text, q.files)?.getJSONObject("message")?.get("content") } catch (e: Exception) { null }
+            val msg = try { build(id, q.text, q.files) } catch (e: Exception) { null }
             main.post {
-                if (content == null) {
+                if (msg == null) {
                     q.hosted = 0
                     return@post
                 }
-                val add = JSONObject().put("id", id).put("text", q.text).put("content", content)
+                filed(chat.hostId, chat.sid, id, q.text, q.files, msg, refused = { q.hosted = 0 }) added@{ whole ->
+                if (q !in chat.queued) return@added // (taken out as its files went)
+                val add = JSONObject().put("id", id).put("text", q.text).put("content", whole.getJSONObject("message").get("content"))
                 c.request(JSONObject().put("op", Op.QUEUE).put("session", chat.sid).put("add", JSONArray().put(add))) { r ->
                     main.post {
                         if (r.optString("op") != Op.QUEUE) { // (not taken: this phone's to send, as its turn ends)
@@ -1128,8 +1131,10 @@ object Mesh {
                             if (isOpen(chat)) queueIn(chat, r.optJSONObject("queue"))
                             // (its host's queue has no row for it: sent at once, as no turn was going)
                             if (q.hosted == 1) { if (has && !isOpen(chat)) q.hosted = 2 else chat.queued.remove(q) }
+                            BigFiles.gone(q.files)
                         }
                     }
+                }
                 }
             }
         }
@@ -1615,14 +1620,14 @@ object Mesh {
                 chat.unacked[id] = true
                 if (kept) Queue.save(chat) // (kept on disk as tried till its host takes it: if the app's ended meanwhile,
                                            // it's sent again by its uuid, and taken once)
-                c.request(Msg.Input(session = chat.sid, msg = msg).json()) { r ->
-                    main.post {
+                fun answered(r: JSONObject) {
                         chat.busy.value = false
                         val went = r.optString("op") == Op.ERROR && Msg.Error.from(r).error.let {
                             it == Connection.NOT_CONNECTED || it == Connection.WENT }
                         if (r.optString("op") != Op.ERROR) {
                             sent.accepted = true
                             if (kept) Queue.taken(chat, id)
+                            BigFiles.gone(files)
                             taken?.invoke()
                         } else if (went && kept) { // (its link went before its host answered: it may have been taken,
                             chat.sent.remove(sent) // so it goes again by its uuid, taken once)
@@ -1635,14 +1640,29 @@ object Mesh {
                             if (kept) Queue.taken(chat, id)
                             if (keep) Queue.addDraft(chat.hostId, chat.sid, text, files)
                             failed?.invoke()
-                            chat.said.value = Wording.HeldSend.notSent(why = when (e.error) {
+                            if (e.error != BigFiles.STOPPED) chat.said.value = Wording.HeldSend.notSent(why = when (e.error) {
                                 Connection.NOT_CONNECTED, Connection.WENT -> Wording.HostStatus.connectionDropped
                                 else -> e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo
                             })
                         }
                         if (isOpen(chat)) read(chat)
-                    }
                 }
+                filed(chat.hostId, chat.sid, id, text, files, msg, ::answered) { whole ->
+                    c.request(Msg.Input(session = chat.sid, msg = whole).json()) { r -> main.post { answered(r) } }
+                }
+            }
+        }
+    }
+
+    /** A message (msg, made) given to ask once its chat's host has its files, made again to name them: refused, told why,
+     * if it won't have one. */
+    private fun filed(hostId: String, sid: String, id: String, text: String, files: List<Picked>, msg: JSONObject,
+                      refused: (JSONObject) -> Unit, ask: (JSONObject) -> Unit) {
+        if (files.none { it.big != null }) return ask(msg)
+        BigFiles.first(hostId, sid, files) { why ->
+            if (why != null) refused(why) else io.execute {
+                val whole = build(id, text, files) ?: msg
+                main.post { ask(whole) }
             }
         }
     }
@@ -1665,17 +1685,21 @@ object Mesh {
                     flying.remove(id)
                     return@post Queue.taken(hostId, sid, id)
                 }
-                c.request(Msg.Input(session = sid, msg = msg).json()) { r ->
-                    main.post {
-                        flying.remove(id)
-                        val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r) else null
-                        when {
-                            e == null -> Queue.taken(hostId, sid, id)
-                            e.error == Connection.NOT_CONNECTED || e.error == Connection.WENT -> {} // (still queued:
-                            // sent again as its host lists it again)
-                            else -> Queue.refused(hostId, sid, id, e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo)
+                fun answered(r: JSONObject) {
+                    flying.remove(id)
+                    val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r) else null
+                    when {
+                        e == null -> {
+                            Queue.taken(hostId, sid, id)
+                            BigFiles.gone(q.files)
                         }
+                        e.error == Connection.NOT_CONNECTED || e.error == Connection.WENT -> {} // (still queued:
+                        // sent again as its host lists it again)
+                        else -> Queue.refused(hostId, sid, id, e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo)
                     }
+                }
+                filed(hostId, sid, id, q.text, q.files, msg, ::answered) { whole ->
+                    c.request(Msg.Input(session = sid, msg = whole).json()) { r -> main.post { answered(r) } }
                 }
             }
         }
@@ -1717,15 +1741,16 @@ object Mesh {
     }
 
     /** The message made (base64 and all, off the main thread), with the uuid it's sent by: null if there's nothing
-     * in it. */
+     * in it. Its files its chat's host has been given (BigFiles.first) are named where they are there. */
     private fun build(id: String, text: String, files: List<Picked>): JSONObject? {
         val blocks = fileBlocks(files)
         val notes = StringBuilder()
-        for (f in files) if (f.mime !in IMAGE_TYPES && f.mime != "application/pdf")
+        BigFiles.said(files).ifEmpty { null }?.let { notes.append("\n\n").append(it) }
+        for (f in files) if (f.big == null && f.mime !in IMAGE_TYPES && f.mime != "application/pdf")
             notes.append("\n\n").append(f.name).append(":\n```\n").append(String(f.bytes, Charsets.UTF_8)).append("\n```")
         val all = (text + notes).trim()
         if (all.isNotEmpty()) blocks.put(JSONObject().put("type", "text").put("text", all))
-        if (blocks.length() == 0) return null
+        if (blocks.length() == 0 && files.none { it.big != null }) return null
         return JSONObject().put("type", "user").put("uuid", id)
             .put("message", JSONObject().put("role", "user").put("content", blocks))
     }
@@ -1957,8 +1982,10 @@ object Mesh {
     val IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
 }
 
-/** A file you picked to send. */
-class Picked(val name: String, val mime: String, val bytes: ByteArray) {
+/** A file you picked to send: its bytes, for what goes in the message itself, or (big) one its chat's host is given. */
+class Picked(val name: String, val mime: String, val bytes: ByteArray, val big: BigFile? = null) {
+    constructor(name: String, big: BigFile) : this(name, "application/octet-stream", ByteArray(0), big)
+
     fun base64(): String = Base64.getEncoder().encodeToString(bytes)
 
     /** Its bytes' SHA-1: the name they're kept on disk by (Queue). */
@@ -1969,6 +1996,7 @@ class Picked(val name: String, val mime: String, val bytes: ByteArray) {
  * chat's message gives their text; an Inbox reply leaves them out). The chat box's and the Inbox reply's (#468). */
 fun fileBlocks(files: List<Picked>): JSONArray = JSONArray().also { blocks ->
     for (f in files) when {
+        f.big != null -> {}
         f.mime in Mesh.IMAGE_TYPES -> blocks.put(JSONObject().put("type", "image").put("source", JSONObject()
             .put("type", "base64").put("media_type", f.mime).put("data", f.base64())))
         f.mime == "application/pdf" -> blocks.put(JSONObject().put("type", "document").put("title", f.name)

@@ -438,7 +438,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (files.isNotEmpty()) Row(Modifier.padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 6.dp)
                 .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (f in files.toList()) Attached(f, { files.remove(f) }) { openImage("picked:${System.identityHashCode(f)}") }
+                for (f in files.toList()) Attached(f, { files.remove(f); BigFiles.gone(listOf(f)) }) { openImage("picked:${System.identityHashCode(f)}") }
             }
             val line = with(LocalDensity.current) { Tokens.Font.bodyLine.toDp() }
             // (a line and the buttons each centred in a band as tall as the taller: a line's centred on the buttons,
@@ -663,6 +663,9 @@ private fun Conversation(chat: Chat, name: String, session: Msg.Session?, workin
         if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
             Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
         }
+        if (taken == null) items(chat.sent.filter { s -> !s.accepted && s.files.any { it.big != null } }, key = { "going:" + it.id }) { s ->
+            FilesGoing(s.files.filter { it.big != null && it.big.there == null })
+        }
         if (taken == null) items(chat.stream.parts.filter { it.shown }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
             if (part.kind == "text") SelectionContainer { Prose(part.text) }
             else SelectionContainer { Thinking(part.text) }
@@ -697,6 +700,7 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
             androidx.compose.material3.Icon(if (f.mime == "application/pdf") Adwaita.XOfficeDocument else Adwaita.TextXGeneric, null,
                 tint = c.fg, modifier = Modifier.size(16.dp.icon))
             Text(if (f.name.length > 22) f.name.take(10) + "…" + f.name.takeLast(11) else f.name, style = Type.body, color = c.fg, maxLines = 1)
+            f.big?.let { Text(formatBytes(it.size), style = Type.caption, color = c.dim, maxLines = 1) }
         }
         IconButton(Adwaita.WindowClose, Wording.Common.remove, onClick = remove)
     }
@@ -1131,29 +1135,52 @@ private fun GitNote(json: String) {
     Text(text, style = Type.caption, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
 }
 
-/** A file picked, as it's sent (a picture as Baude makes one: prepare), or why it can't be. */
-private fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
+/** What was picked, as it's sent (a picture as Baude makes one: prepare), or why it can't be read. A picture or a PDF the
+ * model reads, and a short text, go in the message; anything else, of any kind and size, to the chat's host as a file
+ * (BigFile). */
+internal fun read(ctx: Context, uri: Uri): Pair<Picked?, String?> {
     val r = ctx.contentResolver
     var name = "file"
+    var size = -1L
     r.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cur ->
         if (cur.moveToFirst()) {
             name = cur.getString(0) ?: name
-            if (!cur.isNull(1) && cur.getLong(1) > MAX_FILE) return null to "$name is too big to send (20 MB at most)"
+            if (!cur.isNull(1)) size = cur.getLong(1)
         }
     }
     val mime = r.getType(uri) ?: "application/octet-stream"
-    val bytes = try {
-        r.openInputStream(uri)?.use { it.readBytes() }
-    } catch (e: Exception) {
-        null
-    } ?: return null to unreadable(name)
-    if (mime.startsWith("image/")) {
-        val (type, data) = prepare(bytes, mime) ?: return null to "$name isn't a picture this phone can read"
-        return Picked(name, type, data) to null
-    }
     val text = mime.startsWith("text/") || mime in setOf("application/json", "application/xml", "application/x-yaml")
-    if (mime != "application/pdf" && !text) return null to "$name can't be sent: pictures, PDFs and text files can"
-    return Picked(name, mime, bytes) to null
+    val most = when {
+        mime.startsWith("image/") -> MAX_PICTURE
+        mime == "application/pdf" -> MAX_PDF
+        text -> MAX_TEXT
+        else -> 0
+    }
+    try {
+        val bytes = if (most == 0 || size > most) null else r.openInputStream(uri)?.use { atMost(it, most) }
+        if (bytes != null && mime.startsWith("image/")) prepare(bytes, mime)?.let { (type, data) -> return Picked(name, type, data) to null }
+        else if (bytes != null) return Picked(name, mime, bytes) to null
+        val input = r.openInputStream(uri) ?: return null to unreadable(name)
+        return Picked(name, input.use { BigFiles.keep(ctx.filesDir, name, size, it) }) to null
+    } catch (e: java.io.FileNotFoundException) {
+        return null to unreadable(name)
+    } catch (e: java.io.IOException) {
+        return null to (e.message ?: unreadable(name))
+    } catch (e: SecurityException) {
+        return null to unreadable(name)
+    }
+}
+
+/** All of it, if it's this many bytes or fewer. */
+private fun atMost(input: java.io.InputStream, most: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val part = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(part)
+        if (n < 0) return out.toByteArray()
+        out.write(part, 0, n)
+        if (out.size() > most) return null
+    }
 }
 
 /** Why a file isn't attached: it's gone, or not as it was. */
@@ -1210,7 +1237,9 @@ internal fun seeThrough(b: android.graphics.Bitmap): Boolean {
 
 private const val MAX_EDGE = WireConstants.IMAGE_EDGE_MAX
 private const val MAX_BYTES = WireConstants.IMAGE_BYTES_MAX
-private const val MAX_FILE = 20L * 1024 * 1024
+private const val MAX_PICTURE = 20 * 1024 * 1024 // (one read whole to be made small; a bigger one goes as a file)
+private const val MAX_PDF = 10 * 1024 * 1024
+private const val MAX_TEXT = 256 * 1024
 
 @Composable
 fun Field(value: String, set: (String) -> Unit, hint: String) {

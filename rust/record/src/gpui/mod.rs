@@ -69,6 +69,8 @@ mod passage_scene;
 mod reading_scene;
 #[cfg(feature = "snapshot")]
 mod typed_over_scene;
+#[cfg(feature = "snapshot")]
+mod unsent_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -209,11 +211,6 @@ struct Chat {
     unexplained: unexplained::Marks,
 }
 
-enum SignalView {
-    Cluster(frontend_gpui::resources::kube::KubeScene),
-    Diagram(client_core::db_view::Target),
-}
-
 use client_core::record::meta::PageMark;
 
 /// An exported file's size, as the file manager will say it.
@@ -317,10 +314,8 @@ pub struct Record {
     at_list: Option<frontend_gpui::ref_list::AtList>,
     at_page: Option<String>,
     at_last: Option<(String, usize)>,
-    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state, and a
-    /// view a name's link asked for, opened as the window's next drawn (it needs the window).
+    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state.
     signal: frontend_gpui::signal_ui::State,
-    signal_view: Option<SignalView>,
     /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
     /// they're being asked for (asked once a # asks).
     issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
@@ -542,7 +537,6 @@ impl Record {
             at_page: None,
             at_last: None,
             signal: Default::default(),
-            signal_view: None,
             issues: None,
             issues_asked: None,
             name_card: None,
@@ -652,22 +646,10 @@ impl Record {
         }
         if recovering {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
-                let name = me.host_name(&b.key);
-                let mut marked = false;
                 let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.drawer.rows).is_empty());
-                let hidden = b.pending_ids().find_map(|id| {
-                    let why = b.book_refusal(id, &[])?;
-                    let row = if bots { me.drawer.rows.iter().any(|r| r.book == *id) }
-                        else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
-                    if me.side && me.store.drawer_mark_visible(me.read_once, bots) && me.hosted.key == b.key && row {
-                        marked = true;
-                        None
-                    } else { Some(why) }
-                });
-                let text = if let Some(why) = hidden {
-                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
-                } else if marked { continue }
-                else { say("hosts.pending_notes", &[("host", name.into())]) };
+                let drawn = me.side && me.hosted.key == b.key && me.store.drawer_mark_visible(me.read_once, bots);
+                let marked = |id: &str| drawn && me.drawer.lists(id, bots, me.here());
+                let Some(text) = b.launch_notice(&me.host_name(&b.key), marked) else { continue };
                 window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
             }
         }
@@ -945,6 +927,8 @@ impl Record {
                     "late-host" => this.late_host_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("typed-over:") => this.typed_over_scene(act["typed-over:".len()..].to_owned(), window, cx),
+                    #[cfg(feature = "snapshot")]
+                    act if act.starts_with("unsent:") => this.unsent_scene(act["unsent:".len()..].to_owned(), window, cx),
                     #[cfg(feature = "snapshot")]
                     "page-decisions" => this.decision_scene(window, cx),
                     #[cfg(feature = "snapshot")]
@@ -1381,11 +1365,14 @@ impl Record {
         while let Ok(event) = self.wrote_rx.try_recv() {
             changed = true;
             let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
+            let host = self.host_name(&key);
+            let mut undeleted = None;
             if let Some(b) = self.books_of(&key) {
                 if let Err(failure) = &wrote {
                     b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
                 }
                 b.received(&id, now, wrote.is_ok(), &accepted);
+                undeleted = b.undeleted(&id, &host);
             }
             // (a failed write said once, its host by name, sent again with the next save)
             match wrote {
@@ -1400,7 +1387,10 @@ impl Record {
                     if key == self.hosted.key && matches!(failure, hosted::Failure::Refused(..)) {
                         self.read_once = false;
                     }
-                    let host = self.host_name(&key);
+                    if let Some(kept) = undeleted {
+                        said.push(kept);
+                        continue;
+                    }
                     let (message, why) = match failure {
                         hosted::Failure::Refused(why, _) => ("hosts.pending_refused", why),
                         hosted::Failure::Connection(why) => ("hosts.pending_connection", why),
@@ -3387,16 +3377,11 @@ impl Record {
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        let marker = |kind: &'static str, i: usize, label: &str, reason: &str| {
-            let description = say("hosts.unsent_mark", &[("name",label.into()), ("why",reason.into())]);
-            div().id((kind, i)).role(gpui::Role::Image).aria_label(description.clone())
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(description.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
-                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground))
-        };
+        let marker = |kind: &'static str, i: usize, said: String| tree::warning_mark((kind, i), said, theme.muted_foreground);
+        let host = self.host_name(&self.hosted.key);
         let book_mark = |id: &str, i: usize, label: &str| {
             let visible: &[String] = if self.current.as_deref() == Some(id) { &order } else { &[] };
-            self.hosted.book_refusal(id, visible).map(|why| marker("unsent-book",i,label,why))
+            self.hosted.mark(id, label, &host, visible).map(|said| marker("unsent-book", i, said))
         };
         for (i, name) in order.iter().enumerate() {
             let picked = shown.as_deref() == Some(name.as_str());
@@ -3404,7 +3389,7 @@ impl Record {
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), matches!(marks.get(name), Some(PageMark::Removed(_))), geometry);
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
-            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
+            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, hosted::unsent_mark(name, why))));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when_some(tints.get(name), |el, tint| el.bg(*tint));
             if let Some(PageMark::Removed(_)) = marks.get(name) {
@@ -3574,7 +3559,10 @@ impl Record {
                 let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
-                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)));
+                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| {
+                    this.hosted.looked_at(&id);
+                    this.show(Some(&id), window, cx);
+                }));
                 let inner: gpui::AnyElement = if !mine {
                     inner.into_any_element()
                 } else {
@@ -3680,7 +3668,7 @@ impl Record {
             self.catalogue_loading = None;
             return;
         };
-        let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
+        let connection = client_core::side_panel::signal::live::Host { key: host.clone(), client: Some(client), runtime: self.res_runtime() };
         let generation = self.project.generation;
         if self.catalogue_loading.replace(generation).is_none() {
             frontend_gpui::ui::tick_dots_while(cx, |this: &Self| this.catalogue_loading.is_some());
@@ -3811,19 +3799,12 @@ impl Record {
         // scene's: its switches on, for a shot of them)
         frontend_gpui::signal_ui::enter(cx.entity_id());
         frontend_gpui::signal_ui::window(self, cx);
+        frontend_gpui::signal_ui::show_view(self, window, cx);
         if let Some(at) = self.scene.iter().position(|s| s == "signal-on")
             && matches!(self.tabs.get(self.selected), Some(Tab::Chat(_)))
         {
             self.scene.remove(at);
             frontend_gpui::signal_ui::set_signal(self, Some(true), Some(true), false, cx);
-        }
-        if let Some(view) = self.signal_view.take() {
-            use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, kube::KubeOps};
-            let host = self.res_local();
-            match view {
-                SignalView::Cluster(scene) => self.open_kube(host, Some(scene), window, cx),
-                SignalView::Diagram(target) => self.open_diagram(host, false, Some(target), window, cx),
-            }
         }
         let theme = cx.theme().clone();
         let full = self.store.full_width;
@@ -5872,22 +5853,6 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         } else {
             self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
         }
-    }
-
-    fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {
-        let workload = kind.zip(name).map(|(kind, name)| (client_core::kube_view::resource_of(kind), name.to_owned()));
-        self.signal_view = Some(SignalView::Cluster(frontend_gpui::resources::kube::KubeScene::target(
-            Some(context.to_owned()), ns.map(str::to_owned), workload,
-        )));
-        true
-    }
-
-    fn signal_open_database(&mut self, container: &str, database: &str, schema: &str, table: Option<&str>, column: Option<&str>) -> bool {
-        self.signal_view = Some(SignalView::Diagram(client_core::db_view::Target {
-            container: container.to_owned(), database: database.to_owned(), schema: schema.to_owned(),
-            table: table.map(str::to_owned), column: column.map(str::to_owned),
-        }));
-        true
     }
 
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {

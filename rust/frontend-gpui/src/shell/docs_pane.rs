@@ -479,6 +479,7 @@ impl DocsPane {
                     seen: text.clone(),
                     text,
                     base_mtime,
+                    copy: None,
                 })
             };
             let runtime = this.read_with(cx, |pane, _| pane.runtime.clone()).unwrap();

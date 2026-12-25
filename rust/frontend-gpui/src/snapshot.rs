@@ -137,8 +137,9 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
             let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
             let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..modifiers } };
-            let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
-            vec![]
+            let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key.clone(), cx));
+            // (let go of too: a button's pressed by Enter as it comes up)
+            vec![PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key })]
         } else if let Some(words) = step.strip_prefix("type=") {
             for c in words.replace('+', " ").chars() {
                 let key = Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), modifiers };

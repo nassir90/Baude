@@ -157,22 +157,9 @@ impl Shell {
         {
             return;
         }
-        let focused = window.focused(cx);
-        let lost = match &focused {
-            None => true,
-            Some(_) => !self.root_focus.contains_focused(window, cx),
-        };
-        // (read against the frame last drawn: something focused just now (⌘K's field, a menu) isn't in it yet. Lost only
-        // if it's still not drawn a draw later)
-        let was = std::mem::replace(&mut self.focus_unseen, lost.then(|| focused.clone()));
-        if !lost {
+        if !self.drawn_focus.lost(&self.root_focus, window, cx) {
             return;
         }
-        if was.as_ref() != Some(&focused) {
-            window.refresh();
-            return;
-        }
-        self.focus_unseen = None;
         let meta_here = self.voice.drawer && self.voice.drawer_frame.is_none();
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
@@ -323,8 +310,12 @@ impl Render for Shell {
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
+        let had = self.area.overlays.is_empty().then(|| self.dialog_took.take()).flatten();
         if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
-            if let Some(focus) = self.lightbox_focus(window) {
+            // (what an update's dialog took the keys from, if it's still here)
+            if let Some(had) = had.filter(|had| self.root_focus.contains(had, window)) {
+                window.focus(&had, cx);
+            } else if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
             } else if !self.view.inbox_open && self.aside.is_none() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));

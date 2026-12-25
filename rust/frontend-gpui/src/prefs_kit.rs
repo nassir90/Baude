@@ -519,6 +519,52 @@ pub fn alert(
         .child(card)
 }
 
+/// Whether what has a window's focus is still drawn there. Left on what's gone, gpui sends keys to its root view alone,
+/// past every listener of the window's.
+#[derive(Default)]
+pub struct DrawnFocus {
+    /// What had the focus, not drawn, at the last draw.
+    unseen: Option<Option<gpui::FocusHandle>>,
+}
+
+impl DrawnFocus {
+    /// Asked once a draw: nothing under root (the window's own, tracked) has the focus. Read against the frame last
+    /// drawn, which hasn't something focused just now (a field, a menu) in it yet: so only if it's still not drawn a
+    /// draw later.
+    pub fn lost(&mut self, root: &gpui::FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+        let focused = window.focused(cx);
+        let lost = focused.is_none() || !root.contains_focused(window, cx);
+        let was = std::mem::replace(&mut self.unseen, lost.then(|| focused.clone()));
+        if !lost {
+            return false;
+        }
+        if was.as_ref() != Some(&focused) {
+            window.refresh();
+            return false;
+        }
+        self.unseen = None;
+        true
+    }
+}
+
+/// Tab (forward) or Shift+Tab with a dialog open, all of it inside dialog's focus: the next of its own stops in its tab
+/// order, round from the last to the first (libadwaita's dialogs).
+pub fn tab_in_dialog(dialog: &gpui::FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
+    for _ in 0..512 {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if dialog.contains_focused(window, cx) && !dialog.is_focused(window) {
+            window.refresh();
+            return;
+        }
+    }
+    window.focus(dialog, cx);
+}
+
 /// A response button stretched to share the alert's foot.
 pub fn response(
     id: impl Into<ElementId>,

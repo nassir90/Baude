@@ -528,6 +528,11 @@ impl ChatOpenError {
         history.map_err(Self::History)
     }
 
+    pub(crate) fn error(self) -> Error {
+        let (Self::Attach(error) | Self::History(error)) = self;
+        error
+    }
+
     pub fn blocks_send(&self) -> bool {
         matches!(self, Self::Attach(_))
     }
@@ -580,9 +585,7 @@ impl Client {
         answers: bool,
         start_offset: u64,
     ) -> Result<(), Error> {
-        self.open_chat_from(session, answers, start_offset).await.map_err(|error| match error {
-            ChatOpenError::Attach(error) | ChatOpenError::History(error) => error,
-        })
+        self.open_chat_from(session, answers, start_offset).await.map_err(ChatOpenError::error)
     }
 
     /// Like `attach_chat_from`, retaining which request failed for the chat UI.
@@ -608,26 +611,18 @@ impl Client {
         Ok(())
     }
 
-    pub async fn attach_app_tools(&self, session: &str) -> Result<(), Error> {
-        let (attached, read) = tokio::join!(
-            async {
-                let _: Attached = self
-                    .call(&Attach {
-                        op: AttachOp::Value,
-                        req: None,
-                        trace: None,
-                        session: session.to_owned(),
-                        live: Some(true),
-                        answers: Some(true),
-                        app_tools: Some(true),
-                        always_allow: None,
-                        env: None,
-                    })
-                    .await?;
-                Ok::<(), Error>(())
-            },
-            self.read_chat(session)
-        );
+    /// The chat attached, its app's tools and what it asks answered by this connection.
+    pub(crate) async fn attach_tools(&self, session: &str) -> Result<(), Error> {
+        let _: Attached = self.call(&Attach {
+            session: session.into(), app_tools: Some(true), answers: Some(true),
+            live: Some(true), ..Default::default()
+        }).await?;
+        Ok(())
+    }
+
+    /// attach_tools, and all of its transcript read: one just started.
+    pub(crate) async fn attach_app_tools(&self, session: &str) -> Result<(), Error> {
+        let (attached, read) = tokio::join!(self.attach_tools(session), self.read_chat(session));
         attached.and(read)
     }
 

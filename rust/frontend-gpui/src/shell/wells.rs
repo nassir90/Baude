@@ -30,43 +30,6 @@ use super::{Shell, chat_select, host_draft, palette, view::Metrics};
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
 
-/// A splice only makes sense against the rows the well previously
-/// displayed. A changed backing count invalidates the measured ranges.
-pub(super) fn splice_rows(list: &ListState, old: usize, new: usize, head: usize, tail: usize) {
-    if list.item_count() != old || (head == 0 && tail == 0) {
-        list.reset(new);
-    } else {
-        list.splice(head..old - tail, new - tail - head);
-    }
-}
-
-/// The rows of blocks as they were, those now: only what's changed between what's the same at the start and at the end
-/// (by identity) spliced.
-pub(super) fn reshape_rows(list: &ListState, old: &[Arc<ChatBlock>], new: &[Arc<ChatBlock>]) {
-    let head = old.iter().zip(new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-    splice_rows(list, old.len(), new.len(), head, tail);
-}
-
-/// Rows made anew by reshape, an earlier page come in front: what's in sight stays, the same block counted from the end at
-/// the same place, unless the list's following its end. (The splice alone slips where the first block held changed, a run
-/// of calls joined across the page's edge.)
-pub(super) fn keep_in_sight(list: &ListState, reshape: impl FnOnce()) {
-    let (old, top, following) = (list.item_count(), list.logical_scroll_top(), list.is_following_tail());
-    reshape();
-    if !following && old > 0 {
-        let item_ix = list.item_count().saturating_sub(old.saturating_sub(top.item_ix));
-        list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
-    }
-}
-
-/// Whether a transcript's scrolled near its top, or doesn't fill its view (its newest page short: it's still following
-/// its end then): the page before what's held is wanted.
-pub(super) fn near_top(list: &ListState) -> bool {
-    let unfilled = list.viewport_bounds().size.height > px(1.) && f32::from(list.max_offset_for_scrollbar().y) <= 1.;
-    unfilled || !list.is_following_tail() && list.logical_scroll_top().item_ix <= 2
-}
-
 /// A well's own state: what the window's fields hold while it's the active one.
 pub(super) struct Well {
     /// Which well this is (MAIN, or a split's): moves with the slot, not the state.
@@ -539,43 +502,5 @@ mod room_tests {
         assert_eq!(CollapseRoom { settled: false, ..held }.next(500., Some(-60.)), Held::Done);
         assert_eq!(closed.next(500., None), Held::Done);
         assert_eq!(held.next(0., Some(3.)), Held::Done);
-    }
-}
-
-#[cfg(test)]
-mod row_tests {
-    use super::*;
-
-    #[test]
-    fn well_rows_preserve_the_tail_across_paging_and_recover_a_stale_count() {
-        let list = ListState::new(4, ListAlignment::Top, px(800.));
-        list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: px(3.) });
-        splice_rows(&list, 4, 16, 0, 4);
-        assert_eq!(list.item_count(), 16);
-        assert_eq!(list.logical_scroll_top().item_ix, 14);
-        splice_rows(&list, 16, 15, 14, 1);
-        assert_eq!(list.item_count(), 15);
-        list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
-        list.scroll_to(gpui::ListOffset { item_ix: 14, offset_in_item: px(0.) });
-        assert_eq!(list.logical_scroll_top().item_ix, 14);
-        // The pane's source now has fewer rows than GPUI measured.
-        splice_rows(&list, 3, 4, 2, 0);
-        assert_eq!(list.item_count(), 4);
-        splice_rows(&list, 12, 2, 0, 2);
-        assert_eq!(list.item_count(), 2);
-    }
-
-    #[test]
-    fn a_page_come_in_front_leaves_whats_in_sight_where_it_is() {
-        let said = |text: &str| Arc::new(ChatBlock::Reply(text.into()));
-        let (first, kept) = (said("cut in two"), [said("b"), said("c")]);
-        let old: Vec<_> = [first].into_iter().chain(kept.clone()).collect();
-        let new: Vec<_> = (0..5).map(|n| said(&n.to_string())).chain([said("whole")]).chain(kept).collect();
-        // (at the block that changed, its other half come with the page)
-        let list = ListState::new(3, ListAlignment::Top, px(800.));
-        list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(7.) });
-        keep_in_sight(&list, || reshape_rows(&list, &old, &new));
-        let top = list.logical_scroll_top();
-        assert_eq!((list.item_count(), top.item_ix, top.offset_in_item), (8, 5, px(7.)));
     }
 }

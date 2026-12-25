@@ -85,8 +85,8 @@ def run(root, binary, out, url):
         zoom = ask("zoom", region=[0, 0, 240, 150])
         (out / "zoom.jpg").write_bytes(base64.b64decode(zoom["image"]))
         at_it()
-        ask("save_pdf", path=str(root / "page.pdf"))
-        subprocess.run(["sips", "-s", "format", "png", root / "page.pdf", "--out", out / "pdf.png"], check=True, capture_output=True)
+        ask("save_pdf", path=str(out / "page.pdf"))
+        subprocess.run(["sips", "-s", "format", "png", out / "page.pdf", "--out", out / "pdf.png"], check=True, capture_output=True)
     finally:
         if app.poll() is None:
             app.terminate()

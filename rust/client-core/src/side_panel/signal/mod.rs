@@ -4,6 +4,7 @@
 //! opened by a click (page.rs). Each chat has its own two switches: Show links (on for a new chat) and Activate
 //! Signal (off for a new chat).
 
+pub mod databases;
 pub mod glossary;
 pub mod links;
 pub mod live;
@@ -84,6 +85,8 @@ enum Job {
     Stale(String),
     /// The catalogue read again (the host's), and the replies shown while it isn't running linked from it.
     Catalogue,
+    /// The databases' tables came: the replies shown are linked from them too.
+    Tables,
 }
 
 /// What it's doing and has found, shared by the worker and the windows.
@@ -127,6 +130,8 @@ pub struct Signal {
     /// The host its chats run on (what it asks about databases and the catalogue), and what it said.
     host: Mutex<Option<live::Host>>,
     live: Mutex<live::Live>,
+    /// Itself, for what's told it later.
+    me: std::sync::Weak<Signal>,
     /// The language servers (lsp.rs), started as code names need them.
     code: Mutex<lsp::Code>,
 }
@@ -169,7 +174,8 @@ impl Signal {
     fn start_new(folder: &str, place: glossary::Place, halted: bool) -> Arc<Signal> {
         let (tx, rx) = mpsc::channel();
         let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
-        let signal = Arc::new(Signal {
+        let signal = Arc::new_cyclic(|me| Signal {
+            me: me.clone(),
             folder: folder.to_owned(),
             agents: resolve::Agents::read(&root),
             root,
@@ -265,8 +271,7 @@ impl Signal {
             .as_ref()
             .is_none_or(|c| c.0.elapsed() > live::TTL)
         {
-            self.live.lock().unwrap().catalogue =
-                Some((std::time::Instant::now(), self.catalogue_now()));
+            self.live.lock().unwrap().catalogue.get_or_insert_with(|| (std::time::Instant::now(), BTreeMap::new())).0 = std::time::Instant::now();
             self.post(Job::Catalogue);
         }
         if cands.is_empty() {
@@ -622,10 +627,13 @@ fn work(
                     ));
                 });
             }
-            Job::Catalogue => {
-                signal.live.lock().unwrap().catalogue = None; // (read afresh below)
-                let cat = signal.catalogue();
-                let tables = signal.databases().0;
+            job @ (Job::Catalogue | Job::Tables) => {
+                if matches!(job, Job::Catalogue) {
+                    signal.read_catalogue(false);
+                }
+                // (its databases' tables as far as they're read: Job::Tables comes once they are, if it's any more)
+                let databases = signal.databases();
+                let cat = signal.catalogue_now();
                 // (the names the replies shown have that the catalogue knows: linked from what it says, nothing
                 // looked up, while Signal isn't running; looked up once it is)
                 let texts = signal.with(|s| s.shown_texts.clone());
@@ -640,11 +648,12 @@ fn work(
                 }
                 signal.update(|st| {
                     for name in found {
-                        if !st.refs.contains_key(&name)
+                        let table = databases.tables().find(|t| t.name == name);
+                        // (one said to be missing before its database answered isn't)
+                        if st.refs.get(&name).is_none_or(|r| r.status == "not_found" && table.is_some())
                             && let Some(entry) = cat.get(&name)
                         {
-                            st.refs
-                                .insert(name.clone(), live::catalogue_ref(&name, entry, &tables));
+                            st.refs.insert(name.clone(), live::catalogue_ref(&name, entry, table));
                             st.strong.insert(name);
                         }
                     }
@@ -668,10 +677,13 @@ fn work(
             } => {
                 let mut repo = resolve::Repo::new(&folder);
                 let total = names.len();
+                let mut later = Vec::new();
                 for (i, (surface, kind, force)) in names.into_iter().enumerate() {
                     if keep && signal.halted() {
                         break;
                     }
+                    // (what's found of it is so whatever's read later: kept)
+                    let mut sure = true;
                     let known = if force || matches!(kind, "tool" | "subagent" | "skill") {
                         None
                     } else {
@@ -705,9 +717,17 @@ fn work(
                                 && regex::Regex::new(r"^[A-Za-z_]\w{2,}$")
                                     .unwrap()
                                     .is_match(&surface)
-                                && let Some(db) = signal.live_db_name(&surface)
                             {
-                                r = db;
+                                match signal.live_db_name(&surface) {
+                                    live::LiveName::Is(db, for_good) => (r, sure) = (db, for_good),
+                                    live::LiveName::Isnt(unread) => {
+                                        r.reason = std::iter::once(r.reason).filter(|s| !s.is_empty()).chain(unread).collect::<Vec<_>>().join("; ");
+                                    }
+                                    live::LiveName::Coming => {
+                                        later.push((surface, kind, force));
+                                        continue;
+                                    }
+                                }
                             }
                             for loc in &mut r.locations {
                                 anchor(&repo.root, loc);
@@ -722,7 +742,7 @@ fn work(
                     if let Some(m) = &mention {
                         found.written_at = found.written_at.or(m.written_at);
                     }
-                    if keep {
+                    if keep && sure {
                         glossary.save(
                             &found,
                             true,
@@ -752,9 +772,20 @@ fn work(
                         st.log.drain(..cut);
                     });
                 }
+                let read = later.is_empty();
+                if !read {
+                    // (none defined, and the databases still being read: neither found nor missing till they are)
+                    let (me, mention, touched) = (signal.me.clone(), mention.clone(), touched.clone());
+                    let databases = signal.live.lock().unwrap().databases.clone();
+                    databases.then(move || {
+                        if let Some(me) = me.upgrade() {
+                            me.post(Job::Resolve { names: later, mention, touched, keep });
+                        }
+                    });
+                }
                 signal.update(|st| {
                     st.activity = None;
-                    if keep && mention.is_some() {
+                    if keep && mention.is_some() && read {
                         st.waiting = st.waiting.saturating_sub(1);
                         st.read += 1;
                     }

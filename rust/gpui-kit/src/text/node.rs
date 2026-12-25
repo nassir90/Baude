@@ -1455,7 +1455,12 @@ impl Node {
                     longest.push(LEAST);
                 }
                 // (one edited in place keeps its text)
-                let len = if click.is_some() { cell.children.text_len() } else { cell.children.drawn_len(node_cx, cx) };
+                let len = if let Some(click) = &click {
+                    // (but its page links' brackets)
+                    let text: String = cell.children.children.iter().map(|node| node.text.as_ref()).collect();
+                    let cut = click.words.as_ref().map_or(0, |find| find(&text, cx).iter().map(|w| w.range.len() - w.shown.len()).sum());
+                    text.len().saturating_sub(cut)
+                } else { cell.children.drawn_len(node_cx, cx) };
                 cols[ix] = cols[ix].max(len.min(most));
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }

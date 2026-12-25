@@ -1,0 +1,9 @@
+{
+ "id": "757-table-links",
+ "rows": [],
+ "feature": "Page links in a note's table look like links",
+ "check": "Given a note with a table whose cells hold [[Maps]], [[Maps|the map]], a [[page]] with nothing on it yet and @Rain, when the caret is outside the table, then each is drawn as it is in the note's own text: the page's name (or its label) underlined in the link colour with no brackets, the empty page's grey and italic, @Rain in green. ⌘-click (Ctrl-click on Linux and Windows) on one opens it. A click on the table shows it as it's written, brackets and all.",
+ "gtk": "",
+ "gpui": "rust/record/tests/page.sh, case links",
+ "tests": "page_looks::cell_tests::a_cells_links_are_drawn_without_their_brackets"
+}

@@ -231,3 +231,25 @@ pub fn styler(empty: EmptyLinks) -> Styler {
         out
     })
 }
+
+#[cfg(test)]
+mod cell_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_cells_links_are_drawn_without_their_brackets(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let empty = EmptyLinks::default();
+            empty.borrow_mut().insert("Later".into());
+            let find = cell_words(empty);
+            let text = "Trail: [[Maps]], [[Work:Plans|plans]] and [[Later]] by @Rain, https://example.org/a";
+            let words = find(text, cx);
+            let shown: Vec<&str> = words.iter().map(|w| &text[w.shown.clone()]).collect();
+            assert_eq!(shown, ["Maps", "plans", "Later", "@Rain"]);
+            assert_eq!(&text[words[1].range.clone()], "[[Work:Plans|plans]]");
+            assert!(words[0].look == style(Look::Link, cx) && words[2].look == style(Look::NewLink, cx) && words[3].look == style(Look::Ref, cx));
+            assert!(find("12 mm", cx).is_empty());
+        });
+    }
+}

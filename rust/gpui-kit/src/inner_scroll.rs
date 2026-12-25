@@ -1,11 +1,14 @@
 //! A box that scrolls inside a page that does, neither keeping the wheel from the other: the box takes it while it can
 //! scroll that way, and at its ends (or with nothing to scroll) the page does.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
 
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, ScrollEvent,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Point, ScrollHandle, ScrollEvent,
+    StatefulInteractiveElement, Styled, Window, WindowId, div, prelude::FluentBuilder as _, px,
 };
 
 type Wheel = Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
@@ -48,15 +51,77 @@ pub fn code_wraps() -> bool {
     CODE_WRAPS.get()
 }
 
-/// How far up a box's foot its sideways scrollbar reaches.
+/// A box's sideways scrollbar: how tall, and how far of it is under the box's foot. What's left is in the box's padding
+/// (8 px at least), clear of its last line.
 const BAR: f32 = 10.;
+const BAR_UNDER: f32 = 2.;
+
+thread_local! {
+    /// The boxes of code drawn now, by their windows (each let go of once it's a frame undrawn).
+    static BOXES: RefCell<Vec<(WindowId, Weak<ScrollHandle>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The first of a window's boxes of code with lines wider than it is that fits.
+fn wide_box(window: WindowId, fits: impl Fn(&ScrollHandle) -> bool) -> Option<ScrollHandle> {
+    BOXES.with_borrow(|all| {
+        let drawn = all.iter().filter(|(of, _)| *of == window).filter_map(|(_, b)| b.upgrade());
+        drawn.map(|b| (*b).clone()).find(|b| b.max_offset().x > px(0.) && fits(b))
+    })
+}
+
+/// What a place in a window's text moves by as the box of code it's in scrolls sideways: for an end of a selection to stay
+/// on its letter.
+#[derive(Clone, Default)]
+pub struct Aside(Option<(ScrollHandle, Pixels)>);
+
+impl Aside {
+    /// Of the place at pos now.
+    pub fn at(window: WindowId, pos: Point<Pixels>) -> Self {
+        Self(wide_box(window, |b| b.bounds().contains(&pos)).map(|b| { let x = b.offset().x; (b, x) }))
+    }
+
+    /// How far across it's moved since.
+    pub fn moved(&self) -> Pixels {
+        self.0.as_ref().map_or(px(0.), |(b, was)| b.offset().x - *was)
+    }
+}
+
+/// The words from `from` across to `to`, in lines that start at left, brought into sight in the box they're in, if they
+/// were past its side; whether they were.
+pub(crate) fn reveal(window: WindowId, left: Pixels, from: Point<Pixels>, to: Pixels) -> bool {
+    let holds = |b: &ScrollHandle| {
+        let (on, start) = (b.bounds(), left - b.offset().x);
+        on.top() <= from.y && from.y < on.bottom() && on.left() <= start && start < on.right()
+    };
+    let Some(b) = wide_box(window, holds) else { return false };
+    let (on, at) = (b.bounds(), b.offset());
+    if from.x >= on.left() && to <= on.right() {
+        return false;
+    }
+    let x = (at.x + on.left() + on.size.width / 3. - from.x).clamp(-b.max_offset().x, px(0.));
+    b.set_offset(gpui::point(x, at.y));
+    x != at.x
+}
 
 /// Code's lines in on, the box they're drawn in (its fill, its padding, how tall it may be: the caller's), which scrolls
 /// by handle: up and down past its height, and sideways where its lines don't wrap (set_code_wraps). What's returned is
 /// the size of the box, for a corner to be laid over.
-pub fn code_scroll(on: gpui::Stateful<Div>, handle: &ScrollHandle, lines: impl IntoElement) -> Div {
+pub fn code_scroll(
+    mut on: gpui::Stateful<Div>, handle: &ScrollHandle, lines: impl IntoElement, window: &mut Window, cx: &mut App,
+) -> Div {
     let (inside, round) = wheel(handle);
-    let lines = div().on_scroll(inside).child(lines);
+    let lines = div().child(lines);
+    // (its own scrollbar's: two boxes in one message shared one's state, and a drag of the second's moved the first)
+    let id = on.interactivity().element_id.clone().unwrap_or_else(|| "code".into());
+    let drawn = ElementId::from((id.clone(), "drawn"));
+    window.use_keyed_state(drawn, cx, |window, _| {
+        let drawn = Rc::new(handle.clone());
+        BOXES.with_borrow_mut(|all| {
+            all.retain(|(_, b)| b.strong_count() > 0);
+            all.push((window.window_handle().window_id(), Rc::downgrade(&drawn)));
+        });
+        drawn
+    });
     let on = on.track_scroll(handle);
     let wraps = code_wraps();
     div()
@@ -70,10 +135,14 @@ pub fn code_scroll(on: gpui::Stateful<Div>, handle: &ScrollHandle, lines: impl I
             let on = on.flex().items_start().overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap();
             on.child(lines.flex_none().min_w_full())
         })
+        // (over all of the box, its padding too: painted after it, so told before it scrolls)
+        .child(div().absolute().inset_0().on_scroll(inside))
         .when(!wraps, |el| {
             el.child(
-                div().absolute().left_0().right_0().bottom_0().h(px(BAR)).child(
-                    crate::scroll::Scrollbar::horizontal(handle).scrollbar_show(crate::scroll::ScrollbarShow::Scrolling),
+                div().absolute().left_0().right_0().bottom(px(-BAR_UNDER)).h(px(BAR)).child(
+                    crate::scroll::Scrollbar::horizontal(handle)
+                        .id((id, "bar"))
+                        .scrollbar_show(crate::scroll::ScrollbarShow::Scrolling),
                 ),
             )
         })
@@ -143,10 +212,10 @@ mod code_tests {
     struct Page { page: ScrollHandle, code: ScrollHandle, text: &'static str }
 
     impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let code = div().id("code").max_h(px(100.)).overflow_y_scroll().text_size(px(12.)).line_height(px(20.));
             div().id("page").w(px(300.)).h(px(400.)).overflow_y_scroll().track_scroll(&self.page)
-                .child(code_scroll(code, &self.code, gpui::StyledText::new(self.text)))
+                .child(code_scroll(code, &self.code, gpui::StyledText::new(self.text), window, cx))
                 .child(div().h(px(2000.)))
         }
     }
@@ -205,5 +274,120 @@ mod code_tests {
         turn(0., -30., cx);
         turn(-30., 0., cx);
         assert_eq!((code.offset(), page.offset().y), (point(px(-30.), px(-30.)), px(0.)));
+    }
+
+    /// Two boxes of code in one view, as a message's, their text a view's.
+    struct Two(&'static str);
+
+    impl Render for Two {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.)).text_size(px(16.)).child(crate::text::TextView::markdown("two", self.0, window, cx).selectable(true))
+        }
+    }
+
+    const TWO: &str = "```\none two three four five six seven eight nine ten eleven twelve thirteen\n```\n\n```\none two three four five six seven eight nine ten eleven twelve fourteen\n```";
+
+    fn boxes(cx: &mut gpui::VisualTestContext) -> Vec<ScrollHandle> {
+        let id = cx.update(|window, _| window.window_handle().window_id());
+        let mut all: Vec<_> = BOXES.with_borrow(|all| all.iter().filter(|(of, _)| *of == id).filter_map(|(_, b)| b.upgrade()).map(|b| (*b).clone()).collect());
+        all.sort_by_key(|b| b.bounds().top());
+        all
+    }
+
+    fn two(cx: &mut TestAppContext) -> (gpui::Entity<Two>, &mut gpui::VisualTestContext) {
+        cx.update(crate::init);
+        set_code_wraps(false);
+        let (view, cx) = cx.add_window_view(|_, _| Two(TWO));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn each_boxs_bar_is_its_own_and_clear_of_the_last_line(cx: &mut TestAppContext) {
+        let (_, cx) = two(cx);
+        let [a, b] = &boxes(cx)[..] else { panic!("two boxes") };
+        assert!(a.max_offset().x > px(0.) && b.max_offset().x > px(0.));
+        // (the second scrolled, so its bar shows; the wheel on its padding, which is the box's too)
+        cx.simulate_event(ScrollEvent {
+            position: b.bounds().origin + point(px(3.), px(3.)), delta: ScrollDelta::Pixels(point(px(-20.), px(0.))),
+            modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!((a.offset().x, b.offset().x), (px(0.), px(-20.)));
+        // (pressed at the last line's foot: not the bar)
+        let foot = b.bounds().bottom();
+        cx.simulate_click(point(px(250.), foot - px(13.)), Modifiers::default());
+        assert_eq!(b.offset().x, px(-20.));
+        // (its bar dragged: it alone moves)
+        cx.simulate_mouse_down(point(px(20.), foot - px(4.)), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(px(90.), foot - px(4.)), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(px(90.), foot - px(4.)), gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(a.offset().x, px(0.));
+        assert!(b.offset().x < px(-20.), "{:?}", b.offset());
+    }
+
+    #[gpui::test]
+    fn what_is_selected_stays_as_its_box_scrolls(cx: &mut TestAppContext) {
+        let (_, cx) = two(cx);
+        let a = boxes(cx)[0].clone();
+        let y = a.bounds().origin.y + a.bounds().size.height / 2.;
+        cx.simulate_mouse_down(point(px(100.), y), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(px(200.), y), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(px(200.), y), gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            let id = cx.update(|window, _| window.window_handle().window_id());
+            cx.update(|_, cx| crate::text::selected_text_view(id, cx))
+        };
+        let was = selected(cx);
+        assert!(was.is_some());
+        cx.simulate_event(ScrollEvent {
+            position: point(px(150.), y), delta: ScrollDelta::Pixels(point(px(-60.), px(0.))),
+            modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(a.offset().x, px(-60.));
+        assert!(selected(cx) == was);
+    }
+
+    #[gpui::test]
+    fn the_match_found_is_brought_into_sight(cx: &mut TestAppContext) {
+        let (view, cx) = two(cx);
+        let id = cx.update(|window, _| window.window_handle().window_id());
+        let all = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(300.), px(1000.)));
+        let marks = |n| crate::text::FindMarks { words: "teen".into(), found: gpui::red(), current: gpui::blue(), current_in: Some(all), current_n: n };
+        crate::text::set_find(id, Some(marks(1)));
+        crate::text::reveal_found(id);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let [a, b] = &boxes(cx)[..] else { panic!("two boxes") };
+        assert_eq!(a.offset().x, px(0.));
+        assert!(b.offset().x < px(0.));
+        // (once: scrolled away by hand, it stays there)
+        b.set_offset(point(px(0.), px(0.)));
+        crate::text::set_find(id, Some(marks(1)));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(b.offset().x, px(0.));
+        crate::text::set_find(id, None);
+    }
+
+    #[gpui::test]
+    fn a_reply_still_coming_keeps_its_boxes_scrolled(cx: &mut TestAppContext) {
+        let (view, cx) = two(cx);
+        boxes(cx)[0].set_offset(point(px(-50.), px(0.)));
+        view.update(cx, |v, cx| {
+            v.0 = "```\none two three four five six seven eight nine ten eleven twelve thirteen\n```\n\nand more";
+            cx.notify();
+        });
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            if boxes(cx).len() == 1 { break }
+        }
+        let left = boxes(cx);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].offset().x, px(-50.));
     }
 }

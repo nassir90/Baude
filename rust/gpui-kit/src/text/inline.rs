@@ -737,6 +737,13 @@ impl Element for Inline {
             for (start, end) in occurrences(looked_in, &marks.words) {
                 let Range { start, end } = self.moves.as_ref().map_or(start..end, |m| m.range(&(start..end)));
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
+                if current
+                    && super::hooks::take_reveal(window.window_handle().window_id())
+                    && let (Some(from), Some(to)) = (text_layout.position_for_index(start), text_layout.position_for_index(end))
+                    && crate::inner_scroll::reveal(window.window_handle().window_id(), bounds.left(), from, to.x)
+                {
+                    cx.notify(current_view);
+                }
                 self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }
         }

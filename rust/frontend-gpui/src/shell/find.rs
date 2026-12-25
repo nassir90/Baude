@@ -71,6 +71,7 @@ impl Shell {
         if let Some(block) = self.find_current() {
             self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(block);
+            gpui_kit::text::reveal_found(self.sel_window());
             // (drawn again once it's laid out where it's scrolled to: the current match's place is read a frame on)
             cx.spawn(async move |weak, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(30)).await;

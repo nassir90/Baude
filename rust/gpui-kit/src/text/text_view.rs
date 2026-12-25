@@ -14,6 +14,7 @@ use gpui::{
 use smol::stream::StreamExt;
 
 use crate::highlighter::HighlightTheme;
+use crate::inner_scroll::Aside;
 use crate::scroll::ScrollableElement;
 use crate::text::node::CodeBlock;
 use crate::{ActiveTheme, StyledExt, v_flex};
@@ -242,6 +243,8 @@ pub(crate) struct TextViewState {
     pub(super) bounds: Bounds<Pixels>,
     /// The local (in TextView) position of the selection.
     selection_positions: (Option<Point<Pixels>>, Option<Point<Pixels>>),
+    /// What its ends move by, in boxes of code scrolled sideways since.
+    selection_asides: (Aside, Aside),
     /// Is current in selection.
     is_selecting: bool,
     is_selectable: bool,
@@ -271,6 +274,7 @@ impl TextViewState {
             focus_handle: Some(focus_handle),
             bounds: Bounds::default(),
             selection_positions: (None, None),
+            selection_asides: Default::default(),
             is_selecting: false,
             is_selectable: false,
             is_shared: false,
@@ -295,13 +299,16 @@ impl TextViewState {
         self.is_selecting = false;
     }
 
-    fn start_selection(&mut self, pos: Point<Pixels>) {
+    fn start_selection(&mut self, pos: Point<Pixels>, window: gpui::WindowId) {
+        let aside = Aside::at(window, pos);
+        self.selection_asides = (aside.clone(), aside);
         let pos = pos - self.bounds.origin;
         self.selection_positions = (Some(pos), Some(pos));
         self.is_selecting = true;
     }
 
-    fn update_selection(&mut self, pos: Point<Pixels>) {
+    fn update_selection(&mut self, pos: Point<Pixels>, window: gpui::WindowId) {
+        self.selection_asides.1 = Aside::at(window, pos);
         let pos = pos - self.bounds.origin;
         if let (Some(start), Some(_)) = self.selection_positions {
             self.selection_positions = (Some(start), Some(pos))
@@ -326,9 +333,10 @@ impl TextViewState {
 
     /// Return the bounds of the selection in window coordinates.
     pub(crate) fn selection_bounds(&self) -> Bounds<Pixels> {
+        let on = |end: Option<Point<Pixels>>, aside: &Aside| end.map(|p| gpui::point(p.x + aside.moved(), p.y));
         selection_bounds(
-            self.selection_positions.0,
-            self.selection_positions.1,
+            on(self.selection_positions.0, &self.selection_asides.0),
+            on(self.selection_positions.1, &self.selection_asides.1),
             self.bounds,
         )
     }
@@ -690,6 +698,10 @@ impl Element for TextView {
                     while let Ok(parsed_result) = rx_result.recv().await {
                         if let Some(state) = state.upgrade() {
                             _ = state.update(cx, |state, cx| {
+                                let mut parsed_result = parsed_result;
+                                if let (Ok(now), Some(Ok(was))) = (&mut parsed_result, &mut state.parsed_result) {
+                                    now.root_node.keep_scrolls(&mut was.root_node);
+                                }
                                 state.parsed_result = Some(parsed_result);
                                 if let Some(parent_entity) = state.parent_entity {
                                     let app = &mut **cx;
@@ -829,14 +841,14 @@ impl Element for TextView {
 
             window.on_mouse_event({
                 let state = self.state.clone();
-                move |event: &MouseDownEvent, phase, _, cx| {
+                move |event: &MouseDownEvent, phase, window, cx| {
                     // (another button's leaves what's selected: a menu may copy it)
                     if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
                     state.update(cx, |state, _| {
-                        state.start_selection(event.position);
+                        state.start_selection(event.position, window.window_handle().window_id());
                     });
                     cx.notify(entity_id);
                 }
@@ -846,13 +858,13 @@ impl Element for TextView {
                 // move to update end position.
                 window.on_mouse_event({
                     let state = self.state.clone();
-                    move |event: &MouseMoveEvent, phase, _, cx| {
+                    move |event: &MouseMoveEvent, phase, window, cx| {
                         if !phase.bubble() || !event.dragging() || !state.read(cx).is_selecting {
                             return;
                         }
 
                         state.update(cx, |state, _| {
-                            state.update_selection(event.position);
+                            state.update_selection(event.position, window.window_handle().window_id());
                         });
                         cx.notify(entity_id);
                     }

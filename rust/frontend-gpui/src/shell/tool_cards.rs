@@ -1000,7 +1000,7 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
         .px(px(pad))
         .font_family(theme.mono_font_family.clone())
         .text_size(px(m.mono));
-    gpui_kit::inner_scroll::code_scroll(on_box, &handle, inner)
+    gpui_kit::inner_scroll::code_scroll(on_box, &handle, inner, window, cx)
         .w_full()
         .child(
             gpui_kit::text::CodeCorner::new(

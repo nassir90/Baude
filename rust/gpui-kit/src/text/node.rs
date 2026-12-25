@@ -339,7 +339,7 @@ impl Paragraph {
 }
 
 thread_local! {
-    /// Each code block's scroll, by the block, so a capped block keeps where it's scrolled to as the page redraws.
+    /// Each code block's scroll, by its number, so a block keeps where it's scrolled to as the page redraws.
     static CODE_SCROLLS: std::cell::RefCell<HashMap<usize, gpui::ScrollHandle>> = std::cell::RefCell::default();
 }
 
@@ -348,6 +348,8 @@ pub struct CodeBlock {
     lang: Option<SharedString>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
     state: Arc<Mutex<InlineState>>,
+    /// Its scroll's number (CODE_SCROLLS).
+    scroll: usize,
 }
 
 impl PartialEq for CodeBlock {
@@ -398,7 +400,13 @@ impl CodeBlock {
             lang,
             styles,
             state,
+            scroll: Self::next_scroll(),
         }
+    }
+
+    fn next_scroll() -> usize {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn selected_text(&self) -> String {
@@ -421,7 +429,7 @@ impl CodeBlock {
         let style = &node_cx.style;
 
         // (its own scroll state, by the block: one id for every block shared one; the handle kept across frames)
-        let key = Arc::as_ptr(&self.state) as usize;
+        let key = self.scroll;
         let handle = CODE_SCROLLS.with_borrow_mut(|all| {
             if all.len() > 512 {
                 all.clear();
@@ -444,7 +452,7 @@ impl CodeBlock {
         div()
             .when(!options.is_last, |this| this.pb(style.paragraph_gap))
             .child(
-                crate::inner_scroll::code_scroll(block, &handle, lines)
+                crate::inner_scroll::code_scroll(block, &handle, lines, window, cx)
                     // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(
@@ -553,10 +561,32 @@ impl Node {
                 children.iter_mut().for_each(Node::fresh_states)
             }
             Node::Paragraph(p) | Node::Heading { children: p, .. } => p.fresh_states(),
-            Node::CodeBlock(c) => c.state = super::inline::InlineState::fresh(&c.state),
+            Node::CodeBlock(c) => {
+                c.state = super::inline::InlineState::fresh(&c.state);
+                c.scroll = CodeBlock::next_scroll();
+            }
             Node::Table(t) => t.children.iter_mut().flat_map(|r| r.children.iter_mut()).for_each(|c| c.children.fresh_states()),
             _ => {}
         }
+    }
+
+    /// Every code block in it, in the order written.
+    fn each_code(&mut self, f: &mut impl FnMut(&mut CodeBlock)) {
+        match self {
+            Node::Root { children } | Node::Blockquote { children } | Node::List { children, .. } | Node::ListItem { children, .. } => {
+                children.iter_mut().for_each(|c| c.each_code(f))
+            }
+            Node::CodeBlock(c) => f(c),
+            _ => {}
+        }
+    }
+
+    /// Parsed again from text that's grown (a reply still coming): each code block scrolled where was's was.
+    pub(crate) fn keep_scrolls(&mut self, was: &mut Node) {
+        let mut scrolls = Vec::new();
+        was.each_code(&mut |c| scrolls.push(c.scroll));
+        let mut scrolls = scrolls.into_iter();
+        self.each_code(&mut |c| if let Some(scroll) = scrolls.next() { c.scroll = scroll });
     }
 
     pub(super) fn is_list_item(&self) -> bool {

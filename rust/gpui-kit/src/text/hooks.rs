@@ -254,6 +254,8 @@ pub struct FindMarks {
 
 thread_local! {
     static FIND: RefCell<std::collections::HashMap<WindowId, (FindMarks, usize)>> = RefCell::default();
+    /// Windows whose current match is to be brought into sight in the box of code it's in, as it's next painted.
+    static REVEAL: RefCell<std::collections::HashSet<WindowId>> = RefCell::default();
 }
 
 /// A window's find marks for the frame drawn next (None: none); the count of matches painted in the current block
@@ -267,6 +269,15 @@ pub fn set_find(window: WindowId, marks: Option<FindMarks>) {
             f.remove(&window);
         }
     });
+}
+
+/// Find stepped to another match: the box of code it's in, if it is in one, scrolls sideways to it.
+pub fn reveal_found(window: WindowId) {
+    REVEAL.with_borrow_mut(|r| r.insert(window));
+}
+
+pub(super) fn take_reveal(window: WindowId) -> bool {
+    REVEAL.with_borrow_mut(|r| r.remove(&window))
 }
 
 pub(super) fn find_marks(window: WindowId) -> Option<FindMarks> {

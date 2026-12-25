@@ -43,7 +43,7 @@ fn a_listing_asked_for_after_a_save_has_it_and_after_a_removal_hasnt() {
         };
         let [saved, with, removed, without] = std::array::from_fn(|_| answers.next().unwrap());
         assert_eq!([&saved, &with, &removed, &without].map(|a| a["req"].as_u64().unwrap() as usize), [0, 1, 2, 3].map(|n| round * 4 + n));
-        assert_eq!(saved["op"], "theme_saved", "{saved}");
+        assert_eq!(saved["op"], "theme_save", "{saved}");
         assert_eq!(mine(&with), Some(json!(format!("/* {round} */"))));
         assert_eq!(mine(&without), None);
     }

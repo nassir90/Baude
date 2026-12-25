@@ -41,6 +41,7 @@ pub fn run(launch: Launch) -> ExitCode {
         // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
         client_core::app_list::show_logo("multiplex");
         gpui_kit::init(cx);
+        gpui_kit::motion::follow(cx);
         frontend_gpui::picture::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> =
             client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
@@ -178,7 +179,7 @@ impl Multiplex {
 
     /// The theme's scene behind the window, its frames as they come.
     fn start_backdrop(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
+        let (backdrop, mut frames) = frontend_gpui::scene::start(path);
         self.backdrop = Some(backdrop);
         cx.spawn(async move |this, cx| {
             use futures_util::StreamExt;
@@ -235,9 +236,10 @@ impl Render for WindowView {
         let viewport = window.viewport_size();
         let gap = gpui_theme::px("gap.inside");
         let bar_h = 34.;
-        self.app.update(cx, |app, _| {
+        self.app.update(cx, |app, cx| {
             if let Some(b) = app.backdrop.as_mut() {
                 b.show(frontend_gpui::scene::View {
+                    still: cx.reduce_motion(),
                     size: (f32::from(viewport.width).max(1.) as u32, f32::from(viewport.height).max(1.) as u32),
                     shot: baude_scene::Shot::Chat,
                     stage: Some(baude_scene::Rect {

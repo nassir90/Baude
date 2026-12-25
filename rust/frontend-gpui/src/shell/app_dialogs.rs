@@ -456,7 +456,7 @@ impl Shell {
         self.keep_unsent(drafts);
         drafts.attached.extend(self.attachments.iter().flat_map(|(chat, held)| held.iter().map(|h| (chat.clone(), h.attached().into()))));
         drafts.window(
-            self.view.selected_chat.clone(), typed, self.pending_restart(),
+            self.view.selected_chat.clone(), typed.clone(), self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         let window = restart::WindowState {
@@ -472,6 +472,8 @@ impl Shell {
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
             dictation: None,
+            new_session: (self.view.selected_chat.is_none() && self.active_well() == super::wells::MAIN && !typed.trim().is_empty())
+                .then_some(typed),
         };
         window
     }
@@ -508,7 +510,8 @@ impl Shell {
                 s.stop_pages(cx);
             });
         }
-        let state = drafts.finish(windows);
+        let mut state = drafts.finish(windows);
+        state.held_update = super::app_update::held();
         let error = match restart::keep(&state) {
             Ok(()) => {
                 let args = restart::window_args(&state.windows[0]);
@@ -532,8 +535,11 @@ impl Shell {
     }
 
     /// A restart's drafts put back, and what was attached with them.
-    pub(super) fn restored_drafts(&mut self) {
+    pub(super) fn restored_drafts(&mut self, new_session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.view.selected_chat.as_ref().map(|chat| chat.id.as_str());
+        if let Some(text) = new_session {
+            self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         RESTORED.with_borrow_mut(|state| {
             if let Some(state) = state {
                 for (chat, text) in restart::window_drafts(state, session) {
@@ -1650,6 +1656,7 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let state = restart::take();
     let first = state.as_ref().and_then(|s| s.windows.first().cloned());
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
+    super::app_update::hold(state.as_ref().and_then(|s| s.held_update));
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
 }

@@ -539,7 +539,7 @@ pub fn render(
     if saids.iter().any(|s| s.busy) {
         window.request_animation_frame();
     }
-    let moving = shell.side.lists.progress(Page::SideQuestions);
+    let moving = shell.side.lists.progress(Page::SideQuestions, cx.reduce_motion());
     if moving.is_some() {
         window.request_animation_frame();
     }

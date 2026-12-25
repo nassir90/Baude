@@ -150,12 +150,13 @@ impl gpui::Render for PulseDot {
         // (every dot in step: one start for all)
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         let looked_at = window.is_window_active();
-        let level = if self.still {
+        let still = self.still || cx.reduce_motion();
+        let level = if still {
             1.
         } else {
             client_core::desktop::pulse(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64(), looked_at)
         };
-        if looked_at && !self.still && !self.due {
+        if looked_at && !still && !self.due {
             self.due = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()

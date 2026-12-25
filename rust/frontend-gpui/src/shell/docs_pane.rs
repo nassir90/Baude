@@ -295,10 +295,7 @@ impl DocsPane {
         let now = Instant::now();
         let from = self.pages_drawn(now);
         self.pages_open = on;
-        self.slide = Some(Slide::new(
-            from as f64,
-            if on { self.pages_width as f64 } else { 0. },
-        ));
+        self.slide = Slide::if_moving(from as f64, if on { self.pages_width as f64 } else { 0. }, cx.reduce_motion());
         cx.notify();
     }
 

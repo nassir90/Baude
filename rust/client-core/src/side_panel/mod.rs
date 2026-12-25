@@ -239,6 +239,11 @@ pub mod slide {
             }
         }
 
+        /// One from there to there, or none where nothing's to move (the system set to reduce motion): there at once.
+        pub fn if_moving(from: f64, to: f64, still: bool) -> Option<Self> {
+            (!still).then(|| Self::new(from, to))
+        }
+
         /// Where it is at now.
         pub fn at(&self, now: Instant) -> f64 {
             let t = now.saturating_duration_since(self.start).as_secs_f64()
@@ -430,6 +435,8 @@ mod tests {
 
     #[test]
     fn slides() {
+        assert!(slide::Slide::if_moving(0., 300., true).is_none());
+        assert_eq!(slide::Slide::if_moving(0., 300., false).unwrap().to, 300.);
         assert_eq!(slide::ease_out_cubic(0.), 0.);
         assert_eq!(slide::ease_out_cubic(1.), 1.);
         assert!(slide::ease_out_cubic(0.5) > 0.5);

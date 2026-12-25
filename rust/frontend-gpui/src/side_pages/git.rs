@@ -529,7 +529,7 @@ fn render(page: &mut GitPage, skin: &Rc<Skin>, metrics: Metrics, window: &mut Wi
     }
     let body = match state.view.shown {
         Shown::List => workbench(page, &look, window, cx),
-        Shown::Missing => missing_page(state, &look.theme, cx),
+        Shown::Missing => missing_page(state, cx),
     };
     let theme = &look.theme;
     let toast = toast.map(|t| {
@@ -747,46 +747,21 @@ fn read_pictures(page: &mut GitPage, cx: &mut Context<GitPage>) {
     .detach();
 }
 
-fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<GitPage>) -> AnyElement {
-    let dep = state.view.page.as_ref().and_then(|p| p.missing.as_ref());
-    let name = dep
-        .map(|d| d.name.as_str())
-        .filter(|n| !n.is_empty())
-        .unwrap_or("Git")
-        .to_owned();
-    let fix = dep
-        .and_then(|d| d.fix.as_ref())
-        .and_then(Option::as_deref)
-        .unwrap_or("")
-        .to_owned();
-    column()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(px(10.))
-        .px(px(24.))
-        .child(
-            icon("adwaita/package-x-generic-symbolic.svg")
-                .size(px(32.))
-                .text_color(theme.muted_foreground),
-        )
-        .child(
-            div()
-                .text_size(px(20.))
-                .font_weight(FontWeight::BOLD)
-                .child(say("deps.not_installed", &[("dep", name.as_str().into())])),
-        )
-        .when(!fix.is_empty(), |el| {
-            el.child(div().font_family(theme.mono_font_family.clone()).child(fix))
-        })
-        .child(
-            gpui_kit::button::Button::new("git-again")
-                .label(say("common.try_again", &[]))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    let asks = page.state.view.load(false, None);
-                    send(page, asks, cx);
-                    cx.notify();
-                })),
-        )
-        .into_any_element()
+fn missing_page(state: &State, cx: &mut Context<GitPage>) -> AnyElement {
+    let Some(dep) = state.view.page.as_ref().and_then(|p| p.missing.as_ref()) else { return div().into_any_element() };
+    crate::missing::missing(
+        dep,
+        "git.title",
+        cx.listener(|page, _, _, cx| {
+            page.state.view.toasts.push(say("deps.copied_try_again", &[]));
+            cx.notify();
+        }),
+        cx.listener(|page, _, _, cx| {
+            let asks = page.state.view.load(false, None);
+            send(page, asks, cx);
+            cx.notify();
+        }),
+        cx,
+    )
+    .into_any_element()
 }

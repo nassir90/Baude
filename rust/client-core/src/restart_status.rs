@@ -7,7 +7,7 @@ use baude_wire::types::{
     RestartStatusReply,
 };
 
-use crate::{connection::Client, copy::say, host_ask, network::Network, state::AppState};
+use crate::{connection::Client, copy::say, host_ask, network::Network, state::{AppState, HostItem}};
 
 /// The wire's "unsupported operation" code: an older host's answer to restart.
 pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
@@ -181,6 +181,15 @@ fn status(app: &AppState, key: &str) -> Option<RestartStatusReply> {
     }
 }
 
+/// The Bot whose picture a row has: the chat itself, or the Bot its subchat works for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockerBot {
+    pub chat: HostItem,
+    pub name: String,
+    /// Its picture's stamp, if it has one.
+    pub picture: Option<String>,
+}
+
 /// A row of the restart dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blocker {
@@ -194,14 +203,15 @@ pub struct Blocker {
     pub session: Option<String>,
     /// The host that chat is on, by its id, where it's another's (an agent run's).
     pub host: Option<String>,
-    /// A Bot's (the chat's own, or the Bot its subchat works for): (host key, chat id, name), drawn as its picture.
-    pub bot: Option<(String, String, String)>,
+    /// A Bot's (the chat's own, or the Bot its subchat works for): drawn as its picture.
+    pub bot: Option<BlockerBot>,
 }
 
-/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat's is, by the chat's id.
+/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat is or works for, by the
+/// chat's id.
 pub fn blockers(
     blockers: &[RestartBlocker],
-    bot: impl Fn(&str) -> Option<(String, String, String)>,
+    bot: impl Fn(&str) -> Option<BlockerBot>,
 ) -> Vec<Blocker> {
     blockers
         .iter()
@@ -209,8 +219,9 @@ pub fn blockers(
             let bot = b.session.as_deref().and_then(&bot);
             let title = bot
                 .as_ref()
-                .filter(|_| b.kind == RestartBlockerKind::Chat)
-                .map(|(_, _, name)| name.clone())
+                // (a subchat has its own name beside its Bot's picture)
+                .filter(|bot| b.kind == RestartBlockerKind::Chat && b.session.as_ref() == Some(&bot.chat.id))
+                .map(|bot| bot.name.clone())
                 .into_iter()
                 .chain([b.name.clone()])
                 .chain(b.what.clone())
@@ -248,8 +259,13 @@ pub fn blockers(
 fn rows(app: &AppState, key: &str, these: &[RestartBlocker]) -> Vec<Blocker> {
     let mut rows = blockers(these, |id| {
         let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
-        let bot = chat.bot.as_ref().and_then(Option::as_ref)?;
-        Some((key.to_owned(), id.to_owned(), bot.name.clone()))
+        let of = app.hosts.bot_behind(&HostItem { host: key.to_owned(), id: id.to_owned() }, chat)?;
+        let bot = app.hosts.remotes.get(&of.host)?.chats.iter().find(|c| c.id == of.id)?.bot.as_ref()?.as_ref()?;
+        Some(BlockerBot {
+            chat: of,
+            name: bot.name.clone(),
+            picture: bot.picture.as_ref().and_then(Option::as_ref).map(ToString::to_string),
+        })
     });
     for row in &mut rows {
         if let Some(id) = row.host.take() {
@@ -410,6 +426,24 @@ mod tests {
         let titles: Vec<String> = d.rows.unwrap().into_iter().map(|r| r.title).collect();
         assert_eq!(titles, ["Juniper", "Release build", "Nightly", "Something you don't have access to see"]);
         assert!(d.can);
+    }
+
+    #[test]
+    fn a_subchat_has_its_own_name_and_its_bots_picture() {
+        let mut app = app(told(&WAITING.replacen(r#""session": "b""#, r#""session": "kid""#, 1)));
+        let remote = app.hosts.remotes.get_mut(HOST).unwrap();
+        remote.chats = serde_json::from_str(
+            r#"[{"id": "b", "bot": {"name": "Juniper", "picture": 12.5}}, {"id": "kid", "bot_of": {"id": "b"}}]"#,
+        ).unwrap();
+        let rows = dialog(&app, HOST).rows.unwrap();
+        let juniper = BlockerBot {
+            chat: HostItem { host: HOST.into(), id: "b".into() },
+            name: "Juniper".into(),
+            picture: Some("12.5".into()),
+        };
+        assert_eq!((rows[0].title.as_str(), &rows[0].bot), ("its first message", &Some(juniper.clone())));
+        assert_eq!((rows[2].title.as_str(), &rows[2].bot), ("Nightly", &Some(juniper)));
+        assert_eq!(rows[1].bot, None);
     }
 
     #[test]

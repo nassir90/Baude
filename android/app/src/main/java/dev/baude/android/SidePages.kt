@@ -212,7 +212,7 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
     Column { // (the chips over the box, whatever it's in)
     if (!files.isNullOrEmpty()) Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
         .horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (f in files.toList()) Attached(f, { files.remove(f) }) {} // (what's attached to it: the chat box's chips, #468)
+        for (f in files.toList()) Attached(f, { files.remove(f); BigFiles.gone(listOf(f)) }) {} // (what's attached to it: the chat box's chips, #468)
     }
     Row(Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(Gap.composerRadius)).background(c.inside)
         .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(inset), verticalAlignment = Alignment.Bottom) {

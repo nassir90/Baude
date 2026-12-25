@@ -61,6 +61,10 @@ object Queue {
         // (older ones kept while its host wasn't reached and not yet resent: this goes after them, as they do)
         val behind = chat.queued.any { it.offline && it.failed == null }
         val reached = Mesh.conn(chat.hostId)?.state == "up" && !behind
+        if (chat.sender == null && chat.filing && !working) { // (behind the message whose files are going: as its turn ends)
+            chat.queued.add(Queued(text.trim(), files, java.util.UUID.randomUUID().toString()))
+            return
+        }
         if (chat.sender == null && (working || !reached)) {
             val item = Queued(text.trim(), files, java.util.UUID.randomUUID().toString(), offline = !reached)
             chat.queued.add(item)
@@ -140,7 +144,8 @@ object Queue {
 
     private fun filesJson(files: List<Picked>, names: MutableSet<String>) = org.json.JSONArray(files.map {
         val o = JSONObject().put("name", it.name).put("mime", it.mime)
-        if (it.sum in names || keep(it)) o.put("file", it.sum).also { _ -> names.add(it.sum) }
+        if (it.big != null) o.put("big", BigFiles.json(it.big)) // (kept by itself already)
+        else if (it.sum in names || keep(it)) o.put("file", it.sum).also { _ -> names.add(it.sum) }
         else o.put("data", java.util.Base64.getEncoder().encodeToString(it.bytes)) }) // (in the draft itself, then)
 
     /** A file kept by itself, whole (one cut short, the phone having gone off, is written again). False if it isn't. */
@@ -153,6 +158,9 @@ object Queue {
 
     /** A draft's files, or a queued message's. lost: the names of those that are gone, or aren't what was kept. */
     private fun filesOf(a: org.json.JSONArray?, names: MutableSet<String>, lost: MutableList<String>) = a.list().mapNotNull { x ->
+        x.optJSONObject("big")?.let { o ->
+            return@mapNotNull BigFiles.read(o)?.let { Picked(x.optString("name"), it) } ?: null.also { lost.add(x.optString("name")) }
+        }
         val sum = x.optString("file")
         val bytes = try {
             if (sum.isEmpty()) java.util.Base64.getDecoder().decode(x.optString("data")) // (as they were kept before)
@@ -425,7 +433,11 @@ fun QueuedRow(chat: Chat, q: Queued) {
             q.failed?.let { Wording.HeldSend.notSent(why = it) } ?: Wording.Hosts.waitsFor(host = Mesh.label(chat.hostId)),
             tint = if (q.failed != null) c.warning else c.dim, modifier = Modifier.alignBy(level.buttons).padding(end = 6.dp).size(14.dp.icon))
         Revealed(shown, Modifier.alignBy(level.buttons)) {
-            TurnButton(Wording.ChatTurns.queuedDelete, { Queue.drop(chat, q) }) {
+            TurnButton(Wording.ChatTurns.queuedDelete, {
+                Queue.drop(chat, q)
+                q.files.forEach { it.big?.stopped = true }
+                BigFiles.gone(q.files)
+            }) {
                 Icon(Adwaita.WindowClose, null, tint = c.dim, modifier = Modifier.size(12.dp.icon))
             }
             if (!q.blank) TurnButton(Wording.ChatTurns.queuedSendNow, { Queue.sendNow(chat, q) }) { UpArrow() }
@@ -441,6 +453,8 @@ fun QueuedRow(chat: Chat, q: Queued) {
             for (f in q.files) Text(when {
                 f.mime.startsWith("image/") -> "🖼 A picture"
                 f.mime == "application/pdf" -> "📄 " + f.name
+                f.big != null && f.big.done in 1 until f.big.size ->
+                    Wording.Attachments.sending(name = f.name, done = formatBytes(f.big.done), size = formatBytes(f.big.size))
                 else -> f.name
             }, style = Type.body, color = c.quietFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (q.text.isNotBlank()) Text(q.text, style = Type.body, color = c.quietFg)

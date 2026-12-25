@@ -524,7 +524,7 @@ object Mesh {
         Shares.look()
     }
 
-    /** Hosts whose key you've said not to trust ("host id fingerprint"), this run: not asked again till you tap one. */
+    /** Hosts whose key you've said not to trust ("host id fingerprint"), this run: not asked again till the app starts again. */
     val declined = mutableStateListOf<String>()
 
     /** The key a host showed trusted (you've compared its fingerprint), and the host tried again. */

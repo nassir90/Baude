@@ -53,6 +53,14 @@ impl Said {
         }
     }
 
+    /// The words a passage selected in it is from: a compaction's are its summary's, not its line's.
+    pub fn passages(&self) -> &str {
+        match self {
+            Said::Compact { summary: Some(summary), .. } => summary,
+            said => said.text(),
+        }
+    }
+
     pub fn id(&self) -> Option<&str> {
         match self {
             Said::User { id, .. }
@@ -996,6 +1004,37 @@ mod tests {
         );
         r.take([r#"{"type":"last-prompt","rewound":true,"leafUuid":"a3"}"#].into_iter());
         assert_eq!(r.items.len(), 2);
+    }
+
+    #[test]
+    fn a_compactions_summary_is_kept_under_its_mark_and_alone_without_one() {
+        let summary = |uuid: &str, words: &str| {
+            format!(r#"{{"type":"user","uuid":"{uuid}","isCompactSummary":true,"message":{{"content":"{words}"}}}}"#)
+        };
+        let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"c1","compactMetadata":{"trigger":"auto","preTokens":167000,"postTokens":18000}}"#;
+        let (first, second) = (summary("s1", "We painted the shed."), summary("s2", "We planted the beans."));
+        let mut r = Reader::default();
+        r.take([mark, first.as_str(), second.as_str()].into_iter());
+        assert_eq!(r.items.len(), 2);
+        let Said::Compact { text, summary: Some(said), id, .. } = &r.items[0] else { panic!("expected a compaction") };
+        assert!(text.contains("167k") && !text.contains("shed"), "{text}");
+        assert_eq!((said.as_str(), id.as_deref()), ("We painted the shed.", Some("c1")));
+        assert_eq!(r.items[0].passages(), "We painted the shed.");
+        // (a second summary with no mark of its own: never in place of the first's)
+        assert!(matches!(&r.items[1], Said::Compact { text, summary: Some(said), .. } if text.is_empty() && said == "We planted the beans."));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lone_summary_is_copied_as_one_without_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"s1","isCompactSummary":true,"message":{"content":"We painted the shed.\n<system-reminder><tools-used-before-summary>Bash, Read</tools-used-before-summary></system-reminder>"}}"#,
+            r#"{"type":"user","uuid":"u1","message":{"content":"And the fence?"}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(chat_text(&path, "Garden", "/sample"), "# Garden\n\n/sample\n\n**Summary of the earlier conversation:**\n\nWe painted the shed.\n\n**You:**\n\nAnd the fence?");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

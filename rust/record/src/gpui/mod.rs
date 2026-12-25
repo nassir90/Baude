@@ -2830,7 +2830,7 @@ impl Record {
             let it = &c.records.items[at];
             // (its words: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
-            let text = plain_words(&it.text());
+            let text = plain_words(it.passages());
             let before = text.find(&passage).map(|at| text[..at].to_string()).unwrap_or_default();
             let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
             Some(citation_link(&session, it.id().unwrap_or(""), &before, &passage))
@@ -4045,6 +4045,7 @@ impl Record {
                             div()
                                 .id(("compact", i))
                                 .w_full()
+                                .px(px(2.))
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
@@ -4073,11 +4074,29 @@ impl Record {
                 }
                 // (each message a child of what scrolls, so a citation's can be scrolled to: as wide as the column)
                 // (only in its own chat; its message at the top of the view, not just in it; read and not there: let go)
-                if self.cited.as_ref().is_some_and(|(path, _)| *path == c.chat.path)
-                    && let Some((_, message)) = self.cited.take()
-                    && let Some(ix) = c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
-                {
-                    self.chat_scroll.scroll_to_top_of_item(ix);
+                // (a compaction's: its summary opened first, the passage is in it)
+                let cited = self.cited.as_ref().filter(|(path, _)| *path == c.chat.path).map(|(_, message)| {
+                    c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
+                });
+                let folded = cited.flatten().map(|ix| (&c.records.items[ix], ix))
+                    .filter(|(it, _)| matches!(it, Said::Compact { summary: Some(_), .. }))
+                    .map(|(it, ix)| summary_key(it, ix))
+                    .filter(|key| !c.summaries.contains(key));
+                if let Some(key) = folded {
+                    let me = weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = me.update(cx, |this, cx| {
+                            if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) {
+                                c.summaries.insert(key);
+                            }
+                            cx.notify();
+                        });
+                    });
+                } else if let Some(found) = cited {
+                    self.cited = None;
+                    if let Some(ix) = found {
+                        self.chat_scroll.scroll_to_top_of_item(ix);
+                    }
                 }
                 let chat = div()
                     .id("chat")
@@ -4108,7 +4127,7 @@ impl Record {
                     }))
                     .into_any_element();
                 // (folded from there: its mark at the top)
-                chat_marks::pinned(chat, theme.background, metrics.body, move |open, _, cx| {
+                chat_marks::pinned(chat, theme.list, metrics.body, move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) {
                             c.summaries.remove(&open.key);

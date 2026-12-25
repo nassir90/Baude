@@ -7,7 +7,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_MARKS_CASE:-}"; then
-    test $# -gt 0 || set -- start start-dark summary summary-dark lone record-start record-start-dark record-summary record-summary-dark
+    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_MARKS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -60,7 +60,8 @@ def rows(session, with_mark):
     out = user([dict(type="text", text=prompt), picture], turnOrigin="peer") + said("I'll read the logs first, then the batteries' readings.")
     if with_mark:
         out += row("system", subtype="compact_boundary", content="Conversation compacted", compactMetadata=dict(trigger="auto", preTokens=167000, postTokens=18000, durationMs=41000))
-    return out + user(summary, isCompactSummary=True) + said("All three had flat batteries. The report's written.\n\n" + "\n\n".join(f"- **{s}**: read again this morning" for s in stations))
+    return out + user(summary, isCompactSummary=True) + said("All three had flat batteries. The report's written.\n\n" + "\n".join(f"- **{s}**: read again this morning" for s in stations)) \
+        + user("<system-reminder>The date is 1 June.</system-reminder>\n\nThanks. Before you stop:\n\n- check the Ford\n- then the Weir")
 folder = claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(trail))
 folder.mkdir(parents=True)
 (folder / f"{marks}.jsonl").write_text(rows(marks, True))
@@ -94,5 +95,8 @@ for _ in $(seq 100); do test -S "$socket" && break; sleep 0.1; done
 case $case in lone) id=$lone ;; esac
 set -- --session "$id" --snapshot "$sandbox/check.png" --size 1100x800 "--$theme"
 # (the chat's top for its prompt; past its mark for its summary)
-case $case in start*) set -- "$@" --scene to-top:3 ;; lone) set -- "$@" --scene "summary:${PAST:-0}" ;; *) set -- "$@" --scene "summary:${PAST:-700}" ;; esac
+case $case in start*) set -- "$@" --scene to-top:3 ;; list) set -- "$@" --scene "queued:And after that:
+
+1. the Lock
+2. the Chapel" ;; lone) set -- "$@" --scene "summary:${PAST:-0}" ;; *) set -- "$@" --scene "summary:${PAST:-700}" ;; esac
 draw "$bin/frontend-gpui" "$@" --scene wait:4000

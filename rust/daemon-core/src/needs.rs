@@ -112,6 +112,7 @@ pub(crate) fn needs(request: &R) -> Need {
         | R::Bookmarks(_)
         | R::Seen(_) => Chat(BaudeRead),
         R::Input(_)
+        | R::AttachFile(_)
         | R::DraftSave(_)
         | R::Stop(_)
         | R::Rename(_)

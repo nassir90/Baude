@@ -15,6 +15,7 @@ mod inboxview;
 mod mainmenu;
 mod markdownview;
 mod outgoing;
+mod picked;
 mod server;
 mod sidebar;
 mod signin;

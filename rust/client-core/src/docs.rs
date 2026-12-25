@@ -583,15 +583,43 @@ impl DocsView {
         )
     }
 
-    /// What's written in the editor now (what's accepted of the page, without the changes shown in it): saved a
-    /// moment after.
-    pub fn typed(&mut self, kept: &str, now: Instant) {
-        // (a page put in or taken away whole isn't written in till that's decided)
-        if self.target.is_none() || !self.editable || !(self.sensitive || self.saving()) || kept == self.tracked.kept {
-            return;
+    /// What's written in the editor now (what's accepted of the page, without the changes shown in it), and what it was
+    /// last given: saved a moment after. If the page has been read again since, what was typed goes into that. A line
+    /// both changed is as it's written here, with the other's shown as a change to it. Whether it was taken: typed in a
+    /// page the Bot's put in, taken away or moved meanwhile, it's held till that's decided; in one whose host has just
+    /// gone, it's saved once it's back.
+    pub fn typed(&mut self, given: &str, text: &str, now: Instant) -> bool {
+        if self.target.is_none() || given == text {
+            return given == text;
         }
-        set_kept(&mut self.tracked, kept);
+        if self.whole().is_some() {
+            let (on, wrote) = self.owed.take().unwrap_or_else(|| {
+                self.toasts.push(say("bot_memory.held", &[]));
+                (given.to_owned(), given.to_owned())
+            });
+            self.owed = Some((on, page::merge_over(given, text, &wrote)));
+            return true;
+        }
+        let gone = self.doc.is_none() && self.base.is_some();
+        if !self.editable || !(self.sensitive || self.saving() || gone) {
+            return false;
+        }
+        let kept = self.tracked.kept.clone();
+        let seen = page::merge_over(given, text, &kept);
+        // (a page whose changes aren't kept there can't have one shown in it)
+        let shown = self.doc_base.as_ref().filter(|_| self.doc.is_some()).is_none_or(|b| b.seen.is_some());
+        let theirs = page::merge_over(given, &kept, text);
+        if seen == kept && theirs == kept {
+            return true;
+        }
+        set_kept(&mut self.tracked, &seen);
+        if shown && theirs != seen && !kept.is_empty() {
+            let all = page::merge_over(&seen, &self.tracked.written(), &theirs);
+            self.tracked = Tracked::new(&seen, &all);
+        }
+        self.reload |= seen != text;
         self.save_soon(now);
+        true
     }
 
     fn save_soon(&mut self, now: Instant) {
@@ -1516,6 +1544,12 @@ mod tests {
     use super::*;
     use baude_wire::types::{BotDocsReplyOp, ErrorOp};
 
+    /// Written in an editor that shows the page as it is.
+    fn write(view: &mut DocsView, text: &str, now: Instant) {
+        let given = view.tracked().kept.clone();
+        view.typed(&given, text, now);
+    }
+
     fn target() -> Option<DocsTarget> {
         Some(DocsTarget {
             host: "h".into(),
@@ -1545,7 +1579,7 @@ mod tests {
         );
         assert!(view.take_reload());
         assert_eq!(view.bar().n, 1);
-        view.typed("A\nb\n", now);
+        write(&mut view, "A\nb\n", now);
         assert!(view.tick(now).is_empty());
         let later = now + Duration::from_millis(SAVE_MS + 1);
         let save = view.tick(later);
@@ -1618,7 +1652,7 @@ mod tests {
         let read = view.pick("Notes").pop().unwrap().token;
         assert!(!view.saving());
         view.took(read, doc("a\n", "1"), now);
-        view.typed("a\nb\n", now);
+        write(&mut view, "a\nb\n", now);
         let later = now + Duration::from_secs(5);
         let save = view.tick(later).pop().unwrap().token;
         assert!(view.saving() && !view.sensitive, "written in, and held");
@@ -1627,7 +1661,7 @@ mod tests {
         assert_eq!(view.tracked().kept, "a\nb\n");
 
         // (what's read once it's written in, somebody else's line put in meanwhile: both)
-        view.typed("a\nb\nc\n", later);
+        write(&mut view, "a\nb\nc\n", later);
         let read = view.load_doc("Notes").token;
         view.took(read, doc("first\na\nb\n", "3"), later);
         assert_eq!(view.tracked().kept, "first\na\nb\nc\n");
@@ -1684,10 +1718,10 @@ mod tests {
             let read = view.pick(page).pop().unwrap().token;
             view.took(read, doc("a\n", "1"), now);
         }
-        view.typed("a first\n", now);
+        write(&mut view, "a first\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         assert_eq!(sent(&save).0, "a first\n");
-        view.typed("a first second\n", now);
+        write(&mut view, "a first second\n", now);
         (view, save)
     }
 
@@ -1735,7 +1769,7 @@ mod tests {
                 }
                 assert_eq!(view.tracked().kept, "a first second\n", "{page} {leave}");
                 assert!(view.left.is_empty());
-                view.typed("a first second third\n", later);
+                write(&mut view, "a first second third\n", later);
                 let mut next = view.took(save.token, saved(page, "a first\n", "a first\n", 2), later);
                 next.extend(view.tick(later + Duration::from_secs(5)));
                 assert_eq!(sent(&a_save(next)).0, "a first second third\n");
@@ -1828,7 +1862,7 @@ mod tests {
             view.took(save.token, Err("gone".into()), now);
             view.take_toasts();
             // (tried again on what it had before: refused, as it has the first)
-            view.typed("a first second third\n", now);
+            write(&mut view, "a first second third\n", now);
             let again = a_save(view.tick(now + Duration::from_secs(5)));
             let next = if page == HOME {
                 let refused = DocsReply::Error(Box::new(WireError {
@@ -1853,7 +1887,7 @@ mod tests {
     fn a_page_left_with_nothing_more_to_save_is_let_go_of() {
         let now = Instant::now();
         let (mut view, save) = written_while_saved("Notes", now);
-        view.typed("a first\n", now);
+        write(&mut view, "a first\n", now);
         view.pick(HOME);
         view.took(save.token, saved("Notes", "a first\n", "a first\n", 2), now);
         assert!(view.tick(now + Duration::from_secs(5)).is_empty());
@@ -1924,7 +1958,7 @@ mod tests {
     fn a_save_not_taken_isnt_taken_for_one_that_was() {
         let now = Instant::now();
         let mut view = page_shown(saved("Notes", "plain two\n", "plain\n", 1), now);
-        view.typed("plain typed\n", now);
+        write(&mut view, "plain typed\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         assert_eq!(sent(&save), ("plain two\n".into(), "plain typed\n".into()));
         view.took(save.token, Err("gone".into()), now);
@@ -1932,6 +1966,64 @@ mod tests {
         view.took(read, saved("Notes", "plain two\n", "plain\n", 1), now);
         assert_eq!(view.tracked().kept, "plain typed\n");
         assert_eq!(sent(&a_save(view.tick(now + Duration::from_secs(5)))).1, "plain typed\n");
+    }
+
+    /// A key typed before the page just read is drawn: it goes into that, whatever of it the Bot's still waiting to have
+    /// accepted stays so, and a line both changed is there to decide.
+    #[test]
+    fn whats_typed_before_the_page_read_is_drawn_loses_nothing() {
+        let (now, given) = (Instant::now(), "a\nb\n\nc\n");
+        for (seen, text, typed, here, all) in [
+            ("a\nb\n\nC\n", "a\nb\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\n"),
+            ("a\nB\n\nC\n", "a\nB\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nB\n\nC\n"),
+            ("a\nb\n\nC\n", "a\nb\n\nC\nd\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\nd\n"),
+            // (the Bot's waiting where a line's put in, with and without a clash elsewhere)
+            ("a\nb\n\nC\n", "a\nb\nX\n\nC\n", "a\nb\nb!\n\nc\n", "a\nb\nb!\n\nC\n", "a\nb\nX\nb!\n\nC\n"),
+            ("A\nb\n\nc\n", "A\nb\nX\n\nc\n", "z\nb\nb!\n\nc\n", "z\nb\nb!\n\nc\n", "A\nb\nX\nb!\n\nc\n"),
+        ] {
+            let mut view = DocsView::new();
+            let read = view.show(target()).remove(0).token;
+            view.took(read, memory(given, given, 1), now);
+            view.take_reload();
+            let read = view.read_memory().token;
+            view.took(read, memory(text, seen, 2), now);
+            assert!(view.typed(given, typed, now));
+            assert_eq!((view.tracked().kept.as_str(), view.tracked().written().as_str()), (here, all));
+            assert!(view.take_reload());
+            // (and again before it's drawn)
+            assert!(view.typed(typed, &typed.replace("b!", "b!!"), now));
+            assert_eq!(view.tracked().kept, here.replace("b!", "b!!"));
+            assert_eq!(view.tracked().written(), all.replace("b!", "b!!"));
+            assert!(view.take_toasts().is_empty());
+            let save = a_save(view.tick(now + Duration::from_secs(5)));
+            assert_eq!(sent(&save), (all.replace("b!", "b!!"), here.replace("b!", "b!!")));
+        }
+    }
+
+    /// A key typed just as the page is locked: held till what the Bot did with it whole is decided, or, its host gone,
+    /// saved once it's back.
+    #[test]
+    fn whats_typed_as_the_page_locks_isnt_lost() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(5);
+        let mut view = page_shown(doc("a\n", "1"), now);
+        let read = view.load_doc("Notes").token;
+        view.took(read, whole("", "a\n", BotDocsReplyChange::Removed), now);
+        assert!(view.typed("a\n", "a!\n", now) && view.typed("a!\n", "a!!\n", now));
+        assert_eq!(view.take_toasts().len(), 1);
+        assert_eq!(view.tracked().kept, "a\n");
+        let decision = a_save(view.decide(false, true, now));
+        view.took(decision.token, doc("a\n", "8"), now);
+        assert_eq!(sent(&a_save(view.tick(later))).0, "a!!\n");
+
+        let mut view = DocsView::new();
+        let read = view.show(target()).remove(0).token;
+        view.took(read, memory("a\n", "a\n", 1), now);
+        let read = view.read_memory().token;
+        view.took(read, Err("gone".into()), now);
+        assert!(!view.sensitive && view.typed("a\n", "a!\n", now));
+        assert_eq!(view.unsaved()[0].text, "a!\n");
+        assert_eq!(sent(&a_save(view.tick(later))).0, "a!\n");
     }
 
     /// The memory saved with the agent's writing put in, its reply lost: saved again, the agent's is still in it.
@@ -1950,7 +2042,7 @@ mod tests {
             let mut view = DocsView::new();
             let read = view.show(target()).remove(0).token;
             view.took(read, memory("a\nb\n", "a\nb\n", 1), now);
-            view.typed("mine\nb\n", now);
+            write(&mut view, "mine\nb\n", now);
             let save = a_save(view.tick(later));
             let save = a_save(view.took(save.token, refused("a\nb\ntheirs\n", 2), later));
             assert_eq!(sent(&save).0, "mine\nb\ntheirs\n");
@@ -1961,7 +2053,7 @@ mod tests {
                 view.resume(kept, now);
             } else {
                 view.took(save.token, Err("gone".into()), later);
-                view.typed("mine\nb more\n", later);
+                write(&mut view, "mine\nb more\n", later);
             }
             let save = a_save(view.tick(later + Duration::from_secs(5)));
             let save = a_save(view.took(save.token, refused("mine\nb\ntheirs\n", 3), later));
@@ -2025,7 +2117,7 @@ mod tests {
         let now = Instant::now();
         let missing = || Ok(DocsReply::Error(Box::new(said("No such file or directory"))));
         let mut view = page_shown(missing(), now);
-        view.typed("new\n", now);
+        write(&mut view, "new\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         view.took(save.token, Err("gone".into()), now);
         let read = view.load_doc("Notes").token;
@@ -2042,10 +2134,10 @@ mod tests {
     fn an_undo_after_a_reply_lost_is_saved() {
         let now = Instant::now();
         let mut view = page_shown(doc("a\n", "1"), now);
-        view.typed("a first\n", now);
+        write(&mut view, "a first\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         view.took(save.token, Err("gone".into()), now);
-        view.typed("a\n", now);
+        write(&mut view, "a\n", now);
         assert_eq!(view.unsaved().len(), 1);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         let read = view.took(save.token, changed(), now).pop().unwrap().token;
@@ -2149,7 +2241,7 @@ mod tests {
     }
 
     /// Whatever the order things happen in (written, the Bot writing, adding or taking the page away, replies late or
-    /// lost, pages left and come back to, changes decided, the app quit), every word a person or the Bot wrote is on the
+    /// lost, typed before what's read is drawn, another device writing, pages left and come back to, changes decided, the app quit), every word a person or the Bot wrote is on the
     /// host in the end, but those a decision took away.
     #[test]
     fn nothing_written_is_lost_whatever_the_order() {
@@ -2161,11 +2253,13 @@ mod tests {
             let mut view = DocsView::new();
             let mut asks = view.show(target());
             let mut log = Vec::new();
+            // (what the editor was last given, of which page, and whether it could be written in then)
+            let mut given = (String::new(), String::new(), false);
             for step in 0..60 {
                 let ending = step >= 40;
                 now += Duration::from_millis(if ending { 21_000 } else { 400 });
                 asks.extend(view.tick(now));
-                let what = if ending { 0 } else { sim.roll(16) };
+                let what = if ending { 0 } else { sim.roll(18) };
                 match what {
                     // (answered, or the reply lost, or never there)
                     0..=5 => {
@@ -2181,10 +2275,18 @@ mod tests {
                         }
                     }
                     6..=9 => {
-                        let kept = view.tracked().kept.clone();
-                        let text = sim.write(&kept, "p");
-                        view.typed(&text, now);
-                        if view.tracked().kept != text {
+                        // (drawn since the page was last read, or not yet)
+                        if given.0 != view.shown_page() || sim.roll(3) > 0 {
+                            let open = view.editable && (view.sensitive || view.saving());
+                            given = (view.shown_page().to_owned(), view.tracked().kept.clone(), open);
+                        }
+                        if !given.2 {
+                            continue;
+                        }
+                        let text = sim.write(&given.1, "p");
+                        if view.typed(&given.1, &text, now) {
+                            given.1 = text;
+                        } else {
                             sim.words.pop(); // (not to be written in now)
                         }
                         log.push(format!("typed {:?}", view.tracked()));
@@ -2194,11 +2296,24 @@ mod tests {
                         let text = sim.pages[n].0.clone();
                         match text {
                             // (taken away whole, when nothing in it's only there)
-                            Some(text) if n == 1 && sim.roll(5) == 0 && Some(&text) == sim.pages[1].1.as_ref() => sim.pages[1].0 = None,
+                            Some(text) if n == 1 && sim.roll(5) == 0 && Some(&text) == sim.pages[1].1.as_ref() => {
+                                // (another device's in it are the Bot's to take away)
+                                sim.words.retain(|w| !w.starts_with('d') || !text.contains(w.as_str()));
+                                sim.pages[1].0 = None;
+                            }
                             text => sim.pages[n].0 = Some(sim.write(&text.unwrap_or_default(), "b")),
                         }
                         sim.pages[n].2 += 1;
                         log.push(format!("bot {n} {:?}", sim.pages[n]));
+                    }
+                    // (another device, in a page with nothing waiting)
+                    16..=17 => {
+                        let n = sim.roll(2);
+                        if let (Some(text), true) = (sim.pages[n].0.clone(), sim.pages[n].0 == sim.pages[n].1) {
+                            let text = Some(sim.write(&text, "d"));
+                            sim.pages[n] = (text.clone(), text, sim.pages[n].2 + 1);
+                            log.push(format!("device {n} {:?}", sim.pages[n]));
+                        }
                     }
                     12 => {
                         let to = if view.shown_page() == HOME { "Notes" } else { HOME };

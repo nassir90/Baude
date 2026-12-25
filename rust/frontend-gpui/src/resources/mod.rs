@@ -1165,15 +1165,14 @@ pub trait ResCore: ResourcesHost {
         let feature = if w == Which::Docker { "window.docker" } else { "window.kubernetes" };
         match &f.body {
             Body::Empty | Body::Own(_) => div().into_any_element(),
-            Body::Missing(dep) => {
-                let title = client_core::deps_page::title(dep, feature);
-                let fix = dep.fix.clone().flatten();
-                centred()
-                    .child(svg().path("adwaita/package-x-generic-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title)))
-                    .children(fix.map(|fix| copy_line(w, "res-dep-fix", fix, &theme, cx)))
-                    .into_any_element()
-            }
+            Body::Missing(dep) => crate::missing::missing(
+                dep,
+                feature,
+                cx.listener(move |this, _, _, cx| this.res_note(w, &say("deps.copied_try_again", &[]), cx)),
+                cx.listener(move |this, _, _, cx| this.res_try_again(w, cx)),
+                cx,
+            )
+            .into_any_element(),
             Body::Error { title, why, fix, said, more } => {
                 let more = *more;
                 let shows_said = !said.is_empty() && said.trim() != why;
@@ -1181,19 +1180,11 @@ pub trait ResCore: ResourcesHost {
                     .child(svg().path("adwaita/dialog-warning-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
                     .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title.clone())))
                     .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(words("res-why", why.clone()))))
-                    .when(!fix.is_empty(), |el| el.child(copy_line(w, "res-fix", fix.clone(), &theme, cx)))
-                    .child(
-                        div()
-                            .id("res-again")
-                            .px(px(16.))
-                            .py(px(6.))
-                            .rounded_full()
-                            .bg(theme.foreground.opacity(0.1))
-                            .hover(|s| s.bg(theme.foreground.opacity(0.15)))
-                            .cursor_pointer()
-                            .child(say("common.try_again", &[]))
-                            .on_click(cx.listener(move |this, _, _, cx| this.res_try_again(w, cx))),
-                    )
+                    .when(!fix.is_empty(), |el| {
+                        let copied = cx.listener(move |this, _, _, cx| this.res_note(w, &say("deps.copied_try_again", &[]), cx));
+                        el.child(crate::missing::command("res-fix", fix.clone(), copied, cx))
+                    })
+                    .child(crate::missing::try_again(cx.listener(move |this, _, _, cx| this.res_try_again(w, cx))))
                     .when(shows_said, |el| {
                         el.child(
                             div()
@@ -1888,25 +1879,6 @@ fn linked_text<H: ResourcesHost>(w: Which, text: &str, lang: &str, dark: bool, l
 
 fn centred() -> gpui::Div {
     div().size_full().flex().flex_col().items_center().justify_center().gap(px(10.)).p(px(24.))
-}
-
-/// A command to copy, with Copy.
-fn copy_line<H: ResourcesHost>(w: Which, id: &'static str, text: String, theme: &gpui_kit::Theme, cx: &mut Context<H>) -> AnyElement {
-    let t = text.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .bg(theme.foreground.opacity(0.06))
-        .child(div().font_family(theme.mono_font_family.clone()).text_size(px(12.)).child(text))
-        .child(bar_button(id, "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]), theme).on_click(cx.listener(move |this, _, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.clone()));
-            this.res_note(w, &say("kube.copied_try_again", &[]), cx);
-        })))
-        .into_any_element()
 }
 
 fn toggle(id: &'static str, path: &'static str, tip: String, on: bool, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {

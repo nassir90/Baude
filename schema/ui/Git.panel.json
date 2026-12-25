@@ -13,6 +13,7 @@
   "copy": [
     "git",
     "autofix",
+    "deps",
     "host_errors.not_a_repo"
   ],
   "parts": [
@@ -418,7 +419,7 @@
       "copy": [
         "deps.not_installed",
         "common.try_again",
-        "kube.copied_try_again"
+        "deps.copied_try_again"
       ],
       "decisions": [
         {

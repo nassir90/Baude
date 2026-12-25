@@ -224,6 +224,20 @@ pub fn input<T: 'static>(placeholder: &str, text: &str, window: &mut Window, cx:
     })
 }
 
+/// A Rename box (BaudeInternal#692): its name in it all selected, and focused, so typing replaces it and Enter
+/// renames; focused again as the next frame's drawn, the click that opened it (a menu's) and the dialog's own taking
+/// of the focus done with by then.
+pub fn rename_input<T: 'static>(placeholder: &str, text: &str, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
+    let entry = input(placeholder, text, window, cx);
+    entry.update(cx, |s, cx| {
+        s.select_all_text(cx);
+        s.focus(window, cx);
+    });
+    let again = entry.clone();
+    window.on_next_frame(move |window, cx| again.update(cx, |s, cx| s.focus(window, cx)));
+    entry
+}
+
 /// The window whose Settings has the host pages: their state, the host picked (beside New session, or Record's), the
 /// pages it offers, and the dialogs they open (its own: Add Subscription's, an account's form, Remove's ask, a host
 /// group's editor, a chat's Access).

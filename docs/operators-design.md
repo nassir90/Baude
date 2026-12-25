@@ -86,6 +86,13 @@ the wire's words (`none`, `baude_read`, `host_read`, `baude_write`, `host_write`
   whose tools they were) of the connection. One whose machine isn't known at the changeover is dropped: that chat is
   this machine's own.
   `access`, the older rules of a chat, is read once, as `access.json` is changed over, and left where it is.
+- **A Bot's `tasks/tasks.json`**: each task has `set_by` (as `started_by` above) where its script was last changed by
+  somebody else than this machine's own user; saving it as that user takes it away. It isn't in any reply. Its triggers run
+  it only while they have Host Write; a trigger that didn't says so in its `error`. Running it by hand asks for Host Write
+  of whoever does.
+- **An ask's `answer`** has `operator`, the id of the person who answered; `by` stays a Bot's name.
+- **Files sent with messages** are in `attachments/<chat id>` in the state folder or, for a chat whose agent is contained,
+  in the folder beside it with the same name and `-files` after it: that agent may read nothing of the state folder.
 - **`senders/<id>.json`**: as before, by message uuid; `kind` may be `operator`, with `operator` its id.
 - **`access.json`**: `{"grants": [{who, level, by, at}]}`. One without `grants` is an older host's: its rules are made into
   grants (`none` too, where they left a machine nothing) and it's kept as `access-before-operators.json`. One that's there

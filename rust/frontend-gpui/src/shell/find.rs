@@ -19,7 +19,7 @@ impl Shell {
 
     /// The bar over the conversation in the main area (the chat's, or Meta's), given the keys.
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChatFind> {
-        let selected = self.chat_sel_text();
+        let selected = self.chat_sel_text(cx);
         let (slot, list) = match self.pane() {
             SelPane::Chat => (self.find.as_ref(), self.list.clone()),
             SelPane::Meta => (self.meta.find.as_ref(), self.meta.list().clone()),

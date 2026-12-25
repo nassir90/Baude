@@ -433,6 +433,22 @@ This connection attached to a session.
 | `always_allow` | array of string |  | Tools added to those allowed whenever it asks. |
 | `env` | object |  | As start's. |
 
+#### `attach_file` (AttachFile)
+
+A file for a chat's agent, sent with a message to it: a piece at a time, in order, kept in the chat's own attachments folder on its host (BaudeInternal#771). Taken from one who may write to the chat, as a message is; sent only to a host whose hello says it takes them (Info's takes_files). Answered with how much of it is there; the message then names its path.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The chat it's for. |
+| `id` | string | yes | The file's id, the client's pick (a uuid): each of its pieces has it, and one sent again by it goes on from where it was. |
+| `name` | string | yes | Its name. The host makes a safe file name of it, and numbers one that's taken. |
+| `size` | integer | yes | How big all of it is, in bytes. |
+| `offset` | integer |  | Where in it data goes: how much of it is there already, else nothing is written and the answer says how much is. |
+| `data` | string |  | This piece of it, base64. None: how much of it is there is asked. |
+| `sha256` | string |  | All of its sha256 in hex, with its last piece: it has its name only if that's what came. |
+| `drop` | boolean |  | true: it's not wanted after all, and what's there of it is let go of. |
+
 #### `autofix` (Autofix)
 
 A chat's Auto-fix: on, its branch's open pull request found (gh) and followed; off; or as it is, on left out. Refused, saying why, if the branch has no open pull request or gh can't ask GitHub.
@@ -2232,6 +2248,17 @@ read_file's answer.
 | `data` | string |  | What it holds. |
 | `error` | string |  | Why it can't be read. |
 
+#### `file_attached` (FileAttached)
+
+attach_file's answer.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | The chat's id. |
+| `id` | string | yes | The file's id. |
+| `have` | integer | yes | How much of it is there, in bytes: where its next piece goes. |
+| `path` | string |  | Where it is on the host, once all of it is there. |
+
 #### `fixes` (FixesReply)
 
 fixes' answer: list {repo, items, can_write, locations}, or an error (gh's, or what was asked for); shot {data}; the rest {}.
@@ -3827,6 +3854,7 @@ What a host is, as its hello says (and sessions carries).
 | `traces` | boolean |  | true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one. |
 | `lists_changes` | boolean |  | true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it. |
 | `takes_once` | boolean |  | true: it takes an inbox_say's id, and an inbox_say, a queue's add or a start sent again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't say would refuse an inbox_say with one, may queue a message its agent has had, and start another chat. |
+| `takes_files` | boolean |  | true: it takes files sent for a chat's agent (attach_file); one that doesn't say has to be updated for that. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |

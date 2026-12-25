@@ -81,6 +81,8 @@ pub mod ref_list;
 #[cfg(feature = "gpui")]
 pub mod menu_ui;
 #[cfg(feature = "gpui")]
+pub mod missing;
+#[cfg(feature = "gpui")]
 pub mod app_dialogs_ui;
 #[cfg(feature = "gpui")]
 pub mod browser_pane;

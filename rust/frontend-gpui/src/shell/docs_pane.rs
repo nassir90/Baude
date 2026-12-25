@@ -22,7 +22,7 @@ use frontend_gpui::sidebar_tree as tree;
 use frontend_gpui::page_editor;
 use client_core::{
     copy::say,
-    docs::{Ask, DocsTarget, DocsView},
+    docs::{Ask, DocsReply, DocsRequest, DocsTarget, DocsView},
     markdown_page::{self as page, LinkTo, short_page},
     network::Network,
     review::{Bar, Hold},
@@ -313,7 +313,7 @@ impl DocsPane {
             .filter(|a| {
                 *a == "pages"
                     || *a == "host:gone"
-                    || ["pick:", "crumb-menu:", "hold:", "decide:", "step:", "type:"]
+                    || ["pick:", "crumb-menu:", "hold:", "decide:", "step:", "type:", "meanwhile:"]
                         .iter()
                         .any(|p| a.starts_with(p))
             })
@@ -391,6 +391,8 @@ impl DocsPane {
                 }
             } else if ["decide:", "step:", "type:"].iter().any(|p| ask.starts_with(p)) {
                 self.scene_changes(ask, cx);
+            } else if let Some(ask) = ask.strip_prefix("meanwhile:") {
+                self.scene_meanwhile(ask, cx);
             } else if ask == "host:gone" {
                 self.host_gone(cx);
             } else if ask == "pages" {
@@ -427,18 +429,68 @@ impl DocsPane {
                     } else if let Some(n) = ask.strip_prefix("step:") {
                         pane.core.step(n.parse().unwrap_or(1));
                     } else if let Some((line, text)) = ask.strip_prefix("type:").and_then(|t| t.split_once(':'))
-                        && let Some(editor) = pane.editor.clone()
                     {
-                        editor.update(cx, |e, cx| {
-                            let at = e.value().split('\n').take(line.parse::<usize>().unwrap_or(0) + 1).map(|l| l.len() + 1).sum::<usize>();
-                            e.set_cursor(at.saturating_sub(1), window, cx);
-                            e.focus(window, cx);
-                            let at = e.cursor();
-                            e.replace_range(at..at, text.to_owned(), window, cx);
-                        });
+                        pane.scene_type(line, text, window, cx);
                     }
                     cx.notify();
                     pane.after(cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn scene_type(&mut self, line: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else { return };
+        editor.update(cx, |e, cx| {
+            let at = e.value().split('\n').take(line.parse::<usize>().unwrap_or(0) + 1).map(|l| l.len() + 1).sum::<usize>();
+            e.set_cursor(at.saturating_sub(1), window, cx);
+            e.focus(window, cx);
+            let at = e.cursor();
+            e.replace_range(at..at, text.to_owned(), window, cx);
+        });
+    }
+
+    /// The scenes' meanwhile:OLD:NEW:LINE:TEXT: another device saves the memory with OLD made NEW, and TEXT is written at
+    /// LINE's end once that's read here, before it's drawn.
+    fn scene_meanwhile(&mut self, ask: &str, cx: &mut Context<Self>) {
+        let [old, new, line, text] = ask.splitn(4, ':').map(str::to_owned).collect::<Vec<_>>().try_into().unwrap();
+        self.scene_waits = true;
+        let target = self.core.target().unwrap().clone();
+        let client = self.network.client(&target.host).unwrap();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let memory = move |text: Option<String>, base_mtime| {
+                DocsRequest::Memory(client_core::wire::types::Memory {
+                    op: client_core::wire::types::MemoryOp::Value,
+                    req: None,
+                    trace: None,
+                    session: target.session.clone(),
+                    seen: text.clone(),
+                    text,
+                    base_mtime,
+                })
+            };
+            let runtime = this.read_with(cx, |pane, _| pane.runtime.clone()).unwrap();
+            let read = runtime
+                .spawn(async move {
+                    let DocsReply::Memory(was) = memory(None, None).send(&client).await? else { panic!("no memory") };
+                    let text = was.text.unwrap().replace(&old, &new);
+                    memory(Some(text), Some(was.mtime.flatten())).send(&client).await?;
+                    memory(None, None).send(&client).await
+                })
+                .await
+                .unwrap();
+            let window = cx.update(|cx| cx.windows()[0]);
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.scene_waits = false;
+                    // (none while what's written waits to be saved: its save finds the other's)
+                    if let Some(ask) = pane.core.refresh().into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))) {
+                        pane.core.took(ask.token, read, Instant::now());
+                    }
+                    pane.after(cx);
+                    pane.scene_type(&line, &text, window, cx);
                 });
             });
         })
@@ -615,7 +667,7 @@ impl DocsPane {
             let struck = std::rc::Rc::new(move |text: &str| page_editor::row_bytes(text, &rows.borrow()));
             let editor =
                 page_editor::new_input_changed(&kept, &self.scroll, struck, page_editor::struck, self.empty.clone(), window, cx);
-            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, _, cx| {
+            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, cx| {
                 this.take_written(cx);
             }));
             self.editor_stale = false;
@@ -627,7 +679,10 @@ impl DocsPane {
         if std::mem::take(&mut self.editor_stale) || !same {
             let kept = self.core.tracked().kept.clone();
             if same {
-                page_editor::change_text(&editor, &kept, window, cx);
+                if !page_editor::change_text(&editor, &kept, window, cx) {
+                    self.editor_stale = true;
+                    return editor;
+                }
             } else {
                 page_editor::set_text(&editor, &kept, window, cx);
                 editor.update(cx, |e, _| e.forget_history());
@@ -641,24 +696,15 @@ impl DocsPane {
     /// what was typed right before that is this one's, never the next's.
     fn take_written(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone().filter(|_| self.shown() == self.given) else { return };
-        let kept = &self.core.tracked().kept;
-        let mut text = page_editor::written_over(&self.given_text, &editor.read(cx).value());
+        let text = page_editor::written_over(&self.given_text, &editor.read(cx).value());
         if text == self.given_text {
             return;
         }
-        let was = std::mem::replace(&mut self.given_text, text.clone());
-        // (it's been read again since, not drawn yet: what's typed goes into that)
-        if self.editor_stale {
-            text = page::merge_over(&was, &text, kept);
+        // (one not taken, the page not read yet or being decided on: looked at again at the next)
+        if self.core.typed(&self.given_text, &text, Instant::now()) {
+            self.given_text = text;
         }
-        if text != self.core.tracked().kept {
-            self.core.typed(&text, Instant::now());
-            // (not taken, the page just locked: looked at again when it isn't)
-            if self.core.tracked().kept != text {
-                self.given_text = was;
-            }
-            self.arm(cx);
-        }
+        self.arm(cx);
     }
 
     /// What the changes waiting put in, each under its passage, in the room the page's box leaves for it; the one
@@ -1192,9 +1238,6 @@ impl Render for DocsPane {
                     .child(page),
             );
         }
-        if let Some(bar) = self.review_bar(cx) {
-            inside = inside.child(bar);
-        }
         if let Some((toast, _)) = &self.toast {
             inside = inside.child(
                 div().relative().child(
@@ -1203,10 +1246,12 @@ impl Render for DocsPane {
                         .bottom(px(12.))
                         .left_0()
                         .right_0()
+                        .px(px(12.))
                         .flex()
                         .justify_center()
                         .child(
                             div()
+                                .min_w_0()
                                 .px(px(16.))
                                 .py(px(8.))
                                 .rounded(px(18.))
@@ -1216,6 +1261,9 @@ impl Render for DocsPane {
                         ),
                 ),
             );
+        }
+        if let Some(bar) = self.review_bar(cx) {
+            inside = inside.child(bar);
         }
         let rule = pages.is_some().then(|| {
             div()
@@ -1284,21 +1332,77 @@ fn diff_bg(kind: &str, alpha: f32) -> Hsla {
 mod tests {
     use super::*;
 
+    /// The memory read as another device has just left it, and a key typed before the pane's drawn that.
+    #[gpui::test]
+    fn a_key_typed_as_anothers_words_come_in_loses_neither(cx: &mut gpui::TestAppContext) {
+        use client_core::wire::types::{MemoryReply, MemoryReplyOp};
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let home = home();
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let _inside = runtime.enter();
+        let options = client_core::network::NetworkOptions { home: Some(home.to_owned()), ..Default::default() };
+        let network = Network::start(options).unwrap();
+        let read = |asks: Vec<Ask>| asks.into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))).unwrap().token;
+        let memory = |text: &str| Ok(DocsReply::Memory(MemoryReply {
+            op: MemoryReplyOp::Value, req: None, session: "s".into(), path: None, mtime: None,
+            text: Some(text.into()), seen: Some(Some(text.into())),
+        }));
+        for (now, here, waiting) in [
+            ("a map\nTuesday\n\nnine\n", "a map\nTuesday!\n\nnine\n", "a map\nTuesday!\n\nnine\n"),
+            ("a map\nWednesday\n\nnine\n", "a map\nTuesday!\n\nnine\n", "a map\nWednesday\n\nnine\n"),
+        ] {
+            let (pane, cx) = cx.add_window_view(|_, cx| DocsPane::new(network.clone(), runtime.clone(), cx));
+            pane.update_in(cx, |pane, _, cx| {
+                let target = DocsTarget { host: "h".into(), session: "s".into() };
+                let token = read(pane.core.show(Some(target)));
+                pane.core.took(token, memory("a map\nTuesday\n\neight\n"), Instant::now());
+                pane.after(cx);
+            });
+            cx.run_until_parked();
+            pane.update_in(cx, |pane, window, cx| {
+                let editor = pane.editor(window, cx);
+                assert_eq!(editor.read(cx).value(), "a map\nTuesday\n\neight\n");
+                let token = read(pane.core.refresh());
+                pane.core.took(token, memory(now), Instant::now());
+                pane.after(cx);
+                editor.update(cx, |e, cx| e.replace_range(13..13, "!", window, cx));
+            });
+            cx.run_until_parked();
+            pane.update_in(cx, |pane, window, cx| {
+                assert_eq!(pane.core.tracked().kept, here);
+                assert_eq!(pane.core.tracked().written(), waiting, "another's words are there to accept or reject");
+                assert_eq!(pane.editor(window, cx).read(cx).value(), here);
+                // (nothing of it left in the file)
+                pane.core = DocsView::new();
+                pane.after(cx);
+            });
+        }
+    }
+
+    /// A folder for the unsaved to be kept in, never the person's: one for all, as the app looks where it is once.
+    fn home() -> &'static std::path::Path {
+        static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        HOME.get_or_init(|| {
+            let home = tempfile::tempdir().unwrap();
+            unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
+            home
+        }).path()
+    }
+
     /// A pane whose window's closed with something in it its host doesn't have: tried till it has, and in the file for
     /// the next run meanwhile; one with nothing is just gone.
     #[gpui::test]
     fn whats_unsaved_outlasts_its_window(cx: &mut gpui::TestAppContext) {
         // (hosts' answers wake the pane from the network's threads)
         cx.executor().allow_parking();
-        let home = tempfile::tempdir().unwrap();
-        // (the file the unsaved are kept in: here, never the person's)
-        unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
+        let home = home();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let _inside = runtime.enter();
-        let options = client_core::network::NetworkOptions { home: Some(home.path().to_owned()), ..Default::default() };
+        let options = client_core::network::NetworkOptions { home: Some(home.to_owned()), ..Default::default() };
         let network = Network::start(options).unwrap();
         let kept = || {
-            let files = std::fs::read_dir(home.path().join("baude")).into_iter().flatten().flatten().map(|f| f.path());
+            let files = std::fs::read_dir(home.join("baude")).into_iter().flatten().flatten().map(|f| f.path());
             files.filter(|f| f.extension().is_some_and(|e| e == "json")).map(|f| std::fs::read_to_string(f).unwrap()).collect::<String>()
         };
         let unsaved = serde_json::json!([{
@@ -1333,7 +1437,7 @@ mod tests {
                 });
                 drop(pane);
                 cx.run_until_parked();
-                assert!(cx.update(|cx| cx.default_global::<Closed>().0.is_empty()) && kept().is_empty());
+                assert!(cx.update(|cx| cx.default_global::<Closed>().0.is_empty()) && !kept().contains("a typed"));
             }
         }
     }

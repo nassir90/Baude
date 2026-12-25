@@ -27,11 +27,23 @@ pub(super) fn measured(el: gpui::Div, key: String) -> gpui::Div {
     })
 }
 
+/// What the id of an edit of conflict_edits starts with: no host has it.
+const CONFLICT: &str = "conflict:";
+
+fn is_conflict(edit: &Edit) -> bool {
+    edit.id.starts_with(CONFLICT)
+}
+
 fn placed(text: &str, edit: &Edit) -> Option<std::ops::Range<usize>> {
     if edit.gone == Some(true) {
         return None;
     }
-    record_meta::shown_range(text, &edit.old, record_meta::proposal_offset(edit))
+    record_meta::shown_range(text, &boxed(&edit.old), record_meta::proposal_offset(edit))
+}
+
+/// A page's text with its lines' ends as its box has them.
+fn boxed(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 use super::{Record, Tab, bots_runtime};
@@ -97,6 +109,7 @@ impl Record {
                                     if old.gone == Some(true) { edit.gone = old.gone; }
                                 }
                             }
+                            pending.extend(this.conflict_edits());
                             if pending != this.edits {
                                 if let Some(Tab::Note(note)) = this.tabs.get(this.selected)
                                     && let Some(edit) = pending.iter().find(|e| e.page == note.page && !this.edits.iter().any(|a| a.id==e.id))
@@ -132,10 +145,37 @@ impl Record {
                             && !record_meta::adds_lines(e)
                             && e.gone != Some(true)
                     })
-                    .map(|e| (e.old.clone(), record_meta::proposal_offset(e)))
+                    .map(|e| (boxed(&e.old), record_meta::proposal_offset(e)))
                     .collect();
             }
         }
+    }
+
+    /// The host's changes to pages of the open notebook changed here too, on the same lines (hosted.conflict), shown and
+    /// decided as edits proposed to the page are.
+    pub(super) fn show_conflicts(&mut self) {
+        self.edits.retain(|e| !is_conflict(e));
+        self.edits.extend(self.conflict_edits());
+        self.mark_edits();
+    }
+
+    fn conflict_edits(&self) -> Vec<Edit> {
+        let Some(book) = self.current.as_ref().and_then(|id| self.hosted.find(id)) else { return vec![] };
+        let of = |page: String| {
+            let text = &book.pages[&page];
+            let edits = self.hosted.conflict(&book.id, &page).into_iter().enumerate().map(|(n, change)| Edit {
+                id: format!("{CONFLICT}{page}:{n}"),
+                notebook: book.id.clone(),
+                page: page.clone(),
+                start: Some((text[..change.start].chars().count() as i64).into()),
+                old: change.old,
+                new: change.new,
+                status: EditStatus::Pending,
+                ..Default::default()
+            });
+            edits.collect::<Vec<_>>()
+        };
+        self.hosted.conflicts(&book.id).into_iter().flat_map(of).collect()
     }
 
     pub(super) fn move_edits(&mut self, moved: &std::collections::BTreeMap<String, String>) {
@@ -325,6 +365,7 @@ impl Record {
             let replacement = if at.is_some() && record_meta::adds_lines(edit) {
                 &edit.new[edit.old.len()..]
             } else { &edit.new };
+            let replacement = boxed(replacement);
             let replacement = replacement.trim_end_matches('\n');
             let mut shown = edit.clone();
             if at.is_none() { shown.gone = Some(true); }
@@ -409,7 +450,7 @@ impl Record {
                 && self
                     .notebook()
                     .and_then(|b| b.pages.get(&edit.page))
-                    .is_none_or(|t| t != &client_core::markdown_box::to_markdown(&n.text.read(cx).value()))
+                    .is_none_or(|t| *t != n.given)
             {
                 return self.toast(
                     "What it changes isn't on the page as it was: nothing's changed",
@@ -429,10 +470,11 @@ impl Record {
             for other in self.edits.iter_mut().filter(|e| e.page==edit.page && e.id!=edit.id) {
                 record_meta::track_edit(other, &before, &now, None);
             }
-            for tab in &self.tabs {
+            for tab in &mut self.tabs {
                 if let Tab::Note(n) = tab
                     && n.page == edit.page
                 {
+                    n.given.clone_from(&now);
                     let text = n.text.read(cx).value();
                     let next = with_bullets(&now);
                     if let Some(range) = placed(&text, edit) {
@@ -448,6 +490,17 @@ impl Record {
                 }
             }
             self.save_now();
+        }
+        if is_conflict(edit) {
+            let shown = self.conflict_edits().into_iter().filter(|e| e.page == edit.page);
+            if !accept && let Some((change, _)) =
+                self.hosted.conflict(&edit.notebook, &edit.page).into_iter().zip(shown).find(|(_, shown)| (&shown.old, &shown.new, &shown.start) == (&edit.old, &edit.new, &edit.start))
+            {
+                self.hosted.keep_ours(&edit.notebook, &edit.page, &change);
+                self.save_now();
+            }
+            self.show_conflicts();
+            return cx.notify();
         }
         self.edits.retain(|e| e.id != edit.id);
         self.decided.insert(edit.id.clone());
@@ -472,5 +525,20 @@ impl Record {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The box's lines end with a line feed alone, whatever the page's do.
+    #[test]
+    fn a_change_over_lines_ended_as_windows_does_is_found_in_the_box() {
+        let edit = |old: &str| Edit { old: old.into(), ..Default::default() };
+        let text = "one\nThurs\nday\nlast";
+        assert_eq!(placed(text, &edit("Thurs\r\nday\r\n")), Some(4..14));
+        assert_eq!(placed(text, &edit("Thurs\nday\n")), Some(4..14));
+        assert_eq!(placed(text, &edit("Friday\r\n")), None);
     }
 }

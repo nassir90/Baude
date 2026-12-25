@@ -233,6 +233,9 @@ pub(crate) struct Answer {
     pub values: forms::Values,
     #[serde(default)]
     pub by: Option<String>,
+    /// The operator who answered it, if a person did and has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
     pub at: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -249,6 +252,7 @@ impl Answer {
             label: self.label.clone(),
             values: forms::wire_values(&self.values),
             by: Some(self.by.clone()),
+            operator: self.operator.clone().map(Some),
             at: number(self.at),
             text: self.text.clone().map(Some),
             dismissed: self.dismissed.then_some(Some(true)),
@@ -1491,7 +1495,7 @@ fn answer_question(
     Ok(())
 }
 
-fn answer_by_question(server: &mut Server, aid: &str, p: &wire::InboxPress) -> Result<String> {
+fn answer_by_question(server: &mut Server, conn: u64, aid: &str, p: &wire::InboxPress) -> Result<String> {
     let ask = server.inbox.get(aid).cloned().unwrap();
     if ask.status != Status::Waiting {
         return Err(say("inbox.not_waiting", &[]));
@@ -1501,9 +1505,10 @@ fn answer_by_question(server: &mut Server, aid: &str, p: &wire::InboxPress) -> R
     answer_question(server, &ask.session, ask.question.as_deref().unwrap_or_default(), answers, None)?;
     let at = now();
     let label = v.buttons[n].label.clone();
+    let operator = crate::access::operator_of(server, conn);
     mut_ask(server, aid).close(
         Status::Answered,
-        Some(Answer { button: n as i64, label, values, at, ..Default::default() }),
+        Some(Answer { button: n as i64, label, values, at, operator, ..Default::default() }),
         at,
     );
     server.inbox.save();
@@ -1525,7 +1530,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Action<String>
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let writer = writer_for(server, conn, &ask.session)?;
     if ask.question.is_some() {
-        return Ok(answer_by_question(server, &aid, p)?);
+        return Ok(answer_by_question(server, conn, &aid, p)?);
     }
     let mut by: Option<String> = None;
     if let Some(as_) = &as_ {
@@ -1548,6 +1553,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Action<String>
     let (v, n, values) = picked(&ask, button_of(p), p.values.clone().flatten().as_ref(), version_of(p))?;
     let label = v.buttons[n].label.clone();
     let mut done = false;
+    let operator = crate::access::operator_of(server, conn).filter(|_| by.is_none());
     {
         let a = mut_ask(server, &aid);
         if let Some(by) = by.as_ref().filter(|_| as_ != a.sent_to) {
@@ -1562,7 +1568,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Action<String>
             });
         } else {
             let at = now();
-            a.answer = Some(Answer { button: n as i64, label: label.clone(), values: values.clone(), by, at, ..Default::default() });
+            a.answer = Some(Answer { button: n as i64, label: label.clone(), values: values.clone(), by, operator, at, ..Default::default() });
             a.status = Status::Answered;
             a.proposal = None;
             a.sent_to = None;
@@ -1782,10 +1788,10 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
         }
         let cut: String = written.chars().take(TEXT_MAX).collect();
         answer_question(server, &ask.session, question, None, Some(&cut))?;
-        let at = now();
+        let (at, operator) = (now(), crate::access::operator_of(server, conn));
         mut_ask(server, &aid).close(
             Status::Answered,
-            Some(Answer { button: -1, text: Some(cut), at, ..Default::default() }),
+            Some(Answer { button: -1, text: Some(cut), at, operator, ..Default::default() }),
             at,
         );
         mut_ask(server, &aid).took(given);
@@ -1820,6 +1826,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
     let at = now();
     let cid = uuid::Uuid::new_v4().to_string();
     let n = ask.last().map(|v| v.n);
+    let operator = crate::access::operator_of(server, conn);
     let a = mut_ask(server, &aid);
     a.took(given);
     a.comments.push(wire::InboxAskCommentsItem {
@@ -1831,7 +1838,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
         attachments: (!kept.is_empty()).then_some(kept),
     });
     a.replied = n;
-    a.close(Status::Answered, Some(Answer { button: -1, at, ..Default::default() }), at);
+    a.close(Status::Answered, Some(Answer { button: -1, at, operator, ..Default::default() }), at);
     a.join_comments();
     a.writers.remove("");
     a.writers.insert(cid.clone(), writer);
@@ -1866,10 +1873,11 @@ fn dismiss(server: &mut Server, conn: u64, d: &wire::InboxDismiss) -> Action<Str
     if server.inbox.get(&aid).unwrap().status != Status::Waiting {
         return Err(say("inbox.not_waiting", &[]).into());
     }
+    let operator = crate::access::operator_of(server, conn);
     let a = mut_ask(server, &aid);
     a.close(
         Status::Answered,
-        Some(Answer { button: -2, dismissed: true, quiet: hush, at, ..Default::default() }),
+        Some(Answer { button: -2, dismissed: true, quiet: hush, at, operator, ..Default::default() }),
         at,
     );
     if let Some(writer) = writer {

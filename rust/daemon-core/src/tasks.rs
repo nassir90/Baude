@@ -661,6 +661,7 @@ fn clean(task: GivenTask, old: Option<&KeptTask>) -> Result<(KeptTask, Option<St
             timeout_s: Some(timeout.clamp(10, TIMEOUT_MAX)),
             stop_on,
             paused: task.paused,
+            set_by: old.and_then(|o| o.set_by.clone()),
         },
         script,
     ))
@@ -1176,6 +1177,10 @@ pub(crate) struct KeptTask {
     pub stop_on: Vec<String>,
     #[serde(default)]
     pub paused: bool,
+    /// Whose script it is, where that's not this machine's own user: whoever last changed it. It's run as this machine's
+    /// user, so by itself only while they may do that here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<crate::meta::StartedBy>,
 }
 
 /// What starts a task, as it's kept.
@@ -1929,7 +1934,16 @@ fn task_op(
                 if old.is_none() && st.tasks.len() >= TASKS_MAX {
                     return Err(copy("host_errors.task_limit"));
                 }
-                let (task, script) = clean(given, old.as_ref())?;
+                let (mut task, script) = clean(given, old.as_ref())?;
+                // (saved by this machine's own user, it's theirs, whoever wrote it)
+                let theirs = by.filter(|by| {
+                    let own = server.operators.own();
+                    !by.ours && (own.is_none() || server.access.who(&by.origin()) != own)
+                });
+                if theirs.is_none() || old.as_ref().is_none_or(|o| o.version != task.version) {
+                    task.set_by = theirs;
+                }
+                let st = server.tasks.stores.get_mut(&sid).unwrap();
                 if let Some(script) = &script {
                     st.put_script(&task, script).map_err(|e| os_text(&e, None))?;
                 }
@@ -2129,7 +2143,15 @@ fn begin(
     stop_on: Vec<String>,
 ) -> Result<KeptRun, String> {
     let sid = s.session_id().to_owned();
-    let started_by = s.meta.started_by.clone();
+    // (one run by its trigger acts for whoever's script it is, and not at all once they've lost Host Write here)
+    let started_by = task.set_by.clone().or_else(|| s.meta.started_by.clone());
+    if kind != wire::TaskRunKind::Manual
+        && let Some(by) = task.set_by.as_ref().map(crate::meta::StartedBy::origin)
+        && server.access.level(Some(&by)) < crate::access::Level::HostWrite
+    {
+        let name = server.access.who(&by).map_or_else(|| server.mesh.name(server.id(), server.name(), &by.member), |id| server.operators.name(id));
+        return Err(say_with("tasks.setter_lowered", &[("name", name.into()), ("host", server.name().into())]));
+    }
     let dir = server.dir.clone();
     store(&mut server.tasks, &dir, s);
     let (inputs, missing) = if task.id == INLINE {

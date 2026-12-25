@@ -1358,6 +1358,24 @@ object PhoneHost {
 
     fun session(sid: String): PhoneSession? = synchronized(lock) { sessions[sid] }
 
+    /** A file attached to a message to one of this phone's own agents (BigFiles): a copy in its folder, where its Read
+     * reaches, under a name nothing there has. */
+    fun attached(sid: String, name: String, b: BigFile): File {
+        val s = session(sid) ?: throw java.io.IOException("no session $sid")
+        val into = File(s.folder, "attached").apply { mkdirs() }
+        val safe = name.replace(Regex("[^\\p{L}\\p{N}._+@-]"), "_").trimStart('.').takeLast(120).ifEmpty { "file" }
+        val dot = safe.lastIndexOf('.').takeIf { it > 0 } ?: safe.length
+        val at = generateSequence(1) { it + 1 }.map { File(into, if (it == 1) safe else safe.take(dot) + "-$it" + safe.drop(dot)) }
+            .first { it.createNewFile() }
+        try {
+            b.at.inputStream().use { from -> at.outputStream().use { from.copyTo(it) } }
+        } catch (e: java.io.IOException) {
+            at.delete()
+            throw e
+        }
+        return at
+    }
+
     /** access, access_set and access_explain (PhoneAccess): its levels, or a chat's shares. Read with Baude Read (a
      * chat's: by those who may read it); a level set with Host Write, a chat's shares by whoever started it too. */
     private fun access(head: Head, op: String, msg: JSONObject, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {

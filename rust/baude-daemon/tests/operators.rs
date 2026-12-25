@@ -235,6 +235,16 @@ fn an_agent_is_no_way_past_its_starters_level() {
     assert_eq!(p.can("sam", &chat).as_deref(), Some("write"));
     p.done("sam", People::says(&chat, "again"));
 
+    // a file sent with a message is where a sandboxed agent may read it: not in the host's own state
+    let attach = |sid: &str| json!({"op": "attach_file", "session": sid, "id": "aaaaaaaa-0000-4000-8000-000000000001", "name": "beds.csv",
+        "size": 2, "data": "aGk=", "sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4", "req": 1});
+    let path = |got: Value| got["path"].as_str().unwrap_or_else(|| panic!("{got}")).to_owned();
+    let (sent, own) = (path(p.done("sam", attach(&chat))), path(p.done("ada", attach(&adas))));
+    let state = own.split_once("/attachments/").unwrap().0;
+    assert_eq!(fs::read_to_string(&sent).unwrap(), "hi");
+    assert!(start.contains(&format!("{state}\"")) && !sent.starts_with(&format!("{state}/")), "{sent} {state}");
+    p.denied("sam", attach(&adas));
+
     // Ada's stays Ada's: asked of, not written to
     assert_eq!(p.can("sam", &adas).as_deref(), Some("ask"));
     let refused = p.ask("sam", People::says(&adas, "rm everything"));
@@ -286,6 +296,51 @@ fn a_message_says_whose_it_is_and_the_agent_is_told() {
     let senders = p.done("ada", json!({"op": "senders", "session": chat, "req": 1}));
     let as_ada = senders["senders"].as_object().unwrap().values().filter(|s| s["operator"] == json!(p.ada_op)).count();
     assert!(as_ada <= 1, "only Ada's own first message: {senders}");
+}
+
+/// A task's script is run as the machine's user: by its schedule, only while whoever wrote it may do that there.
+#[test]
+fn a_schedule_doesnt_outlive_its_writers_level() {
+    let p = People::new("host_write");
+    let bot = id(&p.start("ada", json!({"title": "Fern"})));
+    p.idle(&bot);
+    p.done("ada", json!({"op": "bot", "session": bot, "bot": {"name": "Fern"}, "req": 1}));
+    let ran = p.lab.home("ada").join("ran");
+    let task = json!({"id": "beds", "name": "Beds", "runtime": "shell", "script": format!("echo ran >> '{}'", ran.display()),
+        "triggers": [{"id": "often", "kind": "schedule", "every": 5}]});
+    let set = p.done("sam", json!({"op": "tasks", "session": bot, "set": task, "req": 1}));
+    assert!(!set.to_string().contains("set_by"), "kept, not said: {set}");
+    fn find(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+            if e.path().is_dir() { find(&e.path()) } else { Some(e.path()).filter(|p| p.ends_with("tasks/tasks.json")) }
+        })
+    }
+    let file = find(&p.lab.home("ada")).expect("the Bot's tasks");
+    let kept = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(kept()["tasks"][0]["set_by"]["operator"], json!(p.sam_op));
+
+    // due now, once as each is
+    let due = |p: &People| {
+        p.lab.kill("ada");
+        let mut all = kept();
+        all["tasks"][0]["triggers"][0]["next"] = json!(1.0);
+        fs::write(&file, all.to_string()).unwrap();
+        p.lab.host("ada", true);
+    };
+    due(&p);
+    p.lab.until(20, "it's run while Sam may", || ran.exists());
+    fs::remove_file(&ran).unwrap();
+    p.set(json!({"who": format!("operator:{}", p.sam_op), "level": "baude_write"}));
+    due(&p);
+    let why = || p.done("ada", json!({"op": "tasks", "session": bot, "req": 1}))["tasks"][0]["triggers"][0]["error"].to_string();
+    p.lab.until(20, "it's held back, and why", || why().contains("Sam"));
+    assert!(why().contains("Host Write") && !ran.exists(), "{}", why());
+
+    // Ada saves it: it's Ada's, and runs
+    p.done("ada", json!({"op": "tasks", "session": bot, "set": task, "req": 1}));
+    assert!(kept()["tasks"][0]["set_by"].is_null());
+    due(&p);
+    p.lab.until(20, "it's run as Ada's", || ran.exists());
 }
 
 /// A connection kept open, as an app's is.

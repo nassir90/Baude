@@ -68,6 +68,38 @@ fn failure(msg: &Value, issue: Failure) -> Outgoing {
 }
 
 
+/// A chat of Claude Code's here the host lists only taken up as one of its own, as starting it with adopt does, in its
+/// own folder; one the host has already, or doesn't know, is left. What's said if it's refused.
+pub(crate) fn taken_up(server: &mut Server, conn: u64, sid: &str, msg: &Value) -> Option<Outgoing> {
+    if server.sessions.contains_key(sid) {
+        return None;
+    }
+    let (listing, _) = crate::plain_chats::listed(sid)?;
+    // (taking it up writes: only for one who may write here; titled and grouped as it was listed, Desktop's still
+    // marked as Desktop's)
+    if !server.allowed(conn, Level::BaudeWrite, None) {
+        return Some(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite)));
+    }
+    let adopt = wire::Start {
+        adopt: Some(sid.to_owned()),
+        cwd: listing.cwd.clone().flatten(),
+        title: Some(listing.title.clone().flatten()),
+        group: Some(listing.group.clone().flatten()),
+        ..Default::default()
+    };
+    if let Err(e) = start(server, conn, &adopt, msg) {
+        return Some(failure(msg, e));
+    }
+    if let Some(taken) = server.sessions.get_mut(sid) {
+        taken.meta.desktop = listing.desktop == Some(true);
+        // Adoption resumes the existing transcript, retaining its sidebar parent.
+        taken.meta.fork_from = listing.fork_from.clone().flatten();
+        let _ = taken.save(&server.dir);
+    }
+    crate::plain_chats::forget(sid);
+    None
+}
+
 pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Option<Outgoing> {
     match request {
         Request::Start(s) => return Some(start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))),
@@ -87,8 +119,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
     if !crate::state::is_id(sid) {
         return Some(fail_out(req_of(msg), format!("no session {sid}")));
     }
-    // (a chat of Claude Code's here the host lists only: read as it is; anything else takes it up first, as starting
-    // it with adopt does, in its own folder)
+    // (a chat of Claude Code's here the host lists only: read as it is; anything else takes it up first)
     if !server.sessions.contains_key(sid)
         && let Some((listing, path)) = crate::plain_chats::listed(sid)
     {
@@ -117,28 +148,9 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
                 }
             });
         }
-        // (taking it up writes: only for one who may write here; titled and grouped as it was listed, Desktop's still
-        // marked as Desktop's)
-        if !server.allowed(conn, Level::BaudeWrite, None) {
-            return Some(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite)));
-        }
-        let adopt = wire::Start {
-            adopt: Some(sid.to_owned()),
-            cwd: listing.cwd.clone().flatten(),
-            title: Some(listing.title.clone().flatten()),
-            group: Some(listing.group.clone().flatten()),
-            ..Default::default()
-        };
-        if let Err(e) = start(server, conn, &adopt, msg) {
-            return Some(failure(msg, e));
-        }
-        if let Some(taken) = server.sessions.get_mut(sid) {
-            taken.meta.desktop = listing.desktop == Some(true);
-            // Adoption resumes the existing transcript, retaining its sidebar parent.
-            taken.meta.fork_from = listing.fork_from.clone().flatten();
-            let _ = taken.save(&server.dir);
-        }
-        crate::plain_chats::forget(sid);
+    }
+    if let Some(refused) = taken_up(server, conn, sid, msg) {
+        return Some(refused);
     }
     let Some(mut session) = server.sessions.remove(sid) else {
         return Some(fail_out(req_of(msg), format!("no session {sid}")));
@@ -1119,6 +1131,7 @@ fn session_request(
                 bot_dir(&server.dir, &session.meta),
                 senders_path(&server.dir, &sid),
             ]);
+            paths.extend(crate::attached::places(&server.dir).map(|place| crate::attached::folder(&place, &sid)));
             // (its conversation's earlier copies too: left, they'd be listed as chats of their own)
             paths.extend(crate::plain_chats::copies(session.meta.agent_id()));
             let mut trashed: Vec<(PathBuf, Trashed)> = Vec::new();
@@ -2150,6 +2163,11 @@ fn input(
             if given.as_ref().is_some_and(|g| known(session, g)) {
                 return Ok(());
             }
+            if program(session.meta.model.as_deref()) != "claude" {
+                let place = crate::attached::place(&server.dir, crate::policy::contained(server, session));
+                crate::attached::documents_as_files(&place, server.name(), &sid, &mut value["message"]["content"])
+                    .map_err(|why| invalid(&why))?;
+            }
             if !start && conn != 0 && queue_paused(&server.dir, session) {
                 // Both ordinary and held sends wait for the subscription.
                 desktop_ready(server, session)?;
@@ -2573,6 +2591,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 } else if request.tool_name.as_deref().is_some_and(|tool| {
                     let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
                     session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session.meta, tool, input)
+                        || crate::attached::places(&server.dir).iter().any(|place| crate::attached::reads(place, &sid, tool, input))
                 }) {
                     proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
                         None => json!({}),

@@ -560,6 +560,27 @@ impl File {
 }
 
 impl HostBook {
+    /// The Bot a chat (item, its listing chat) is: itself, or the one whose chat it is (bot_of), on that Bot's host
+    /// (another host of the network's, by its id; none named: the chat's own) (P687); None for a chat of no Bot's, or
+    /// one whose Bot's host isn't known here.
+    pub fn bot_behind(&self, item: &crate::state::HostItem, chat: &crate::wire::types::Session) -> Option<crate::state::HostItem> {
+        if matches!(chat.bot, Some(Some(_))) {
+            return Some(item.clone());
+        }
+        let of = chat.bot_of.as_ref()?.as_ref().filter(|of| !of.id.is_empty())?;
+        let host = match of.host.as_ref().and_then(Option::as_deref) {
+            None => item.host.clone(),
+            Some(id) => {
+                let is = |r: &&Remote| r.key == id || r.id() == Some(id);
+                match self.remotes.get(&item.host).filter(is) {
+                    Some(_) => item.host.clone(),
+                    None => self.remotes.values().find(is)?.key.clone(),
+                }
+            }
+        };
+        Some(crate::state::HostItem { host, id: of.id.clone() })
+    }
+
     /// The hosts servers.json kept, and those given as ssh destinations.
     pub fn load(file: &File, destinations: &[String], now: f64) -> Self {
         let mut book = Self {
@@ -971,6 +992,7 @@ impl HostBook {
                     traces: None,
                     lists_changes: None,
                     takes_once: None,
+                    takes_files: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,

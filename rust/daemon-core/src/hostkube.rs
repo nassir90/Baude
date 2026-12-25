@@ -1663,7 +1663,7 @@ mod pinned {
                  "conditions": [{"type": "Available", "status": "True"}, {"type": "Progressing", "status": "True"}]}},
             {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1", "uid": "u-node",
                 "creationTimestamp": "2026-01-01T00:00:00Z",
-                "labels": {"node-role.kubernetes.io/control-plane": "", "kubernetes.io/os": "linux"}},
+                "labels": {"kubernetes.io/os": "linux", "node-role.kubernetes.io/control-plane": ""}},
              "spec": {"taints": [{"key": "a", "effect": "NoSchedule"}]},
              "status": {"capacity": {"cpu": "4", "memory": "8Gi", "pods": "110"},
                  "allocatable": {"cpu": "3800m", "memory": "7Gi"},
@@ -1835,7 +1835,17 @@ mod pinned {
             Err(_) => json!("namespaces"),
         })
         .collect();
-        json!({"pages": pages, "custom": {"page": page_json(&custom, true),
+        // (each kind's own objects on its own page)
+        let own: std::collections::BTreeMap<String, Vec<Value>> =
+            serde_json::from_str(include_str!("hostkube_kinds.json")).unwrap();
+        let kinds: Map<String, Value> = own
+            .iter()
+            .map(|(resource, items)| {
+                let p = kd::page_of(resource).unwrap_or_else(|| panic!("no page {resource}"));
+                (resource.clone(), json!(rows(&p, items, &ctx(), &p.columns)))
+            })
+            .collect();
+        json!({"kinds": kinds, "pages": pages, "custom": {"page": page_json(&custom, true),
                 "columns": printer.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
                 "rows": custom_rows},
             "summaries": summaries, "watched": watched, "changes": changes, "rest": rest, "faults": faults,
@@ -1863,6 +1873,9 @@ mod pinned {
             }
         }
         let (got, want) = (numbers(&got), numbers(&want));
+        for (resource, v) in want["kinds"].as_object().unwrap() {
+            assert_eq!(&got["kinds"][resource], v, "{resource}'s own");
+        }
         for k in [
             "custom",
             "summaries",

@@ -4,7 +4,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, ScrollWheelEvent,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, ScrollWheelEvent,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -31,8 +31,7 @@ pub fn wheel(handle: &ScrollHandle) -> (Wheel, Wheel) {
 }
 
 /// child in a box as tall as it is, up to most: past that it scrolls there.
-pub fn inner_scroll(id: impl Into<ElementId>, most: Pixels, child: AnyElement, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let id = id.into();
+pub fn inner_scroll(id: ElementId, most: Pixels, child: AnyElement, window: &mut Window, cx: &mut App) -> gpui::Div {
     let handle = window.use_keyed_state(ElementId::from((id.clone(), "scroll")), cx, |_, _| ScrollHandle::new()).read(cx).clone();
     let (inside, round) = wheel(&handle);
     div()

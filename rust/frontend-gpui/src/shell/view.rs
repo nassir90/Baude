@@ -3423,6 +3423,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
                             .child(self.with_pinned(transcript.into_any_element(), Some(well), metrics.body, cx))
+                            // (after the messages: what they've selected is known once they're painted)
+                            .children(self.keep_sel_ends(window))
                             // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
                             // picture's own menu where it's on one)
                             .context_menu({
@@ -3961,7 +3963,7 @@ pub(super) fn transcript_item_beside(
                 compaction.line(), failed, matches!(compaction.state, CompactState::Running(_)), metrics.body, cx,
             );
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
-            let key = summary_key(summary.as_deref().unwrap_or(""));
+            let key = super::copied_text::compaction_key(compaction);
             column().child(column()
                 .id(("compact", index))
                 .w_full()
@@ -4060,7 +4062,7 @@ pub(super) fn transcript_item_beside(
             title.clone(),
             None,
             true,
-            format!("fold:{:x}", frontend_gpui::ui::hash(&format!("{title}\n{text}"))),
+            super::copied_text::fold_key(title, text),
             text,
             disclosed,
             shell,
@@ -4132,7 +4134,7 @@ pub(super) fn transcript_item_beside(
                             say("inbox_reply.the_ask", &[]),
                             None,
                             false,
-                            format!("the-ask:{:x}", frontend_gpui::ui::hash(&ask)),
+                            super::copied_text::the_ask_key(&ask),
                             &ask,
                             disclosed,
                             shell,
@@ -4167,13 +4169,10 @@ pub(super) fn transcript_item_beside(
         .justify_center()
         .px(px(metrics.chat_h))
         .py(px(metrics.message / 2.))
+        .child(gpui_kit::text::piece_block(Some(index)))
         .child(div().w_full().max_w(px(metrics.chat_max)).text_size(px(metrics.body)).child(item))
+        .child(gpui_kit::text::piece_block(None))
         .into_any_element()
-}
-
-/// What a compaction's summary is kept open by (Shell::disclosed).
-pub(super) fn summary_key(summary: &str) -> String {
-    format!("compaction:{:x}", frontend_gpui::ui::hash(summary))
 }
 
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text

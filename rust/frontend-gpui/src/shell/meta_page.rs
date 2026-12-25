@@ -921,7 +921,9 @@ impl Shell {
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
-                    .child(self.with_pinned(conversation.into_any_element(), None, metrics.body, cx)),
+                    .relative()
+                    .child(self.with_pinned(conversation.into_any_element(), None, metrics.body, cx))
+                    .children(self.keep_sel_ends(window)),
             )
             .children(unplaced)
             .child(going)

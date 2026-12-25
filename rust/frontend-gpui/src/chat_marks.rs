@@ -39,7 +39,7 @@ pub fn start_prompt(
         .child(
             div().opacity(0.6).text_size(px(body * SMALL)).font_weight(FontWeight::BOLD).child(say("chat_turns.started_with_prompt", &[])),
         )
-        .child(gpui_kit::inner_scroll::inner_scroll(id, px(PROMPT_TALLEST), said, window, cx))
+        .child(gpui_kit::inner_scroll::inner_scroll(id.into(), px(PROMPT_TALLEST), said, window, cx))
         .child(rule)
         .into_any_element()
 }

@@ -94,5 +94,5 @@ for _ in $(seq 100); do test -S "$socket" && break; sleep 0.1; done
 case $case in lone) id=$lone ;; esac
 set -- --session "$id" --snapshot "$sandbox/check.png" --size 1100x800 "--$theme"
 # (the chat's top for its prompt; past its mark for its summary)
-case $case in start*) set -- "$@" --scene chat-top ;; lone) set -- "$@" --scene "summary:${PAST:-0}" ;; *) set -- "$@" --scene "summary:${PAST:-700}" ;; esac
+case $case in start*) set -- "$@" --scene to-top:3 ;; lone) set -- "$@" --scene "summary:${PAST:-0}" ;; *) set -- "$@" --scene "summary:${PAST:-700}" ;; esac
 draw "$bin/frontend-gpui" "$@" --scene wait:4000

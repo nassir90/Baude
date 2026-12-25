@@ -316,13 +316,19 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
     )
 }
 
+/// What a call published, shown in place of its card.
+pub(super) fn publication<'a>(tool: &ToolCall, asks: &'a Asks) -> Option<&'a client_core::side_panel::artifacts::Artifact> {
+    if tool.failed || tool.name.rsplit("__").next() != Some("Artifact") {
+        return None;
+    }
+    asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id)).map(|(_, info)| info)
+}
+
 /// A call's card: its name in bold, its Input and Output toggles, the line on what it's for; a
 /// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
 /// carried under it, no toggle to open.
 pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    if tool.name.rsplit("__").next() == Some("Artifact") && !tool.failed
-        && let Some((_, info)) = c.asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id))
-    {
+    if let Some(info) = publication(tool, c.asks) {
         let text = say("artifacts.published", &[("title", info.title().into())]);
         return published(text, info.url.clone(), c).into_any_element();
     }
@@ -901,6 +907,14 @@ fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Rang
     (shown, runs)
 }
 
+/// An edit's hunk as its rows: each one's mark, its line, and whether it's one put in (None: how many more there are).
+pub(super) fn diff_rows(hunk: &tool_view::Hunk) -> impl Iterator<Item = (&'static str, std::borrow::Cow<'_, str>, Option<bool>)> {
+    let removed = hunk.old.iter().map(|line| ("− ", line.as_str().into(), Some(false)));
+    let added = hunk.new.iter().map(|line| ("+ ", line.as_str().into(), Some(true)));
+    let more = (hunk.more > 0).then(|| ("", say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]).into(), None));
+    removed.chain(added).chain(more)
+}
+
 /// An edit's hunk: the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
 fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -911,11 +925,8 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui:
     let theme = cx.theme().clone();
     let mut lines = column().w_full();
     let colours = hunk.line_colours(lang, theme.mode.is_dark());
-    let removed = hunk.old.iter().map(|line| ("− ", line.as_str(), Some(red)));
-    let added = hunk.new.iter().map(|line| ("+ ", line.as_str(), Some(green)));
-    let more = (hunk.more > 0).then(|| say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]));
-    let rows = removed.chain(added).chain(more.as_deref().map(|line| ("", line, None)));
-    for (n, (prefix, line, bg)) in rows.enumerate() {
+    for (n, (prefix, line, put_in)) in diff_rows(hunk).enumerate() {
+        let bg = put_in.map(|put_in| if put_in { green } else { red });
         let highlights = colours.get(n).into_iter().flatten().map(|&(a, b, rgb)| {
             (a + prefix.len()..b + prefix.len(), HighlightStyle { color: Some(colour(rgb)), ..Default::default() })
         }).collect();
@@ -1078,11 +1089,11 @@ impl Shell {
             for _ in 0..100 {
                 cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
                 found = weak.update(cx, |this, cx| {
-                    let (index, summary) = this.shown.iter().enumerate().find_map(|(i, b)| match b.as_ref() {
-                        client_core::history::ChatBlock::Compaction(c) => Some((i, c.summary.clone()?)),
+                    let (index, key) = this.shown.iter().enumerate().find_map(|(i, b)| match b.as_ref() {
+                        client_core::history::ChatBlock::Compaction(c) => c.summary.is_some().then(|| (i, super::copied_text::compaction_key(c))),
                         _ => None,
                     })?;
-                    this.disclosed.insert((super::view::summary_key(&summary), false));
+                    this.disclosed.insert((key, false));
                     this.list.remeasure_items(index..index + 1);
                     cx.notify();
                     Some(index)
@@ -1335,6 +1346,18 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     (blocks, open)
 }
 
+/// What a call of the mesh's tools has on its card, else None: as the window last read the hosts' listings
+/// (Shell::chat_asks); a card drawn elsewhere reads it without them.
+pub(super) fn mesh_line(tool: &ToolCall, asks: &Asks) -> Option<client_core::mesh_card::Line> {
+    client_core::mesh_card::kind(&tool.name)?;
+    asks.mesh.get(&tool.id).cloned().or_else(|| client_core::mesh_card::line(tool, None, &client_core::state::AppState::default()))
+}
+
+/// A reply it couldn't read as one, or a refusal: under Output / Error, as the tool said it.
+pub(super) fn mesh_unread(tool: &ToolCall) -> Option<&str> {
+    tool.output.as_deref().filter(|t| tool.failed || serde_json::from_str::<client_core::mesh_card::Reply>(t).is_err())
+}
+
 /// A call of the mesh's tools that starts a session on a host or messages a chat there (GTK's
 /// mesh_card), else None. A start: a line as a subagent's row is, [mark] its title in bold over its host and model and
 /// what became of it, its Prompt toggle, ›, the whole line opening that chat as the sidebar does; a message: a grey
@@ -1343,14 +1366,7 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
 /// client_core::mesh_card::line's.
 fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     use client_core::mesh_card::{Kind, Mark};
-    client_core::mesh_card::kind(&tool.name)?;
-    // (as the window last read the hosts' listings: Shell::chat_asks; a card drawn elsewhere reads it without them)
-    let line = c
-        .asks
-        .mesh
-        .get(&tool.id)
-        .cloned()
-        .or_else(|| client_core::mesh_card::line(tool, None, &client_core::state::AppState::default()))?;
+    let line = mesh_line(tool, c.asks)?;
     let theme = cx.theme().clone();
     let m = c.metrics;
     // (a click on its line or its link: the chat opened as the sidebar does; one not listed here says so)
@@ -1462,9 +1478,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),
     };
     let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
-    // (a reply it couldn't read as one, or a refusal: under Output / Error, as the tool said it)
-    let read = tool.output.as_deref().is_some_and(|t| !tool.failed && serde_json::from_str::<client_core::mesh_card::Reply>(t).is_ok());
-    let unread = tool.output.clone().filter(|_| !read);
+    let unread = mesh_unread(tool);
     let output_open = unread.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
     let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
     let openable = line.tip.is_some();
@@ -1522,7 +1536,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
                     .child(head)
                     .when(prompt_open, |el| el.child(div().px(px(CARD_H)).pb(px(8.)).child(input_view(tool, c, window, cx))))
                     .when_some(unread.filter(|_| output_open), |el, text| {
-                        el.child(div().px(px(CARD_H)).pb(px(8.)).child(output_view(tool, &text, c, window, cx)))
+                        el.child(div().px(px(CARD_H)).pb(px(8.)).child(output_view(tool, text, c, window, cx)))
                     }),
             )
             .children(answer)

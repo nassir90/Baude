@@ -73,7 +73,7 @@ objc2-core-media = { version = "0.3", optional = true, features = ["CMTime", "CM
 # (a video on another host read by AVPlayer as it comes: media::loader)
 dispatch2 = { version = "0.3", optional = true }
 # (the glow over a page: emission::activity)
-objc2-quartz-core = { version = "0.3", optional = true, features = ["CALayer", "CAAnimation", "CAMediaTiming", "objc2-core-foundation"] }
+objc2-quartz-core = { version = "0.3", optional = true, features = ["CALayer", "CAAnimation", "CAMediaTiming", "CATransaction", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "0.3", optional = true, features = ["CGImage", "CGColorSpace", "CGContext", "CGBitmapContext"] }
 objc2-core-foundation = { version = "0.3", optional = true, features = ["CFCGTypes"] }
 objc2-core-video = { version = "0.3", optional = true, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }

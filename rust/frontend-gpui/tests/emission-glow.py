@@ -3,7 +3,7 @@
 
 emission-glow.py EMISSION-GPUI OUT: a plain page served here, a tool at it, and while the glow's up a screenshot, a
 zoom on a corner and a PDF saved to OUT, each looked at along its edges for blue the page hasn't got. Everything the app
-keeps is in a directory of its own.
+keeps is in a directory of its own. It says nothing of whether the window glows: that's looked at.
 """
 import base64, http.server, json, os, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -74,7 +74,9 @@ def run(root, binary, out, url):
 
         def at_it():
             ask("click", x=300, y=80, css=True)
-            time.sleep(.5)
+            # (a glow that's in the page, as it was before, held at its brightest: a page out of sight has its
+            # animations stopped, and it would pass for want of one)
+            ask("javascript", code="for (const a of document.getAnimations()) { a.pause(); a.currentTime = 200 }")
 
         at_it()
         shot = ask("screenshot", width=760)

@@ -790,7 +790,7 @@ impl<B: Browser + 'static> Control<B> {
                 self.win.sleep(Duration::from_millis(100)).await;
             }
         }
-        // Navigation replaces the document that received the initial pulse.
+        // (the page come: the glow held on from here)
         if !msg.from_pane && t.alive() {
             self.kept.borrow_mut().acted = Some(id.to_owned());
             t.show_activity();

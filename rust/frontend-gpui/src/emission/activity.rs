@@ -2,9 +2,13 @@
 //! picture of the page (screenshot, zoom, a PDF, the picture behind a dialog, what a watcher's sent) is the page's own,
 //! so none of them has it (BaudeInternal#820).
 
-use client_core::glow::{GlowTokens, glow_frame};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use client_core::glow::glow_frame;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+use client_core::glow::GlowTokens;
 use gpui_kit::wry;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const RGB: (f64, f64, f64) = (55. / 255., 155. / 255., 1.);
 
 /// On the Mac: a layer over the web view's own, its fades run by the system.
@@ -19,7 +23,7 @@ impl Activity {
         use objc2::{rc::Retained, runtime::AnyObject};
         use objc2_app_kit::NSView;
         use objc2_foundation::{NSArray, NSNumber, NSString};
-        use objc2_quartz_core::{CAKeyframeAnimation, CALayer, CAMediaTiming as _};
+        use objc2_quartz_core::{CAKeyframeAnimation, CALayer, CAMediaTiming as _, CATransaction};
         use wry::WebViewExtMacOS;
 
         let page: Retained<NSView> = Retained::into_super(Retained::into_super(view.webview()));
@@ -30,10 +34,13 @@ impl Activity {
         let Some(glow) = mine.or_else(|| {
             let glow = layer()?;
             glow.setName(Some(&name));
-            glow.setFrame(over.bounds());
             over.addSublayer(&glow);
             Some(glow)
         }) else { return };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        glow.setFrame(over.bounds());
+        CATransaction::commit();
         let tokens = GlowTokens::default();
         // SAFETY: as above.
         let from = unsafe { glow.presentationLayer() }.map_or(0., |l: Retained<CALayer>| f64::from(l.opacity()));
@@ -58,7 +65,9 @@ const NAME: &str = "baude-activity";
 #[cfg(target_os = "macos")]
 fn layer() -> Option<objc2::rc::Retained<objc2_quartz_core::CALayer>> {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    use objc2_quartz_core::{CAAutoresizingMask, CALayer};
+    use objc2::runtime::ProtocolObject;
+    use objc2_foundation::{NSDictionary, NSString};
+    use objc2_quartz_core::{CAAction, CAAutoresizingMask, CALayer};
     const SCALE: f64 = 2.;
     let tokens = GlowTokens::default();
     let side = 2 * (tokens.reach * SCALE).ceil() as usize + 2;
@@ -73,6 +82,11 @@ fn layer() -> Option<objc2::rc::Retained<objc2_quartz_core::CALayer>> {
     layer.setAutoresizingMask(CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable);
     layer.setZPosition(1e6);
     layer.setOpacity(0.);
+    // (resized with the page at once, not eased after it, as a layer of no view's is by itself)
+    let still = objc2_foundation::NSNull::null();
+    let still = ProtocolObject::<dyn CAAction>::from_ref(&*still);
+    let sizes = ["bounds", "position"].map(NSString::from_str);
+    layer.setActions(Some(&NSDictionary::from_slices(&[&*sizes[0], &*sizes[1]], &[still, still])));
     Some(layer)
 }
 
@@ -161,6 +175,16 @@ impl Pulse {
             let _ = cr.paint_with_alpha(level);
         }
     }
+}
+
+/// Elsewhere (Windows): none yet.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[derive(Default)]
+pub struct Activity(());
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+impl Activity {
+    pub fn pulse(&self, _: &wry::WebView) {}
 }
 
 #[cfg(test)]

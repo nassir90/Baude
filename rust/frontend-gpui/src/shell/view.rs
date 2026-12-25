@@ -3290,7 +3290,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         #[cfg(feature = "snapshot")]
         let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
-        let dots = dots_row(shown, cx);
+        let dots = frontend_gpui::ui::dots_row(shown, cx);
         let mut details = self.mode_notices();
         if let Some(error) = self.unread().or_else(|| self.failure.clone()) {
             // (a start on the host picked that failed: said quietly, as a host's state is)

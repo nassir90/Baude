@@ -107,7 +107,7 @@ mod tests {
     }
 
     fn names(json: serde_json::Value) -> Vec<RefItem> {
-        let reply: CatalogueReply = serde_json::from_value(serde_json::json!({ "items": json })).unwrap();
+        let reply: CatalogueReply = serde_json::from_value(serde_json::json!({ "op": "catalogue", "items": json })).unwrap();
         ref_search::listed_items(live::catalogue_listed(reply), "shed")
     }
 

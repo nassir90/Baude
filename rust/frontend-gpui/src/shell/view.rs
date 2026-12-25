@@ -950,7 +950,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
                             // (over the scene: what's under it isn't the scene's to pick)
-                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).picks_on_release().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -2874,6 +2874,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 // (a group's own menu, over the Groups list it came from: a click there's its alone)
                 if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
+                    return;
+                }
+                if frontend_gpui::menu_ui::over_list(this, window) {
                     return;
                 }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));

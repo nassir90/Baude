@@ -269,7 +269,6 @@ pub fn drop_panel(content: Vec<AnyElement>, look: Look, width: f32) -> Div {
         .rounded(px(10.))
         .bg(look.card)
         .shadow_lg()
-        .occlude()
         .picks_on_release()
         .children(content)
 }

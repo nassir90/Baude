@@ -453,7 +453,7 @@ fn where_is(asked: &wire::ModelSetup) -> Answer {
         return Ok(said(files_said(&modelfiles::here(&model, kind_of(asked)).map_err(Failure::value)?, "this machine")));
     }
     let member = modelfiles::member_of(&host).map_err(Failure::value)?;
-    let found = modelfiles::there(&member.id, &model, kind_of(asked)).map_err(Failure::value)?;
+    let found = modelfiles::there(&member, &model, kind_of(asked)).map_err(Failure::value)?;
     Ok(said(files_said(&found, &member.name)))
 }
 
@@ -587,7 +587,7 @@ fn background(name: &str, id: String, work: impl FnOnce(&str) -> Result<String, 
 fn copy(asked: &wire::ModelSetup, go: bool) -> Answer {
     let model = one(asked)?;
     let member = modelfiles::member_of(&text(&asked.host)).map_err(Failure::value)?;
-    let found = modelfiles::there(&member.id, &model, kind_of(asked)).map_err(Failure::value)?;
+    let found = modelfiles::there(&member, &model, kind_of(asked)).map_err(Failure::value)?;
     let (known, total) = match &found {
         Where::Ollama(m) => (m.name.clone(), m.size),
         Where::Mlx(m) => (m.repo.clone(), m.size),

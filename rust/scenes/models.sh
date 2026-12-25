@@ -7,9 +7,9 @@
 #   settings  Settings, Meta's model one of Desk's
 #   meta      Meta on Studio's local model, asked for full-width text
 #   meta-desk Meta on Desk's
-#   report, check, prune, copy, copied   only by name, with a real Ollama (BAUDE_OLLAMA: its command), two throwaway
+#   report, check, prune, pruned, copy, copied, server, mlx   only by name, with a real Ollama (BAUDE_OLLAMA: its command), two throwaway
 #             ones of it with a made-up model apiece: Meta (on a stand-in) asked what's here, which don't work, to
-#             remove one, to copy Desk's (the question; then answered yes, and copied)
+#             remove one and to copy Desk's (the question; then answered yes), to add a server of models and an MLX one
 #   meta-apple Meta on Apple's real on-device model, only by name (BAUDE_APPLE_CLAUDE: apple-claude's build)
 #
 #   rust/scenes/models.sh OUT [SCENE ...]     MODES="light dark"; BAUDE_PI: pi's own (npm's pi-coding-agent)
@@ -46,7 +46,7 @@ S
     port_studio=$((41000 + n * 2 + RANDOM % 200 * 40)) port_desk=$((port_studio + 1))
     as() {  # HOST NAME=VALUE… COMMAND…
         local h=$box/$1 port=port_$1; shift
-        exec env -i PATH="$PATH" HOME="$h/home" XDG_CONFIG_HOME="$h/config" OLLAMA_HOST="127.0.0.1:${!port}" \
+        exec env -i PATH="$PATH" HOME="$h/home" XDG_CONFIG_HOME="$h/config" OLLAMA_HOST="127.0.0.1:${!port}" OLLAMA_MODELS="$h/models" \
             XDG_DATA_HOME="$h/data" XDG_STATE_HOME="$h/state" XDG_CACHE_HOME="$h/cache" XDG_RUNTIME_DIR="$h/xrun" \
             BAUDE_RUNTIME_DIR="$h/run" CLAUDE_CONFIG_DIR="$h/claude" BAUDE_LAUNCHERS="$h/apps" BAUDE_BINS="$h/bin" \
             KUBECONFIG="$h/none" DOCKER_HOST="unix://$h/none.sock" BAUDE_CLAUDE="$target/fake-claude" BAUDE_PI="$pi" \
@@ -55,12 +55,12 @@ S
             BAUDE_MESH_ADDRESS=off ${BAUDE_APPLE_CLAUDE:+BAUDE_APPLE_CLAUDE="$BAUDE_APPLE_CLAUDE"} "$@"
     }
     call=(--call "Make the text full width" set_setting '{"name": "full_width", "value": "true"}')
-    setup=; case $scene in report|check|prune|copy|copied) setup=1 ;; esac
+    setup=; case $scene in report|check|prune|pruned|copy|copied|server|mlx) setup=1 ;; esac
     if [ "$setup" ]; then
         port_lab=$((port_studio - 10000))
-        made() { python3 - "$box/$1/models" "$2" "$3" "$4" <<'P'
+        made() { python3 - "$box/$1/models" "$2" "$3" "$4" "$5" <<'P'
 import hashlib, json, os, sys
-folder, name, tag, size = sys.argv[1:]
+folder, name, tag, size, kept = sys.argv[1:]
 os.makedirs(folder + "/blobs", exist_ok=True)
 def blob(data):
     digest = hashlib.sha256(data).hexdigest()
@@ -69,17 +69,23 @@ def blob(data):
 weights = blob(b"GGUF" + os.urandom(int(size)))
 config = blob(json.dumps({"model_format": "gguf", "model_family": "llama", "model_families": ["llama"], "model_type": "1B",
     "file_type": "Q4_0", "architecture": "arm64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": [weights["digest"]]}}).encode())
-at = f"{folder}/manifests/registry.ollama.ai/library/{name}"
+at = f"{folder}/{kept}/library/{name}"
 os.makedirs(at)
 json.dump({"schemaVersion": 2, "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
     "config": {"mediaType": "application/vnd.docker.container.image.v1+json", **config},
     "layers": [{"mediaType": "application/vnd.ollama.image.model", **weights}]}, open(f"{at}/{tag}", "w"))
 P
         }
-        made studio broken 2b 3000000; made desk tiny 1b 60000000
-        for h in studio desk; do as $h OLLAMA_MODELS="$box/$h/models" "${BAUDE_OLLAMA:?where Ollama is}" serve >"$box/$h.ollama" 2>&1 & pids+=("$!"); done
+        made studio broken 2b 3000000 manifests/registry.ollama.ai; made desk tiny 1b 60000000 manifests-v2/ollama.com  # (as Ollama kept them, and does now)
+        # (and an MLX one in Studio's Hugging Face cache, a config and weights of nothing)
+        hub=$box/studio/cache/huggingface/hub/models--lab--tiny-4bit; mkdir -p "$hub"/{refs,snapshots/aa11}
+        printf aa11 >"$hub/refs/main"; echo '{"model_type": "llama"}' >"$hub/snapshots/aa11/config.json"
+        echo '{"chat_template": "{{ messages }}"}' >"$hub/snapshots/aa11/tokenizer_config.json"; head -c 2000000 /dev/zero >"$hub/snapshots/aa11/model.safetensors"
+        for h in studio desk; do as $h "${BAUDE_OLLAMA:?where Ollama is}" serve >"$box/$h.ollama" 2>&1 & pids+=("$!"); done
         "$target/fake-ollama" "$port_lab" helper --log "$box/studio.asked" --call "What models" local_models '{}' --call "don't work" check_models '{}' \
-            --call "Remove" prune_models '{"models": ["broken:2b"]}' --call "Copy" fetch_model '{"model": "tiny:1b", "host": "Desk"}' & pids+=("$!")
+            --call "Remove" prune_models '{"models": ["broken:2b"]}' --call "Copy" fetch_model '{"model": "tiny:1b", "host": "Desk"}' \
+            --call "bench" add_endpoint "{\"name\": \"Bench\", \"url\": \"http://127.0.0.1:$((port_lab + 1))/v1\"}" --call "MLX" add_mlx_model '{"repo": "lab/tiny-4bit"}' & pids+=("$!")
+        "$target/fake-ollama" "$((port_lab + 1))" sketch notes --log "$box/bench.asked" & pids+=("$!")
     else
         "$target/fake-ollama" "$port_studio" small:4b=aaaa1111 "${call[@]}" --log "$box/studio.asked" & pids+=("$!")
         "$target/fake-ollama" "$port_desk" small:4b=aaaa1111 big:32b=bbbb2222 "${call[@]}" --log "$box/desk.asked" & pids+=("$!")
@@ -109,14 +115,15 @@ P
         settings) meta "$big"; args+=(--open settings:meta) ;;
         meta) meta ollama/small:4b; args+=(--scene "meta:Make the text full width" --scene "wait:${WAIT:-15000}") ;;
         meta-desk) meta "$big"; args+=(--scene "meta:Make the text full width" --scene "wait:${WAIT:-15000}") ;;
-        report|check|prune|copy|copied)
-            printf '{"meta_model": "openai/lab/helper", "ollama_models": "%s", "endpoints": [{"id": "lab", "name": "Lab", "url": "http://127.0.0.1:%s/v1"}]}' \
-                "$box/studio/models" "$port_lab" >"$box/studio/config/baude/settings.json"
+        report|check|prune|pruned|copy|copied|server|mlx)
+            printf '{"meta_model": "openai/lab/helper", "endpoints": [{"id": "lab", "name": "Lab", "url": "http://127.0.0.1:%s/v1"}]}' \
+                "$port_lab" >"$box/studio/config/baude/settings.json"
             case $scene in
                 report) say="What models are here?" ;; check) say="Which of Ollama's models don't work?" ;;
-                prune) say="Remove the broken one" ;; *) say="Copy tiny:1b from Desk" ;;
+                prune|pruned) say="Remove the broken one" ;; server) say="Add my bench server" ;; mlx) say="Add the MLX model here" ;;
+                *) say="Copy tiny:1b from Desk" ;;
             esac
-            [ "$scene" = copied ] && args+=(--scene meta-yes)
+            [[ $scene = copied || $scene = pruned ]] && args+=(--scene meta-yes)
             args+=(--scene "meta:$say" --scene "wait:${WAIT:-20000}") ;;
         meta-apple) meta apple; args+=(--scene "meta:${SAY:-Make the text full width}" --scene "wait:${WAIT:-30000}") ;;
     esac
@@ -124,9 +131,9 @@ P
     for _ in $(seq 240); do kill -0 "$ui" 2>/dev/null || break; sleep 0.25; done
     echo "$scene $mode: drew $(ls "$out/$scene-$mode.png" 2>&1)"
     grep -hoE '"model": ?"[^"]+"' "$box"/studio/server/sessions/*.json "$box"/studio/server/*/*.json 2>/dev/null | sort | uniq -c
-    [ "$setup" ] && for h in studio desk; do find "$box/$h/models/manifests" -type f | sed "s|.*/manifests/|  $h has |"; done
+    [ "$setup" ] && for h in studio desk; do find "$box/$h/models" -path "*manifests*" ! -type d | sed "s|.*/models/|  $h has |"; done
     grep -E "panicked" "$out/$scene-$mode.log"
-    for h in studio desk; do [ -f "$box/$h.asked" ] && cp "$box/$h.asked" "$out/$scene-$mode.$h.asked"; cp "$box/$h.log" "$out/$scene-$mode.$h.log"; done
+    for h in studio desk; do [ -f "$box/$h.asked" ] && cp "$box/$h.asked" "$out/$scene-$mode.$h.asked"; cp "$box/$h.log" "$out/$scene-$mode.$h.log"; [ "$setup" ] && cp "$box/$h.ollama" "$out/$scene-$mode.$h.ollama"; done
     [ -n "${KEEP:-}" ] && cp -R "$box/studio/server" "$out/$scene-$mode.server"
     true
 )

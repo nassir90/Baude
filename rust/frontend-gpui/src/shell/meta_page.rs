@@ -901,6 +901,7 @@ impl Shell {
                 Some(
                     column()
                         .gap(px(8.))
+                        .mb(px(8.))
                         .p(px(12.))
                         .rounded(px(8.))
                         .border_1()

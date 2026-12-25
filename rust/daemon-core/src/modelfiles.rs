@@ -31,7 +31,9 @@ use crate::{
     state::{expand, os_text, read_json, xdg},
 };
 
-const REGISTRY: &str = "registry.ollama.ai";
+/// Where in its folder Ollama keeps its own registry's manifests (<namespace>/<model>/<tag>): what it writes now, then
+/// what it wrote before and still reads.
+const MANIFESTS: [&str; 2] = ["manifests-v2/ollama.com", "manifests/registry.ollama.ai"];
 const CHUNK: usize = 64 << 10;
 const MANIFEST_TYPE: &str = "application/vnd.docker.distribution.manifest.v2+json";
 const PART: &str = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}";
@@ -166,15 +168,12 @@ fn parse_name(name: &str) -> Option<(String, String, String)> {
 }
 
 fn manifest(ns: &str, model: &str, tag: &str) -> Option<(PathBuf, PathBuf)> {
-    ollama_dirs().into_iter().find_map(|d| {
-        let path = d
-            .join("manifests")
-            .join(REGISTRY)
-            .join(ns)
-            .join(model)
-            .join(tag);
-        path.is_file().then_some((d, path))
-    })
+    ollama_dirs().into_iter().find_map(|d| kept(&d, ns, model, tag).map(|path| (d, path)))
+}
+
+/// A model's manifest in Ollama's folder d.
+fn kept(d: &Path, ns: &str, model: &str, tag: &str) -> Option<PathBuf> {
+    MANIFESTS.iter().map(|m| d.join(m).join(ns).join(model).join(tag)).find(|p| p.is_file())
 }
 
 fn joined(dirs: &[PathBuf]) -> String {
@@ -359,10 +358,7 @@ fn error_body(status: u16, text: &str) -> Served {
 
 /// Whether a manifest of the model's (any tag) in Ollama's folder d names the blob.
 fn named(d: &Path, ns: &str, model: &str, digest: &str) -> bool {
-    let root = d.join("manifests").join(REGISTRY).join(ns).join(model);
-    let Ok(tags) = fs::read_dir(&root) else {
-        return false;
-    };
+    let tags = MANIFESTS.iter().filter_map(|m| fs::read_dir(d.join(m).join(ns).join(model)).ok()).flatten();
     tags.filter_map(Result::ok).any(|tag| {
         read_json(&tag.path()).is_some_and(|m| {
             std::iter::once(m.get("config").cloned().unwrap_or(json!({})))
@@ -597,13 +593,15 @@ pub(crate) fn here(model: &str, kind: Option<Kind>) -> Result<Where, String> {
 }
 
 /// Where a model's files are on another host.
-pub(crate) fn there(member: &str, model: &str, kind: Option<Kind>) -> Result<Where, String> {
+pub(crate) fn there(member: &Member, model: &str, kind: Option<Kind>) -> Result<Where, String> {
+    let id = &member.id;
     first(kind, |k| match k {
-        Kind::Ollama if parse_name(model).is_some() => ask(member, &format!("/where/ollama/{model}")).map(Where::Ollama),
-        Kind::Mlx if repo_re().is_match(model) => ask(member, &format!("/where/mlx/{model}")).map(Where::Mlx),
+        Kind::Ollama if parse_name(model).is_some() => ask(id, &format!("/where/ollama/{model}")).map(Where::Ollama),
+        Kind::Mlx if repo_re().is_match(model) => ask(id, &format!("/where/mlx/{model}")).map(Where::Mlx),
         Kind::Ollama => Err(format!("{model} isn't an Ollama model's name")),
         Kind::Mlx => Err(format!("{model} isn't a Hugging Face repo (org/name)")),
     })
+    .map_err(|e| format!("{}: {e}", member.name))
 }
 
 fn first(kind: Option<Kind>, look: impl Fn(Kind) -> Result<Where, String>) -> Result<Where, String> {
@@ -882,6 +880,26 @@ mod copy_tests {
             assert!(mlx_put(hub.path(), &model, &host(&asked, true, 99), &|_| ()).is_err(), "{repo} {revision}");
         }
         assert!(asked.borrow().is_empty() && fs::read_dir(hub.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_model_is_found_in_either_of_ollamas_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |at: &str, digest: &str| {
+            let path = dir.path().join(at);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!(r#"{{"config": {{}}, "layers": [{{"digest": "{digest}"}}]}}"#)).unwrap();
+            path
+        };
+        let old = write("manifests/registry.ollama.ai/library/tiny/1b", "sha256:aa");
+        let new = write("manifests-v2/ollama.com/library/tiny/2b", "sha256:bb");
+        let find = |tag: &str| kept(dir.path(), "library", "tiny", tag);
+        assert_eq!((find("1b"), find("2b"), find("3b")), (Some(old), Some(new), None));
+        assert!(["sha256:aa", "sha256:bb"].iter().all(|d| named(dir.path(), "library", "tiny", d)));
+        assert!(!named(dir.path(), "library", "tiny", "sha256:cc") && !named(dir.path(), "library", "other", "sha256:aa"));
+        // (in both: what Ollama wrote last)
+        let again = write("manifests-v2/ollama.com/library/tiny/1b", "sha256:dd");
+        assert_eq!(find("1b"), Some(again));
     }
 
     #[test]

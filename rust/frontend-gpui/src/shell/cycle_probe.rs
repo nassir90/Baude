@@ -27,7 +27,7 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || super::bar_probe::step(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
 
 /// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX
@@ -152,13 +152,50 @@ impl Shell {
         .detach();
     }
 
-    fn listed_chats(&self) -> Vec<HostItem> {
+    pub(super) fn listed_chats(&self) -> Vec<HostItem> {
         self.frame.groups.iter().flat_map(|g| g.rows.iter()).map(|r| r.item()).collect()
     }
 }
 
+/// How long this thread's been at work since it started.
+#[cfg(unix)]
+pub(super) fn worked() -> Duration {
+    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a clock every Unix here has, written into a value of ours.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
+    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+}
+#[cfg(not(unix))]
+pub(super) fn worked() -> Duration {
+    Duration::ZERO
+}
+
+/// Whether something in the window changed since it was drawn, asked as its screen's next frame would: what was put off
+/// till then is done first. None: the window's gone.
+#[cfg(feature = "snapshot")]
+pub(super) fn changed(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<bool> {
+    cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx)).ok()?;
+    Some(dirty(window, cx))
+}
+
+/// Whether the window's to be drawn again. (App::debug_state is the one place that says it.)
+#[cfg(feature = "snapshot")]
+pub(super) fn dirty(window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
+    cx.update(|cx| {
+        let state = cx.debug_state();
+        let id = window.window_id().as_u64();
+        let ours = state["windows"].as_array().and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(id)));
+        ours.is_some_and(|w| w["frame"]["dirty"] == true)
+    })
+}
+/// (only a snapshot build can ask: taken as changed)
+#[cfg(not(feature = "snapshot"))]
+pub(super) fn changed(_: AnyWindowHandle, _: &mut AsyncApp) -> Option<bool> {
+    Some(true)
+}
+
 /// The window drawn whenever something in it changed, as on its screen, nothing done to it for a while: how often that
-/// was, and what drawing it took. (App::debug_state is the one place that says a window's to be drawn.)
+/// was, and what drawing it took.
 async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncApp) {
     #[cfg(feature = "snapshot")]
     {
@@ -167,16 +204,7 @@ async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncA
             let (mut drawn, mut took) = (0, Duration::ZERO);
             for _ in 0..frames {
                 cx.background_executor().timer(Duration::from_secs(1) / OFFERED).await;
-                // (as gpui does each frame: what was put off till it done, then drawn only if something changed)
-                if cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx)).is_err() {
-                    return;
-                }
-                let changed = cx.update(|cx| {
-                    let state = cx.debug_state();
-                    let id = window.window_id().as_u64();
-                    let ours = state["windows"].as_array().and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(id)));
-                    ours.is_some_and(|w| w["frame"]["dirty"] == true)
-                });
+                let Some(changed) = changed(window, cx) else { return };
                 if !changed {
                     continue;
                 }

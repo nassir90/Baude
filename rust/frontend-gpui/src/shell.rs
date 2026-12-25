@@ -104,7 +104,9 @@ use frontend_gpui::app_window;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
+mod session_list;
 mod cycle_probe;
+mod bar_probe;
 mod switch_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
@@ -314,6 +316,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
                 || cycle_probe::rest(&launch.scene).is_some()
+                || bar_probe::step(&launch.scene).is_some()
                 || switch_probe::rounds(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
@@ -933,6 +936,8 @@ struct Shell {
     picks: client_core::row_menu::Picks,
     sidebar_dirs: row_menu::FolderChecks,
     chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The left bar's list of chats: where it is, and what it holds.
+    sessions: session_list::SessionList,
     /// A right-click's menu, open where it was asked for: a chat's row's, a group's, a file link's, the selection's
     /// (show_popup).
     row_menu_open: Option<gpui_kit::menu::MenuAt>,
@@ -1508,6 +1513,7 @@ impl Shell {
             picks: Default::default(),
             sidebar_dirs: Default::default(),
             chat_drag: Default::default(),
+            sessions: Default::default(),
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
@@ -1846,6 +1852,12 @@ impl Shell {
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(step) = bar_probe::step(&launch.scene) {
+            Self::bar_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(by) = bar_probe::scrolled(&launch.scene) {
+            Self::bar_scrolled(by, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);

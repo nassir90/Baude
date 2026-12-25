@@ -6,7 +6,7 @@
 //! - `turn/start`: the turn started, an agent message streamed in deltas and completed, the thread's token usage and
 //!   the account's limits, the turn completed. A prompt saying "RUN" first runs a command: asking its approval
 //!   (`item/commandExecution/requestApproval`) and going on once it's answered (declined, it says so), unless its
-//!   thread or turn was told approvalPolicy "never";
+//!   thread or turn was told approvalPolicy "never"; one saying "SITE" makes and deploys a ChatGPT Site first;
 //! - `turn/interrupt`: the turn (its turnId, if it says one) ended as interrupted, also one waiting on an approval;
 //!   `turn/steer`: taken;
 //! - the threads it started are kept in $CODEX_HOME/fake-threads, as Codex keeps its rollouts: resuming one it never
@@ -121,7 +121,31 @@ impl Fake {
             self.waiting = Some(Waiting { rpc, thread: thread.to_owned(), turn, prompt: format!("{item}\u{0}{prompt}") });
             return;
         }
+        if prompt.contains("SITE") {
+            self.site(thread, &turn);
+        }
         self.reply(thread, &turn, prompt);
+    }
+
+    /// A ChatGPT Site made and deployed, as Codex's Sites app answers: up only once its deployment's asked after.
+    fn site(&mut self, thread: &str, turn: &str) {
+        let (title, slug) = ("Garden planner", "garden-planner-12");
+        let deployment = |status: &str, url: Option<String>| json!({"title": title, "status": status, "type": "publish", "url": url});
+        let url = format!("https://{slug}.example-0001.chatgpt.site");
+        for (tool, arguments, text, structured) in [
+            ("sites.create_site", json!({"title": title, "slug": slug}), "Site created.".to_owned(),
+                json!({"title": title, "slug": slug, "expected_url": url, "source_repository_credential": {"token": "fake"}})),
+            ("sites.save_version_and_deploy_private", json!({"project_id": "p1"}), "Deployment pending.".to_owned(), deployment("pending", None)),
+            ("sites.get_deployment_status", json!({"project_id": "p1"}), format!("Site URL: {url}"), deployment("succeeded", Some(url.clone()))),
+        ] {
+            let item = self.id("mcp");
+            let call = json!({"type": "mcpToolCall", "id": item, "server": "codex_apps", "tool": tool, "arguments": arguments, "status": "inProgress"});
+            notify("item/started", json!({"threadId": thread, "turnId": turn, "item": call}));
+            let mut done = call;
+            done["status"] = json!("completed");
+            done["result"] = json!({"content": [{"type": "text", "text": text}], "structuredContent": structured});
+            notify("item/completed", json!({"threadId": thread, "turnId": turn, "item": done}));
+        }
     }
 
     /// The rest of a turn: its message, its usage, its end.

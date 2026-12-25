@@ -7,8 +7,8 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use baude_wire::types::{
-    Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlocker, RestartBlockerKind,
-    RestartDo, RestartOp, RestartPending, RestartState as WireRestartState,
+    Busy, Error as WireError, Quit, QuitOp, Quitting, Restart, RestartDo,
+    RestartOp, RestartPending, RestartState as WireRestartState,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::{
     copy::say,
     host_ask,
     panes::{LayoutSpec, Node, PaneId, PaneSpec, Side},
+    restart_status,
     state::HostItem,
 };
 
@@ -65,9 +66,6 @@ pub fn older_msg(now: bool) -> Quit {
     }
 }
 
-/// The wire's "unsupported operation" code: an older host's answer to restart.
-pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
-
 /// Typed reply to a `quit` request (either `quitting`, `busy`, or `error`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -107,8 +105,8 @@ impl Took {
             None => said,
         };
         match self {
-            Took::Kept(state) if state.paused || !state.blockers.is_empty() => named(waits(state.paused, state.blockers.len())),
-            Took::AskAgain(n) => named(waits(false, *n)),
+            Took::Kept(state) if state.paused || !state.blockers.is_empty() => named(restart_status::waits(state.paused, state.blockers.len())),
+            Took::AskAgain(n) => named(restart_status::waits(false, *n)),
             _ => say("host_status.restarting", &[("host", host.map_or_else(|| say("host_menu.daemon", &[]), str::to_owned).into())]),
         }
     }
@@ -122,7 +120,7 @@ fn an_older_host_is_asked_only_to_quit_when_idle_and_again_while_busy() {
     let reply = |text: &str| Took::older(serde_json::from_str(text).unwrap());
     let busy = reply(r#"{"op":"busy","sessions":["a","b"]}"#).unwrap();
     assert_eq!(busy, Took::AskAgain(2));
-    assert_eq!(busy.said(None), waits(false, 2));
+    assert_eq!(busy.said(None), restart_status::waits(false, 2));
     assert_eq!(reply(r#"{"op":"quitting"}"#), Ok(Took::Restarting));
 }
 
@@ -165,11 +163,6 @@ pub async fn send_restart(
     host_ask::call_or_error::<Restart, RestartPending>(client, request).await
 }
 
-/// A pending restart, said: how many things it waits for, or that it's paused.
-pub fn waits(paused: bool, n: usize) -> String {
-    if paused { say("hosts.restart_paused", &[]) } else { say("hosts.restart_waiting", &[("n", n.into())]) }
-}
-
 /// A host asked to restart, now or once nothing's running (an older one as it takes it). Err: why it didn't take it.
 pub async fn ask(client: Option<Client>, now: bool) -> Result<Took, String> {
     // (now: it stops at once, so its connection may go before its answer's through)
@@ -188,75 +181,13 @@ pub async fn ask(client: Option<Client>, now: bool) -> Result<Took, String> {
             Err(error) => error,
         }
     };
-    if refused.code != Some(UNSUPPORTED) {
+    if refused.code != Some(restart_status::UNSUPPORTED) {
         return Err(refused.error);
     }
     match send_quit(client, &older_msg(now)).await {
         Err(why) if gone(&why) => Ok(Took::Restarting),
         reply => Took::older(reply?),
     }
-}
-
-/// A row of the restart dialog.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Blocker {
-    pub title: String,
-    /// Its tooltip: its name, then what it runs.
-    pub tip: String,
-    pub icon: &'static str,
-    /// A task's run waiting for input: drawn in the warning colour.
-    pub waiting: bool,
-    /// See Thread's target: the chat.
-    pub session: Option<String>,
-    /// The host that chat is on, by its id, where it's another's (an agent run's).
-    pub host: Option<String>,
-    /// A Bot's (the chat's own, or the Bot its subchat works for): (host key, chat id, name), drawn as its picture.
-    pub bot: Option<(String, String, String)>,
-}
-
-/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat's is, by the chat's id.
-pub fn blockers(
-    blockers: &[RestartBlocker],
-    bot: impl Fn(&str) -> Option<(String, String, String)>,
-) -> Vec<Blocker> {
-    blockers
-        .iter()
-        .map(|b| {
-            let bot = b.session.as_deref().and_then(&bot);
-            let title = bot
-                .as_ref()
-                .filter(|_| b.kind == RestartBlockerKind::Chat)
-                .map(|(_, _, name)| name.clone())
-                .into_iter()
-                .chain([b.name.clone()])
-                .chain(b.what.clone())
-                .find(|t| !t.is_empty())
-                .unwrap_or_else(|| say("hosts.restart_hidden", &[]));
-            let tip = match b.what.as_deref().filter(|what| *what != title && !what.is_empty()) {
-                Some(what) => format!("{title}\n{what}"),
-                None => title.clone(),
-            };
-            let waiting = b.waiting == Some(true);
-            Blocker {
-                title,
-                tip,
-                icon: if waiting {
-                    "baude-waiting-symbolic"
-                } else {
-                    match b.kind {
-                        RestartBlockerKind::Task => "media-playback-start-symbolic",
-                        RestartBlockerKind::Agent => "emblem-system-symbolic",
-                        RestartBlockerKind::Terminal => "input-keyboard-symbolic",
-                        RestartBlockerKind::Chat => "utilities-terminal-symbolic",
-                    }
-                },
-                waiting,
-                session: b.session.clone(),
-                host: b.host.clone(),
-                bot,
-            }
-        })
-        .collect()
 }
 
 /// What the app keeps across ☰ → Restart Baude: each window as it was (its folder, chat, size, side panel), and

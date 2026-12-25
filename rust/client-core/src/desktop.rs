@@ -1194,7 +1194,7 @@ mod tests {
             {"kind":"task","session":"bot","name":"Morning report"},
             {"kind":"chat","session":"ordinary","name":"A chat"}
         ])).unwrap();
-        let rows = crate::restart::blockers(&blockers, |id| {
+        let rows = crate::restart_status::blockers(&blockers, |id| {
             (id == "bot").then(|| ("local".into(), id.into(), "Juniper".into()))
         });
         assert_eq!(rows[0].title, "Juniper");

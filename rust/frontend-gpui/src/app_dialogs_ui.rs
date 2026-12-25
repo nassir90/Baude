@@ -355,7 +355,7 @@ pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx
 }
 
 /// One thing that holds a restart: its icon or its Bot's picture, its name (what it runs in its tooltip).
-fn blocker_row<H: AppDialogsHost>(i: usize, b: restart::Blocker, key: &str, sees: bool, look: Look, cx: &mut Context<H>) -> AnyElement {
+fn blocker_row<H: AppDialogsHost>(i: usize, b: restart_status::Blocker, key: &str, sees: bool, look: Look, cx: &mut Context<H>) -> AnyElement {
     let prefix = match &b.bot {
         Some((_, _, name)) => crate::side_pages::git::avatar(name, None, 20.),
         None => kit::icon(kit::icon_path(b.icon), 16.)

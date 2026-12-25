@@ -2,9 +2,17 @@
 //! be stopped by one forced. The one source for the restart dialog and for ☰ → Mesh, of this machine's host and every
 //! other: asked of each host itself (look), kept on its Remote (HostState::restart), read from there.
 
-use baude_wire::types::{RestartBlocker, RestartStatus, RestartStatusOp, RestartStatusReply};
+use baude_wire::types::{ErrorCode, RestartBlocker, RestartBlockerKind, RestartStatus, RestartStatusOp, RestartStatusReply};
 
-use crate::{connection::Client, copy::say, host_ask, network::Network, restart, state::AppState};
+use crate::{connection::Client, copy::say, host_ask, network::Network, state::AppState};
+
+/// The wire's "unsupported operation" code: an older host's answer to restart.
+pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
+
+/// A pending restart, said: how many things it waits for, or that it's paused.
+pub fn waits(paused: bool, n: usize) -> String {
+    if paused { say("hosts.restart_paused", &[]) } else { say("hosts.restart_waiting", &[("n", n.into())]) }
+}
 
 /// What a host said, as last asked.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +36,7 @@ async fn ask(client: Client) -> Known {
     let msg = RestartStatus { op: RestartStatusOp::Value, req: None, trace: None };
     match host_ask::call_or_error::<RestartStatus, RestartStatusReply>(Some(client), &msg).await {
         Ok(Ok(status)) => Known::Told(status),
-        Ok(Err(error)) if error.code == Some(restart::UNSUPPORTED) => Known::Older,
+        Ok(Err(error)) if error.code == Some(UNSUPPORTED) => Known::Older,
         Ok(Err(error)) => Known::Unanswered(error.error),
         Err(why) => Known::Unanswered(why),
     }
@@ -74,10 +82,72 @@ fn status(app: &AppState, key: &str) -> Option<RestartStatusReply> {
     }
 }
 
+/// A row of the restart dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocker {
+    pub title: String,
+    /// Its tooltip: its name, then what it runs.
+    pub tip: String,
+    pub icon: &'static str,
+    /// A task's run waiting for input: drawn in the warning colour.
+    pub waiting: bool,
+    /// See Thread's target: the chat.
+    pub session: Option<String>,
+    /// The host that chat is on, by its id, where it's another's (an agent run's).
+    pub host: Option<String>,
+    /// A Bot's (the chat's own, or the Bot its subchat works for): (host key, chat id, name), drawn as its picture.
+    pub bot: Option<(String, String, String)>,
+}
+
+/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat's is, by the chat's id.
+pub fn blockers(
+    blockers: &[RestartBlocker],
+    bot: impl Fn(&str) -> Option<(String, String, String)>,
+) -> Vec<Blocker> {
+    blockers
+        .iter()
+        .map(|b| {
+            let bot = b.session.as_deref().and_then(&bot);
+            let title = bot
+                .as_ref()
+                .filter(|_| b.kind == RestartBlockerKind::Chat)
+                .map(|(_, _, name)| name.clone())
+                .into_iter()
+                .chain([b.name.clone()])
+                .chain(b.what.clone())
+                .find(|t| !t.is_empty())
+                .unwrap_or_else(|| say("hosts.restart_hidden", &[]));
+            let tip = match b.what.as_deref().filter(|what| *what != title && !what.is_empty()) {
+                Some(what) => format!("{title}\n{what}"),
+                None => title.clone(),
+            };
+            let waiting = b.waiting == Some(true);
+            Blocker {
+                title,
+                tip,
+                icon: if waiting {
+                    "baude-waiting-symbolic"
+                } else {
+                    match b.kind {
+                        RestartBlockerKind::Task => "media-playback-start-symbolic",
+                        RestartBlockerKind::Agent => "emblem-system-symbolic",
+                        RestartBlockerKind::Terminal => "input-keyboard-symbolic",
+                        RestartBlockerKind::Chat => "utilities-terminal-symbolic",
+                    }
+                },
+                waiting,
+                session: b.session.clone(),
+                host: b.host.clone(),
+                bot,
+            }
+        })
+        .collect()
+}
+
 /// These as rows: a Bot's by its name and picture; an agent run's by the host its chat is on (none known: no chat to
 /// see).
-fn rows(app: &AppState, key: &str, blockers: &[RestartBlocker]) -> Vec<restart::Blocker> {
-    let mut rows = restart::blockers(blockers, |id| {
+fn rows(app: &AppState, key: &str, blockers: &[RestartBlocker]) -> Vec<Blocker> {
+    let mut rows = blockers(blockers, |id| {
         let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
         let bot = chat.bot.as_ref().and_then(Option::as_ref)?;
         Some((key.to_owned(), id.to_owned(), bot.name.clone()))
@@ -127,7 +197,7 @@ fn waiting_line(status: &RestartStatusReply) -> Option<String> {
     let n = status.blockers.len();
     let Some(to) = status.to.as_deref() else {
         // (one only a head asked for: onto the code it runs)
-        return Some(restart::waits(status.paused, n));
+        return Some(waits(status.paused, n));
     };
     // (a commit, short as the rows have it; one without a name says its version code)
     let commit = to.chars().all(|c| c.is_ascii_hexdigit());
@@ -147,7 +217,7 @@ pub struct Dialog {
     /// What waits, and what a restart forced would stop, said before it's pressed.
     pub lines: Vec<String>,
     /// None: what's running isn't known (it's being asked, didn't answer, or can't say).
-    pub rows: Option<Vec<restart::Blocker>>,
+    pub rows: Option<Vec<Blocker>>,
     /// Restart and Force Restart are offered.
     pub can: bool,
 }

@@ -43,6 +43,8 @@ pub struct Side {
     pub lists: lists::Lists,
     /// What the scenes asked of the pages (--scene), for each page to act on once its data's in.
     pub scene: Vec<String>,
+    /// The running:N:M scene's: what's said to run in the background, in place of the open chat's.
+    pub scene_running: Option<Vec<RunningTask>>,
     /// The panel's place in the window: its width, slide and rule.
     pub frame: Frame,
 }
@@ -65,6 +67,7 @@ impl Side {
             signal: Default::default(),
             lists: Default::default(),
             scene,
+            scene_running: None,
             frame: Default::default(),
         }
     }
@@ -122,6 +125,9 @@ impl Shell {
     /// What the open chat's agent runs in the background, for the status bar's button (its count and tooltip). The
     /// Subagents page may say its subagents' descriptions here.
     pub(super) fn running_tasks(&self) -> Vec<RunningTask> {
+        if let Some(tasks) = &self.side.scene_running {
+            return tasks.clone();
+        }
         // (the subagents and processes the Subagents and Processes pages list, by their names; the listing's if the
         // chat's stream hasn't told of any)
         let listed = lists::chat_item(self)
@@ -154,12 +160,12 @@ impl Shell {
         let shown = (self.sidebar, self.view.side_panel_open);
         match self.side.frame.maximised.take() {
             Some((sidebar, panel)) if !shown.0 && !shown.1 => {
-                self.sidebar = sidebar;
+                self.set_sidebar(sidebar, cx);
                 self.set_panel(panel, cx);
             }
             _ => {
                 self.side.frame.maximised = Some(shown);
-                self.sidebar = false;
+                self.set_sidebar(false, cx);
                 self.set_panel(false, cx);
             }
         }
@@ -167,8 +173,7 @@ impl Shell {
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar = !self.sidebar;
-        cx.notify();
+        self.set_sidebar(!self.sidebar, cx);
     }
 
     /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle). (Ctrl+Shift+Enter,

@@ -297,11 +297,11 @@ impl Network {
     }
 
     /// What the restart of the host in slot waits for shown by one more of this app's views, or one fewer
-    /// (restart_status::Shown): the last gone, its pause is let go of, if the restart's still pending.
+    /// (restart_status::Shown): the last gone, its pause is let go of.
     pub(crate) fn restart_shown(&self, slot: u64, shown: bool) {
         let mut inner = self.shared.lock();
         let Some(key) = inner.state.hosts.remotes.values().find(|r| r.slot == slot).map(|r| r.key.clone()) else { return };
-        let pending = crate::restart_status::pausing(&inner.state, &key);
+        let on = crate::restart_status::pausing(&inner.state, &key);
         let Some(remote) = inner.state.hosts.remotes.get_mut(&key) else { return };
         if shown {
             remote.restart.shown += 1;
@@ -311,7 +311,7 @@ impl Network {
         if remote.restart.shown > 0 {
             return;
         }
-        let client = remote.restart.paused_on.take().and(remote.client.clone()).filter(|_| pending);
+        let client = remote.restart.paused_on.take().and(remote.client.clone()).filter(|_| on);
         drop(inner);
         if let Some(client) = client {
             let _home = self.shared.home.enter();

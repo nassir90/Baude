@@ -79,10 +79,10 @@ pub(crate) fn pausing(app: &AppState, key: &str) -> bool {
     app.hosts.remotes.get(key).is_some_and(|r| r.alive() && r.restart.paused_on == Some(r.connection) && pending(app, key))
 }
 
-/// Whether a restart is pending on the host at key, as it last said.
+/// Whether a restart is pending on the host at key: by its info, sent as it changes, else as it last answered.
 fn pending(app: &AppState, key: &str) -> bool {
-    let told = app.hosts.remotes.get(key).and_then(|r| r.info.as_ref()).is_some_and(|i| matches!(i.restart, Some(Some(_))));
-    told || status(app, key).is_some_and(|s| s.pending)
+    let told = app.hosts.remotes.get(key).and_then(|r| r.info.as_ref()).and_then(|i| i.restart.as_ref());
+    told.map_or_else(|| status(app, key).is_some_and(|s| s.pending), Option::is_some)
 }
 
 /// Whether the restart of the host at key is to be paused now: shown, pending, this app's to change, and not paused
@@ -94,8 +94,7 @@ pub(crate) fn to_pause(app: &AppState, key: &str) -> bool {
         && status(app, key).is_some_and(|s| s.pending && s.may_restart)
 }
 
-/// A pending restart paused, or this app's pause of it let go of. (The wire's "free" asks for a restart where none is
-/// pending: only said while one is.)
+/// A pending restart paused, or this app's pause of it let go of.
 async fn pause(client: Client, on: bool) -> bool {
     let msg = if on { pause_msg() } else { Restart { r#do: RestartDo::Free, ..pause_msg() } };
     matches!(host_ask::call_or_error::<Restart, RestartPending>(Some(client), &msg).await, Ok(Ok(_)))
@@ -105,9 +104,16 @@ pub fn pause_msg() -> Restart {
     Restart { op: RestartOp::Value, req: None, trace: None, r#do: RestartDo::Pause }
 }
 
-/// This app's pause let go of, by the connection it was asked on.
+/// This app's pause let go of, by the connection it was asked on. (The wire's "free" asks for a restart where none is
+/// pending: only said where the host says one still is, or is too old to say.)
 pub(crate) async fn let_go(client: Client) {
-    pause(client, false).await;
+    if match ask(client.clone()).await {
+        Known::Told(status) => status.pending,
+        Known::Older => true,
+        Known::Unanswered(_) => false,
+    } {
+        pause(client, false).await;
+    }
 }
 
 async fn ask(client: Client) -> Known {

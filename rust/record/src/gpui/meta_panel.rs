@@ -9,6 +9,8 @@ use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     meta::{self, Link, LinkOut},
+    notify,
+    prefs::GeneralSettings as _,
     meta_forms::{Form, Values},
     record::meta::{self as record_meta, Ask, Making, PagesChange, Ran},
     revert::{self, Reverting},
@@ -16,7 +18,7 @@ use client_core::{
     wire::types::SessionState,
 };
 use frontend_gpui::chat_find::{ChatFind, Scroller};
-use frontend_gpui::{composer_corner::{self, Corner}, message_box, ui};
+use frontend_gpui::{notices, composer_corner::{self, Corner}, message_box, ui};
 use frontend_gpui::meta_forms::{MetaForm, MetaFormsHost, MetaFormsOps as _};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_kit::{
@@ -69,6 +71,8 @@ pub(super) struct MetaPanel {
     drawn: u64,
     /// Whether it was answering when last looked: its stop button's drawn, and gone, as that changes.
     answering: bool,
+    /// What its turns were last seen doing, for its notifications.
+    watch: client_core::notify::Watch,
     /// What was said first, shown till the transcript has it.
     pub(super) first_said: Option<String>,
     /// Its transcript's been asked for since: read once its first turn's over, for that first message's own record (the
@@ -142,6 +146,7 @@ impl MetaPanel {
             blocks: Vec::new(),
             drawn: u64::MAX,
             answering: false,
+            watch: Default::default(),
             first_said: None,
             read_back: false,
             note: None,
@@ -267,6 +272,7 @@ impl Record {
         cx.spawn(async move |weak, cx| {
             while changes.changed().await.is_ok() {
                 let alive = weak.update(cx, |this, cx| {
+                    this.meta_tell(cx);
                     let answering = this.meta_answering().is_some();
                     let turned = std::mem::replace(&mut this.meta.answering, answering) != answering;
                     if (this.meta.chat().is_some() && this.meta_refresh()) || turned {
@@ -279,6 +285,36 @@ impl Record {
             }
         })
         .detach();
+    }
+
+    /// Meta's turn over, or waiting on you, while its page isn't in front of you: said by the desktop, if Settings →
+    /// Notifications is on.
+    fn meta_tell(&mut self, cx: &mut Context<Self>) {
+        let (Some(chat), Some(window)) = (self.meta.chat(), self.handle) else { return };
+        let watch = &mut self.meta.watch;
+        let tells = self.network.read(|app| {
+            watch.watch(app, &chat);
+            watch.changes(app)
+        });
+        let seen = self.right_open && self.right_page == 0 && cx.active_window() == Some(window);
+        // (a conversation cleared since: nothing of it to go back to)
+        let Some(tell) = tells.into_iter().find(|tell| tell.item == chat).filter(|_| !seen && self.res_settings.notify()) else { return };
+        let me = cx.entity().downgrade();
+        let notice = notices::Notice { title: "Meta".to_owned(), body: notify::one_line(&tell.body), chat, face: None };
+        let accent = self.res_settings.accent().map(str::to_owned);
+        notices::post(&notices::RECORD, notice, accent.as_deref(), self.still, window, cx, move |cx| Self::meta_told(&me, window, cx));
+    }
+
+    /// A notification of Meta's clicked: the window brought up with Meta shown.
+    pub(super) fn meta_told(me: &gpui::WeakEntity<Self>, window: gpui::AnyWindowHandle, cx: &mut gpui::App) {
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.activate_window();
+            let _ = me.update(cx, |this, cx| {
+                (this.right_open, this.right_page) = (true, 0);
+                this.meta.input.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            });
+        });
     }
 
     fn meta_run(&mut self, out: LinkOut, window: &mut Window, cx: &mut Context<Self>) {

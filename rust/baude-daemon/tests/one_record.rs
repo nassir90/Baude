@@ -113,11 +113,12 @@ fn one_program_at_a_time_has_the_notebooks() {
     drop(place);
 
     // (nor one that's stuck: its link's there, and nothing's said on it)
-    let (tx, _never_read) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, never_read) = tokio::sync::mpsc::unbounded_channel();
     let stuck = client_core::lines::Server::listen(listen::socket_path(), "stuck", tx).unwrap();
     println!("with a stuck one: {}", write("two", "lost").unwrap_err());
     assert_eq!(page(), "two");
-    drop(stuck);
+    // (its end of what was asked with it: on Windows that alone has the link's name)
+    drop((stuck, never_read));
 
     // (one that's starting is waited for, and has the change)
     assert!(listen::take_place().unwrap());

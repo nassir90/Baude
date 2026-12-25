@@ -981,6 +981,8 @@ mod save_tests {
     static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
     static MOST: AtomicUsize = AtomicUsize::new(0);
     static THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+    /// (what's counted is every network's: one test at a time)
+    static SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// (a save's thread begun: how many at once, and on which thread)
     pub(super) fn began() {
@@ -996,6 +998,7 @@ mod save_tests {
     /// A window's thread isn't in the runtime: Baude and Record both went down as a host was removed (BaudeInternal#762).
     #[test]
     fn a_host_is_added_turned_off_and_removed_from_a_windows_own_thread_and_nothing_waits_for_it() {
+        let _alone = SAVES.blocking_lock();
         let home = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let network = {
@@ -1017,10 +1020,12 @@ mod save_tests {
         network.remove(&host);
         let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
         assert!(ended.is_err() && network.removed(&host) && !unanswered());
+        while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn servers_json_is_saved_off_the_callers_thread_one_save_at_a_time() {
+        let _alone = SAVES.lock().await;
         let home = tempfile::tempdir().unwrap();
         let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
         let caller = std::thread::current().id();

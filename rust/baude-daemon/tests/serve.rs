@@ -321,6 +321,9 @@ mod permission_mode;
 mod themes_in_turn;
 
 #[cfg(unix)]
+#[path = "serve/transcripts_read.rs"]
+mod transcripts_read;
+#[cfg(unix)]
 #[path = "serve/subscribe_at_once.rs"]
 mod subscribe_at_once;
 

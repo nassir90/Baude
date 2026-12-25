@@ -200,7 +200,6 @@ pub(crate) enum Arg {
 
 impl Arg {
     /// As text: a string as it is, a number as JSON writes it, a flag as true or false, nothing as null.
-    /// (any JSON: a copy argument as it was given)
     pub fn plain(&self) -> String {
         match self {
             Arg::Text(s) => s.clone(),
@@ -309,29 +308,6 @@ impl<T: Into<Arg>> From<Option<T>> for Arg {
     }
 }
 
-/// A JSON value as an argument (for messages said with what a module still holds as JSON).
-impl From<Value> for Arg {
-    /// (any JSON: a copy argument as it was given)
-    fn from(v: Value) -> Self {
-        match v {
-            Value::String(s) => Arg::Text(s),
-            Value::Number(n) => n
-                .as_i64()
-                .map(Arg::Int)
-                .unwrap_or_else(|| Arg::Float(n.as_f64().unwrap_or(0.0))),
-            Value::Bool(b) => Arg::Flag(b),
-            Value::Null => Arg::Nothing,
-            other => Arg::Text(other.to_string()),
-        }
-    }
-}
-
-/// A value as text: a string as it is, a number as JSON writes it.
-/// (any JSON: a copy argument as it was given)
-pub(crate) fn plain(value: &Value) -> String {
-    crate::text::str_of(value)
-}
-
 fn rank(function: Option<&str>, key: &str, value: &Arg) -> Option<u8> {
     if key == "*" {
         return Some(2);
@@ -346,15 +322,8 @@ fn rank(function: Option<&str>, key: &str, value: &Arg) -> Option<u8> {
     (key == value.plain()).then_some(0)
 }
 
-/// say_with for arguments held as JSON.
-/// (any JSON: a copy argument as it was given)
-pub(crate) fn say(key: &str, args: &[(&str, Value)]) -> String {
-    let args: Vec<(&str, Arg)> = args.iter().map(|(n, v)| (*n, Arg::from(v))).collect();
-    say_with(key, &args)
-}
-
 /// The message key ("group.key") says, args put in it. A key that isn't there is said as itself.
-pub(crate) fn say_with(key: &str, args: &[(&str, Arg)]) -> String {
+pub(crate) fn say(key: &str, args: &[(&str, Arg)]) -> String {
     let Some(message) = messages().get(key) else {
         return key.to_owned();
     };
@@ -403,16 +372,18 @@ pub(crate) fn say_with(key: &str, args: &[(&str, Arg)]) -> String {
         .collect()
 }
 
+/// say, by its other name.
+pub(crate) use say as say_with;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn says_copy() {
         assert_eq!(Arg::from(1234567).number(), "1,234,567");
         assert_eq!(Arg::from(1.5).number(), "1.5");
-        assert_eq!(Arg::from(json!(2.0)).plain(), "2.0");
+        assert_eq!(Arg::from(2.0).plain(), "2.0");
         assert_eq!(Arg::from(Some("x")).plain(), "x");
         assert_eq!(Arg::from(None::<String>).plain(), "null");
         assert!(!say("kube.no_kubeconfig", &[]).is_empty());

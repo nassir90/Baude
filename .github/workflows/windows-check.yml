@@ -1,0 +1,83 @@
+# What only a Windows machine can say: the link between Baude's programs there (named pipes: rust/pipe), its tests run,
+# and a Bot's browser watched from end to end (a host process, the Emission it starts, WebView2's page, and the Browser
+# page's own code reading its frames). Only for changes to those: nothing else here differs by system as much.
+name: Windows check
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - rust/pipe/**
+      - rust/emission/**
+      - rust/frontend-gpui/src/emission/**
+      - rust/client-core/src/emission/**
+      - rust/client-core/src/lines.rs
+      - rust/client-core/src/folders.rs
+      - rust/client-core/src/restart.rs
+      - rust/client-core/src/side_panel/browser/**
+      - rust/client-core/src/reach/**
+      - rust/daemon-core/src/emission.rs
+      - rust/daemon-core/src/multiplex.rs
+      - rust/daemon-core/src/platform.rs
+      - rust/baude-daemon/tests/watched_browser.rs
+      - .github/workflows/windows-check.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: rust
+
+# (no build cache in either: the release builds' fill most of what GitHub keeps)
+jobs:
+  link:
+    name: The link's own tests
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked -p baude-pipe
+      - run: "cargo test --locked -p client-core --lib -- lines:: emission::"
+        if: ${{ !cancelled() }}
+
+  watched:
+    name: A page watched on Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Emission
+        run: cargo build --locked -p emission --features gpui
+      - name: A Bot's page watched through its host, and driven
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          export BAUDE_TEST_PICTURES="$(cygpath -w "$RUNNER_TEMP/pictures")"
+          export BAUDE_TEST_EMISSION="$(cygpath -w "$PWD/target/debug/emission-gpui.exe")"
+          cargo test --locked -p baude-daemon --test watched_browser --test serve -- --nocapture --test-threads=1
+      - run: cargo test --locked -p daemon-core --lib -- a_peek
+        if: ${{ !cancelled() }}
+      # (what the watcher was sent)
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: watched
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore

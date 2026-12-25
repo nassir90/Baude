@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::{
     agentmsg::Said as AgentSaid,
     server::{Host, Sender, Server, send_on},
-    state::{now, number, os_text},
+    state::{TranscriptFinder, now, number, os_text},
     wording,
 };
 
@@ -1932,7 +1932,7 @@ fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> 
             picked_at_turn(&mut server, sid, program, profile);
             return Ok(());
         }
-        (program, was, own_transcript(&dir, s, program), s.meta.cli_id.as_deref().map(str::to_owned))
+        (program, was, own_transcript(&dir, &s.meta, program), s.meta.cli_id.as_deref().map(str::to_owned))
     };
     let path = carry_chat(
         program,
@@ -1977,8 +1977,9 @@ fn picked_at_turn(server: &mut Server, sid: &str, program: &str, profile: &str) 
 }
 
 /// The transcript claude itself keeps for a chat, which goes with it to another account.
-fn own_transcript(dir: &Path, s: &crate::state::Session, program: &str) -> Option<PathBuf> {
-    (program == "claude" && !s.keeps_transcript()).then(|| s.transcript(dir)).flatten()
+fn own_transcript(dir: &Path, chat: &crate::meta::SessionMeta, program: &str) -> Option<PathBuf> {
+    let finder = Some(TranscriptFinder::of(chat, dir)).filter(|f| program == "claude" && matches!(f, TranscriptFinder::Agent { .. }));
+    finder.and_then(TranscriptFinder::find)
 }
 
 /// A chat on another account from now, its record carried there (path: claude's transcript, if it was).
@@ -2009,7 +2010,7 @@ pub(crate) fn settle(server: &mut Server, session: &mut crate::state::Session) -
     let Some(next) = session.meta.profiles_next.get(program).cloned() else { return Ok(()) };
     let was = session.meta.profiles.get(program).cloned().unwrap_or_default();
     let dir = server.dir.clone();
-    let transcript = own_transcript(&dir, session, program);
+    let transcript = own_transcript(&dir, &session.meta, program);
     let path = carry_chat(program, session.meta.cli_id.as_deref(), transcript.as_deref(), &was, &next).inspect_err(|e| {
         eprintln!("baude-server: {}: not moved to another account: {e}", session.session_id());
     })?;
@@ -2023,15 +2024,11 @@ pub(crate) fn settle(server: &mut Server, session: &mut crate::state::Session) -
 /// now, as the account's folder goes with it.
 fn carry_leaving(host: &Host, profile: &str) {
     let Some(program) = store::account(profile).map(|a| a.provider) else { return };
-    let leaving: Vec<_> = {
-        let server = host.lock().unwrap();
-        let picked = |s: &crate::state::Session| {
-            let next = s.meta.profiles_next.get(&program).filter(|_| s.meta.profiles.get(&program).is_some_and(|p| p == profile))?;
-            Some((s.meta.cli_id.clone(), own_transcript(&server.dir, s, &program), next.clone()))
-        };
-        server.sessions.values().filter_map(picked).collect()
+    let picked = |chat: &std::sync::Arc<crate::meta::SessionMeta>| {
+        let next = chat.profiles_next.get(&program).filter(|_| chat.profiles.get(&program).is_some_and(|p| p == profile))?;
+        Some((chat.cli_id.clone(), own_transcript(&host.fixed.dir, chat, &program), next.clone()))
     };
-    for (thread, transcript, next) in leaving {
+    for (thread, transcript, next) in host.fixed.chats.all().iter().filter_map(picked) {
         if let Err(e) = carry_chat(&program, thread.as_deref(), transcript.as_deref(), profile, &next) {
             eprintln!("baude-server: a chat's record not carried off an account being removed: {e}");
         }
@@ -2158,7 +2155,7 @@ pub(crate) fn claude_message(
     msg: &Value,
 ) -> bool {
     let sid = session.session_id().to_owned();
-    crate::hostkept::heard(server, session, msg);
+    crate::hostkept::heard(server, session, said, msg);
     match (said.kind.as_deref(), said.subtype.as_deref()) {
         (Some("_stopping"), _) => {
             // (an adapter's agent that can't go on, stopping itself: as one the host stopped)

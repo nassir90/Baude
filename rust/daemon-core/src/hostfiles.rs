@@ -115,7 +115,6 @@ fn real_of(path: Option<&str>) -> Result<String, Failure> {
 fn inside(host: &Host, path: Option<&str>, checkout: bool) -> Result<String, Failure> {
     let real_path = real_of(path)?;
     let under = |cwd: &str| !cwd.is_empty() && Path::new(&real_path).starts_with(real(Path::new(cwd)));
-    // (read before the host's lock: plain_chats' list has a lock of its own, taken off the host's)
     // (a terminal chat run at / or in the home folder doesn't open the whole disk or home to these reads: only a
     // chat taken up there does, as before)
     let home = std::env::var_os("HOME").map(|h| real(Path::new(&h)));
@@ -126,9 +125,9 @@ fn inside(host: &Host, path: Option<&str>, checkout: bool) -> Result<String, Fai
     let plain = crate::plain_chats::listings()
         .iter()
         .any(|l| l.cwd.clone().flatten().is_some_and(|cwd| narrow(&cwd) && under(&cwd)));
-    let server = host.lock().unwrap();
-    let within = plain || server.sessions.values().any(|s| under(&s.meta.cwd));
-    if within || checkout && real_path == real(&server.checkout).to_string_lossy() {
+    // (every chat's folder looked up on disk: with no lock held)
+    let within = plain || host.fixed.chats.all().iter().any(|chat| under(&chat.cwd));
+    if within || checkout && real_path == real(&host.fixed.checkout).to_string_lossy() {
         return Ok(real_path);
     }
     Err(Failure::value(say("host_errors.not_in_session_folder")))
@@ -261,10 +260,11 @@ fn pulls(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
 }
 
 fn page(host: &Host, g: &wire::Git, cwd: &str) -> Result<Said, Failure> {
-    let transcript = {
-        let server = host.lock().unwrap();
-        g.session.as_deref().and_then(|sid| server.sessions.get(sid)).and_then(|s| s.transcript(&server.dir))
-    };
+    let transcript = g
+        .session
+        .as_deref()
+        .and_then(|sid| host.fixed.chats.get(sid))
+        .and_then(|chat| crate::state::TranscriptFinder::of(&chat, &host.fixed.dir).find());
     let then = g.then.as_deref().filter(|t| hex_re().is_match(t));
     let asked = g.limit.as_ref().and_then(Integer::as_i64).unwrap_or(PAGE_STEP);
     let limit = ((asked.clamp(1, PAGE_LIMIT) + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP) as usize;

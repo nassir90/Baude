@@ -18,7 +18,7 @@ use super::{
     objects::{Definition, Listing, Object},
     pages::{Column, Columns, Page, crd_printer, printer_columns},
 };
-use crate::{given::{Each, Lenient}, jsonfields::{Said, said}, text::splitlines, wording::say};
+use crate::{given::{Each, Lenient}, jsonfields::{Said, said}, text::splitlines, wording::{Arg, say}};
 
 pub(crate) const KUBE_REFRESH_S: u64 = 10;
 pub(crate) const KUBE_LOG_TAIL: i64 = 500;
@@ -62,7 +62,7 @@ pub(crate) fn kube_diagnose(said: &str, signin: Option<&Signin>) -> Diagnosis {
         LazyLock::new(|| Regex::new(r"The config profile \(([^)]+)\) could not be found").unwrap());
     if let Some(m) = PROFILE.captures(&text) {
         return d(
-            say("kube.aws_profile_missing", &[("profile", json!(&m[1]))]),
+            say("kube.aws_profile_missing", &[("profile", (&m[1]).into())]),
             m[0].to_string(),
             Some(format!("aws configure sso --profile {}", &m[1])),
         );
@@ -123,10 +123,10 @@ pub(crate) fn kube_diagnose(said: &str, signin: Option<&Signin>) -> Diagnosis {
     if let Some(m) = NOT_FOUND.captures(&text) {
         let path = std::env::var("PATH").unwrap_or_default();
         return d(
-            say("kube.not_installed", &[("program", json!(&m[1]))]),
+            say("kube.not_installed", &[("program", (&m[1]).into())]),
             say(
                 "kube.not_on_path",
-                &[("program", json!(&m[1])), ("path", json!(path))],
+                &[("program", (&m[1]).into()), ("path", path.into())],
             ),
             None,
         );
@@ -186,7 +186,7 @@ pub(crate) fn kube_diagnose(said: &str, signin: Option<&Signin>) -> Diagnosis {
             .cloned()
             .unwrap_or_default();
         return d(
-            say("kube.signin_failed", &[("program", json!(&m[1]))]),
+            say("kube.signin_failed", &[("program", (&m[1]).into())]),
             why,
             None,
         );
@@ -283,7 +283,7 @@ pub(crate) fn kube_delete(
     } else {
         args.push(Some("--wait=false"));
     }
-    let shown = name.map_or(json!(null), |n| json!(n));
+    let shown = Arg::from(name);
     match kube_run_opt("kubectl", &args, 60.0, None) {
         Ok(out) => {
             let out = out.trim().to_string();
@@ -295,7 +295,7 @@ pub(crate) fn kube_delete(
         }
         Err(e) if e.is_kube => Ok(say(
             "kube.delete_failed",
-            &[("name", shown), ("why", json!(e.last))],
+            &[("name", shown), ("why", e.last.into())],
         )),
         Err(e) => Err(e),
     }
@@ -1119,11 +1119,7 @@ fn kube_use(
         None => String::new(),
         Some(a) if memory => baude_units::iec(Some(a)),
         Some(a) => {
-            let n = if a % 1.0 != 0.0 {
-                json!(round2(a))
-            } else {
-                json!(a as i64)
-            };
+            let n: Arg = if a % 1.0 != 0.0 { round2(a).into() } else { (a as i64).into() };
             say("kube.cores", &[("n", n)])
         }
     };

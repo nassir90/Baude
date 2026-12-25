@@ -86,20 +86,14 @@ impl Aside {
     }
 }
 
-/// The words from `from` across to `to`, in lines that start at left, brought into sight in the box they're in, if they
-/// were past its side; whether they were.
-pub(crate) fn reveal(window: WindowId, left: Pixels, from: Point<Pixels>, to: Pixels) -> bool {
-    let holds = |b: &ScrollHandle| {
-        let (on, start) = (b.bounds(), left - b.offset().x);
-        on.top() <= from.y && from.y < on.bottom() && on.left() <= start && start < on.right()
-    };
-    let Some(b) = wide_box(window, holds) else { return false };
-    let (on, at) = (b.bounds(), b.offset());
-    if from.x >= on.left() && to <= on.right() {
+/// A box's text at found (find's current match) brought into sight across it, if that's past its side: whether it scrolled.
+pub fn reveal_across(inside: &ScrollHandle, found: gpui::Bounds<Pixels>) -> bool {
+    let (on, at) = (inside.bounds(), inside.offset());
+    if found.left() >= on.left() && found.right() <= on.right() {
         return false;
     }
-    let x = (at.x + on.left() + on.size.width / 3. - from.x).clamp(-b.max_offset().x, px(0.));
-    b.set_offset(gpui::point(x, at.y));
+    let x = (at.x + on.left() + on.size.width / 3. - found.left()).clamp(-inside.max_offset().x, px(0.));
+    inside.set_offset(gpui::point(x, at.y));
     x != at.x
 }
 
@@ -110,7 +104,7 @@ pub fn code_scroll(
     mut on: gpui::Stateful<Div>, handle: &ScrollHandle, lines: impl IntoElement, window: &mut Window, cx: &mut App,
 ) -> Div {
     let (inside, round) = wheel(handle);
-    let lines = div().child(lines);
+    let lines = div().child(crate::text::scrolling_box(handle.clone(), lines));
     // (its own scrollbar's: two boxes in one message shared one's state, and a drag of the second's moved the first)
     let id = on.interactivity().element_id.clone().unwrap_or_else(|| "code".into());
     let drawn = ElementId::from((id.clone(), "drawn"));
@@ -156,7 +150,7 @@ pub fn inner_scroll(id: ElementId, most: Pixels, child: AnyElement, window: &mut
         .relative()
         .w_full()
         .on_scroll(round)
-        .child(div().id(id).w_full().max_h(most).overflow_y_scroll().track_scroll(&handle).child(div().w_full().on_scroll(inside).child(child)))
+        .child(div().id(id).w_full().max_h(most).overflow_y_scroll().track_scroll(&handle).child(div().w_full().on_scroll(inside).child(crate::text::scrolling_box(handle.clone(), child))))
         .child(
             div().absolute().inset_0().child(
                 crate::scroll::Scrollbar::vertical(&handle).scrollbar_show(crate::scroll::ScrollbarShow::Scrolling),
@@ -353,26 +347,37 @@ mod code_tests {
         assert!(selected(cx) == was);
     }
 
+    /// Two, with find looking for words in it, its nth match the current one.
+    struct Finding { nth: usize, spot: crate::text::FoundSpot }
+
+    impl Render for Finding {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let marks = crate::text::FindMarks { words: "teen".into(), found: gpui::red(), current: gpui::blue() };
+            let two = crate::text::TextView::markdown("two", TWO, window, cx).selectable(true).into_any_element();
+            div().w(px(300.)).text_size(px(16.)).child(crate::text::found_in(marks, Some(self.nth), self.spot.clone(), two))
+        }
+    }
+
     #[gpui::test]
     fn the_match_found_is_brought_into_sight(cx: &mut TestAppContext) {
-        let (view, cx) = two(cx);
-        let id = cx.update(|window, _| window.window_handle().window_id());
-        let all = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(300.), px(1000.)));
-        let marks = |n| crate::text::FindMarks { words: "teen".into(), found: gpui::red(), current: gpui::blue(), current_in: Some(all), current_n: n };
-        crate::text::set_find(id, Some(marks(1)));
-        crate::text::reveal_found(id);
-        view.update(cx, |_, cx| cx.notify());
+        cx.update(crate::init);
+        set_code_wraps(false);
+        let spot = crate::text::FoundSpot::default();
+        let given = spot.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Finding { nth: 1, spot: given });
         cx.run_until_parked();
         let [a, b] = &boxes(cx)[..] else { panic!("two boxes") };
+        let found = spot.borrow().clone().expect("painted");
+        let inside = found.inside.expect("in a box of its own");
+        assert!(found.bounds.left() > b.bounds().right());
+        assert!(reveal_across(&inside, found.bounds));
         assert_eq!(a.offset().x, px(0.));
         assert!(b.offset().x < px(0.));
-        // (once: scrolled away by hand, it stays there)
-        b.set_offset(point(px(0.), px(0.)));
-        crate::text::set_find(id, Some(marks(1)));
-        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        assert_eq!(b.offset().x, px(0.));
-        crate::text::set_find(id, None);
+        let found = spot.borrow().clone().expect("painted");
+        assert!(found.bounds.left() >= b.bounds().left() && found.bounds.right() <= b.bounds().right());
+        assert!(!reveal_across(&inside, found.bounds));
     }
 
     #[gpui::test]

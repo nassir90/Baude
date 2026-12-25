@@ -241,59 +241,6 @@ thread_local! {
     static WORD_FOUND: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
 }
 
-/// Find's marks over a window's text views: the words looked for, a match's tint and the current one's, the current
-/// match's block (window bounds) and which of the matches painted in it it is.
-#[derive(Clone)]
-pub struct FindMarks {
-    pub words: String,
-    pub found: gpui::Hsla,
-    pub current: gpui::Hsla,
-    pub current_in: Option<gpui::Bounds<Pixels>>,
-    pub current_n: usize,
-}
-
-thread_local! {
-    static FIND: RefCell<std::collections::HashMap<WindowId, (FindMarks, usize)>> = RefCell::default();
-    /// Windows whose current match is to be brought into sight in the box of code it's in, as it's next painted.
-    static REVEAL: RefCell<std::collections::HashSet<WindowId>> = RefCell::default();
-}
-
-/// A window's find marks for the frame drawn next (None: none); the count of matches painted in the current block
-/// starts again.
-pub fn set_find(window: WindowId, marks: Option<FindMarks>) {
-    FIND.with_borrow_mut(|f| match marks {
-        Some(m) => {
-            f.insert(window, (m, 0));
-        }
-        None => {
-            f.remove(&window);
-        }
-    });
-}
-
-/// Find stepped to another match: the box of code it's in, if it is in one, scrolls sideways to it.
-pub fn reveal_found(window: WindowId) {
-    REVEAL.with_borrow_mut(|r| r.insert(window));
-}
-
-pub(super) fn take_reveal(window: WindowId) -> bool {
-    REVEAL.with_borrow_mut(|r| r.remove(&window))
-}
-
-pub(super) fn find_marks(window: WindowId) -> Option<FindMarks> {
-    FIND.with_borrow(|f| f.get(&window).map(|(m, _)| m.clone()))
-}
-
-/// A match painted in the current block: which it is (0 the first), counted on.
-pub(super) fn next_in_current(window: WindowId) -> usize {
-    FIND.with_borrow_mut(|f| {
-        f.get_mut(&window).map_or(usize::MAX, |(_, n)| {
-            *n += 1;
-            *n - 1
-        })
-    })
-}
-
 /// The word under a window point asked for (whole: its whole paragraph, a triple-click's): the shared view painted
 /// under it answers as it's next painted (take_word).
 pub fn ask_word_at(window: WindowId, at: Point<Pixels>, whole: bool) {

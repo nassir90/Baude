@@ -212,7 +212,7 @@ fn is_noise(text: &str) -> bool {
             "<ci-monitor-event",
             "Caveat:",
             "[Request interrupted",
-            "This session is being continued from a previous conversation",
+            crate::history::SUMMARY_OPENS,
         ]
         .iter()
         .any(|p| s.starts_with(p))

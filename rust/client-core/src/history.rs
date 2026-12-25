@@ -559,6 +559,9 @@ impl CompactMeta {
     }
 }
 
+/// How Claude Code opens the summary it writes of a conversation it compacted.
+pub const SUMMARY_OPENS: &str = "This session is being continued from a previous conversation";
+
 /// A compaction's summary as it's read: its text without the list of tools the
 /// conversation had used that Claude Code puts in it (<tools-used-before-summary>, in a <system-reminder> or not;
 /// a reminder left with nothing else in it goes too), and those tools' names.
@@ -1421,11 +1424,16 @@ impl ChatHistory {
         }
         let text = match row.message.as_ref().and_then(|m| m.content.as_ref()) {
             Some(RowContent::Text(text)) => text.clone(),
-            Some(RowContent::Blocks(blocks)) if row.is_compact_summary == Some(true) => {
-                blocks.iter().find_map(|b| b.text.clone()).unwrap_or_default()
+            // (streamed as a string for /compact, as blocks for one claude did itself, mid-turn. Other synthetic rows,
+            // a skill's text, come as blocks too)
+            Some(RowContent::Blocks(blocks)) => {
+                let text = blocks.iter().filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n\n");
+                if row.is_compact_summary != Some(true) && !text.starts_with(SUMMARY_OPENS) && (text.trim().is_empty() || !self.awaits_summary()) {
+                    return false;
+                }
+                text
             }
-            // (a synthetic row whose content isn't a string isn't a summary: drawn as any other)
-            _ => return false,
+            None => return false,
         };
         if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return true;
@@ -1449,6 +1457,12 @@ impl ChatHistory {
         let Some(ChatBlock::Compaction(c)) = self.blocks.get_mut(at) else { return None };
         self.touched.insert(at);
         Some(c)
+    }
+
+    /// Whether the last compaction is done and its summary hasn't come.
+    fn awaits_summary(&self) -> bool {
+        let mark = self.compacting.and_then(|at| self.blocks.get(at));
+        matches!(mark, Some(ChatBlock::Compaction(c)) if c.state == CompactState::Done && c.summary.is_none())
     }
 
     /// The mark of a compaction still under way.
@@ -1758,6 +1772,10 @@ impl ChatHistory {
         }
         if self.compaction(&row, live) {
             return;
+        }
+        // (it went on with no summary said: what comes later isn't one)
+        if row.kind == "assistant" && self.awaits_summary() {
+            self.compacting = None;
         }
         if self.event_note(&row, live) {
             return;
@@ -3046,6 +3064,42 @@ mod turn_tests {
             matches!(&history.blocks[..], [ChatBlock::Compaction(c), ChatBlock::Reply(_)] if c.state == CompactState::Done && c.summary.is_some()),
             "{:?}", history.blocks
         );
+    }
+
+    #[test]
+    fn a_summary_streamed_as_blocks_is_the_marks_own_not_a_message() {
+        let begun = r#"{"type":"system","subtype":"status","status":"compacting"}"#;
+        let ended = r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#;
+        let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compact_metadata":{"trigger":"auto"}}"#;
+        let words = r#""message":{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation.\n<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\nSummary: did things"}]}}"#;
+        let live = &format!(r#"{{"type":"user","uuid":"s1","isSynthetic":true,{words}"#);
+        let kept = &format!(r#"{{"type":"user","uuid":"s1","isCompactSummary":true,{words}"#);
+        let other = r#"{"type":"user","uuid":"s1","isSynthetic":true,"message":{"content":[{"type":"text","text":"Worded"},{"type":"text","text":"anew"}]}}"#;
+        let skill = r#"{"type":"user","uuid":"k1","isSynthetic":true,"message":{"content":[{"type":"text","text":"How to paint"}]}}"#;
+        let read = |rows: &[&str]| {
+            let mut transcript = Transcript::default();
+            for row in rows {
+                transcript.push_live(serde_json::from_str(row).unwrap());
+            }
+            ChatHistory::read(&transcript).blocks
+        };
+        // (live; its transcript read after; and reopened)
+        for rows in [&[begun, ended, mark, live][..], &[begun, ended, mark, live, mark, kept], &[mark, kept]] {
+            let blocks = read(rows);
+            let [ChatBlock::Compaction(c)] = &blocks[..] else { panic!("{blocks:?}") };
+            assert_eq!(c.tools, ["Bash", "Read"]);
+            assert!(c.summary.as_deref().is_some_and(|s| s.ends_with("Summary: did things")), "{c:?}");
+        }
+        // (attached after the mark: alone, still no message)
+        assert!(matches!(&read(&[live])[..], [ChatBlock::Compaction(c)] if c.state == CompactState::Unmarked));
+        // (worded another way, it's still what comes after the mark)
+        assert!(matches!(&read(&[mark, other])[..], [ChatBlock::Compaction(c)] if c.summary.as_deref() == Some("Worded\n\nanew")));
+        // (a skill's text is no summary, nor when the mark's never came)
+        let reply = r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"On"}]}}"#;
+        for rows in [&[skill][..], &[mark, live, skill], &[mark, reply, skill]] {
+            let blocks = read(rows);
+            assert!(!blocks.iter().any(|b| matches!(b, ChatBlock::Compaction(c) if c.summary.as_deref() == Some("How to paint"))), "{blocks:?}");
+        }
     }
 
     #[test]

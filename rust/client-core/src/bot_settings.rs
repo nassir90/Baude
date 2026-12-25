@@ -106,12 +106,3 @@ pub fn picture_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 pub fn failed(why: &str) -> String {
     say("bot_settings.failed", &[("why", why.into())])
 }
-
-/// A name's initials, as an avatar draws them.
-pub fn initials(name: &str) -> String {
-    name.split_whitespace()
-        .take(2)
-        .filter_map(|w| w.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect()
-}

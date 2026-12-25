@@ -39,7 +39,6 @@ pub mod wedged;
 pub mod code_context;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code_view;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod codex_relay;
 pub mod composer;
 pub mod markdown_box;
@@ -175,6 +174,8 @@ pub mod transcript_search;
 pub mod tree_lines;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsaved_pages;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 pub mod when;
 
 pub use baude_wire as wire;

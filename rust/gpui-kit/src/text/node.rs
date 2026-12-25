@@ -1223,98 +1223,82 @@ impl Node {
                 children,
                 spread,
                 checked,
-            } => v_flex()
-                .id("li")
-                .when(*spread, |this| this.child(div()))
-                .children({
-                    let mut items: Vec<Div> = Vec::with_capacity(children.len());
-
-                    for (child_ix, child) in children.iter().enumerate() {
-                        match child {
-                            Node::Paragraph(_) => {
-                                let last_not_list = child_ix > 0
-                                    && !matches!(children[child_ix - 1], Node::List { .. });
-
-                                let text = child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                );
-
-                                // merge content into last item.
-                                if last_not_list {
-                                    if let Some(item_item) = items.last_mut() {
-                                        item_item.extend(vec![
-                                            div().overflow_hidden().child(text).into_any_element(),
-                                        ]);
-                                        continue;
-                                    }
-                                }
-
-                                items.push(
-                                    h_flex()
-                                        .flex_1()
-                                        .relative()
-                                        .items_start()
-                                        .content_start()
-                                        .when(!options.todo && checked.is_none(), |this| {
-                                            let prefix = list_item_prefix(ix, options.ordered, options.depth);
-                                            let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
-                                            this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
-                                                mark.font_weight(FontWeight::BOLD).text_color(ink)
-                                            }))
-                                        })
-                                        .when_some(*checked, |this, checked| {
-                                            // Todo list checkbox
-                                            this.child(
-                                                div()
-                                                    .flex()
-                                                    .mt(rems(0.4))
-                                                    .mr_1p5()
-                                                    .size(rems(0.875))
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(cx.theme().radius.half())
-                                                    .border_1()
-                                                    .border_color(cx.theme().primary)
-                                                    .text_color(cx.theme().primary_foreground)
-                                                    .when(checked, |this| {
-                                                        this.bg(cx.theme().primary).child(
-                                                            Icon::new(IconName::Check)
-                                                                .size_2()
-                                                                .text_xs(),
-                                                        )
-                                                    }),
-                                            )
-                                        })
-                                        .child(div().overflow_hidden().child(text)),
-                                );
-                            }
-                            Node::List { .. } => {
-                                items.push(div().ml(rems(1.)).child(child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                )));
-                            }
-                            _ => {}
-                        }
+            } => {
+                // (what it says is beside its marker, one thing under another; a nested list and what's after it, under
+                // the item, a little in)
+                let mut rows: Vec<Div> = Vec::with_capacity(1);
+                let mut said: Vec<AnyElement> = Vec::with_capacity(children.len());
+                for (at, child) in children.iter().enumerate() {
+                    let next = children.get(at + 1);
+                    let drawn = child.render_block(
+                        NodeRenderOptions {
+                            depth: options.depth + 1,
+                            todo: checked.is_some(),
+                            is_last: match child {
+                                // (its items as close as ever, whatever's written with a blank line between)
+                                Node::List { .. } => next.is_none(),
+                                Node::Paragraph(_) => next.is_none_or(|next| matches!(next, Node::List { .. })),
+                                // (a box keeps clear of the item after it)
+                                _ => next.is_none() && options.is_last,
+                            },
+                            ..options
+                        },
+                        node_cx,
+                        window,
+                        cx,
+                    );
+                    if matches!(child, Node::List { .. }) {
+                        rows.push(div().ml(rems(1.)).child(drawn));
+                        continue;
                     }
-                    items
-                })
-                .into_any_element(),
+                    said.push(drawn);
+                    if next.is_some_and(|next| !matches!(next, Node::List { .. })) {
+                        continue;
+                    }
+                    let said = v_flex().flex_auto().min_w_0().overflow_hidden().children(said.drain(..));
+                    if !rows.is_empty() {
+                        rows.push(div().ml(rems(1.)).child(said));
+                        continue;
+                    }
+                    rows.push(
+                        h_flex()
+                            .flex_1()
+                            .relative()
+                            .items_start()
+                            .content_start()
+                            .when(!options.todo && checked.is_none(), |this| {
+                                let prefix = list_item_prefix(ix, options.ordered, options.depth);
+                                let ink = window.text_style().color.opacity(cx.theme().marker_opacity);
+                                this.child(div().flex_none().child(prefix).when(!options.ordered, |mark| {
+                                    mark.font_weight(FontWeight::BOLD).text_color(ink)
+                                }))
+                            })
+                            .when_some(*checked, |this, checked| {
+                                // Todo list checkbox
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .mt(rems(0.4))
+                                        .mr_1p5()
+                                        .size(rems(0.875))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(cx.theme().radius.half())
+                                        .border_1()
+                                        .border_color(cx.theme().primary)
+                                        .text_color(cx.theme().primary_foreground)
+                                        .when(checked, |this| {
+                                            this.bg(cx.theme().primary)
+                                                .child(Icon::new(IconName::Check).size_2().text_xs())
+                                        }),
+                                )
+                            })
+                            .child(said),
+                    );
+                }
+                v_flex().id("li").when(*spread, |this| this.child(div())).children(rows).into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }
@@ -1636,7 +1620,8 @@ impl Node {
                 .children({
                     let mut items = Vec::with_capacity(children.len());
                     let mut ix = *start;
-                    for item in children.into_iter() {
+                    let last = children.len().saturating_sub(1);
+                    for (at, item) in children.iter().enumerate() {
                         let is_item = item.is_list_item();
 
                         items.push(Self::render_list_item(
@@ -1644,6 +1629,7 @@ impl Node {
                             ix,
                             NodeRenderOptions {
                                 ordered: *ordered,
+                                is_last: at == last,
                                 ..options
                             },
                             node_cx,
@@ -1981,6 +1967,39 @@ mod picture_tests {
             show(text, lines, cx);
             assert!(cx.debug_bounds("from").is_none());
         }
+    }
+
+    #[gpui::test]
+    fn everything_in_a_list_item_is_drawn_one_thing_under_another(cx: &mut TestAppContext) {
+        struct Page { text: String }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).child(div().debug_selector(|| "page".into()).child(
+                    crate::text::TextView::markdown(SharedString::from(self.text.clone()), self.text.clone(), window, cx)
+                        .code_block_actions(|block, _, _| {
+                            let code = block.code().trim().to_owned();
+                            div().debug_selector(move || code).size(px(5.))
+                        }),
+                ))
+            }
+        }
+        cx.update(crate::init);
+        let (page, cx) = cx.add_window_view(|_, _| Page { text: String::new() });
+        let mut tall = |text: &str, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| { page.text = text.into(); cx.notify(); });
+            cx.run_until_parked();
+            cx.debug_bounds("page").unwrap().size.height
+        };
+        let (one, two) = (tall("- a", cx), tall("- a\n- b", cx));
+        assert!(two > one * 1.5);
+        // (a second paragraph under the first, not beside it; a quote, a heading, a table)
+        for (what, text) in [("paragraph", "- a\n\n  b"), ("quote", "- a\n\n  > b"), ("heading", "- a\n\n  ## b"), ("table", "- a\n\n  | b | c |\n  |---|---|\n  | d | e |")] {
+            assert!(tall(text, cx) > one * 1.5, "{what}");
+        }
+        // (code, in a list of either kind, in a list in one, after one)
+        tall("- a\n\n  ```\n  first\n  ```\n- b\n  1. c\n\n     ```\n     second\n     ```\n\n  ```\n  third\n  ```\n- ```\n  fourth\n  ```", cx);
+        let tops = ["first", "second", "third", "fourth"].map(|code| cx.debug_bounds(code).unwrap_or_else(|| panic!("{code} isn't drawn")).top());
+        assert!(tops.is_sorted(), "{tops:?}");
     }
 
     #[gpui::test]

@@ -58,7 +58,7 @@ data=json.loads(p.read_text())
 pages=data['records'][0]['pages']
 if os.environ['MODE']=='links':
     pages['Maps']='North trail map'
-    pages['Home']=pages['Home'].replace('| North |','| **Trail:** [[Maps]] |').replace('| Valley |','| @Rain |')
+    pages['Home']=pages['Home'].replace('| North |','| **Trail:** [[Work\\|日本]] [[Maps]] |').replace('| Valley |','| @Rain |')
 elif os.environ['MODE']=='tel':
     pages['Home']=pages['Home'].replace('| North |','| [North](tel:+15550100) |')
 elif os.environ['MODE']=='mail':

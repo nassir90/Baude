@@ -10,7 +10,7 @@ use std::{
 
 use fancy_regex::{Regex, RegexBuilder};
 
-use crate::transcriptline::{Content, Line};
+use crate::{given::{self, Object}, transcriptline::{Content, Line}};
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:"));
 static NAME_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$"));
@@ -144,7 +144,8 @@ pub(crate) fn linked_paths(text: &str, cwd: Option<&str>) -> BTreeSet<PathBuf> {
 /// Normalized absolute file paths linked or named in one JSONL transcript line (its user's and assistant's texts,
 /// and its tool results').
 pub(crate) fn transcript_paths(line: &[u8], cwd: Option<&str>) -> BTreeSet<PathBuf> {
-    let Some(line) = Line::of(line) else {
+    // (what this names, an app may read: a line with anything in it that isn't whole JSON names nothing)
+    let Some(Object(line)) = given::parse::<Object<Line>>(line) else {
         return BTreeSet::new();
     };
     if !matches!(line.kind.as_deref(), Some("assistant" | "user")) {
@@ -206,6 +207,7 @@ mod tests {
             r#"{"type":"user","message":["/w/a.txt"]}"#,
             r#"{"type":"user","message":{"content":[["/w/a.txt"],[7,"/w/a.txt"]]}}"#,
             r#"{"type":"user","message":{"content":[{"content":[["/w/a.txt"]]}]}}"#,
+            r#"{"type":"user","message":{"content":"/w/a.txt"},"cut":"\ud83d"}"#,
             "/w/a.txt",
         ] {
             assert!(named(nothing).is_empty(), "{nothing}");

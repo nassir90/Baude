@@ -480,7 +480,7 @@ impl Chat {
                 Answer::Settings {
                     applied: Applied {
                         fast_mode: None,
-                        model: self.model.value.clone(),
+                        model: Some(self.model.value.clone()),
                         effort: self.model.thinking.then(|| self.thinking.to_owned()),
                     },
                 },

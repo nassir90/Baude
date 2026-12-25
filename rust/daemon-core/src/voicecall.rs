@@ -27,7 +27,7 @@ use crate::server::{Sender, send_on};
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 struct Rpc {
-    /// Its number (Some(None): given as null, or as neither a whole number nor text), said back as it came when it's a request of Codex's.
+    /// Its number (Some(None): given as null, or as neither a number nor text), said back as it came when it's a request of Codex's.
     #[serde(deserialize_with = "id_given")]
     id: Option<Option<RpcId>>,
     #[serde(deserialize_with = "given::string")]
@@ -709,7 +709,8 @@ mod rpc_tests {
         assert_eq!(asked.id, Some(Some(RpcId::Text("x7".into()))));
         assert_eq!(Rpc::of(r#"{"id":null,"method":"m"}"#).unwrap().id, Some(None));
         let odd = Rpc::of(r#"{"id":1.5,"method":"m"}"#).unwrap();
-        assert_eq!((odd.id, odd.method.as_deref()), (Some(None), Some("m")));
+        assert_eq!((odd.id, odd.method.as_deref()), (Some(Some(RpcId::Odd(serde_json::Number::from_f64(1.5).unwrap()))), Some("m")));
+        assert_eq!(Rpc::of(r#"{"id":true,"method":"m"}"#).unwrap().id, Some(None));
         let account = Rpc::of(r#"{"id":2,"result":{"account":{"type":"chatgpt"}}}"#).unwrap();
         assert_eq!((account.number(), account.result.account.kind.as_deref()), (Some(2), Some("chatgpt")));
         let thread = Rpc::of(r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#).unwrap();

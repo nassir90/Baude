@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{atomic, filelines::FileLines, given, transcriptline::{Content, Line}};
+use crate::{agentmsg::out::RpcId, atomic, filelines::FileLines, given, transcriptline::{Content, Line}};
 
 pub(crate) fn home() -> PathBuf {
     env::var_os("HOME")
@@ -398,15 +398,15 @@ pub(crate) struct Session {
     /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
     /// (sessions::interrupts_overdue).
     pub interrupted: Option<Instant>,
-    pub asks: BTreeMap<String, Value>,
+    pub asks: BTreeMap<String, crate::agentmsg::Held>,
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
     pub answerer_left: Option<Instant>,
     /// Live permission changes in submission order, independent of whether the
     /// requesting window remains connected to receive the answer.
     pub pending_modes: Vec<crate::sessions::PendingMode>,
-    pub routes: BTreeMap<String, (u64, Value)>,
-    pub init: Vec<(u64, Value)>,
+    pub routes: BTreeMap<String, (u64, Option<RpcId>)>,
+    pub init: Vec<(u64, Option<RpcId>)>,
     pub attached: bool,
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
@@ -581,7 +581,7 @@ impl Session {
     /// Bash and PowerShell calls running, oldest first; a call waiting on its own permission ask hasn't started.
     pub fn running_commands(&self) -> Vec<wire::Command> {
         let asked: Vec<&str> =
-            self.asks.values().filter_map(|ask| ask["request"]["tool_use_id"].as_str()).collect();
+            self.asks.values().filter_map(|ask| ask.asked.tool_use_id.as_deref()).collect();
         self.track.commands(&asked)
     }
 
@@ -628,10 +628,10 @@ impl Session {
         let asks = self
             .asks
             .iter()
-            .map(|(rid, msg)| wire::Ask {
+            .map(|(rid, ask)| wire::Ask {
                 request_id: rid.clone(),
-                tool: Some(msg["request"]["tool_name"].as_str().map(str::to_owned)),
-                input: Some(match shown(&msg["request"]["input"], 0) {
+                tool: Some(ask.asked.tool_name.clone()),
+                input: Some(match shown(&ask.input(), 0) {
                     Value::Object(map) => Some(map.into_iter().collect()),
                     _ => None,
                 }),
@@ -832,7 +832,7 @@ pub(crate) struct ContextSaid {
     #[serde(deserialize_with = "given::truthy")]
     show_without_limit: bool,
     #[serde(deserialize_with = "given::each")]
-    categories: Vec<CategorySaid>,
+    categories: Vec<given::Object<CategorySaid>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -850,7 +850,7 @@ impl ContextSaid {
         if max_tokens.is_none() && !self.show_without_limit {
             return None;
         }
-        let category = |c: CategorySaid| wire::ContextCategory {
+        let category = |given::Object(c): given::Object<CategorySaid>| wire::ContextCategory {
             name: c.name,
             tokens: (c.tokens.and_then(|t| t.as_f64()).unwrap_or_default() as i64).into(),
             kind: Some(c.kind),
@@ -1272,7 +1272,7 @@ mod title_tests {
         assert_eq!(
             kept(json!({"totalTokens": 5, "maxTokens": 200000, "percentage": 1.5, "categories": [
                 {"name": "a", "tokens": 7.9, "kind": "deferred", "color": "x"}, {"name": "b", "tokens": null, "kind": 1},
-                {"name": "c", "tokens": "7"}, {"tokens": 1}, "d"]})),
+                {"name": "c", "tokens": "7"}, {"tokens": 1}, "d", ["e", 5, "k"]]})),
             Some(json!({"totalTokens": 5, "maxTokens": 200000, "showWithoutLimit": false, "categories": [
                 {"name": "a", "tokens": 7, "kind": "deferred"}, {"name": "b", "tokens": 0, "kind": null}]}))
         );

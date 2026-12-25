@@ -9,6 +9,11 @@ use gpui::{AsyncWindowContext, Context, Modifiers, MouseButton, MouseDownEvent, 
 
 use super::Shell;
 
+/// Where the pictures go, less .png.
+fn to() -> String {
+    std::env::var("BAUDE_THEME_SHOTS").expect("BAUDE_THEME_SHOTS: where the pictures go, less .png")
+}
+
 async fn drawn(cx: &mut AsyncWindowContext, ms: u64) {
     for _ in 0..ms / 50 {
         cx.background_executor().timer(Duration::from_millis(50)).await;
@@ -48,7 +53,9 @@ async fn press(owner: &gpui::WeakEntity<Shell>, cx: &mut AsyncWindowContext, nam
         let _ = cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseMove(away), cx));
         return;
     }
-    panic!("theme-live: nothing called {name} in the window");
+    shot(format!("{}-lost.png", to()), cx);
+    let listed = owner.update(cx, |s, _| (s.area.drop.clone(), s.area.themes.as_ref().map(|t| t.themes.iter().flatten().count()))).unwrap();
+    panic!("theme-live: nothing called {name} in the window; its list open and themes: {listed:?}");
 }
 
 fn shot(to: String, cx: &mut AsyncWindowContext) {
@@ -62,7 +69,7 @@ fn shot(to: String, cx: &mut AsyncWindowContext) {
 
 impl Shell {
     pub(super) fn scene_theme_live(&mut self, themes: String, window: &mut Window, cx: &mut Context<Self>) {
-        let to = std::env::var("BAUDE_THEME_SHOTS").expect("BAUDE_THEME_SHOTS: where the pictures go, less .png");
+        let to = to();
         cx.spawn_in(window, async move |owner, cx| {
             let _undone = frontend_gpui::snapshot::Undone::new();
             drawn(cx, 6000).await;

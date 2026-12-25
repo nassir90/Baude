@@ -85,7 +85,7 @@ pub fn Filters() -> impl IntoView {
                 picked=Signal::derive(move || view.with(|v| v.sidebar_hosts.clone()))
                 on_pick=move |picked| view.update(|v| v.sidebar_hosts = picked)
                 words=Words {
-                    tip: say("subscriptions.hosts_tip", &[]),
+                    tip: say("subscriptions.hosts", &[]),
                     all: say("subscriptions.all_hosts", &[]),
                     none: say("server.no_host", &[]),
                     search: say("subscriptions.search_hosts", &[]),

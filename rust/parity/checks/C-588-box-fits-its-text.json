@@ -1,0 +1,9 @@
+{
+ "id": "C-588-box-fits-its-text",
+ "rows": [
+  "P573-1"
+ ],
+ "feature": "The message box fits its text as lines wrap",
+ "check": "Given text in the message box one word short of its width, when a word more is typed, then the box is a line taller at once, and no line of its text is cut in any frame. The same when the window is made narrower. It stops growing at ten lines, and scrolls.",
+ "gpui": "frontend-gpui --scene type:TEXT --scene resize:900x420 --scene wait:2500"
+}

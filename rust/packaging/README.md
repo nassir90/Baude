@@ -33,6 +33,10 @@ Windows runs a native Rust daemon (`baude-daemon.exe`), listening on a per-user 
 (`\\.\pipe\baude-<user>-host`, with state under `%LOCALAPPDATA%\Baude`). The desktop app (`frontend-gpui`) connects to it
 over that named pipe through `client-core`.
 
+A Windows program holds no function names, as macOS's and Linux's do, so the daemon's zip has them beside it:
+`baude_daemon.pdb`, its public names alone (`/PDBSTRIPPED`; about 4 MB zipped, the full one 30). The daemon's profile
+of itself is by them.
+
 ## Not done
 
 No package is signed or notarised.

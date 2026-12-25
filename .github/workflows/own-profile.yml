@@ -1,0 +1,64 @@
+# The daemon's own profile (rust/daemon-core/src/ownwatch.rs), run where nobody works on Baude: Windows, whose sampler
+# (winsample.rs) nothing else runs, and Linux with its line tables stripped, as its packages are (BaudeInternal#821).
+name: The daemon's own profile
+
+on:
+  pull_request:
+    paths:
+      - rust/daemon-core/src/ownwatch.rs
+      - rust/daemon-core/src/winsample.rs
+      - rust/daemon-core/Cargo.toml
+      - rust/packaging/package.sh
+      - .github/workflows/own-profile.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: own-profile-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # (Windows: a .pdb of the public names alone too, as the package's)
+      RUSTFLAGS: ${{ matrix.os == 'windows-2025' && '-C link-arg=/PDBSTRIPPED:names.pdb' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # (no build cache: the release builds' fill most of what GitHub keeps)
+      - name: Its tests
+        run: cargo test --locked -p daemon-core --lib ownwatch
+      - name: A busy function, by line
+        run: cargo test --locked -p daemon-core --lib a_busy_function -- --ignored --nocapture --test-threads=1
+      - name: A busy function, as a package has it
+        if: runner.os == 'Linux'
+        run: |
+          test=$(cargo test --locked -p daemon-core --lib --no-run --message-format json | jq -r 'select(.profile.test and .target.name == "daemon_core") | .executable')
+          strip --strip-debug "$test"
+          "$test" a_busy_function --ignored --nocapture --test-threads=1 | tee out.txt
+          grep -q ':0 daemon_core' out.txt # (by its name: no file or line)
+      # (packed as package.sh does: elsewhere than it was built, the names alone beside it)
+      - name: A busy function, as a package has it
+        if: runner.os == 'Windows'
+        run: |
+          test=$(cargo test --locked -p daemon-core --lib --no-run --message-format json | jq -r 'select(.profile.test and .target.name == "daemon_core") | .executable' | tr -d '\r' | tr '\\' /)
+          name=$(basename "$test" .exe) && mkdir packed && mv "$test" packed/ && mv names.pdb "packed/$name.pdb"
+          find target -name "$name.pdb" -exec rm {} + && ls -l packed
+          "packed/$name.exe" a_busy_function --ignored --nocapture --test-threads=1 | tee out.txt
+          grep -q ':0 daemon_core' out.txt # (by its name: no file or line)

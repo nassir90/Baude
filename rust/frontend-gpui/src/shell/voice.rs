@@ -185,6 +185,9 @@ impl Voice {
                 *owner = Some(new.clone());
             }
         }
+        if let Some(kept) = self.resuming.as_mut().filter(|kept| kept.chat == *old) {
+            kept.chat = new.clone();
+        }
     }
     pub fn bind_new(&mut self, chat: &HostItem, epoch: Option<u64>) {
         if self.dictation.is_some() && self.dictation_owner.is_none() {

@@ -318,7 +318,7 @@ pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx
     let lines = dialog.lines.into_iter().map(|line| kit::dim(line, look).w_full().text_center());
     let extra = kit::column().gap(px(8.)).children(lines).children(list);
     let mut responses = vec![
-        kit::response("wait-cancel", say("common.cancel", &[]), Response::Plain)
+        kit::response("wait-cancel", say(if dialog.can { "common.cancel" } else { "common.close" }, &[]), Response::Plain)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.ad_restart_close(cx)))
             .into_any_element(),

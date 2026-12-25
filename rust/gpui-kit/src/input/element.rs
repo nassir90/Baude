@@ -1036,7 +1036,9 @@ impl Element for TextElement {
                 style.min_size.height = if state.text_wrapper.page_layout.is_none() {
                     (rows * line_height).into()
                 } else {
-                    state.text_wrapper.page_height(line_height).max(line_height).into()
+                    // (each line as tall as it's drawn, up to max rows of plain ones: past that it scrolls)
+                    let most = line_height * state.mode.max_rows() as f32;
+                    state.text_wrapper.page_height(line_height).min(most).max(line_height).into()
                 };
             } else {
                 style.min_size.height = line_height.into();

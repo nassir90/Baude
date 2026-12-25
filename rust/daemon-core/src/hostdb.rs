@@ -619,7 +619,7 @@ fn each_list(servers: &[Server], most: Duration, read: impl Fn(&Server) -> R<Vec
         };
         match said {
             Some((container, Ok(list))) => drop(dbs.insert(container, list)),
-            Some((_, Err(e))) => why = why.or(Some(e)),
+            Some((container, Err(e))) => why = why.or(Some(format!("{container}: {e}"))),
             None => break,
         }
     }
@@ -659,7 +659,7 @@ fn servers_answer(reply: wire::DatabasesReply) -> wire::DatabasesReply {
         Ok(wire::DatabasesReply {
             servers: Some(listed),
             // (none could say: why, with the servers there are)
-            error: why.filter(|_| dbs.is_empty()).map(|why| wording::say("databases.docker_unreachable", &[("why", json!(why))])),
+            error: why.filter(|_| dbs.is_empty()),
             databases: Some(dbs),
             ..reply.clone()
         })
@@ -1401,7 +1401,7 @@ mod tests {
             Err("no answer".to_owned())
         });
         assert!(dbs.is_empty());
-        assert_eq!(why.as_deref(), Some("no answer"));
+        assert_eq!(why.as_deref(), Some("t724-hung: no answer"));
     }
 
     #[test]

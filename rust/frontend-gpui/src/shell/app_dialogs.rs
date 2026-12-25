@@ -444,6 +444,14 @@ impl Shell {
         window
     }
 
+    /// What's written in the Memory and Shared pages saved now, or kept for the next run: the app's quitting, or
+    /// becoming another program, which no quit handler hears of.
+    pub(super) fn stop_pages(&mut self, cx: &mut Context<Self>) {
+        for pane in self.shared.iter().chain(&self.side.memory.pane).cloned().collect::<Vec<_>>() {
+            pane.update(cx, |p, cx| p.stop(cx));
+        }
+    }
+
     /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
     /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
     /// every draft, and a dictation going, as ☰ → Restart Baude does.
@@ -453,6 +461,7 @@ impl Shell {
         let mut dictations = vec![self.hold_dictation(window, cx)];
         let mut windows = vec![restart::WindowState { dictation: dictations[0].kept.clone(), ..self.restart_part(kept(window), &mut drafts, cx) }];
         self.leave_draft(cx);
+        self.stop_pages(cx);
         let me = cx.entity_id();
         let others: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me).collect();
         for other in &others {
@@ -462,7 +471,10 @@ impl Shell {
                 .unwrap_or_default();
             windows.push(restart::WindowState { dictation: held.kept.clone(), ..other.read(cx).restart_part(place, &mut drafts, cx) });
             dictations.push(held);
-            other.update(cx, |s, cx| s.leave_draft(cx));
+            other.update(cx, |s, cx| {
+                s.leave_draft(cx);
+                s.stop_pages(cx);
+            });
         }
         let state = drafts.finish(windows);
         let error = match restart::keep(&state) {
@@ -1532,9 +1544,10 @@ pub(super) fn launch_record<T: 'static>(
                         if let Some(said) = client_core::record_launch::died(&mut child) {
                             let _ = weak.update(cx, |this, cx| toast(this, said, cx));
                         }
-                        break;
+                        return;
                     }
                 }
+                baude_children::leave(child);
             })
             .detach();
         }

@@ -91,6 +91,7 @@ fn main() -> ExitCode {
         }
     };
     launch.previous_build = previous_build;
+    baude_children::inherited();
     if let Some(command) = launch.launcher {
         return command.exit_code("record");
     }

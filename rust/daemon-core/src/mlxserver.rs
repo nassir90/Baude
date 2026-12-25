@@ -128,10 +128,7 @@ pub(crate) fn join(
                 crate::platform::detach_std(&mut child);
                 let child = child.spawn().map_err(|e| crate::state::os_text(&e, None))?;
                 let pid = child.id() as i32;
-                std::thread::spawn(move || {
-                    let mut child = child;
-                    let _ = child.wait();
-                });
+                baude_children::leave(child);
                 let _ = fs::write(
                     run_dir().join("server.json"),
                     serde_json::to_vec(&Kept {

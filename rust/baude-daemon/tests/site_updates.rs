@@ -315,3 +315,36 @@ fn an_update_restarted_by_hand_at_once_is_kept_and_one_that_dies_is_put_back() {
     assert_eq!(crashed, json!([10, null, 11]));
     assert_eq!(host.landed(), [10]);
 }
+
+/// Restarted in place (the same process, so its children too) with a link's ssh and terminals up, over and over: what
+/// the one before had started is collected as it ends (BaudeInternal#774).
+#[test]
+fn a_host_restarted_in_place_leaves_no_ended_programs_uncollected() {
+    // (an ssh that stays up and says nothing)
+    let ssh = tempfile::tempdir().unwrap();
+    let ssh = ssh.path().join("ssh");
+    executable(&ssh, "#!/bin/sh\nexec /bin/cat\n");
+    let host = Host::start(&[("BAUDE_SSH", ssh.to_str().unwrap())]);
+    let ended = || {
+        let out = Command::new("ps").args(["-axo", "ppid=,stat="]).output().unwrap();
+        let me = host.child.id().to_string();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|f| f[0] == me && f[1].starts_with('Z')).count()
+    };
+    host.ask(&json!({"op": "link", "where": {"via": "ssh", "dest": "far"}, "req": 1}));
+    let mut left = vec![];
+    for _ in 0..3 {
+        let _busy = [host.busy(), host.busy()];
+        std::thread::sleep(Duration::from_millis(500));
+        host.force_restart();
+        // (its own that have just ended are collected in a moment: none left at once is enough)
+        let mut least = usize::MAX;
+        until(10, || {
+            least = least.min(ended());
+            least == 0
+        });
+        left.push(least);
+    }
+    println!("ended and uncollected after each restart: {left:?}");
+    assert_eq!(left, [0, 0, 0]);
+}

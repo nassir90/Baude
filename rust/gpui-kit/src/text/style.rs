@@ -149,7 +149,7 @@ mod tests {
 }
 
 /// A quote's box: the bar at its left and its words, fainter shades of ink (the colour of the text it's in).
-pub fn quoted<E: Styled>(block: E, ink: Hsla, cx: &App) -> E {
+pub(super) fn quoted<E: Styled>(block: E, ink: Hsla, cx: &App) -> E {
     let theme = cx.theme();
     block
         .text_color(ink.opacity(theme.quote_opacity))

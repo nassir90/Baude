@@ -417,6 +417,7 @@ fn run_thumbnailer(exec: &str, path: &str, uri: &str, px: u32) -> Option<image::
             }
             _ => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return None;
             }
         }

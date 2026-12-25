@@ -202,6 +202,9 @@ unless its context length is raised), which is too small for pi's instructions a
 Download a release (GitHub's `rust-v0.1.N` pre-releases: the desktop for your system, and the daemon for a host with no
 desktop), or build it from `rust/` ([rust/BUILDING.md](rust/BUILDING.md)): Rust 1.100+ and the `claude` CLI, signed in.
 
+On Linux the releases need glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36, or anything newer. The desktop also
+needs a Vulkan driver and WebKitGTK 4.1 (`mesa-vulkan-drivers` and `libwebkit2gtk-4.1-0` on Debian and Ubuntu).
+
 Installed, the desktop writes `~/.local/bin/baude`, `record`, `emission`, `multiplex`, `baude-oneshot` and `baude-mcp`,
 and `baude-daemon install` writes `~/.local/bin/baude-headless`, the host process. Another machine (Baude, the phone,
 the mesh) runs `~/.local/bin/baude-headless connect` over ssh, so every machine you add as a host needs the daemon

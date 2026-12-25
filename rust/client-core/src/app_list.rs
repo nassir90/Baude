@@ -940,7 +940,7 @@ pub fn redraw_logos(accent: Option<&str>) {
                 let _ = fs::write(&drawn, sha1_hex(&svg));
                 let _ = Command::new("touch").arg(&paths[0]).output();
                 if registers() && Path::new(LSREGISTER).exists() {
-                    let _ = Command::new(LSREGISTER).arg("-f").arg(&paths[0]).spawn();
+                    let _ = Command::new(LSREGISTER).arg("-f").arg(&paths[0]).spawn().map(baude_children::leave);
                 }
             }
         } else if fs::read_to_string(&paths[1]).ok().as_deref() != Some(svg.as_str())

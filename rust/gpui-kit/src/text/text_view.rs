@@ -42,6 +42,7 @@ struct TextViewElement {
     table_click: Option<TableClick>,
     red_words: Option<super::hooks::WordFinder>,
     links_from: Option<super::hooks::LinkFinder>,
+    names: Option<super::Names>,
     picture_lines: bool,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
@@ -56,6 +57,7 @@ impl RenderOnce for TextViewElement {
                     Some(Ok(content)) => {
                         content.node_cx.red_words = self.red_words.clone();
                         content.node_cx.links_from = self.links_from.clone().map(super::node::LinksFrom);
+                        content.node_cx.names = self.names.clone();
                         content.node_cx.picture_lines = self.picture_lines;
                         this.child(content.root_node.render_root(
                             self.list_state.clone(),
@@ -112,6 +114,7 @@ pub struct TextView {
     passages: Option<super::PassageMarks>,
     red_words: Option<super::hooks::WordFinder>,
     links_from: Option<super::hooks::LinkFinder>,
+    names: Option<super::Names>,
     picture_lines: bool,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
@@ -473,6 +476,7 @@ impl TextView {
             passages: None,
             red_words: None,
             links_from: None,
+            names: None,
             picture_lines: false,
             table_click: None,
             scrollable: false,
@@ -512,6 +516,7 @@ impl TextView {
             passages: None,
             red_words: None,
             links_from: None,
+            names: None,
             picture_lines: false,
             table_click: None,
             scrollable: false,
@@ -569,6 +574,13 @@ impl TextView {
     /// Links found in its plain text by find, in place of the app's own finder (hooks::set_link_finder).
     pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static) -> Self {
         self.links_from = Some(std::sync::Arc::new(find));
+        self
+    }
+
+    /// Names the app knows in its Markdown, by where they are in it, each drawn as a link of its own look; none are links
+    /// already.
+    pub fn names(mut self, names: Option<super::Names>) -> Self {
+        self.names = names;
         self
     }
 
@@ -754,6 +766,7 @@ impl Element for TextView {
                 table_click: self.table_click.clone(),
                 red_words: self.red_words.clone(),
                 links_from: self.links_from.clone(),
+                names: self.names.clone(),
                 picture_lines: self.picture_lines,
                 list_state: if self.scrollable {
                     Some(list_state.clone())

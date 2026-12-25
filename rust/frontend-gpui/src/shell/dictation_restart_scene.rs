@@ -212,14 +212,14 @@ impl Shell {
                 std::fs::copy(&exe, &new).expect("a copy");
                 std::fs::File::options().write(true).open(&new).and_then(|f| f.set_modified(std::time::SystemTime::now())).expect("its time");
                 std::fs::rename(&new, &exe).expect("replaced");
-                // (looked at every few seconds: it waits for the dictation, then goes)
+                // (looked at every few seconds: it waits for the dictation, and a minute from the last key, then goes)
                 wait(cx, 15_000).await;
                 let _ = owner.update(cx, |s, cx| {
                     let d = s.voice.dictation.as_mut();
                     eprintln!("restart-scene waited: microphone {}, box {:?}", d.as_ref().is_some_and(|d| d.listening()), s.composer.read(cx).value());
                     d.into_iter().for_each(|d| d.release());
                 });
-                wait(cx, 40_000).await;
+                wait(cx, 90_000).await;
                 eprintln!("restart-scene: the app never restarted onto the new file");
                 return cx.update(|_, cx| cx.quit()).unwrap_or(());
             }

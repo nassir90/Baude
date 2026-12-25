@@ -88,6 +88,9 @@ pub(super) struct MetaPage {
     dots: RefCell<client_core::dots::DotsClock>,
     /// A message asked by the meta:TEXT scene, sent once there's a host to send it to.
     pub scene_ask: Option<String>,
+    /// The meta-yes scene: what Meta asks to be told yes to is pressed, a moment after it's shown.
+    #[cfg(feature = "snapshot")]
+    pub scene_yes: bool,
     /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
     /// start's prompt to the window that started it, as it doesn't a send's: network.said).
     first_said: Option<String>,
@@ -156,6 +159,8 @@ impl MetaPage {
             marked: Vec::new(),
             dots: RefCell::default(),
             scene_ask: None,
+            #[cfg(feature = "snapshot")]
+            scene_yes: false,
             pending: Default::default(),
             shown_hint: String::new(),
             first_said: None,
@@ -250,9 +255,21 @@ impl meta::Env for GpuiEnv {
 
     fn confirm<'a>(&'a self, question: &str, button: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + 'a>> {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let ask = Shown::Ask { question: question.to_owned(), button: button.to_owned(), answer: Rc::new(RefCell::new(Some(tx))) };
+        let answer: Answer = Rc::new(RefCell::new(Some(tx)));
+        let ask = Shown::Ask { question: question.to_owned(), button: button.to_owned(), answer: Rc::clone(&answer) };
         self.cx.update(|cx| {
             let _ = self.shell.update(cx, |this, cx| {
+                #[cfg(feature = "snapshot")]
+                if this.meta.scene_yes {
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                        if let Some(waiting) = answer.borrow_mut().take() {
+                            let _ = waiting.send(true);
+                        }
+                        let _ = weak.update(cx, |this, _| this.meta.shown = Shown::None);
+                    })
+                    .detach();
+                }
                 this.meta.shown = ask;
                 cx.notify();
             });

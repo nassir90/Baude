@@ -1577,6 +1577,10 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();
         }
+        #[cfg(feature = "snapshot")]
+        {
+            shell.meta.scene_yes = launch.scene.iter().any(|s| s == "meta-yes");
+        }
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;

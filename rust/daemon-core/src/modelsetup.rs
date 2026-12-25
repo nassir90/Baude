@@ -106,7 +106,7 @@ fn report() -> String {
             let url = o.url.as_deref().unwrap_or_default();
             let version = o.version.as_deref().unwrap_or_default();
             let trouble = o.error.as_ref().map(|e| format!("; can't run chats yet: {e}")).unwrap_or_default();
-            lines.push(format!("Ollama {version}: running at {url}{place}; {} models{trouble}", o.models.len()));
+            lines.push(format!("Ollama {version}: running at {url}{place}; {}{trouble}", counted(o.models.len())));
             for m in &o.models {
                 let window = m.window.unwrap_or_default();
                 let mut notes = Vec::new();
@@ -171,10 +171,14 @@ fn report() -> String {
         lines.push("OpenAI-compatible servers: none added (add_endpoint)".into());
     }
     for p in servers {
-        let state = p.error.clone().unwrap_or_else(|| format!("{} models: {}", p.models.len(), models_said(&p.models, 10)));
+        let state = p.error.clone().unwrap_or_else(|| format!("{}: {}", counted(p.models.len()), models_said(&p.models, 10)));
         lines.push(format!("{} ({}): {state}", p.name, p.url.as_deref().unwrap_or_default()));
     }
     lines.join("\n")
+}
+
+fn counted(models: usize) -> String {
+    format!("{models} model{}", if models == 1 { "" } else { "s" })
 }
 
 fn models_said(list: &[models::ModelEntry], most: usize) -> String {
@@ -266,9 +270,8 @@ fn check(name: &str) -> Answer {
     };
     let keep_alive = (!providers::ollama_loaded(&url, providers::TIMEOUT).contains_key(name)).then_some(0);
     let shown = providers::ollama_show(&url, name, None, providers::TIMEOUT);
-    let Some(caps) = shown.known() else {
-        return reply(Verdict::Unsure, Some("Ollama didn't say what it is".into()));
-    };
+    // (one it can't read says nothing of itself: asked to talk, Ollama says why)
+    let caps = shown.known().unwrap_or_default();
     let talk = Generate { model: name, prompt: "Say OK.", stream: false, options: GenerateOptions { num_predict: 1 }, keep_alive };
     let embed = Embed { model: name, input: "OK", keep_alive };
     let mut end = if caps.is_empty() || caps.iter().any(|c| *c == "completion") {
@@ -281,8 +284,8 @@ fn check(name: &str) -> Answer {
     }
     match end {
         Ok(()) => reply(Verdict::Works, None),
-        // (no memory for it now: no fault of the model's)
-        Err(e) if ["memory", "insufficient"].iter().any(|w| e.to_lowercase().contains(w)) => reply(Verdict::Unsure, Some(e)),
+        // (no memory for it now, or Ollama not there or still loading it: no fault of the model's)
+        Err(e) if ["memory", "insufficient", "timed out", "refused"].iter().any(|w| e.to_lowercase().contains(w)) => reply(Verdict::Unsure, Some(e)),
         Err(e) => reply(Verdict::Unhealthy, Some(e)),
     }
 }

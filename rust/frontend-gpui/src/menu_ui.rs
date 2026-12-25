@@ -3,15 +3,15 @@
 //! caret lists the hosts), and the chat's subscription's usage row; and the panel they're in. What a window does with
 //! them is its own (MenuHost).
 
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 use client_core::{
     copy::say,
     main_menu::{self, Action, UsageRow, UsageTarget},
 };
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowId, div, prelude::FluentBuilder, px,
 };
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 
@@ -38,6 +38,18 @@ pub trait MenuHost: ResourcesHost {
     fn menu_open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
+thread_local! {
+    /// Where the list a split row's caret opened was last drawn, in which window.
+    static LIST: Cell<Option<(WindowId, Bounds<Pixels>)>> = const { Cell::new(None) };
+}
+
+/// Whether the pointer's over the host list open from one of ☰'s rows: it can reach past ☰'s own end, and a press there
+/// isn't one outside ☰.
+pub fn over_list<H: MenuHost>(this: &H, window: &Window) -> bool {
+    this.menu_drop_open().is_some_and(|d| d.starts_with("family-"))
+        && LIST.get().is_some_and(|(id, at)| id == window.window_handle().window_id() && at.contains(&window.mouse_position()))
+}
+
 /// The width ☰ opens at.
 pub fn width() -> f32 {
     (main_menu::min_width() as f32 + 16.).max(260.)
@@ -56,7 +68,6 @@ pub fn panel(id: &'static str, width: f32, cx: &gpui::App) -> gpui::Stateful<gpu
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
         .shadow_md()
-        .occlude()
         .picks_on_release()
 }
 
@@ -176,7 +187,9 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
             this.menu_open_view(action, Some(key), window, cx);
         });
         let list = this.res_host_list(&id, items, &[], false, on_pick, cx);
-        gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(crate::host_list::dropdown(&id, list, look, 236.))).with_priority(3)
+        let at = gpui::canvas(|bounds, window, _| LIST.set(Some((window.window_handle().window_id(), bounds))), |_, _, _, _| {});
+        let list = div().relative().child(crate::host_list::dropdown(&id, list, look, 236.)).child(at.absolute().inset_0());
+        gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(list)).with_priority(3)
     });
     kit::row().w_full().child(name).child(div().relative().child(caret).children(list)).into_any_element()
 }

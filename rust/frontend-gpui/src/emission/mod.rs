@@ -3,6 +3,7 @@
 //! the page set into the frame), its pages on wry, its profile's socket for a Bot's tools (Control), its tabs kept
 //! for the next browser on its profile, and the theme's scene behind it.
 
+mod activity;
 mod web;
 #[cfg(target_os = "linux")]
 mod pdf;
@@ -1880,7 +1881,8 @@ impl Render for EmissionView {
                 .rounded(px(8.))
                 .p(px(4.))
                 .flex()
-                .flex_col();
+                .flex_col()
+                .occlude();
             for (i, o) in self.offers.iter().enumerate() {
                 let (url, m) = (o.url.clone(), Rc::clone(&self.model));
                 let me = cx.entity().downgrade();

@@ -159,7 +159,7 @@ pub fn caret_list(
 ) -> gpui::AnyElement {
     let theme = gpui_kit::ActiveTheme::theme(cx);
     let (under, most) = caret_side(line.top().into(), line.bottom().into(), window.viewport_size().height.into());
-    let pop = column().id(id).debug_selector(|| id.to_owned()).w(px(width)).p(px(4.)).gap(px(4.)).rounded(px(10.)).bg(theme.popover).shadow_lg();
+    let pop = column().id(id).debug_selector(|| id.to_owned()).w(px(width)).p(px(4.)).gap(px(4.)).rounded(px(10.)).bg(theme.popover).shadow_lg().occlude();
     let foot = list_foot(foot, loading, cx).text_color(theme.muted_foreground);
     let (y, corner) = if under {
         (line.bottom() + px(CARET_LIST_GAP), gpui::Anchor::TopLeft)

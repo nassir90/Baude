@@ -617,6 +617,10 @@ object Mesh {
     /** A session as its host lists it, or null. */
     fun session(hostId: String, sid: String): Msg.Session? = sessions[hostId]?.firstOrNull { it.id == sid }
 
+    /** A session wherever it's listed, as (its connection, it): one on host at, if it's on several. */
+    fun listed(sid: String, at: String? = null): Pair<String, Msg.Session>? =
+        at?.let { h -> session(h, sid)?.let { h to it } } ?: sessions.firstNotNullOfOrNull { (h, l) -> l.firstOrNull { it.id == sid }?.let { h to it } }
+
     /** Every host and member of the mesh known here, up or not (as Baude's New session dropdown lists them), that takes
      * op if it's given and it's up (takes): (id, label, whether it's up), your hosts first. */
     fun known(op: String? = null): List<Triple<String, String, Boolean>> = (hosts.map { it.id } + conns.keys).distinct()

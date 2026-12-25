@@ -176,6 +176,19 @@ if [ "${SCENES:-}" = settings ]; then
     done
     exit 0
 fi
+if [ "${SCENES:-}" = missing ]; then
+    # (what Databases, Docker, Kubernetes and the Git page show without the program each needs)
+    for mode in ${MODES:-light dark}; do
+        for view in ${ONLY:-databases docker kube git}; do
+            opened=(--open "$view"); [ "$view" = git ] && opened=(--page git)
+            shot "missing-$view" default "$mode" --session "$(id login)" "${opened[@]}" &
+            drawing+=($!)
+        done
+        wait "${drawing[@]}"
+        drawing=()
+    done
+    exit 0
+fi
 if [ "${SCENES:-}" = restart-toast ]; then
     # (Restart Daemon asked with a terminal open, which holds it: its toast, in Baude (☰ → Restart Daemon pressed) and
     # in Record. POINTER_BAUDE, POINTER_RECORD: something in it pressed after, as BAUDE_POINTER)

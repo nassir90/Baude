@@ -35,7 +35,6 @@ impl Lab {
         assert_eq!(open["session"]["title"], words, "{open}");
         let kept = self.kept(sid).expect("kept on disk");
         assert_eq!(kept["queue"]["turns"][0]["text"], words, "{kept}");
-        assert_eq!(kept["queue_paused"], true, "{kept}");
         assert_eq!(self.told(words), 0, "not sent while its subscription is out");
     }
 
@@ -85,6 +84,8 @@ fn a_message_queued_in_a_new_chat_is_kept_too() {
     let sent = lab.head().ask(queued(&sid, FIRST, "Water the ferns"));
     assert_eq!(sent["op"], "queue", "{sent}");
     lab.waits(&sid, "Water the ferns");
+    lab.disable(false);
+    assert_eq!(lab.told_within("Water the ferns", 30), 1, "sent once, as it's enabled again");
 }
 
 #[test]

@@ -412,6 +412,11 @@ impl Shell {
         .detach();
     }
 
+    /// Whether Meta's waiting for a yes or no.
+    pub(super) fn meta_asking(&self) -> bool {
+        !self.meta.asks.is_empty()
+    }
+
     /// Whether Meta's at a turn (one with no conversation of its own, a scene's calls, counts as at one).
     fn meta_working(&self) -> bool {
         let Some(chat) = self.meta.chat() else { return true };

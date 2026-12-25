@@ -185,8 +185,6 @@ pub struct Dictation {
     /// A send asked for (Space or Shift+Space held, Enter, the card's ↵): decided at the next look, never waiting for
     /// the recogniser, whose last words follow the message out (Leaving).
     asked: bool,
-    /// The send asked for ends the dictation too (the floating card's ↵).
-    ending: bool,
     /// Shift+Space held requests the same queue jump as the composer.
     now: bool,
     /// Space (or Shift+Space) down while dictating: let go past hold.send, it sends (Shift: now).
@@ -227,7 +225,6 @@ impl Dictation {
             hands_free: false,
             drain_started: None,
             asked: false,
-            ending: false,
             now: false,
             pressed: SendKey::default(),
             due: None,
@@ -350,13 +347,12 @@ impl Dictation {
         self.asked = self.recording();
     }
 
-    /// The floating card's ↵: sent as `send` does, and the microphone off.
-    pub fn finish_and_send(&mut self) {
+    /// The card's ↵: sent as `send` does, and never now, whatever Space was held for.
+    pub fn send_from_card(&mut self) {
         if self.listening() {
             self.pressed = SendKey::default();
             self.now = false;
             self.send();
-            self.ending = self.asked;
         }
     }
 
@@ -366,21 +362,18 @@ impl Dictation {
         self.asked = true;
     }
 
-    /// The send asked for couldn't go (a chat that takes none now): its words stay in the box, and the microphone
-    /// goes off if it was to.
-    pub fn stayed(&mut self) {
-        if std::mem::take(&mut self.ending) {
-            self.release();
-        }
-    }
-
     /// The box (holding `current`) sent, however it was: its dictation's words leave with it, those the recogniser
-    /// hasn't given yet too. One still listening goes on into the emptied box, from this moment's sound on; one
-    /// stopped, or `end`ed by this send, is over, its slot free for another.
+    /// hasn't given yet too. One still listening goes on into the emptied box, with every word begun from this moment on
+    /// (one begun before it goes whole with the message); one stopped, or `end`ed by this send, is over, its slot free
+    /// for another.
     pub fn leave(slot: &mut Option<Self>, current: &str, end: bool) -> Option<Leaving> {
         let d = slot.as_mut().filter(|d| d.recording())?;
         d.edited(current);
-        let onward = if end || d.ending { None } else { d.retarget("") };
+        let onward = if end { None } else { d.route("", Capture::Onward) };
+        // (what was just said stays on the card its usual while: gone at once, the card's ↵ would move from under a click)
+        if let Some(sent) = &onward {
+            d.caption = sent.caption.clone();
+        }
         let mut words = match onward {
             Some(old) => old,
             None => {
@@ -468,10 +461,14 @@ impl Dictation {
     }
 
     /// Keep one capture and decoder. Each destination owns its own ordered stream
-    /// of words. The previous one drains to whatever it was written for: a draft left behind, or a message sent.
+    /// of words. The previous one drains to the draft left behind. (A message sent: leave.)
     pub fn retarget(&mut self, draft: &str) -> Option<Self> {
+        self.route(draft, Capture::Route)
+    }
+
+    fn route(&mut self, draft: &str, how: fn(Events) -> Capture) -> Option<Self> {
         let (tx, events) = mpsc::unbounded_channel();
-        self.release.as_ref()?.send(Capture::Route(tx)).ok()?;
+        self.release.as_ref()?.send(how(tx)).ok()?;
         let mut next = Self::gesture(draft);
         next.started = self.started;
         next.input = self.input;
@@ -769,7 +766,9 @@ impl Dictation {
                 Ok(Event::Said(s)) => {
                     self.pending_phrases = self.pending_phrases.saturating_sub(1);
                     self.preview.clear();
-                    self.caption = Some((Instant::now(), s.clone()));
+                    if !s.trim().is_empty() {
+                        self.caption = Some((Instant::now(), s.clone()));
+                    }
                     let text = self.compose(s.trim());
                     let edited = std::mem::take(&mut self.edited_chars) > 0;
                     // Stopped (Space or the mic button): phrases still decoding keep arriving
@@ -878,14 +877,67 @@ impl Leaving {
 
 enum Capture {
     Stop,
+    /// Into another chat's box: no sound from before it crosses.
     Route(Events),
+    /// Into the same box, emptied by a send: what's being said goes on, each word to the message it was begun in.
+    Onward(Events),
     /// Words said to a scripted recogniser (Dictation::scripted), in their place among its sends.
     Said(String),
+}
+
+/// How loud a silence is at most, beside the loudest of the speech around it.
+const QUIET: f32 = 0.04;
+
+/// How loud each 20 ms of it is.
+fn loudness(audio: &[f32]) -> impl Iterator<Item = f32> {
+    audio.chunks(320).map(|c| (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32).sqrt())
+}
+
+fn loudest(audio: &[f32]) -> f32 {
+    loudness(audio).fold(0., f32::max)
+}
+
+/// The middle of a silence there, of a sixth of a second or more.
+fn silence(audio: &[f32], near: std::ops::Range<usize>) -> Option<usize> {
+    const STEP: usize = 320;
+    let loud: Vec<f32> = loudness(audio).collect();
+    let most = loudest(audio);
+    let (mut best, mut run) = (0..0, 0);
+    for at in near.start / STEP..(near.end / STEP).min(loud.len()) {
+        run = if loud[at] < most * QUIET { run + 1 } else { 0 };
+        if run > best.len() {
+            best = at + 1 - run..at + 1;
+        }
+    }
+    (best.len() >= 8).then(|| (best.start + best.end) / 2 * STEP)
+}
+
+#[test]
+fn a_recording_is_parted_only_in_a_silence() {
+    let sound = |seconds: f32, of: f32| vec![of; (seconds * 16000.) as usize];
+    let speech = [sound(1., 0.3), sound(0.4, 0.002), sound(1., 0.3)].concat();
+    assert!((16000..22400).contains(&silence(&speech, 14000..24000).unwrap()));
+    assert_eq!(silence(&speech, 25000..32000), None);
+    let running = [sound(1., 0.3), sound(0.06, 0.002), sound(1., 0.3)].concat();
+    assert_eq!(silence(&running, 14000..24000), None);
 }
 
 enum Decode {
     Frame(streaming::Input),
     Route(Events),
+    /// Mid-phrase: the words begun after it are given there.
+    Onward(Events),
+}
+
+/// How far after a cut a recording may be parted, with no captions to say where its words are.
+const AROUND: usize = 6400;
+
+/// Where to part a recording so no word is: its quietest moment there.
+fn quietest(audio: &[f32], near: std::ops::Range<usize>) -> usize {
+    const STEP: usize = 160;
+    let (from, to) = (near.start.min(audio.len()), near.end.min(audio.len()));
+    let loud = |at: usize| audio[at.saturating_sub(STEP)..(at + STEP).min(audio.len())].iter().map(|s| s * s).sum::<f32>();
+    (from..to).step_by(STEP).min_by(|a, b| loud(*a).total_cmp(&loud(*b))).unwrap_or(from)
 }
 
 // Capture and VAD never wait for a decoder. A single worker serializes
@@ -924,78 +976,147 @@ fn decode(
         None
     };
     let mut mlx = None;
-    let mut audio = Vec::new();
+    let mut audio: Vec<f32> = Vec::new();
     let mut preview_at = 0;
+    // (where in the phrase's recording each cut not parted yet is, and where the words after it go)
+    let mut cuts = std::collections::VecDeque::<(usize, Events)>::new();
+    // (how much of its recording's gone with the messages before)
+    let mut gone = 0;
+    let mut as_captioned = false;
+    // (and the loudest of that)
+    let mut most = 0f32;
     while let Some(frame) = frames.blocking_recv() {
         let frame = match frame {
             Decode::Route(next) => {
                 tx = next;
                 continue;
             }
+            Decode::Onward(next) => {
+                cuts.push_back((gone + audio.len(), next));
+                streaming::Input::Cut
+            }
             Decode::Frame(frame) => frame,
         };
-        if errors.is_closed() {
+        // (let go of, and no message waits for words: nobody's to hear the rest)
+        if errors.is_closed() && tx.is_closed() && cuts.iter().all(|(_, next)| next.is_closed()) {
             break;
         }
         let done = matches!(frame, Input::End);
         if !stream && let Input::Audio(chunk) = &frame {
             audio.extend_from_slice(chunk);
         }
+        let mut captioned = Vec::new();
         if let Some(decoder) = &mut captions {
-            if let Some(event) = decoder(frame)
-                && (stream || !done)
-            {
-                let _ = tx.send(event);
-            }
-            if stream || !done {
-                continue;
-            }
-        } else if !done {
-            // (an MLX input's own model writes its phrases whole: no other is loaded in its place for a caption)
-            if input.mlx() || input.transducer().is_some()
-                || audio.len() < preview_at + 16000 || !frames.is_empty()
-            {
-                continue;
-            }
-            preview_at = audio.len();
+            captioned = decoder(frame);
         }
-        let text = if done && input.mlx() {
-            if let Some(starting) = starting.take() {
-                mlx = starting.join().ok().flatten();
-            }
-            // (it said why as it failed)
-            let Some(mlx) = &mut mlx else { return Ok(()) };
-            match mlx.transcribe(input, &audio) {
-                Ok(text) => text,
-                // (stopped, or its files put in anew under it: started once more for the same phrase)
-                Err(first) => {
-                    eprintln!("dictation: {first:#}; starting MLX Audio again");
-                    *mlx = mlx::Service::start(errors)?;
-                    mlx.transcribe(input, &audio)?
+        if stream {
+            for event in captioned.into_iter().map(|c| c.event) {
+                let said = matches!(event, Event::Said(_));
+                let _ = tx.send(event);
+                if said && let Some((_, next)) = cuts.pop_front() {
+                    tx = next;
                 }
             }
-        } else {
-            if model.is_none() {
-                model = Some(local::asr(input)?);
+            continue;
+        }
+        // (None: its MLX model isn't there, and it said why as it failed)
+        let mut recognise = |audio: &[f32]| -> Result<Option<String>> {
+            if audio.is_empty() {
+                return Ok(Some(String::new()));
             }
-            let model = model.as_ref().unwrap();
-            audio
-                .chunks(16000 * 28)
-                .map(|s| local::recognize(model, s))
-                .collect::<Vec<_>>()
-                .join(" ")
+            let text = if input.mlx() {
+                if let Some(starting) = starting.take() {
+                    mlx = starting.join().ok().flatten();
+                }
+                let Some(mlx) = &mut mlx else { return Ok(None) };
+                match mlx.transcribe(input, audio) {
+                    Ok(text) => text,
+                    // (stopped, or its files put in anew under it: started once more for the same phrase)
+                    Err(first) => {
+                        eprintln!("dictation: {first:#}; starting MLX Audio again");
+                        *mlx = mlx::Service::start(errors)?;
+                        mlx.transcribe(input, audio)?
+                    }
+                }
+            } else {
+                if model.is_none() {
+                    model = Some(local::asr(input)?);
+                }
+                let model = model.as_ref().unwrap();
+                audio.chunks(16000 * 28).map(|s| local::recognize(model, s)).collect::<Vec<_>>().join(" ")
+            };
+            Ok(Some(if text.starts_with('[') { String::new() } else { text }))
         };
-        let text = if text.starts_with('[') {
-            String::new()
-        } else {
-            text
-        };
-        if done {
-            audio.clear();
-            preview_at = 0;
+        if captions.is_none() {
+            while let Some((cut, _)) = cuts.front() && (done || gone + audio.len() >= cut + AROUND) {
+                let (cut, next) = cuts.pop_front().unwrap();
+                // (from the recording's start as it is now: a press soon after another may be in what's gone)
+                let cut = cut.saturating_sub(gone);
+                most = most.max(loudest(&audio));
+                let rest = audio.split_off(quietest(&audio, cut.saturating_sub(1600)..cut + AROUND));
+                gone += audio.len();
+                let Some(text) = recognise(&audio)? else { return Ok(()) };
+                let _ = tx.send(Event::Said(text));
+                (audio, preview_at, tx) = (rest, 0, next);
+            }
+        }
+        // (its captions say which words are whose. A recording parted in a silence is recognised as ever; one that would be
+        // parted in running speech isn't, these models losing words at such an edge: its phrase is given as captioned)
+        let mut captioned = captioned.into_iter().peekable();
+        while !cuts.is_empty() && let Some(said) = captioned.next_if(|c| matches!(c.event, Event::Said(_))) {
+            let Event::Said(words) = said.event else { unreachable!() };
+            let (cut, next) = cuts.pop_front().unwrap();
+            // (from the recording's start as it is now: a press soon after another may be in what's gone)
+            let [last, word] = [said.last, said.next].map(|word| word.map(|at| at.saturating_sub(gone)));
+            let cut = cut.saturating_sub(gone);
+            // (nothing said before it: all of the recording's the next's)
+            if words.is_empty() {
+                let _ = tx.send(Event::Said(words));
+                tx = next;
+                continue;
+            }
+            let at = match word {
+                None if done => Some(audio.len()),
+                None => silence(&audio, cut.max(last.unwrap_or(0))..audio.len()).or(Some(audio.len())),
+                Some(word) => silence(&audio, cut.saturating_sub(4800).max(last.unwrap_or(0))..word + 1600),
+            };
+            as_captioned |= at.is_none();
+            most = most.max(loudest(&audio));
+            let rest = audio.split_off(at.or(word).unwrap_or(0).min(audio.len()));
+            gone += audio.len();
+            let text = if as_captioned { Some(words) } else { recognise(&audio)? };
+            let Some(text) = text else { return Ok(()) };
             let _ = tx.send(Event::Said(text));
-        } else if !text.is_empty() {
-            let _ = tx.send(Event::Partial(text));
+            (audio, preview_at, tx) = (rest, 0, next);
+        }
+        if done {
+            let text = match captioned.next().map(|c| c.event) {
+                Some(Event::Said(words)) if as_captioned => Some(words),
+                // (nothing said since the last: a recogniser given a silence makes words up)
+                _ if loudest(&audio) < most * QUIET => Some(String::new()),
+                _ => recognise(&audio)?,
+            };
+            let Some(text) = text else { return Ok(()) };
+            let _ = tx.send(Event::Said(text));
+            audio.clear();
+            (preview_at, gone, as_captioned, most) = (0, 0, false, 0.);
+        } else if !cuts.is_empty() {
+            // (its captions are of both messages till they're parted)
+        } else if captions.is_some() {
+            for event in captioned.map(|c| c.event) {
+                if matches!(event, Event::Partial(_)) {
+                    let _ = tx.send(event);
+                }
+            }
+        // (an MLX input's own model writes its phrases whole: no other is loaded in its place for a caption)
+        } else if !input.mlx() && input.transducer().is_none()
+            && audio.len() >= preview_at + 16000 && frames.is_empty()
+        {
+            preview_at = audio.len();
+            let text = recognise(&audio)?.unwrap_or_default();
+            if !text.is_empty() {
+                let _ = tx.send(Event::Partial(text));
+            }
         }
     }
     Ok(())
@@ -1025,7 +1146,8 @@ fn transcribe(
     loop {
         let command = match end.recv_timeout(Duration::from_millis(10)) {
             Ok(command) => Some(command),
-            Err(channel::RecvTimeoutError::Disconnected) => return Ok(()),
+            // (let go of, as by Escape: what's still being said may be a message's sent just before, so it's ended like Stop)
+            Err(channel::RecvTimeoutError::Disconnected) => Some(Capture::Stop),
             Err(_) => None,
         };
         // Bound this batch to what had already arrived at the route boundary.
@@ -1055,6 +1177,19 @@ fn transcribe(
                 }
             }
         }
+        if let Some(Capture::Onward(next)) = command {
+            let _ = tx.send(Event::Cut);
+            tx = next;
+            // (nothing said: what the detector's heard so far may be a word's beginning, which is the next message's)
+            let at = if speaking {
+                let _ = tx.send(Event::SpeechStarted);
+                Decode::Onward(tx.clone())
+            } else {
+                Decode::Route(tx.clone())
+            };
+            live.send(at).context("Recognition stopped")?;
+            continue;
+        }
         if command.is_some() || frames.is_closed() {
             if speaking {
                 live.send(Decode::Frame(streaming::Input::Audio(std::mem::take(&mut pending))))
@@ -1079,8 +1214,9 @@ fn transcribe(
     }
 }
 /// A recogniser with no microphone, for tests and scenes: it hears what it's told, and closes, decodes and routes
-/// phrases on `transcribe`'s own terms (a phrase ends after the detector's pause, or at once at a route or a stop,
-/// and its final words come `decode` later). Its captions run a word behind, as a streaming recogniser's do.
+/// phrases much as `transcribe` does (a phrase ends after the detector's pause, or at once at a route or a stop, and
+/// its final words come `decode` later; at a send, all said by then is the message's at once, where the real one hears on
+/// a moment to know: a_press_anywhere… is for that). Its captions run a word behind, as a streaming recogniser's do.
 pub struct Speaker(channel::Sender<Capture>, Arc<std::sync::atomic::AtomicBool>);
 
 impl Speaker {
@@ -1143,7 +1279,7 @@ impl Dictation {
                 if let Some(Capture::Said(mut words)) = command {
                     // (speaking again before the detector's pause is up: the same phrase, longer)
                     if let Some((said, _)) = &speaking {
-                        words = format!("{said} {words}");
+                        words = format!("{said} {words}").trim_start().to_owned();
                     }
                     if speaking.is_none() {
                         let _ = tx.send(Event::SpeechStarted);
@@ -1154,6 +1290,7 @@ impl Dictation {
                     speaking = Some((words, Instant::now()));
                     continue;
                 }
+                let spoken = speaking.is_some();
                 if command.is_some() {
                     let _ = tx.send(Event::Cut);
                 }
@@ -1166,6 +1303,14 @@ impl Dictation {
                 }
                 match command {
                     Some(Capture::Route(next)) => tx = next,
+                    Some(Capture::Onward(next)) => {
+                        tx = next;
+                        // (as the real one's: the same phrase, its next word the next message's)
+                        if spoken {
+                            let _ = tx.send(Event::SpeechStarted);
+                            speaking = Some((String::new(), Instant::now()));
+                        }
+                    }
                     Some(Capture::Stop) => return,
                     Some(Capture::Said(_)) | None => {}
                 }
@@ -1445,10 +1590,9 @@ fn a_message_whose_last_words_never_come_goes_with_what_was_heard() {
 fn a_send_refused_leaves_the_words_in_the_box() {
     for card in [false, true] {
         let (mut d, _tx) = recording(Dictation::gesture("words"));
-        if card { d.finish_and_send() } else { d.send() }
+        if card { d.send_from_card() } else { d.send() }
         assert_eq!(d.poll_editor("words"), SENT);
-        d.stayed();
-        assert_eq!(d.listening(), !card);
+        assert!(d.listening());
         assert_eq!(d.poll_editor("words"), None);
         assert_eq!(d.rendered(), "words");
     }
@@ -1581,21 +1725,29 @@ fn a_lost_key_up_never_leaves_space_swallowed() {
 }
 
 #[test]
-fn the_cards_send_ends_the_dictation_without_jumping_the_queue() {
+fn the_cards_send_goes_on_listening_and_never_jumps_the_queue() {
     let (mut d, tx) = recording(Dictation::gesture("Typed"));
+    let (control, rx) = channel::channel();
+    d.release = Some(control);
     tx.send(Event::SpeechStarted).unwrap();
     tx.send(Event::Said("first".into())).unwrap();
     tx.send(Event::SpeechStarted).unwrap();
     assert_eq!(d.poll_editor("Typed"), None);
     d.now = true;
-    d.finish_and_send();
+    d.send_from_card();
     assert_eq!(d.poll_editor("Typed first"), SENT);
     let mut slot = Some(d);
     let leaving = Dictation::leave(&mut slot, "Typed first", false).unwrap();
-    assert!(slot.is_none());
+    let mut d = slot.unwrap();
+    assert!(d.listening());
+    let Capture::Onward(next) = rx.try_recv().unwrap() else { panic!() };
+    // (the phrase in flight is the message's, what's said after it the box's)
     tx.send(Event::Said("last".into())).unwrap();
     drop(tx);
+    next.send(Event::Said("next".into())).unwrap();
     assert_eq!(settled(leaving), ("Typed first last".into(), None));
+    assert_eq!(d.poll_editor(""), None);
+    assert_eq!(d.rendered(), "next");
 }
 
 #[test]
@@ -1639,16 +1791,16 @@ fn stalled_or_failed_decoders_keep_the_best_draft() {
 }
 
 #[test]
-fn finish_and_send_respects_pause_and_draft_only_inputs() {
+fn the_cards_send_respects_pause_and_draft_only_inputs() {
     let (mut d, tx) = recording(Dictation::hands_free(""));
     tx.send(Event::Said("ready".into())).unwrap();
     assert_eq!(d.poll_editor(""), None);
     d.toggle_mute();
-    d.finish_and_send();
+    d.send_from_card();
     assert_eq!(d.poll_editor("ready"), SENT);
 
     let (mut d, tx) = recording(Dictation::input_only("feedback", true));
-    d.finish_and_send();
+    d.send_from_card();
     drop(tx);
     assert_eq!(d.poll_editor("feedback"), Some(Ok(SpaceAction::Draft("feedback".into()))));
 }
@@ -2083,6 +2235,148 @@ fn pause_suppresses_hands_free_sends_and_survives_switches() {
     assert_eq!(d.poll_editor("other"), None);
     waited(&mut d);
     assert_eq!(d.poll_editor("other words"), SENT);
+}
+
+/// Escape right after a send, the last word only just said: the message has it all the same.
+#[test]
+#[ignore = "requires Silero, NeMo streaming and a wave in BAUDE_TEST_SPEECH"]
+fn let_go_of_right_after_a_send_the_message_has_its_words() {
+    let wave = sherpa_onnx::Wave::read(&std::env::var("BAUDE_TEST_SPEECH").unwrap()).unwrap();
+    // (to where its speech ends)
+    let end = loudness(wave.samples()).collect::<Vec<_>>().iter().rposition(|l| *l > 0.01).unwrap() * 320;
+    let run = |sent: bool| {
+        let (mic, frames) = mpsc::channel(4096);
+        let (control, commands) = channel::channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (errors, failures) = mpsc::unbounded_channel();
+        let worker = std::thread::spawn(move || transcribe(picker::Input::Streaming, commands, tx, &errors, frames).unwrap());
+        for chunk in wave.samples()[..end].chunks(320) {
+            mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
+        }
+        if sent {
+            let (next, going_on) = mpsc::unbounded_channel();
+            control.send(Capture::Onward(next)).unwrap();
+            drop((going_on, failures));
+        } else {
+            control.send(Capture::Stop).unwrap();
+        }
+        drop(control);
+        let mut said = Vec::new();
+        while let Some(event) = events.blocking_recv() {
+            if let Event::Said(words) = event { said.push(words) }
+        }
+        worker.join().unwrap();
+        said.join(" ")
+    };
+    let whole = run(false);
+    eprintln!("{whole}");
+    assert!(whole.split(' ').count() > 5);
+    assert_eq!(run(true), whole);
+}
+
+/// Speech cut in two by a press at every tenth of a second or so of it, through the real recogniser: every word in one
+/// message or the other, none in both. BAUDE_TEST_SPEECH: a 16 kHz mono wave (macOS: say -o speech.wav
+/// --data-format=LEI16@16000 "…", which plays nothing).
+#[test]
+#[ignore = "requires Silero, NeMo streaming and a wave in BAUDE_TEST_SPEECH"]
+fn a_press_anywhere_in_speech_loses_and_doubles_no_word() {
+    let input = match std::env::var("BAUDE_TEST_INPUT").as_deref() {
+        Ok("whisper") => picker::Input::Whisper,
+        Ok("whisper-mlx") => picker::Input::WhisperMlx,
+        _ => picker::Input::Streaming,
+    };
+    let wave = sherpa_onnx::Wave::read(&std::env::var("BAUDE_TEST_SPEECH").unwrap()).unwrap();
+    assert_eq!(wave.sample_rate(), 16000);
+    let mut samples = wave.samples().to_vec();
+    samples.extend([0.; 16000]);
+    let words = |said: &[String]| -> Vec<String> {
+        said.join(" ").to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    };
+    // What each message is given, pressed that many samples in (none: one message, the whole of it).
+    let run = |presses: &[usize]| -> Vec<Vec<String>> {
+        let (mic, frames) = mpsc::channel(4096);
+        let (control, commands) = channel::channel();
+        let (tx, first) = mpsc::unbounded_channel();
+        let (errors, _failures) = mpsc::unbounded_channel();
+        let worker = std::thread::spawn(move || transcribe(input, commands, tx, &errors, frames).unwrap());
+        // (as a microphone goes on: a frame at a time)
+        let speak = |samples: &[f32]| {
+            for chunk in samples.chunks(320) {
+                mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect()).unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut messages = vec![(first, Vec::new())];
+        let mut from = 0;
+        for &at in presses {
+            let at = at.min(samples.len());
+            speak(&samples[from..at]);
+            from = at;
+            let (next, events) = mpsc::unbounded_channel();
+            control.send(Capture::Onward(next)).unwrap();
+            // (the press taken before any sound after it)
+            let (before, said) = messages.last_mut().unwrap();
+            while let Some(event) = before.blocking_recv() {
+                match event {
+                    Event::Said(words) => said.push(words),
+                    Event::Cut => break,
+                    _ => {}
+                }
+            }
+            messages.push((events, Vec::new()));
+        }
+        speak(&samples[from..]);
+        control.send(Capture::Stop).unwrap();
+        let given = messages.into_iter().map(|(mut events, mut said)| {
+            while let Some(event) = events.blocking_recv() {
+                if let Event::Said(words) = event { said.push(words) }
+            }
+            words(&said)
+        }).collect();
+        worker.join().unwrap();
+        given
+    };
+    // (BAUDE_TEST_TWICE: pressed again so many samples later)
+    let twice = std::env::var("BAUDE_TEST_TWICE").ok().and_then(|n| n.parse::<usize>().ok());
+    let whole = run(&[]).remove(0);
+    eprintln!("whole: {}", whole.join(" "));
+    let every = std::env::var("BAUDE_TEST_EVERY").ok().and_then(|n| n.parse().ok()).unwrap_or(1760);
+    let presses: Vec<usize> = (1600..samples.len() - 16000).step_by(every).collect();
+    let results = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for part in 0..2 {
+            let (presses, results, run) = (&presses, &results, &run);
+            scope.spawn(move || {
+                for at in presses.iter().skip(part).step_by(2) {
+                    let got = run(&[Some(*at), twice.map(|t| at + t)].into_iter().flatten().collect::<Vec<_>>());
+                    results.lock().unwrap().push((*at, got));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort();
+    let (mut lost, mut doubled, mut other, mut whole_presses) = (0, 0, 0, 0);
+    for (at, given) in &results {
+        let both = given.concat();
+        let count = |list: &[String], word: &str| list.iter().filter(|w| *w == word).count();
+        let mut seen: Vec<&String> = whole.iter().chain(&both).collect();
+        seen.sort();
+        seen.dedup();
+        let (mut l, mut d, mut o) = (Vec::new(), Vec::new(), Vec::new());
+        for word in seen {
+            let (had, has) = (count(&whole, word), count(&both, word));
+            if has < had { l.push(word.as_str()) } else if had == 0 { o.push(word.as_str()) } else if has > had { d.push(word.as_str()) }
+        }
+        (lost, doubled, other) = (lost + l.len(), doubled + d.len(), other + o.len());
+        whole_presses += usize::from(both == whole);
+        if both != whole || std::env::var_os("BAUDE_TEST_ALL").is_some() {
+            let given: Vec<_> = given.iter().map(|w| w.join(" ")).collect();
+            eprintln!("{:.2}s: {}  lost {l:?} doubled {d:?} other {o:?}", *at as f32 / 16000., given.join(" | "));
+        }
+    }
+    eprintln!("{} presses: {whole_presses} whole; {lost} words lost, {doubled} doubled, {other} misheard, of {} each", results.len(), whole.len());
+    assert_eq!((lost, doubled), (0, 0));
 }
 
 /// Dictates a recording (BAUDE_VOICE_TEST_PCM, as Dictation::hear takes) with the real models, no microphone.

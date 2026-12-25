@@ -3,6 +3,7 @@
 //! requests, and plays one scripted turn per user message:
 //! - FAKE_ANSWERS ({words in the message: the answer}) answers as a scene wants;
 //! - FAKE_CLAUDE_REJECTED says each turn's rate_limit_event rejected (a usage limit refused it);
+//! - a side question gets a short answer, FAKE_SIDE_S after it's asked (0);
 //! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile; a step's command
 //!   asked to the background (background_tasks) goes there, a background task till the turn ends;
 //! - "QUESTION" asks AskUserQuestion;
@@ -762,7 +763,10 @@ fn main() {
         // (what was asked, not what the app told it with it: Meta's index names every chat)
         let text = text.split("\n\n<app_index>").next().unwrap_or_default().to_owned();
         if has("--no-session-persistence") {
-            // (a side question: a short answer, no tools)
+            // (a side question: a short answer, no tools, FAKE_SIDE_S after it's asked)
+            if let Some(wait) = env::var("FAKE_SIDE_S").ok().and_then(|v| v.parse().ok()) {
+                std::thread::sleep(Duration::from_secs_f64(wait));
+            }
             let question = text.rsplit("\n\n").next().unwrap_or_default().to_owned();
             let from = match (has("--fork-session"), arg("--resume")) {
                 (true, Some(r)) => format!("forked from {r}"),

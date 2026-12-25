@@ -49,6 +49,7 @@ import org.robolectric.annotation.Config
 class ChatBoxTest {
     private lateinit var activity: ComponentActivity
     private lateinit var chat: Chat
+    private val id = "beds${++made}" // (this test's alone: where a chat was left is kept from one to the next)
     private val screen get() = activity.window.decorView
 
     @Before fun up() {
@@ -58,8 +59,8 @@ class ChatBoxTest {
         Settings.load(activity)
         Queue.loadDrafts(activity.filesDir)
         FixtureConnection.up(activity, Host(id = "h1", name = "studio", user = "dev", address = "studio.example"))
-        Mesh.sessions["h1"] = listOf(Msg.Session(id = "beds", title = "Beds", cwd = "/garden", state = "idle"))
-        chat = Chat("h1", "beds") // (no other test's: its place is kept)
+        Mesh.sessions["h1"] = listOf(Msg.Session(id = id, title = "Beds", cwd = "/garden", state = "idle"))
+        chat = Chat("h1", id)
     }
 
     @After fun down() {
@@ -234,10 +235,10 @@ class ChatBoxTest {
         stepped()
         shown.remove(2)
         stepped()
-        ChatPlaces.keep("h1/beds", LazyListState(), true) // (what the other left, gone: only its own can be there now)
+        ChatPlaces.keep("h1/$id", LazyListState(), true) // (what the other left, gone: only its own can be there now)
         shown.remove(1)
         stepped()
-        assertTrue("kept as it went", ChatPlaces.left("h1/beds") != null)
+        assertTrue("kept as it went", ChatPlaces.left("h1/$id") != null)
     }
 
     /** A chat opened by a listing from before its turn: its call was taken for cut short, and goes on. */
@@ -271,5 +272,9 @@ class ChatBoxTest {
         settle(chat.calls, "stopped")
         listed(chat.calls, chat.lines, working = true)
         assertEquals("one in the background isn't taken for one running", "interrupted", state("behind"))
+    }
+
+    private companion object {
+        var made = 0
     }
 }

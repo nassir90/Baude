@@ -48,6 +48,7 @@ impl Shell {
         self.area.overlays.push(Overlay::Settings);
         self.begin_settings();
         self.area.pages.page = Page::of(page.unwrap_or_default());
+        self.area.pages.show_voice = false;
         self.page_shown(window, cx);
         self.tick_area(cx);
         // (Settings → Theme's list: the themes this machine's host keeps)
@@ -66,6 +67,14 @@ impl Shell {
             );
         }
         cx.notify();
+    }
+
+    /// Settings at Dependencies, scrolled to Voice.
+    pub(super) fn open_voice_dependencies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (open already, it's gone to, never closed)
+        self.area.overlays.clear();
+        self.open_settings(Some("dependencies"), window, cx);
+        self.area.pages.show_voice = true;
     }
 
     pub(super) fn save_group_filter(&mut self) {
@@ -171,6 +180,9 @@ impl Shell {
                 self.area.settings_scroll.set_offset(gpui::point(gpui::px(0.), -end));
             }
             window.request_animation_frame();
+        }
+        if let Some(at) = self.area.pages.voice_at.take() {
+            self.area.settings_scroll.scroll_to_top_of_item(at);
         }
         let page = kit::column()
             .id("settings-page")

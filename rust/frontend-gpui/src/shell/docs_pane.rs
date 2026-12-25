@@ -106,11 +106,12 @@ pub struct DocsPane {
     empty: frontend_gpui::page_looks::EmptyLinks,
     /// The page's text changed other than by typing here: the box given it at the next draw (it wants the window).
     editor_stale: bool,
-    /// The page the box shows (its notebook's host and session, its name), and its Markdown as the core last had it.
+    /// The page the box shows: its notebook's host and session, its name.
     given: Option<(DocsTarget, String)>,
+    /// Its Markdown as the box and the core last had it alike.
     given_text: String,
-    /// Written in while the page was being saved: handed to the core once it has been.
-    held: bool,
+    /// The number its pages not saved yet are kept on this computer under.
+    keeper: u64,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -126,8 +127,16 @@ pub struct DocsPane {
     pub glass: Option<(Hsla, f32)>,
     /// What the scenes ask of it (pages, pick:PAGE, crumb-menu:N), each done once its data's in.
     scene: Vec<String>,
+    /// One of them is waiting its moment: the next is after it.
+    scene_waits: bool,
     focus: FocusHandle,
 }
+
+/// Panes whose window's closed, with something in them their host hasn't taken yet.
+#[derive(Default)]
+struct Closed(Vec<gpui::Entity<DocsPane>>);
+
+impl gpui::Global for Closed {}
 
 impl DocsPane {
     /// Its text drawn at body (the chat's size at its zoom): drawn again when that's changed.
@@ -163,8 +172,40 @@ impl DocsPane {
         runtime: Arc<tokio::runtime::Runtime>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut pane = Self::of(DocsView::new(), client_core::docs::fresh(), network, runtime, cx);
+        // (what an app before quit with unsaved)
+        let pages = client_core::unsaved_pages::take(pane.keeper);
+        if !pages.is_empty() {
+            pane.core.resume(pages, Instant::now());
+            pane.arm(cx);
+        }
+        // (its window closed, the app still running: what isn't saved yet is till it is)
+        cx.on_release(|pane, cx| {
+            let core = std::mem::take(&mut pane.core);
+            if core.unsaved().is_empty() {
+                return;
+            }
+            let (network, runtime, keeper) = (pane.network.clone(), pane.runtime.clone(), pane.keeper);
+            let rest = cx.new(|cx| {
+                let mut rest = Self::of(core, keeper, network, runtime, cx);
+                rest.stop(cx);
+                rest
+            });
+            cx.default_global::<Closed>().0.push(rest);
+        })
+        .detach();
+        pane
+    }
+
+    fn of(
+        core: DocsView,
+        keeper: u64,
+        network: Network,
+        runtime: Arc<tokio::runtime::Runtime>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            core: DocsView::new(),
+            core,
             network,
             runtime,
             // (its text at the chat's size, at its zoom: set_body)
@@ -177,7 +218,7 @@ impl DocsPane {
             editor_stale: false,
             given: None,
             given_text: String::new(),
-            held: false,
+            keeper,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -191,6 +232,7 @@ impl DocsPane {
             full_width: true,
             glass: None,
             scene: Vec::new(),
+            scene_waits: false,
             focus: cx.focus_handle(),
         }
     }
@@ -203,6 +245,7 @@ impl DocsPane {
                 .read(|app| client_core::side_panel::memory::alive(app, &t.host));
             self.core.set_alive(alive);
         }
+        self.take_written(cx);
         let asks = self.core.show(target);
         self.send(asks, cx);
         self.after(cx);
@@ -210,12 +253,17 @@ impl DocsPane {
 
     /// Read again, its host's reach looked at again (the page opened once more).
     pub fn recheck(&mut self, cx: &mut Context<Self>) {
+        self.look();
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Whether its host's reached now.
+    fn look(&mut self) {
         if let Some(host) = self.core.target().map(|t| t.host.clone()) {
             let alive = self.network.read(|app| client_core::side_panel::memory::alive(app, &host));
             self.core.set_alive(alive);
         }
-        self.refresh(cx);
-        cx.notify();
     }
 
     /// Read again (its agent's turn ended: it may have written in it).
@@ -260,8 +308,12 @@ impl DocsPane {
 
     /// What's written saved now (the window closing).
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.take_written(cx);
         let asks = self.core.stop();
+        // (a save's reply may not come before the app's gone, or say it wasn't taken: the next run looks)
+        client_core::unsaved_pages::keep(self.keeper, self.core.unsaved());
         self.send(asks, cx);
+        self.arm(cx);
     }
 
     fn pages_drawn(&self, now: Instant) -> f32 {
@@ -301,11 +353,18 @@ impl DocsPane {
         if self.core.take_reload() {
             self.editor_stale = true;
         }
-        if let Some(toast) = self.core.take_toasts().pop() {
-            self.say(toast, cx);
+        let toasts = self.core.take_toasts();
+        if !toasts.is_empty() {
+            self.say(toasts.join("\n"), cx);
         }
+        let unsaved = self.core.unsaved();
+        if unsaved.is_empty() && cx.has_global::<Closed>() {
+            let me = cx.entity_id();
+            cx.defer(move |cx| cx.default_global::<Closed>().0.retain(|pane| pane.entity_id() != me));
+        }
+        client_core::unsaved_pages::keep(self.keeper, unsaved);
         self.arm(cx);
-        if self.core.listed() && self.core.sensitive && !self.scene.is_empty() {
+        if self.core.listed() && (self.core.sensitive || self.core.saving()) && !self.scene.is_empty() && !self.scene_waits {
             let ask = self.scene.remove(0);
             if let Some(rest) = ask.strip_prefix("hold:") {
                 // (hold:accept:0.5: Accept held halfway, once there are changes to decide)
@@ -341,11 +400,13 @@ impl DocsPane {
     /// The scenes' decide:accept, decide:reject (:all: every one), step:N and type:LINE:TEXT (written at a line's end as
     /// a hand would, the box focused), done a moment after the page is drawn with its changes.
     fn scene_changes(&mut self, ask: String, cx: &mut Context<Self>) {
+        self.scene_waits = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
             let Some(window) = cx.update(|cx| cx.windows().first().copied()) else { return };
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |pane, cx| {
+                    pane.scene_waits = false;
                     if let Some(which) = ask.strip_prefix("decide:") {
                         pane.decide(which.starts_with("accept"), which.ends_with(":all"), cx);
                     } else if let Some(n) = ask.strip_prefix("step:") {
@@ -403,6 +464,7 @@ impl DocsPane {
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |pane, cx| {
+                pane.look();
                 let asks = pane.core.tick(Instant::now());
                 pane.send(asks, cx);
                 pane.after(cx);
@@ -412,6 +474,7 @@ impl DocsPane {
 
     fn pick(&mut self, page: String, cx: &mut Context<Self>) {
         self.menu = None;
+        self.take_written(cx);
         let asks = self.core.pick(&page);
         self.send(asks, cx);
         self.after(cx);
@@ -442,6 +505,7 @@ impl DocsPane {
     }
 
     fn decide(&mut self, accept: bool, all: bool, cx: &mut Context<Self>) {
+        self.take_written(cx);
         let asks = self.core.decide(accept, all, Instant::now());
         self.send(asks, cx);
         self.after(cx);
@@ -497,12 +561,14 @@ impl DocsPane {
         let row = |at: usize| tracked.kept[..at.min(tracked.kept.len())].matches('\n').count();
         let last = row(tracked.kept.len());
         let change = |(i, p): (usize, &page::Proposal)| {
+            // (one with no passage left, what it takes away or hangs from deleted: under the line before)
+            let before = tracked.placed(i).filter(|_| p.old.is_empty()).map(|at| row(at).saturating_sub(1));
             let rows = tracked.placed(i).filter(|_| !p.old.is_empty()).map(|at| {
                 row(at)..row(at + p.old.trim_end_matches('\n').len()) + 1
             });
             let green = if p.adds() { p.green() } else { p.new.as_str() };
             Waiting {
-                under: rows.as_ref().map_or(last, |r| r.end - 1),
+                under: rows.as_ref().map_or(before.unwrap_or(last), |r| r.end - 1),
                 struck: rows.filter(|_| !p.adds()),
                 green: (!green.is_empty()).then(|| green.strip_suffix('\n').unwrap_or(green).to_owned()),
                 current: current == Some(i),
@@ -511,7 +577,12 @@ impl DocsPane {
         tracked.proposals.iter().enumerate().map(change).collect()
     }
 
-    /// Whether the page may be written in now (while it's saved too: what's written then is held till it has been).
+    /// The page shown: its notebook, its name.
+    fn shown(&self) -> Option<(DocsTarget, String)> {
+        self.core.target().map(|t| (t.clone(), self.core.shown_page().to_owned()))
+    }
+
+    /// Whether the page may be written in now (while it's being saved too).
     fn can_write(&self) -> bool {
         self.core.editable && (self.core.sensitive || self.core.saving())
     }
@@ -519,31 +590,22 @@ impl DocsPane {
     /// The page's box, made as it's first drawn, and given what the core has whenever that's changed other than by
     /// typing here, typed in or not: the core reads nothing over what's written and not saved yet.
     fn editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<gpui_kit::input::InputState> {
-        let page = self.core.target().map(|t| (t.clone(), self.core.shown_page().to_owned()));
+        let page = self.shown();
         let Some(editor) = self.editor.clone() else {
             let kept = self.core.tracked().kept.clone();
             let rows = self.struck.clone();
             let struck = std::rc::Rc::new(move |text: &str| page_editor::row_bytes(text, &rows.borrow()));
             let editor =
                 page_editor::new_input_changed(&kept, &self.scroll, struck, page_editor::struck, self.empty.clone(), window, cx);
-            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, input, _, cx| {
-                if this.core.sensitive {
-                    this.take_written(input, cx);
-                } else {
-                    this.held = true;
-                }
+            self._editor_sub = Some(page_editor::watch(&editor, window, cx, |this: &mut Self, _, _, cx| {
+                this.take_written(cx);
             }));
-            (self.editor_stale, self.held) = (false, false);
+            self.editor_stale = false;
             (self.given, self.given_text) = (page, kept);
             self.editor = Some(editor.clone());
             return editor;
         };
         let same = page == self.given;
-        // (written in while the page was being saved, and it was saved as it was: that's the page now)
-        if self.core.sensitive && std::mem::take(&mut self.held) && same && self.core.tracked().kept == self.given_text {
-            self.take_written(&editor, cx);
-            self.editor_stale = false;
-        }
         if std::mem::take(&mut self.editor_stale) || !same {
             let kept = self.core.tracked().kept.clone();
             if same {
@@ -557,12 +619,26 @@ impl DocsPane {
         editor
     }
 
-    /// What's written in the box taken into the page, and saved a moment after.
-    fn take_written(&mut self, editor: &gpui::Entity<gpui_kit::input::InputState>, cx: &mut Context<Self>) {
-        let text = page_editor::written_over(&self.core.tracked().kept, &editor.read(cx).value());
+    /// What's written in the box taken into the page it shows, and saved a moment after. Before the page is another too:
+    /// what was typed right before that is this one's, never the next's.
+    fn take_written(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone().filter(|_| self.shown() == self.given) else { return };
+        let kept = &self.core.tracked().kept;
+        let mut text = page_editor::written_over(&self.given_text, &editor.read(cx).value());
+        if text == self.given_text {
+            return;
+        }
+        let was = std::mem::replace(&mut self.given_text, text.clone());
+        // (it's been read again since, not drawn yet: what's typed goes into that)
+        if self.editor_stale {
+            text = page::merge_over(&was, &text, kept);
+        }
         if text != self.core.tracked().kept {
             self.core.typed(&text, Instant::now());
-            self.given_text = text;
+            // (not taken, the page just locked: looked at again when it isn't)
+            if self.core.tracked().kept != text {
+                self.given_text = was;
+            }
             self.arm(cx);
         }
     }
@@ -1178,4 +1254,56 @@ fn diff_bg(kind: &str, alpha: f32) -> Hsla {
     let mut c: Hsla = rgba(u32::from_be_bytes([r, g, b, 0xff])).into();
     c.a = alpha;
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pane whose window's closed with something in it its host doesn't have: tried till it has, and in the file for
+    /// the next run meanwhile; one with nothing is just gone.
+    #[gpui::test]
+    fn whats_unsaved_outlasts_its_window(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        // (the file the unsaved are kept in: here, never the person's)
+        unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let _inside = runtime.enter();
+        let options = client_core::network::NetworkOptions { home: Some(home.path().to_owned()), ..Default::default() };
+        let network = Network::start(options).unwrap();
+        let kept = || {
+            let files = std::fs::read_dir(home.path().join("baude")).into_iter().flatten().flatten().map(|f| f.path());
+            files.filter(|f| f.extension().is_some_and(|e| e == "json")).map(|f| std::fs::read_to_string(f).unwrap()).collect::<String>()
+        };
+        let unsaved = serde_json::json!([{
+            "host": "h", "session": "s", "page": "Notes", "text": "a typed\n", "seen": "a typed\n",
+            "base_text": "a\n", "base_seen": "a\n", "mtime": null, "revision": "1",
+        }]);
+        for (pages, stays) in [(unsaved, 1), (serde_json::json!([]), 0)] {
+            cx.update(|cx| cx.default_global::<Closed>().0.clear());
+            let pane = cx.new(|cx| {
+                let mut pane = DocsPane::new(network.clone(), runtime.clone(), cx);
+                pane.core.resume(serde_json::from_value(pages).unwrap(), Instant::now());
+                pane
+            });
+            cx.update(|_| drop(pane));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let closed = cx.default_global::<Closed>().0.clone();
+                assert_eq!(closed.len(), stays);
+                assert!(closed.iter().all(|pane| pane.read(cx).save_task.is_some()), "tried again");
+            });
+            assert_eq!(kept().contains("a typed"), stays == 1);
+            // (saved: let go of, and out of the file)
+            if let Some(pane) = cx.update(|cx| cx.default_global::<Closed>().0.first().cloned()) {
+                pane.update(cx, |pane, cx| {
+                    pane.core = DocsView::new();
+                    pane.after(cx);
+                });
+                drop(pane);
+                cx.run_until_parked();
+                assert!(cx.update(|cx| cx.default_global::<Closed>().0.is_empty()) && kept().is_empty());
+            }
+        }
+    }
 }

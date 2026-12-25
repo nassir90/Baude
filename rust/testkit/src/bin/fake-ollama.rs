@@ -1,10 +1,10 @@
-//! A stand-in for Ollama, for the scenes: it lists the models it's given and answers a chat on them, by a tool call
+//! A stand-in for Ollama (and an OpenAI-compatible server), for the scenes: it lists the models it's given and answers a chat on them, by a tool call
 //! where it's told to.
 //!
 //!   fake-ollama PORT NAME[=DIGEST]... [--call WORDS TOOL ARGUMENTS] [--log FILE]
 //!
 //! --call: a message holding WORDS is answered with a call of the tool whose name ends with TOOL, then by what came of
-//! it. --log: every chat asked of it, a line of JSON each.
+//! it; as many as are given, and all that match are called at once. --log: every chat asked of it, a line of JSON each.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -14,18 +14,18 @@ use serde_json::{Value, json};
 
 struct Setup {
     models: Vec<(String, String)>,
-    call: Option<[String; 3]>,
+    calls: Vec<[String; 3]>,
     log: Option<String>,
 }
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let port: u16 = args.next().and_then(|p| p.parse().ok()).expect("fake-ollama PORT NAME...");
-    let mut setup = Setup { models: Vec::new(), call: None, log: None };
+    let mut setup = Setup { models: Vec::new(), calls: Vec::new(), log: None };
     while let Some(arg) = args.next() {
         let mut next = || args.next().expect("an argument after it");
         match arg.as_str() {
-            "--call" => setup.call = Some([next(), next(), next()]),
+            "--call" => setup.calls.push([next(), next(), next()]),
             "--log" => setup.log = Some(next()),
             name => {
                 let (name, digest) = name.split_once('=').unwrap_or((name, name));
@@ -74,6 +74,10 @@ fn answer(setup: &Setup, mut stream: TcpStream) -> std::io::Result<()> {
             let listed = |(name, digest): &(String, String)| json!({"name": name, "model": name, "digest": digest, "size": 1});
             ("application/json", json!({"models": setup.models.iter().map(listed).collect::<Vec<_>>()}).to_string())
         }
+        "/v1/models" => {
+            let listed: Vec<Value> = setup.models.iter().map(|(name, _)| json!({"id": name, "context_length": 32768})).collect();
+            ("application/json", json!({"object": "list", "data": listed}).to_string())
+        }
         "/api/version" => ("application/json", json!({"version": "0.13.0"}).to_string()),
         _ => ("application/json", json!({"models": []}).to_string()),
     };
@@ -94,19 +98,25 @@ fn chat(setup: &Setup, asked: &Value) -> String {
     {
         let _ = writeln!(file, "{asked}");
     }
-    let last = asked["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+    let said_so_far = asked["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let last = said_so_far.last().cloned().unwrap_or_default();
     let text = said(&last);
-    let tool = setup.call.as_ref().filter(|[words, ..]| last["role"] == "user" && text.contains(words.as_str())).and_then(|call| {
-        let named = asked["tools"].as_array()?.iter().filter_map(|t| t["function"]["name"].as_str());
-        Some((named.into_iter().find(|n| n.ends_with(call[1].as_str()))?, &call[2]))
-    });
-    let (delta, end) = match tool {
-        Some((name, arguments)) => (
-            json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": name, "arguments": arguments}}]}),
-            "tool_calls",
-        ),
-        None if last["role"] == "tool" => (json!({"content": text}), "stop"),
-        None => (json!({"content": format!("Answered by {}.", asked["model"].as_str().unwrap_or("a model"))}), "stop"),
+    let named: Vec<&str> = asked["tools"].as_array().into_iter().flatten().filter_map(|t| t["function"]["name"].as_str()).collect();
+    let tools: Vec<Value> = setup.calls.iter()
+        .filter(|[words, ..]| last["role"] == "user" && text.contains(words.as_str()))
+        .filter_map(|[_, tool, arguments]| Some((named.iter().find(|n| n.ends_with(tool.as_str()))?, arguments)))
+        .enumerate()
+        .map(|(i, (name, arguments))| {
+            json!({"index": i, "id": format!("call_{}", i + 1), "type": "function", "function": {"name": name, "arguments": arguments}})
+        })
+        .collect();
+    let (delta, end) = if !tools.is_empty() {
+        (json!({"tool_calls": tools}), "tool_calls")
+    } else if last["role"] == "tool" {
+        let results = said_so_far.iter().rev().take_while(|m| m["role"] == "tool").map(said).collect::<Vec<_>>();
+        (json!({"content": results.into_iter().rev().collect::<Vec<_>>().join("\n\n")}), "stop")
+    } else {
+        (json!({"content": format!("Answered by {}.", asked["model"].as_str().unwrap_or("a model"))}), "stop")
     };
     let chunk = |delta: Value, end: Value| {
         json!({"id": "chat_1", "object": "chat.completion.chunk", "created": 1, "model": asked["model"],

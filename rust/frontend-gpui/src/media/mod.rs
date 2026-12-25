@@ -264,6 +264,15 @@ pub(crate) mod tests {
         !asked.iter().any(|at| *at > AHEAD && (*at as f64) < size as f64 * to)
     }
 
+    /// What needs more of a film than it's ever given (only_ends) fails, not waits for good.
+    fn fails_late(runtime: &tokio::runtime::Runtime, stream: &Stream) {
+        let late = stream.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            late.close();
+        });
+    }
+
     /// Its first frame and how long it is come of its start and its index at its end alone: it's made though nothing
     /// between ever comes. (Not told by how many parts were asked for: the system's player reads on till it's stopped,
     /// further on a busy machine.)
@@ -273,12 +282,7 @@ pub(crate) mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let stream = runtime.block_on(Stream::peek(film, Path::new("/there/film.mp4"), "Desk")).unwrap();
         assert!(stream.size() > 10 * (START + END));
-        // (one that needs more of it fails here, not waits for good)
-        let late = stream.clone();
-        runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(120)).await;
-            late.close();
-        });
+        fails_late(&runtime, &stream);
         let made = super::film(&Media::There(stream.clone()), 48).unwrap();
         stream.close();
         assert_eq!((made.size.0 as f32 / made.size.1 as f32 * 10.).round(), (160f32 / 96. * 10.).round());
@@ -288,17 +292,15 @@ pub(crate) mod tests {
         assert!(super::film(&Media::There(stream), 48).is_err());
     }
 
-    /// The system's own player opens a host's film by its start and its index, wherever that is.
+    /// The system's own player opens a host's film by its start and its index, wherever that is: it's opened though
+    /// nothing between ever comes. (Not told by what it asked for: it reads on, as far as it gets till it's stopped.)
     #[cfg(target_os = "macos")]
     #[test]
     fn a_far_film_is_opened_by_its_ends() {
-        let film = film();
-        let asked = Arc::clone(&film.asked);
-        let (_runtime, stream) = far(film);
-        let size = stream.size();
+        let (runtime, stream) = far(Far { only_ends: true, ..film() });
+        fails_late(&runtime, &stream);
         if let Err(why) = video::open(&Media::There(stream)) {
             panic!("{why}");
         }
-        assert!(untouched(&asked.lock().unwrap(), size, 0.99), "{:?} of {size}", asked.lock().unwrap());
     }
 }

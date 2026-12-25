@@ -100,16 +100,28 @@ struct Link {
 
 /// How a message goes among its tunnel's: a host's listing of its chats, sent as they change, in place of one before it
 /// (each says all there is), and a part of one after what's been asked for. (Not a subscribe's answer, which has its
-/// req, nor the host's Info alone.)
+/// req, nor the host's Info alone. Nor the first part: a change passing it would come before there's a list, and the
+/// host's Info in it take the place of a newer one.)
 fn goes(msg: &Msg) -> Goes {
     if msg.get("op").is_none_or(|op| op != "sessions") || !msg.get("req").is_none_or(Value::is_null) {
         return Goes::Next;
     }
     match (msg.get("sessions"), msg.get("more")) {
-        (_, Some(Value::Bool(_))) => Goes::Later,
+        (_, Some(Value::Bool(_))) if !msg.contains_key("server") => Goes::Later,
         (Some(Value::Array(_)), _) => Goes::Listing,
         _ => Goes::Next,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_listings_first_part_keeps_its_place_and_the_others_can_wait() {
+    let goes = |msg: Value| goes(&serde_json::from_value(msg).unwrap());
+    assert_eq!(goes(serde_json::json!({"op": "sessions", "more": true, "changed": [], "server": {"id": "h"}})), Goes::Next);
+    assert_eq!(goes(serde_json::json!({"op": "sessions", "more": false, "changed": []})), Goes::Later);
+    assert_eq!(goes(serde_json::json!({"op": "sessions", "changed": []})), Goes::Next);
+    assert_eq!(goes(serde_json::json!({"op": "sessions", "sessions": []})), Goes::Listing);
+    assert_eq!(goes(serde_json::json!({"op": "sessions", "req": 1, "sessions": []})), Goes::Next);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -177,14 +177,20 @@ impl LinkOut {
         self.drained.notify_waiters();
     }
 
-    /// Waits till tunnel has room for more.
+    /// Waits till tunnel has room for more. (The parts of a listing not begun take none: what's behind them where they
+    /// come from is to go ahead of them.)
     pub async fn room(&self, tunnel: u64) {
         loop {
             let drained = self.drained.notified();
             tokio::pin!(drained);
             drained.as_mut().enable();
-            if self.queues.lock().unwrap().sizes.get(&tunnel).is_none_or(|size| *size < FULL) {
-                return;
+            {
+                let q = self.queues.lock().unwrap();
+                let waits = |g: &&Going| g.goes == Goes::Later && g.sent == 0;
+                let later: usize = q.tunnels.get(&tunnel).into_iter().flatten().filter(waits).map(|g| g.line.len()).sum();
+                if q.sizes.get(&tunnel).is_none_or(|size| size.saturating_sub(later) < FULL) {
+                    return;
+                }
             }
             drained.await;
         }
@@ -503,6 +509,10 @@ mod tests {
         out.push(1, "x".repeat(FULL + 1), Goes::Next);
         assert!(timeout(Duration::from_millis(50), out.room(1)).await.is_err());
         out.room(2).await;
+        // (the parts of a listing can all wait here: what's asked for is to pass them)
+        out.push(3, "x".repeat(FULL + 1), Goes::Later);
+        out.room(3).await;
+        out.forget(3);
         let waiting = out.clone();
         let waiter = tokio::spawn(async move { waiting.room(1).await });
         tokio::task::yield_now().await;

@@ -25,7 +25,7 @@
     },
     "parts": {
       "type": "boolean",
-      "description": "With changes: its sessions in parts, the newest first (Sessions' more), for a head on another machine, where all of them at once take seconds. What's asked for meanwhile is answered before the parts still waiting. A host from before it sends them whole."
+      "description": "With changes: its sessions in parts, the newest first (Sessions' more), for a head on another machine, where all of them at once take seconds. Through the mesh, what's asked for meanwhile is answered before the parts still waiting. A host from before it sends them whole."
     },
     "shows_chats": {
       "type": "boolean",

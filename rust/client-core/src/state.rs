@@ -511,6 +511,14 @@ impl HostState {
                 self.accept_queue(&frame.session, frame.queue);
             }
             DesktopUpdate::Attached(mut frame) => {
+                // (ahead of the part of the list it's in: a Bot rotated since it was last listed has its old
+                // conversation let go of now, not what's read of the new one as that part comes)
+                if let Some(chat) = frame.session.as_ref().filter(|_| self.listing.is_some())
+                    && self.chats.iter().find(|kept| kept.id == chat.id).map(|kept| &kept.rotated) != Some(&chat.rotated)
+                {
+                    let changed = Sessions { changed: Some(vec![chat.clone()]), ..Default::default() };
+                    self.apply(DesktopUpdate::Sessions(Box::new(changed)), own_daemon)?;
+                }
                 if let Some(chat) = &frame.session {
                     let id = chat.id.clone();
                     self.chat_drafts
@@ -778,6 +786,24 @@ mod settle_tests {
         host.apply(listed(serde_json::json!({"op": "sessions", "more": false, "changed": [chat("a", 1, "A")]})), false).unwrap();
         assert_eq!(now(&host), ["b B2", "d D", "c C", "a A"]);
         assert!(host.chats_listed && host.transcripts.contains_key("a"));
+    }
+
+    #[test]
+    fn a_bot_rotated_while_away_keeps_whats_read_of_its_new_conversation_as_its_list_comes() {
+        let listed = |frame: Value| DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()));
+        let bot = |rotated: u32| serde_json::json!({"id": "bot", "said": 1, "rotated": rotated});
+        let mut host = HostState::default();
+        host.apply(listed(serde_json::json!({"op": "sessions", "sessions": [bot(1)]})), false).unwrap();
+        host.transcripts.entry("bot".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.chats_listed = false; // (its connection lost, and back)
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": true, "changed": []})), false).unwrap();
+        let attached = serde_json::json!({"op": "attached", "session": bot(2)});
+        host.apply(DesktopUpdate::Attached(Box::new(serde_json::from_value(attached).unwrap())), false).unwrap();
+        assert!(host.transcripts.get("bot").is_none_or(|t| t.held().is_none()), "the old conversation's");
+        host.transcripts.entry("bot".into()).or_default().seed_bytes(0, 4, b"{ }\n".to_vec());
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": false, "changed": [bot(2)]})), false).unwrap();
+        assert_eq!(host.transcripts["bot"].held(), Some((0, 4)));
+        assert!(host.attached.contains_key("bot") && host.chats_listed);
     }
 
     #[test]

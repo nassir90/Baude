@@ -145,7 +145,7 @@ pub fn render(
             .into_any_element();
     };
     lists::refold_at(shell, folded.due, cx);
-    let moving = shell.side.lists.progress(Page::Subagents);
+    let moving = shell.side.lists.progress(Page::Subagents, cx.reduce_motion());
     if moving.is_some() {
         window.request_animation_frame();
     }

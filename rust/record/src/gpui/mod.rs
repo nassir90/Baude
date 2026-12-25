@@ -94,6 +94,7 @@ pub fn run(launch: Launch) -> ExitCode {
                 frontend_gpui::notices::identify(&frontend_gpui::notices::RECORD, cx);
             }
             gpui_kit::init(cx);
+            gpui_kit::motion::follow(cx);
             frontend_gpui::chat_find::bind_keys(cx);
             frontend_gpui::picture::init(cx);
             // (a chat's pictures from the web fetched, as Baude fetches them: only the web's own addresses)
@@ -859,7 +860,7 @@ impl Record {
             }
         }
         if let Some(path) = me.dress.scene.clone() {
-            let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
+            let (backdrop, mut frames) = frontend_gpui::scene::start(path);
             me.backdrop = Some(backdrop);
             cx.spawn(async move |this, cx| {
                 use futures_util::StreamExt;
@@ -4482,6 +4483,7 @@ impl Render for Record {
                 frost.push(right_panel::frost(w, h, bar_h, right_w));
             }
             b.show(frontend_gpui::scene::View {
+                still: cx.reduce_motion(),
                 size: (w as u32, h as u32),
                 shot: if open {
                     baude_scene::Shot::Chat

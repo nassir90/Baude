@@ -19,6 +19,9 @@
 //! - "SHELLS" leaves three commands running in the background, then two end, one of them failed;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
 //!
+//! `auth login` is a sign-in: a page (example.org's, never opened by it) and a code asked for, "right" the right one;
+//! `auth status` says whether its config folder had one.
+//!
 //! Every line it receives goes to FAKE_CLAUDE_LOG, after a START line. FAKE_CLAUDE_SESSION_IDS takes the id it's
 //! given (--session-id, --resume; a fork gets its own); FAKE_CLAUDE_TRANSCRIPTS keeps transcripts in
 //! $CLAUDE_CONFIG_DIR/projects as claude does.
@@ -769,7 +772,41 @@ fn models() -> Value {
     ])
 }
 
+/// What a sign-in here leaves in its config folder, for `auth status` to find.
+fn signed_in() -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&env::var_os("CLAUDE_CONFIG_DIR")?).join("fake-signed-in"))
+}
+
+/// `auth status --json`: signed in where `auth login` was gone through, in the same config folder.
+fn auth_status() {
+    let logged_in = signed_in().is_some_and(|f| f.exists());
+    println!("{}", json!({"loggedIn": logged_in, "email": logged_in.then_some("juniper@example.org")}));
+}
+
+/// `auth login`: a page to open, then the code it shows asked for till it's "right".
+fn auth_login() {
+    println!("Opening browser to sign in…");
+    println!("If the browser didn't open, visit: https://example.org/sign-in");
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        if line.trim() == "right" {
+            if let Some(f) = signed_in() {
+                std::fs::write(f, "").expect("the config folder takes a file");
+            }
+            println!("Login successful.");
+            return;
+        }
+        println!("Invalid code. Please make sure the full code was copied.");
+    }
+    std::process::exit(1);
+}
+
 fn main() {
+    if env::args().skip(1).take(2).eq(["auth", "login"]) {
+        return auth_login();
+    }
+    if env::args().skip(1).take(2).eq(["auth", "status"]) {
+        return auth_status();
+    }
     let mut session = "fake-session-0001".to_owned();
     let mut forked_from = None;
     if env::var_os("FAKE_CLAUDE_SESSION_IDS").is_some() {

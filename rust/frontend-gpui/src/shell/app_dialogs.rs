@@ -456,7 +456,7 @@ impl Shell {
         self.keep_unsent(drafts);
         drafts.attached.extend(self.attachments.iter().flat_map(|(chat, held)| held.iter().map(|h| (chat.clone(), h.attached().into()))));
         drafts.window(
-            self.view.selected_chat.clone(), typed, self.pending_restart(),
+            self.view.selected_chat.clone(), typed.clone(), self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         let window = restart::WindowState {
@@ -472,6 +472,8 @@ impl Shell {
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
             dictation: None,
+            new_session: (self.view.selected_chat.is_none() && self.active_well() == super::wells::MAIN && !typed.trim().is_empty())
+                .then_some(typed),
         };
         window
     }
@@ -508,7 +510,8 @@ impl Shell {
                 s.stop_pages(cx);
             });
         }
-        let state = drafts.finish(windows);
+        let mut state = drafts.finish(windows);
+        state.held_update = super::app_update::held();
         let error = match restart::keep(&state) {
             Ok(()) => {
                 let args = restart::window_args(&state.windows[0]);
@@ -532,8 +535,11 @@ impl Shell {
     }
 
     /// A restart's drafts put back, and what was attached with them.
-    pub(super) fn restored_drafts(&mut self) {
+    pub(super) fn restored_drafts(&mut self, new_session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.view.selected_chat.as_ref().map(|chat| chat.id.as_str());
+        if let Some(text) = new_session {
+            self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         RESTORED.with_borrow_mut(|state| {
             if let Some(state) = state {
                 for (chat, text) in restart::window_drafts(state, session) {
@@ -1120,12 +1126,12 @@ impl Shell {
 
     /// ⌘↩ (Ctrl+↩ elsewhere): the dialog on top's main button pressed, as GTK's (#1064): an account form's
     /// submit, Send Feedback's Save, an alert's suggested answer.
-    pub(super) fn press_main(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.area.overlays.len().checked_sub(1) else {
             return;
         };
         match &self.area.overlays[i] {
-            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, cx),
+            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, window, cx),
             Overlay::Feedback => self.save_feedback(cx),
             Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::RenameGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();
@@ -1550,11 +1556,35 @@ impl Shell {
                 });
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, other.unwrap_or(host), cx);
             }
-            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)
+            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given;
+            // codex-elsewhere: Codex's, its sign-in going on on another machine, at its page)
             "add-account" => {
+                // (over Settings, as it's opened: an answer once Settings is closed is dropped)
+                self.open_settings(Some("subscriptions"), window, cx);
                 let picked = self.picked_host();
                 let provider = arg.unwrap_or_else(|| "claude".into());
+                let elsewhere = provider.strip_suffix("-elsewhere").map(str::to_owned);
+                let provider = elsewhere.clone().unwrap_or(provider);
                 frontend_gpui::host_pages::HostPagesOps::account_form(self, &picked, frontend_gpui::host_pages::FormKind::Add, &provider, None, window, cx);
+                if elsewhere.is_some()
+                    && let Some(frontend_gpui::host_pages::SubDialog::Account(f)) = self.area.pages.sub_dialog.as_mut()
+                {
+                    use client_core::wire::types::{ChatLogin, ChatLoginMethod, ChatLoginState};
+                    let mut card = client_core::subscriptions::SignInCard::codex(false, false);
+                    card.login(&ChatLogin {
+                        state: ChatLoginState::SigningIn,
+                        method: Some(ChatLoginMethod::Browser),
+                        url: Some("https://example.org/sign-in".into()),
+                        code: None,
+                        port: None,
+                        opened: None,
+                        expired: None,
+                        reason: None,
+                        who: None,
+                        turn: None,
+                    });
+                    f.card = Some(card);
+                }
                 cx.notify();
             }
             "quit" => self.quit_all(false, cx),
@@ -1626,6 +1656,7 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let state = restart::take();
     let first = state.as_ref().and_then(|s| s.windows.first().cloned());
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
+    super::app_update::hold(state.as_ref().and_then(|s| s.held_update));
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
 }

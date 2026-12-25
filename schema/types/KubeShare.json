@@ -16,7 +16,19 @@
     },
     "keys": {
       "type": "array",
-      "items": {},
+      "items": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "description": "Each column's number (the name's, its text in lower case), or null where there's none (no limit set, nothing requested, no metrics API): what it's sorted by, and what an \"Other (n)\" row adds up."
     }
   },

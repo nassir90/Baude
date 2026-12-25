@@ -5,9 +5,11 @@
 //! Secrets' values are never read, and kubectl is only ever given the arguments these build.
 
 pub(crate) mod kubeconfig;
+mod jsonpath;
 mod kubedata;
+mod objects;
+mod pages;
 mod pod;
-mod py;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -24,17 +26,20 @@ use std::{
 };
 
 use baude_wire::types as wire;
+use indexmap::IndexMap;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use self::{
     kubeconfig::{self as lk, KErr, KubeContext},
-    kubedata::{self as kd, Mctx, Page},
+    kubedata::{self as kd, Mctx},
+    objects::{Definition, Object, Uid},
+    pages::{Column, Columns, Page},
 };
 use crate::{
     deps,
     hostops::Failure,
-    jsonfields::Said,
+    jsonfields::{Said, said},
     server::{Host, Sender},
     state::{now, os_text},
     wording::say,
@@ -118,7 +123,7 @@ static CUSTOM: LazyLock<Mutex<HashMap<CustomKey, Arc<Page>>>> =
 /// The page a request is for: a kind the view lists, by its resource, or a custom resource by its definition.
 fn page(msg: &Asked) -> Result<Arc<Page>, KErr> {
     let key = msg.page.as_deref();
-    if let Some(p) = key.and_then(kd::page_of) {
+    if let Some(p) = key.and_then(pages::page_of) {
         return Ok(p);
     }
     let Some(name) = given(&msg.crd).or(key.filter(|k| !k.is_empty())) else {
@@ -144,8 +149,7 @@ fn page(msg: &Asked) -> Result<Arc<Page>, KErr> {
     } else {
         got?
     };
-    let crd = lk::loads(if text.is_empty() { "{}" } else { &text })?;
-    let p = kd::kube_custom_page(&crd);
+    let p = Arc::new(pages::custom_page(&lk::loads::<Definition>(&text)?));
     CUSTOM.lock().unwrap().insert(ck, p.clone());
     Ok(p)
 }
@@ -162,49 +166,42 @@ fn page_json(p: &Page, served: bool) -> wire::KubePage {
     }
 }
 
-/// The rows of a page's objects (any kind's, as kubectl gives them: free form).
-fn rows(
+/// The rows of a page's objects.
+fn rows<'a>(
     page: &Page,
-    items: &[Value],
+    items: impl Iterator<Item = &'a Object>,
     ctx: &Mctx,
-    columns: &[Arc<kd::Column>],
+    columns: &Columns,
 ) -> Vec<wire::KubeRow> {
-    let mut out = Vec::new();
-    for row in kd::kube_rows(items, ctx, columns) {
-        let raw = row.raw;
-        let owner = kd::kube_controller(raw);
-        let meta = kd::km(raw);
-        let field = |o: Option<&Value>, k: &str| {
-            o.and_then(|o| kd::get(o, k))
-                .filter(|v| py::truthy(v))
-                .map(py::str_of)
-                .unwrap_or_default()
-        };
-        let tones: Vec<String> = columns
-            .iter()
-            .zip(&row.texts)
-            .map(|(c, t)| {
-                if c.kind == Some("status") {
-                    kd::kube_cell_tone(c, t).unwrap_or("").into()
-                } else {
-                    String::new()
-                }
-            })
-            .collect();
-        let tips: Vec<String> = columns
-            .iter()
-            .zip(&row.keys)
-            .map(|(c, k)| {
-                if c.kind == Some("age") && py::is_num(k) {
-                    py::full_time(ctx.now - py::f(k))
-                } else {
-                    String::new()
-                }
-            })
-            .collect();
-        let containers: Vec<wire::KubeContainer> = if page.resource == "pods" {
-            pod::Pod::of(raw)
-                .containers(ctx.now)
+    items.map(|o| row(page, o, ctx, columns)).collect()
+}
+
+fn row(page: &Page, o: &Object, ctx: &Mctx, columns: &Columns) -> wire::KubeRow {
+    let cells = columns.cells(o, ctx);
+    let tone = |c: &Column, text: &str| match c.kind {
+        Some("status") => kd::kube_cell_tone(c, text).unwrap_or_default().to_owned(),
+        _ => String::new(),
+    };
+    // (an age's: its time in full)
+    let tip = |c: &Column, key: &pages::Key| match (c.kind, key) {
+        (Some("age"), Some(wire::KubeRowKeysItem::Number(ago))) => {
+            crate::lookup::full_time((ctx.now - ago.as_f64().unwrap_or_default()).floor())
+        }
+        _ => String::new(),
+    };
+    let containers = if page.resource == "pods" { o.read::<pod::Pod>().containers(ctx.now) } else { vec![] };
+    let (owner_kind, owner_name) = o.controller().unwrap_or_default();
+    wire::KubeRow {
+        tones: Some(columns.list.iter().zip(&cells).map(|(c, cell)| tone(c, &cell.text)).collect()),
+        tips: Some(columns.list.iter().zip(&cells).map(|(c, cell)| tip(c, &cell.key)).collect()),
+        name: o.name().to_owned(),
+        namespace: Some(o.namespace().to_owned()),
+        uid: Some(o.uid().to_string()),
+        version: Some(o.version().to_owned()),
+        owner_kind: Some(owner_kind.to_owned()),
+        owner_name: Some(owner_name.to_owned()),
+        containers: Some(
+            containers
                 .into_iter()
                 .map(|(name, look, words, init)| wire::KubeContainer {
                     name,
@@ -212,30 +209,12 @@ fn rows(
                     words: Some(words),
                     init: Some(init),
                 })
-                .collect()
-        } else {
-            vec![]
-        };
-        let annotations = kd::get(meta, "annotations").filter(|a| py::truthy(a));
-        out.push(wire::KubeRow {
-            cells: Some(row.texts),
-            keys: Some(row.keys),
-            tones: Some(tones),
-            tips: Some(tips),
-            name: row.name,
-            namespace: Some(row.namespace),
-            uid: Some(kd::kube_uid(raw).text()),
-            version: Some(field(Some(meta), "resourceVersion")),
-            owner_kind: Some(field(owner, "kind")),
-            owner_name: Some(field(owner, "name")),
-            containers: Some(containers),
-            default: Some(field(
-                annotations,
-                "kubectl.kubernetes.io/default-container",
-            )),
-        });
+                .collect(),
+        ),
+        default: Some(o.annotation("kubectl.kubernetes.io/default-container").to_owned()),
+        keys: Some(cells.iter().map(|c| c.key.clone()).collect()),
+        cells: Some(cells.into_iter().map(|c| c.text).collect()),
     }
-    out
 }
 
 /// Whether a page's CPU and memory could be read (None: it shows none).
@@ -347,7 +326,7 @@ fn connect(context: &str) -> wire::KubeReply {
     .unwrap_or_default();
     let nodes =
         lk::kube_get(context, &["nodes", "-o", "name"]).map_or(0, |t| t.split_whitespace().count());
-    let sections: Vec<wire::KubeSection> = kd::KUBE_SECTIONS
+    let sections: Vec<wire::KubeSection> = pages::KUBE_SECTIONS
         .iter()
         .map(|(title, pages)| {
             let pages: Vec<wire::KubePage> = pages
@@ -362,7 +341,7 @@ fn connect(context: &str) -> wire::KubeReply {
                 .collect();
             wire::KubeSection {
                 title: (*title).to_owned(),
-                icon: Some(kd::section_icon(title).to_owned()),
+                icon: Some(pages::section_icon(title).to_owned()),
                 pages: Some(pages),
             }
         })
@@ -383,19 +362,19 @@ fn list(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
         Err(e) if e.caught() => return Ok(failed(&e, context)),
         Err(e) => return Err(e),
     };
-    let columns = kd::kube_page_columns(context, &page, &items);
+    let columns = kd::kube_page_columns(context, &page, items.iter());
     let ctx = kd::kube_metrics_ctx(context, &page);
-    let custom = given(&msg.crd).is_some() && msg.page.as_deref().and_then(kd::page_of).is_none();
+    let custom = given(&msg.crd).is_some() && msg.page.as_deref().and_then(pages::page_of).is_none();
     Ok(wire::KubeReply {
-        columns: Some(columns.iter().map(column_json).collect()),
-        rows: Some(rows(&page, &items, &ctx, &columns)),
+        columns: Some(columns.list.iter().map(column_json).collect()),
+        rows: Some(rows(&page, items.iter(), &ctx, &columns)),
         metrics: Some(metrics(&page, &ctx)),
         page: custom.then(|| page_json(&page, true)),
         ..Default::default()
     })
 }
 
-fn column_json(c: &Arc<kd::Column>) -> wire::KubeColumn {
+fn column_json(c: &Column) -> wire::KubeColumn {
     wire::KubeColumn {
         title: c.title.clone(),
         kind: Some(c.kind.map(str::to_owned)),
@@ -711,15 +690,6 @@ fn summary(msg: &wire::Kube, context: &str) -> wire::KubeReply {
 }
 
 // ---------------------------------------------------------------- an object's YAML, its owner; acting
-/// A secret's (from kube_list's secrets source): its keys, and its type.
-#[derive(Default, Deserialize)]
-struct SecretSeen {
-    #[serde(default)]
-    keys: Option<Vec<Said>>,
-    #[serde(rename = "type", default)]
-    kind: Option<Said>,
-}
-
 fn yaml(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
     let page = page(&Asked::of(msg))?;
     let namespace = given(&msg.namespace).unwrap_or("");
@@ -731,30 +701,17 @@ fn yaml(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
         ..Default::default()
     };
     if page.source == "secrets" || page.source == "helm" {
-        // (the secrets' and Helm releases' listings: objects of their own, free form as kube_list gives them)
         let items = kd::kube_list(context, &page, None)?;
-        let pick = |o: &Value| {
-            let meta = kd::km(o);
-            let n = kd::get(meta, "name")
-                .filter(|v| py::truthy(v))
-                .or(kd::get(o, "name"));
-            let ns = kd::get(meta, "namespace")
-                .filter(|v| py::truthy(v))
-                .or(kd::get(o, "namespace").filter(|v| py::truthy(v)))
-                .map(py::str_of)
-                .unwrap_or_default();
-            n.and_then(Value::as_str) == name && ns == namespace
-        };
-        let item = items.iter().find(|o| pick(o)).cloned().unwrap_or(json!({}));
+        let item = items.into_iter().find(|o| Some(o.name()) == name && o.namespace() == namespace);
         if page.source == "secrets" {
-            let seen: SecretSeen = serde_json::from_value(item).unwrap_or_default();
-            let keys: Vec<String> = seen.keys.into_iter().flatten().map(|k| k.0).collect();
-            let kind = seen.kind.map(|k| k.0).unwrap_or_default();
-            let text = kd::kube_secret_yaml(namespace, name.unwrap_or("None"), &kind, &keys);
+            let secret: objects::Secret = item.map(|o| o.read()).unwrap_or_default();
+            let text = kd::kube_secret_yaml(namespace, name.unwrap_or_default(), said(&secret.kind), &secret.keys);
             return Ok(reply(text, "secret.yaml", vec![]));
         }
+        // (a release gone since it was listed: nothing to say of it)
+        let release = item.and_then(|o| serde_json::to_string_pretty(o.raw()).ok());
         return Ok(reply(
-            serde_json::to_string_pretty(&item).unwrap_or_default(),
+            release.unwrap_or_else(|| "{}".into()),
             "release.json",
             vec![],
         ));
@@ -815,20 +772,16 @@ fn owner(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
             ],
             30.0,
         )
-        .and_then(|t| lk::loads(&t));
+        .and_then(|t| lk::loads::<Object>(&t));
         let o = match got {
             Ok(o) => o,
             Err(e) if e.caught() => break,
             Err(e) => return Err(e),
         };
-        let Some(up) = kd::kube_controller(&o) else {
+        let Some((k, n)) = o.controller().filter(|(k, n)| !k.is_empty() && !n.is_empty()) else {
             break;
         };
-        let (k, n) = (kd::get(up, "kind"), kd::get(up, "name"));
-        let (Some(k), Some(n)) = (k.filter(|k| py::truthy(k)), n.filter(|n| py::truthy(n))) else {
-            break;
-        };
-        (kind, name) = (Some(py::str_of(k)), Some(py::str_of(n)));
+        (kind, name) = (Some(k.to_owned()), Some(n.to_owned()));
     }
     let Some(kind) = kind else {
         return Err(KErr::uncaught("missing resource kind"));
@@ -843,7 +796,7 @@ fn owner(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
 }
 
 fn applied(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
-    let Some(manifest) = msg.manifest.as_deref().filter(|m| !py::strip(m).is_empty()) else {
+    let Some(manifest) = msg.manifest.as_deref().filter(|m| !m.trim().is_empty()) else {
         return Err(KErr::expected("kube's apply needs a manifest"));
     };
     let mut args = lk::kube_target(context, msg.server.as_deref());
@@ -853,7 +806,7 @@ fn applied(msg: &wire::Kube, context: &str) -> Result<wire::KubeReply, KErr> {
     }
     let said = lk::kube_run("kubectl", &args, 120.0, Some(manifest))?;
     Ok(wire::KubeReply {
-        said: Some(py::strip(&said).to_owned()),
+        said: Some(said.trim().to_owned()),
         ..Default::default()
     })
 }
@@ -1266,7 +1219,7 @@ fn log_lines(
     proc: &Proc,
 ) -> (i64, Option<String>) {
     let crx = chunks(out);
-    let mut decode = py::Utf8Stream::default();
+    let mut decode = crate::text::Decoder::default();
     let began = Instant::now();
     let mut held = Some(String::new());
     let mut stopped = false;
@@ -1312,37 +1265,19 @@ fn log_lines(
     (proc.wait(child), held)
 }
 
-/// A watch's events put in objects (any kind's, free form), by uid (one the same version is no change): whether any
-/// was.
-fn apply_events(objects: &mut Map<String, Value>, events: &[lk::WatchEvent]) -> bool {
+/// A watch's events put in objects (one that's in the same state is no change): whether any was.
+fn apply_events(objects: &mut IndexMap<Uid, Object>, events: Vec<lk::WatchEvent>) -> bool {
     let mut changed = false;
     for event in events {
-        let o = Some(&event.object)
-            .filter(|o| py::truthy(o))
-            .cloned()
-            .unwrap_or(json!({}));
-        let kind = event.kind.as_ref().map_or("", |k| k.0.as_str());
-        if !matches!(kind, "ADDED" | "MODIFIED" | "DELETED") || !o.is_object() {
+        let (kind, o) = (event.kind.unwrap_or_default().0, event.object);
+        if !matches!(kind.as_str(), "ADDED" | "MODIFIED" | "DELETED") || !o.raw().is_object() {
             continue;
         }
-        let key = kd::kube_uid(&o).key();
+        let uid = o.uid();
         if kind == "DELETED" {
-            changed |= objects.shift_remove(&key).is_some();
-            continue;
-        }
-        let version = |x: &Value| {
-            kd::km(x)
-                .get("resourceVersion")
-                .cloned()
-                .unwrap_or(Value::Null)
-        };
-        let differs = match objects.get(&key) {
-            None => true,
-            Some(have) if py::truthy(&version(&o)) => !py::eq(&version(&o), &version(have)),
-            Some(have) => !py::eq(&o, have),
-        };
-        if differs {
-            objects.insert(key, o);
+            changed |= objects.shift_remove(&uid).is_some();
+        } else if objects.get(&uid).is_none_or(|have| o.differs(have)) {
+            objects.insert(uid, o);
             changed = true;
         }
     }
@@ -1393,16 +1328,15 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
         metrics_at: Instant::now(),
         fresh: false,
     }));
-    let mut objects: Map<String, Value> = Map::new();
+    let mut objects: IndexMap<Uid, Object> = IndexMap::new();
     let (mut fails, mut broken) = (0, 0);
-    let send = |objects: &Map<String, Value>, note: &str| {
-        let items: Vec<Value> = objects.values().cloned().collect();
-        let columns = kd::kube_page_columns(&context, &page, &items);
+    let send = |objects: &IndexMap<Uid, Object>, note: &str| {
+        let columns = kd::kube_page_columns(&context, &page, objects.values());
         let mut ctx = state.lock().unwrap().ctx.clone();
         ctx.now = now();
         let _ = tx.send(crate::state::encode(wire::KubeRows {
             req: req.clone(),
-            rows: Some(rows(&page, &items, &ctx, &columns)),
+            rows: Some(rows(&page, objects.values(), &ctx, &columns)),
             metrics: Some(metrics(&page, &ctx)),
             note: Some(note.to_owned()),
             ..Default::default()
@@ -1436,7 +1370,7 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
                         b
                     });
                     let crx = chunks(out);
-                    let mut decode = py::Utf8Stream::default();
+                    let mut decode = crate::text::Decoder::default();
                     let (mut buf, mut changed, mut sent) = (String::new(), false, Instant::now());
                     loop {
                         match crx.recv_timeout(Duration::from_millis(250)) {
@@ -1445,7 +1379,7 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
                                     lk::kube_watch_events(&(buf.clone() + &decode.decode(&chunk)));
                                 buf = rest;
                                 seen += events.len();
-                                changed |= apply_events(&mut objects, &events);
+                                changed |= apply_events(&mut objects, events);
                             }
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1487,7 +1421,7 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
                         send(&objects, "");
                     }
                     let err = err.join().unwrap_or_default();
-                    said = py::strip(&String::from_utf8_lossy(&err)).to_string();
+                    said = String::from_utf8_lossy(&err).trim().to_string();
                     code = proc.wait(&mut child);
                 }
             }
@@ -1511,12 +1445,12 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
                 let why = if said.is_empty() {
                     say("kube.kubectl_exited", &[("code", json!(code))])
                 } else {
-                    py::lower(&kd::kube_diagnose(&said, None).title)
+                    kd::kube_diagnose(&said, None).title.to_lowercase()
                 };
                 let note = say(
                     "kube.cant_watch",
                     &[
-                        ("kind", json!(py::lower(&page.title))),
+                        ("kind", json!(page.title.to_lowercase())),
                         ("why", json!(why)),
                         ("seconds", json!(kd::KUBE_REFRESH_S)),
                     ],
@@ -1525,7 +1459,7 @@ fn watching(tx: &Sender, req: &Req, msg: &Asked, gone: &Gone, proc: &Proc) -> Re
                     if let Ok(items) = kd::kube_list(&context, &page, None) {
                         objects.clear();
                         for o in items {
-                            objects.insert(kd::kube_uid(&o).key(), o);
+                            objects.insert(o.uid(), o);
                         }
                         state.lock().unwrap().ctx = kd::kube_metrics_ctx(&context, &page);
                         send(&objects, &note);
@@ -1632,9 +1566,10 @@ pub(crate) fn follow(_host: &Host, msg: &wire::KubeFollow, tx: &Sender) {
 #[cfg(test)]
 mod pinned {
     use super::*;
+    use serde_json::Map;
 
     /// Objects of many kinds, as kubectl get -o json gives them.
-    fn objects() -> Vec<Value> {
+    fn objects() -> Vec<Object> {
         serde_json::from_value(json!([
             {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web-1", "namespace": "shop", "uid": "u-pod-1",
                 "resourceVersion": "101", "creationTimestamp": "2026-11-26T13:00:00Z",
@@ -1663,7 +1598,7 @@ mod pinned {
                  "conditions": [{"type": "Available", "status": "True"}, {"type": "Progressing", "status": "True"}]}},
             {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1", "uid": "u-node",
                 "creationTimestamp": "2026-01-01T00:00:00Z",
-                "labels": {"node-role.kubernetes.io/control-plane": "", "kubernetes.io/os": "linux"}},
+                "labels": {"kubernetes.io/os": "linux", "node-role.kubernetes.io/control-plane": ""}},
              "spec": {"taints": [{"key": "a", "effect": "NoSchedule"}]},
              "status": {"capacity": {"cpu": "4", "memory": "8Gi", "pods": "110"},
                  "allocatable": {"cpu": "3800m", "memory": "7Gi"},
@@ -1713,18 +1648,18 @@ mod pinned {
     /// before its typing, BaudeInternal#618) to be the same.
     fn golden() -> Value {
         let items = objects();
-        let mut pages = Map::new();
-        for (_, ps) in kd::KUBE_SECTIONS.iter() {
+        let mut listed = Map::new();
+        for (_, ps) in pages::KUBE_SECTIONS.iter() {
             for p in ps {
                 if p.crd.is_some() {
                     continue;
                 }
                 let columns = p.columns.clone();
-                pages.insert(
+                listed.insert(
                     format!("{}:{}", p.source, p.resource),
                     json!({"page": page_json(p, true),
-                        "columns": columns.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
-                        "rows": rows(p, &items, &ctx(), &columns), "metrics": metrics(p, &ctx())}),
+                        "columns": columns.list.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
+                        "rows": rows(p, items.iter(), &ctx(), &columns), "metrics": metrics(p, &ctx())}),
                 );
             }
         }
@@ -1736,16 +1671,17 @@ mod pinned {
                 {"name": "Ready", "type": "string", "jsonPath": ".status.conditions[?(@.type==\"Ready\")].status"},
                 {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
                 {"name": "Hidden", "type": "string", "jsonPath": ".spec.x", "priority": 1}]}]}});
-        let custom = kd::kube_custom_page(&crd);
-        let widgets: Vec<Value> = serde_json::from_value(json!([
+        let crd: Definition = serde_json::from_value(crd).unwrap();
+        let custom = pages::custom_page(&crd);
+        let widgets: Vec<Object> = serde_json::from_value(json!([
             {"apiVersion": "example.com/v1", "kind": "Widget", "metadata": {"name": "w1", "namespace": "shop", "uid": "w-1",
                 "creationTimestamp": "2026-12-01T00:00:00Z"}, "spec": {"size": 3},
              "status": {"phase": "Up", "conditions": [{"type": "Ready", "status": "True"}]}},
             {"apiVersion": "example.com/v1", "kind": "Widget", "metadata": {"name": "w2", "namespace": "shop", "uid": "w-2"}}
         ]))
         .unwrap();
-        let printer = kd::printer_columns(custom.namespaced, &kd::crd_printer(&crd, Some("v1")));
-        let custom_rows = rows(&custom, &widgets, &ctx(), &printer);
+        let printer = pages::printer_columns(custom.namespaced, &pages::crd_printer(&crd, "v1"));
+        let custom_rows = rows(&custom, widgets.iter(), &ctx(), &printer);
         let summary_pods = [
             "pod\tshop\tweb-1\tnode-1\t{\"cpu\":\"10m\"}",
             "init\tAlways\t{\"requests\":{\"cpu\":\"100m\",\"memory\":\"32Mi\"}}",
@@ -1803,10 +1739,20 @@ mod pinned {
         ]
         .join("\n");
         let (events, rest) = lk::kube_watch_events(&stream);
-        let mut watched = Map::new();
+        let mut watched = IndexMap::new();
         let changes: Vec<bool> = events
             .chunks(2)
-            .map(|e| apply_events(&mut watched, e))
+            .map(|e| apply_events(&mut watched, e.to_vec()))
+            .collect();
+        let watched: Map<String, Value> = watched
+            .into_iter()
+            .map(|(uid, o)| {
+                let key = match uid {
+                    Uid::Uid(uid) => format!("u{uid:?}"),
+                    Uid::Named(namespace, name) => format!("p{namespace}\0{name}"),
+                };
+                (key, o.raw().clone())
+            })
             .collect();
         let faults: Vec<Value> = [
             "Unable to connect to the server: dial tcp 127.0.0.1:6443: connect: connection refused",
@@ -1835,8 +1781,18 @@ mod pinned {
             Err(_) => json!("namespaces"),
         })
         .collect();
-        json!({"pages": pages, "custom": {"page": page_json(&custom, true),
-                "columns": printer.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
+        // (each kind's own objects on its own page)
+        let own: std::collections::BTreeMap<String, Vec<Object>> =
+            serde_json::from_str(include_str!("hostkube_kinds.json")).unwrap();
+        let kinds: Map<String, Value> = own
+            .iter()
+            .map(|(resource, items)| {
+                let p = pages::page_of(resource).unwrap_or_else(|| panic!("no page {resource}"));
+                (resource.clone(), json!(rows(&p, items.iter(), &ctx(), &p.columns)))
+            })
+            .collect();
+        json!({"kinds": kinds, "pages": listed, "custom": {"page": page_json(&custom, true),
+                "columns": printer.list.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
                 "rows": custom_rows},
             "summaries": summaries, "watched": watched, "changes": changes, "rest": rest, "faults": faults,
             "unsafe": unsafe_args})
@@ -1863,6 +1819,9 @@ mod pinned {
             }
         }
         let (got, want) = (numbers(&got), numbers(&want));
+        for (resource, v) in want["kinds"].as_object().unwrap() {
+            assert_eq!(&got["kinds"][resource], v, "{resource}'s own");
+        }
         for k in [
             "custom",
             "summaries",

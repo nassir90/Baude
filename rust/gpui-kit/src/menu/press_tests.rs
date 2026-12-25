@@ -3,11 +3,12 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render,
+    AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
 use crate::{
+    WindowExt as _,
     button::Button,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     press::{self, OpensOnPress as _, PicksOnRelease as _},
@@ -220,4 +221,76 @@ fn a_click_on_a_list_isnt_whats_under_its(cx: &mut TestAppContext) {
     assert_eq!(taken(&picked), ["own"]);
     cx.simulate_click(below, Modifiers::default());
     assert_eq!(taken(&picked), ["under"], "past the list's end it's still there to click");
+}
+
+/// A menu under a button, a submenu's and a dialog's item in it, and a popover, beside a field that has the keys.
+struct Beside {
+    field: FocusHandle,
+    said: FocusHandle,
+    picked: Picked,
+}
+
+impl Render for Beside {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picked = self.picked.clone();
+        div()
+            .size_full()
+            .child(Button::new("menu").w(px(80.)).h(px(20.)).dropdown_menu(move |menu, window, cx| {
+                let picked = picked.clone();
+                filled(menu, &picked)
+                    .item(PopupMenuItem::new("Name").on_click(|_, window, cx| window.open_dialog(cx, |dialog, _, _| dialog.title("Name"))))
+                    .submenu("More", window, cx, move |menu, _, _| filled(menu, &picked))
+            }))
+            .child(crate::popover::Popover::new("popover").trigger(Button::new("list").w(px(80.)).h(px(20.))).child("A list"))
+            .child(div().id("field").w(px(80.)).h(px(20.)).track_focus(&self.field))
+            // (as a transcript: pressed, it takes the focus itself)
+            .child(div().id("said").w(px(80.)).h(px(20.)).track_focus(&self.said).context_menu({
+                let picked = self.picked.clone();
+                move |menu, _, _| filled(menu, &picked)
+            }))
+            .children(crate::Root::render_dialog_layer(window, cx))
+    }
+}
+
+/// Given something with the keys, when a menu, a popover or a dialog opened from a menu is closed, by its key or by
+/// what's picked, then what had the keys has them again (BaudeInternal#834).
+#[gpui::test]
+fn the_keys_go_back_as_a_menu_closes(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let field = cx.update(|cx| cx.focus_handle());
+    let said = cx.update(|cx| cx.focus_handle());
+    let view = Beside { field: field.clone(), said, picked: Picked::default() };
+    let picked = view.picked.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| crate::Root::new(cx.new(|_| view), window, cx));
+    cx.update(|window, cx| window.focus(&field, cx));
+    cx.run_until_parked();
+    for (at, keys, what) in [
+        (10., "escape", "a menu closed"),
+        (10., "down enter", "an item picked"),
+        (10., "up right escape", "closed from a submenu"),
+        (10., "up right enter", "a submenu's item picked"),
+        (10., "up up enter escape", "a dialog opened from it closed"),
+        (30., "escape", "a popover closed"),
+    ] {
+        cx.simulate_click(point(px(10.), px(at)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| field.is_focused(window)), "{what}: it had the keys while it was open");
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        assert!(cx.update(|window, _| field.is_focused(window)), "{what}");
+    }
+    assert_eq!(*picked.borrow(), ["Rename", "Rename"]);
+
+    // A right-click's, twice: the second closes the first.
+    for y in [65., 75.] {
+        cx.simulate_mouse_down(point(px(10.), px(y)), MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(point(px(10.), px(y)), MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| field.is_focused(window)), "a right-click's menu: it had the keys while it was open");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| field.is_focused(window)), "a right-click's menu closed");
 }

@@ -168,6 +168,20 @@ impl Model {
         }
     }
 
+    /// The page in front given the keys as the window's focus comes back to it (a menu or a dialog over it closed: the
+    /// click that opened it had made them GPUI's, keys_to_gpui). Only the page itself puts the focus on it otherwise, as
+    /// it takes the keys (edit.rs).
+    #[cfg(target_os = "macos")]
+    fn give_keys(&self, window: &mut Window, cx: &mut App) {
+        let has = self.focus.is_focused(window) && self.shows();
+        let had = self.had_keys.replace(has);
+        if let Some(view) = self.current().filter(|_| has && !had).and_then(|t| t.web.view()) {
+            window.defer(cx, move |_, _| {
+                let _ = view.focus();
+            });
+        }
+    }
+
     /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place.
     /// Not in within FREEZE_MS (what's over the page mustn't wait for it): the page goes without it, and it's shown once
     /// it is. A picture come back for a tab no longer in front, or once uncovered, let go of.
@@ -253,7 +267,7 @@ pub struct Model {
     /// What was held (Shift, Ctrl, …) when the page was last told.
     #[cfg(target_os = "linux")]
     held: Cell<gpui::Modifiers>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     had_keys: Cell<bool>,
     /// Whether what an input method is composing is in the page (typing.rs).
     #[cfg(target_os = "linux")]
@@ -730,7 +744,7 @@ impl Model {
             focus: cx.focus_handle(),
             #[cfg(target_os = "linux")]
             held: Cell::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             had_keys: Cell::default(),
             #[cfg(target_os = "linux")]
             marked: Rc::default(),
@@ -2377,6 +2391,8 @@ impl EmissionView {
                         }
                         #[cfg(target_os = "linux")]
                         painted.give_keys(bounds, window, cx);
+                        #[cfg(target_os = "macos")]
+                        painted.give_keys(window, cx);
                     },
                 )
                 .size_full(),

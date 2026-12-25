@@ -3,6 +3,7 @@
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
 #[allow(unused_imports)]
+use frontend_gpui::composer_corner::{self, Corner, HOLD_WORDS};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -30,7 +31,6 @@ use gpui_kit::{
 };
 
 use super::{
-    composer_corner::{self, Corner, HOLD_WORDS},
     Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
 };

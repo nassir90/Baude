@@ -21,6 +21,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
     relative,
 };
+use frontend_gpui::message_box;
 use gpui_kit::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -40,15 +41,7 @@ use super::{
 pub struct State {}
 
 fn send_tip() -> String {
-    let key = say(
-        if cfg!(target_os = "macos") {
-            "composer.send_key_mac"
-        } else {
-            "composer.send_key"
-        },
-        &[],
-    );
-    say("side_questions.ask_tip", &[("key", key.into())])
+    say("side_questions.ask_tip", &[("key", message_box::send_key().into())])
 }
 
 /// What a side question's session has sent this connection so far (raw agent stream-json frames from `Transcript.live`).
@@ -75,12 +68,12 @@ fn ask_box(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> E
     if let Some(input) = &shell.side.lists.ask {
         return input.clone();
     }
-    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+    let input = cx.new(|cx| message_box::dress(InputState::new(window, cx), 10));
+    message_box::follow_bullets(&input, window, cx);
     cx.subscribe_in(
         &input,
         window,
         |this, input, event, window, cx| match event {
-            InputEvent::PressEnter { secondary: true } => ask_typed(this, window, cx),
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
                 lists::with(this, cx, |chat, _, _| chat.questions.draft = text);
@@ -111,13 +104,13 @@ fn own_box(
     {
         return input.clone();
     }
-    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+    let input = cx.new(|cx| message_box::dress(InputState::new(window, cx), 10));
+    message_box::follow_bullets(&input, window, cx);
     let it = item.clone();
     cx.subscribe_in(
         &input,
         window,
         move |this, input, event, _, cx| match event {
-            InputEvent::PressEnter { secondary: true } => follow_up(this, &it, key, cx),
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
                 if let Some(q) = question(this, &it, key) {
@@ -148,7 +141,7 @@ pub fn ask(shell: &mut Shell, question: &str, cx: &mut Context<Shell>) {
 /// The question typed over the list asked: a row at the top, open under its line; the box emptied (ask_typed).
 fn ask_typed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     let Some(Some((item, text, key))) = lists::with(shell, cx, |chat, _, item| {
-        let text = chat.questions.draft.trim().to_owned();
+        let text = client_core::markdown_box::to_markdown(&chat.questions.draft).trim().to_owned();
         if text.is_empty() {
             return None;
         }
@@ -260,7 +253,7 @@ fn follow_up(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shel
     let Some(q) = question(shell, item, key).cloned() else {
         return;
     };
-    let text = q.draft.trim().to_owned();
+    let text = client_core::markdown_box::to_markdown(&q.draft).trim().to_owned();
     if text.is_empty() || revert::asked(&q.reverting) || q.said(&live_of(shell, &q)).busy {
         return;
     }
@@ -395,6 +388,8 @@ fn composer(
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
     let theme = cx.theme().clone();
+    let on_send = Rc::new(on_send);
+    let on_keys = Rc::clone(&on_send);
     let button = Button::new(id)
         .small()
         .when(!busy, |b| b.outline().tooltip(send_tip()))
@@ -418,10 +413,8 @@ fn composer(
         .items_end()
         .gap(px(6.))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pb(px(2.))
+            // (the send keys, never its stop)
+            message_box::keys(div().flex_1().min_w_0().pb(px(2.)), input, move |this, window, cx| if !busy { on_keys(this, window, cx) }, cx)
                 .child(Input::new(input).appearance(false)),
         )
         .child(button);

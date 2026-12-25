@@ -210,10 +210,10 @@ impl Shell {
                 this.at_accept(at, window, cx);
                 return cx.stop_propagation();
             }
-            super::markdown_input::indent_message(&this.composer, 1, window, cx);
+            frontend_gpui::message_box::indent(&this.composer, 1, window, cx);
         }))
         .capture_action(cx.listener(|this, _: &gpui_kit::input::OutdentInline, window, cx| {
-            super::markdown_input::indent_message(&this.composer, -1, window, cx);
+            frontend_gpui::message_box::indent(&this.composer, -1, window, cx);
         }))
         .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
             let again = this.enter_again();

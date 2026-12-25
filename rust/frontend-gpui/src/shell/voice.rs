@@ -1,7 +1,7 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
-use super::composer_corner::Corner;
+use frontend_gpui::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};

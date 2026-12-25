@@ -1547,10 +1547,7 @@ impl Shell {
                 let w = cx.new(|cx| {
                     // (several lines, wrapped at the box's width and growing with them, as the chat's box: one line
                     // ran on out of sight (BaudeInternal#679, #681))
-                    InputState::new(window, cx)
-                        .auto_grow(1, 10)
-                        .placeholder(say("inbox.reply_tip", &[]))
-                        .styled(frontend_gpui::markdown_style::styler())
+                    frontend_gpui::message_box::dress(InputState::new(window, cx), 10).placeholder(say("inbox.reply_tip", &[]))
                 });
                 // (Enter's sending is the box's: reply_box)
                 cx.subscribe_in(&w, window, move |_, _, event, _, cx| {
@@ -2159,11 +2156,11 @@ impl Shell {
             .child(div().flex_1().min_w_0()
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| super::markdown_input::indent_message(&input, 1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| frontend_gpui::message_box::indent(&input, 1, window, cx))
                 })
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| super::markdown_input::indent_message(&input, -1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| frontend_gpui::message_box::indent(&input, -1, window, cx))
                 })
                 .capture_action({
                     let (input, item) = (write.clone(), item.clone());

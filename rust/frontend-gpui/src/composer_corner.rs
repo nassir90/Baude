@@ -2,23 +2,23 @@
 //! chat's box, Meta's and an Inbox reply's, whatever voice is doing: the buttons never take a column of their own
 //! beside the text, so one growing (Space held) moves only words it would cover (BaudeInternal#730).
 
-use frontend_gpui::theme::number_or;
+use crate::theme::number_or;
 use gpui::{AnyElement, App, Div, IntoElement, ParentElement, Pixels, Styled, px};
 use gpui_kit::input::Input;
 
 /// A held key's chip's words ("Dictate", "Configure") at their full width, beside its icon.
-pub(super) const HOLD_WORDS: f32 = 80.;
+pub const HOLD_WORDS: f32 = 80.;
 
 /// What's in the corner, left to right: square buttons, and a held key's chip. The room kept for them is told from what's
 /// put in, so the two can't differ.
 #[derive(Default)]
-pub(super) struct Corner {
+pub struct Corner {
     parts: Vec<AnyElement>,
     chip: bool,
 }
 
 /// A button's side, and the gap between two and to the box's edges (composer.button, composer.inset).
-pub(super) fn sizes(cx: &App) -> (f32, f32) {
+pub fn sizes(cx: &App) -> (f32, f32) {
     (number_or("composer.button", 28., cx), number_or("composer.inset", 4., cx))
 }
 
@@ -46,7 +46,7 @@ impl Corner {
     }
 
     pub fn row(self, cx: &App) -> Div {
-        super::view::row().gap(px(sizes(cx).1)).children(self.parts)
+        crate::ui::row().gap(px(sizes(cx).1)).children(self.parts)
     }
 
     /// The row, over the box's corner (the box is .relative()).
@@ -75,7 +75,7 @@ mod tests {
                 .button((!self.held).then(|| div().size(side)));
             let input = corner.wrap(Input::new(&self.input).appearance(false).px(px(0.)).py(px(4.)), px(0.), cx);
             let kept = corner.width(cx);
-            super::super::view::row().relative().w_full()
+            crate::ui::row().relative().w_full()
                 .child(div().flex_1().min_w_0().debug_selector(|| "text".into()).child(input))
                 .child(corner.over(cx).debug_selector(|| "buttons".into()))
                 .child(div().absolute().top_0().right_0().h(side).w(kept).debug_selector(|| "kept".into()))

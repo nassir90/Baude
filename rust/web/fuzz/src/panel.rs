@@ -126,7 +126,7 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         walk.shot("process-open").await;
         walk.check("process-open").await;
         // Filling the page: its row goes up to be the page's header, and Back puts it where it was.
-        walk.press("open a process", &button(&site, "Open this process")).await;
+        walk.press("open a process", &button(&site, "Open this process in the whole panel")).await;
         tokio::time::sleep(Duration::from_millis(90)).await;
         walk.shot("process-moving").await;
         walk.sees("a process's page", "document.querySelector('.panel-detail .page-title')?.textContent == 'Build the site' && !document.querySelector('.panel-stack.opening')").await;

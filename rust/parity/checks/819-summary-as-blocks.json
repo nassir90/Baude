@@ -1,0 +1,9 @@
+{
+ "id": "819-summary-as-blocks",
+ "rows": [
+  "C-8"
+ ],
+ "feature": "The summary of a compaction Claude Code did itself is under its mark, never a message of yours",
+ "check": "Given a chat open while Claude Code compacts the conversation by itself in the middle of a turn, when its summary comes (a synthetic user message whose content is a list of text blocks, beginning 'This session is being continued from a previous conversation'), then the chat has the one compaction mark with that summary folded under it, without the list of tools used before, and no message of yours with those words. It's the same once the chat is closed and opened again, and when the chat is opened after the mark was made but before the summary came. Another synthetic message, a skill's text, isn't taken for a summary. Searching chats doesn't find the summary as something the person said, and an agent waiting on that chat's answer isn't told a new message came.",
+ "gpui": "cargo test -p client-core --lib a_summary_streamed_as_blocks && cargo test -p daemon-core --lib claude_codes_own_rows"
+}

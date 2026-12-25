@@ -23,6 +23,7 @@ mod sidebar;
 mod signin;
 mod style;
 mod toolcards;
+mod transcript;
 mod widgets;
 
 use wasm_bindgen::prelude::wasm_bindgen;

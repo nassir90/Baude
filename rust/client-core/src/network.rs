@@ -324,6 +324,10 @@ impl Network {
             Ask(Client),
             Away { why: String, off: bool },
         }
+        let mut request = request;
+        if self.read(|state| crate::access::held(state, key)) {
+            crate::access::hold(&mut request);
+        }
         let mut starting = Starting::new(request, uuid::Uuid::new_v4().to_string(), START_PATIENCE).any_account();
         let began = rt::Instant::now();
         // (asked again only on another connection than the one that lost its answer, its sessions listed there)

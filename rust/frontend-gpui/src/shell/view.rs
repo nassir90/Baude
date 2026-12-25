@@ -1122,7 +1122,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     pub(super) fn chat_mode(&self) -> String {
-        self.header_options().mode_or_default()
+        let mode = self.header_options().mode_or_default();
+        // (a new one there starts in Manual: access::hold)
+        if self.current().is_none() && self.held() && !client_core::access::mode_held(&mode) { "default".into() } else { mode }
+    }
+
+    /// Whether the agent of the chat in front, or of a new one, is kept in a sandbox whatever's picked.
+    pub(super) fn held(&self) -> bool {
+        let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
+        host.is_some_and(|host| self.network.read(|app| client_core::access::held(app, &host)))
     }
 
     fn provider_source(&self) -> Option<String> {
@@ -2700,10 +2708,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         }
                     }
                     _ => {
-                        let mode = self.chat_mode();
+                        let (mode, held) = (self.chat_mode(), self.held());
                         options.extend(
                             chat::permission_modes(picked_model.as_deref())
                                 .into_iter()
+                                .filter(|(value, _)| !held || client_core::access::mode_held(value))
                                 .map(|(value, label)| {
                                     (
                                         value.to_string(),
@@ -3343,10 +3352,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .truncate()
                             .px(px(6.))
                             .rounded_full()
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
-                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[])).build(window, cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.change_folder(window, cx)))
+                            // (somebody else's chat isn't moved, only looked at)
+                            .when(self.current_owned(), |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
+                                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[])).build(window, cx))
+                                    .on_click(cx.listener(|this, _, window, cx| this.change_folder(window, cx)))
+                            })
                             .child(cwd),
                     ),
             )

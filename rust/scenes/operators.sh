@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Baude with more than one person using it: three made-up operators, Ada (you), Sam and Mina, each with a daemon of
-# their own ("Studio", "Desk", "Loft"), and a machine nobody's claimed ("Attic"), linked as a mesh by a stand-in for
-# ssh; what each does on the others' machines done from their own (client-core's example at-app: an app with no
+# their own ("Studio", "Desk", "Loft"), Sam and Mina invited to Ada's, and a machine nobody's claimed ("Attic"), linked
+# to Ada's by a stand-in for ssh; what each does on the others' machines done from their own (client-core's example at-app: an app with no
 # window). The pages are Ada's desktop, drawn offscreen. No ssh, no agent (the fake claude), nothing of yours read;
 # only the processes it starts are stopped.
 #
@@ -43,16 +43,17 @@ as() {  # HOST NAME=VALUE… COMMAND…
         KUBECONFIG="$h/none" DOCKER_HOST="unix://$h/none.sock" BAUDE_CLAUDE="$target/fake-claude" \
         FAKE_CLAUDE_LOG="$h/fake.log" FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1 FAKE_ANSWERS="$answers" \
         BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1 \
-        BAUDE_NETWORK_FILE="$box/network" BAUDE_MESH_ADDRESS=off "$@"
+        BAUDE_NETWORK_FILE="$box/network" "$@"
 }
 named() { case $1 in studio) echo Studio ;; desk) echo Desk ;; loft) echo Loft ;; attic) echo Attic ;; esac; }
 for h in "${hosts[@]}"; do
     mkdir -p "$box/$h"/{home,config,data,state,cache,claude}; mkdir -m 700 "$box/$h"/{run,xrun,server}
 done
-# (each person's machine linked to Ada's, and hers to all of them)
-echo '{"links":[{"where":{"via":"ssh","dest":"desk"}},{"where":{"via":"ssh","dest":"loft"}},{"where":{"via":"ssh","dest":"attic"}}]}' >"$box/studio/server/links.json"
+# (only the one nobody's claimed is linked over ssh: a machine linked so has Host Write, its user having a shell there)
+echo '{"links":[{"where":{"via":"ssh","dest":"attic"}}]}' >"$box/studio/server/links.json"
 serve() {
-    as "$1" BAUDE_SSH="$box/ssh" "$daemon" serve --mesh --no-menu-bar --name "$(named "$1")" --group scenes --state "$box/$1/server" \
+    local address=127.0.0.1; [ "$1" = attic ] && address=off
+    as "$1" BAUDE_SSH="$box/ssh" BAUDE_MESH_ADDRESS=$address "$daemon" serve --mesh --no-menu-bar --name "$(named "$1")" --group scenes --state "$box/$1/server" \
         --socket "$box/$1/run/host.sock" --exit-after-hours 0
 }
 for h in desk loft attic studio; do
@@ -88,9 +89,13 @@ ada=$(at studio 'Studio {"op":"operator_set","name":"Ada","color":"#257DE0","pic
 sam=$(at desk 'Desk {"op":"operator_set","name":"Sam","color":"#F47230","picture":"'"$(face F47230 hills)"'"}' | field id)
 mina=$(at loft 'Loft {"op":"operator_set","name":"Mina","color":"#00B894"}' | field id)
 echo "Ada $ada, Sam $sam, Mina $mina"
-# (each says what the others may do on theirs)
-at studio 'Studio {"op":"access_set","who":"operator:'"$mina"'","level":"baude_read"}' 'Studio {"op":"access_set","who":"operator:'"$sam"'","level":"host_read"}' \
-    'Studio {"op":"access_set","who":"operator:'"$sam"'","level":"baude_write"}' >/dev/null
+# (Sam and Mina invited to Ada's machine, each with a level there)
+invited() { at studio 'Studio {"op":"operator_invite","level":"'"$1"'"}' | field code; }
+at desk 'Desk {"op":"operator_join","code":"'"$(invited host_read)"'"}' >/dev/null
+at loft 'Loft {"op":"operator_join","code":"'"$(invited baude_read)"'"}' >/dev/null
+at studio Desk Loft
+# (then each says what the others may do on theirs)
+at studio 'Studio {"op":"access_set","who":"operator:'"$sam"'","level":"baude_write"}' >/dev/null
 at desk 'Desk {"op":"access_set","who":"operator:'"$ada"'","level":"baude_write"}' 'Desk {"op":"access_set","who":"operator:'"$mina"'","level":"baude_read"}' >/dev/null
 at loft 'Loft {"op":"access_set","who":"operator:'"$ada"'","level":"baude_read"}' >/dev/null
 

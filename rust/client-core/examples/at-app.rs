@@ -13,7 +13,6 @@ use client_core::{
     network::{Network, NetworkOptions},
     wire::{Kind, Message},
 };
-use tokio::io::AsyncBufReadExt as _;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -58,9 +57,10 @@ async fn told(network: &Network, line: &str) -> Result<Option<String>, String> {
 #[tokio::main]
 async fn main() {
     let network = Network::start(NetworkOptions { readonly: true, ..Default::default() }).expect("the hosts it knows");
-    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let (said, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || std::io::stdin().lines().map_while(Result::ok).try_for_each(|line| said.send(line)));
     let mut failed = false;
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Some(line) = lines.recv().await {
         match told(&network, line.trim()).await {
             Ok(Some(answer)) => {
                 failed |= answer.starts_with(r#"{"op":"error""#);

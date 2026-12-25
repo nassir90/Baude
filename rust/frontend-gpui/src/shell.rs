@@ -3613,6 +3613,9 @@ impl Shell {
     /// A New session's is where it starts; a chat's moves there from its next message on (its host's set_cwd), the
     /// conversation kept; not at a turn. Another machine's (or a New session there) picked in Open a folder on <host>.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.current_owned() {
+            return;
+        }
         // (another machine's chat, or New session there: its folders, browsed in the app)
         let host = self.view.selected_chat.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));

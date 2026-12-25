@@ -486,6 +486,36 @@ pub fn has(app: &AppState, host: &str, level: Level) -> bool {
     app.hosts.remotes.get(host).is_none_or(|r| r.level.is_none_or(|had| had >= level))
 }
 
+/// Whether an agent started on a host for whoever's at this app is kept in a sandbox whatever they'd pick: they're
+/// below Host Write there.
+pub fn held(app: &AppState, host: &str) -> bool {
+    !has(app, host, Level::HostWrite)
+}
+
+/// Whether a mode is one a held agent may be started in: those that ask before what its sandbox doesn't keep in.
+pub fn mode_held(mode: &str) -> bool {
+    matches!(mode, "" | "default" | "manual" | "acceptEdits" | "plan")
+}
+
+/// Why a held agent can't run on a model: its program's sandbox doesn't keep this host's keys from it, or it has none.
+pub fn model_barred(model: &str) -> Option<String> {
+    let of = |key: &str, program: &str| Some(say(key, &[("program", program.into())]));
+    match crate::models::program(model) {
+        "codex" => of("access.reads_keys", "Codex"),
+        "antigravity" => of("access.no_sandbox_program", "Antigravity"),
+        _ => None,
+    }
+}
+
+/// A start as a host that holds its agents takes it: in Manual where its model's own mode would be more, on the host's
+/// own choice of subscription.
+pub fn hold(start: &mut crate::wire::types::Start) {
+    if start.mode.as_ref().and_then(Option::as_deref).is_some_and(|m| !mode_held(m)) {
+        start.mode = Some(Some("default".into()));
+    }
+    start.account = None;
+}
+
 /// An agent profile's name: a built-in's in the app's words.
 pub fn profile_name(profile: &AgentProfile) -> String {
     if profile.built_in == Some(true) { built_in_name(&profile.name).unwrap_or_else(|| profile.name.clone()) } else { profile.name.clone() }
@@ -675,5 +705,31 @@ mod tests {
         assert_eq!(can(&chat), Shared::Write);
         let read: Session = serde_json::from_value(json!({"id": "c", "can": "read"})).unwrap();
         assert_eq!(can(&read), Shared::Read);
+    }
+
+    #[test]
+    fn given_sams_host_when_im_below_host_write_there_then_only_a_chat_i_started_is_mine() {
+        let mut app = crate::operators::tests::app();
+        let there = app.hosts.remotes.get_mut("there").unwrap();
+        there.chats = serde_json::from_value(json!([{"id": "sams", "operator": "sam", "can": "write"}, {"id": "mine", "operator": "ada", "can": "write"}])).unwrap();
+        let mut owned = |level| {
+            app.hosts.remotes.get_mut("there").unwrap().level = Some(level);
+            ["sams", "mine"].map(|id| owns(&app, &HostItem { host: "there".into(), id: id.into() }))
+        };
+        assert_eq!(owned(Level::HostRead), [false, false]);
+        assert_eq!(owned(Level::BaudeWrite), [false, true]);
+        assert_eq!(owned(Level::HostWrite), [true, true]);
+    }
+
+    #[test]
+    fn given_a_start_where_agents_are_held_when_its_mode_is_more_then_its_manual_with_no_subscription() {
+        let start = |mode: &str| {
+            let mut start = crate::wire::types::Start { mode: Some(Some(mode.into())), account: Some("work".into()), ..Default::default() };
+            hold(&mut start);
+            assert_eq!(start.account, None);
+            start.mode.flatten().unwrap()
+        };
+        assert_eq!(["auto", "bypassPermissions", "dontAsk", "plan"].map(start), ["default", "default", "default", "plan"]);
+        assert!(model_barred("codex/gpt-5").is_some() && model_barred("claude-opus-5-6").is_none());
     }
 }

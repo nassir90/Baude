@@ -11,13 +11,12 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::types as wire;
+use baude_wire::{Integer, types::{self as wire, ContextUsage}};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::filelines::FileLines;
-use crate::agentmsg::out::RpcId;
-use crate::atomic;
+use crate::{agentmsg::out::RpcId, atomic, filelines::FileLines, given, transcriptline::{Content, Line}};
 
 pub(crate) fn home() -> PathBuf {
     env::var_os("HOME")
@@ -45,6 +44,12 @@ pub(crate) fn xdg(variable: &str, fallback: &str) -> PathBuf {
         }
     }
     home().join(fallback)
+}
+
+/// Where Baude's apps keep what's theirs (client_core::folders::data): on Windows too, where the daemon's own files are
+/// elsewhere (xdg).
+pub(crate) fn apps_data() -> PathBuf {
+    env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map_or_else(|| home().join(".local/share"), PathBuf::from)
 }
 
 #[cfg(unix)]
@@ -449,7 +454,7 @@ pub(crate) struct Session {
     /// More top-level messages arrived while the host awaited a context count.
     pub context_pending: bool,
     /// Renames its claude was asked to make: route id -> (connection, request, title, when it's done without it).
-    pub renames: BTreeMap<String, (u64, Value, String, Instant)>,
+    pub renames: BTreeMap<String, (u64, crate::server::Req, String, Instant)>,
 }
 
 /// A tool call of a turn's, in plain words, and when it began.
@@ -835,36 +840,47 @@ fn shown(value: &Value, depth: usize) -> Value {
     }
 }
 
-/// An agent's context count as it's kept: None for one with neither a window nor a wish to be shown without one.
-pub(crate) fn context_kept(usage: &Value) -> Option<Value> {
-    let usage = usage.as_object()?;
-    let total = usage
-        .get("maxTokens")
-        .filter(|t| t.is_i64() || t.is_u64())
-        .filter(|t| t.as_f64().unwrap_or(0.0) > 0.0)
-        .cloned();
-    let show = usage.get("showWithoutLimit").is_some_and(truthy);
-    if total.is_none() && !show {
-        return None;
-    }
-    let used = usage
-        .get("totalTokens")
-        .filter(|t| t.is_i64() || t.is_u64())
-        .cloned();
-    let categories: Vec<Value> = usage
-        .get("categories")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|c| c["name"].is_string() && (c["tokens"].is_null() || c["tokens"].is_number()))
-        .map(|c| {
-            json!({"name": c["name"], "tokens": c["tokens"].as_f64().unwrap_or(0.0) as i64,
-                   "kind": if c["kind"].is_string() { c["kind"].clone() } else { Value::Null }})
+/// How much of its window an agent says it's used (Claude Code's get_context_usage answer, or an adapter's own).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ContextSaid {
+    #[serde(deserialize_with = "given::lenient")]
+    total_tokens: Option<Integer>,
+    #[serde(deserialize_with = "given::lenient")]
+    max_tokens: Option<Integer>,
+    #[serde(deserialize_with = "given::truthy")]
+    show_without_limit: bool,
+    #[serde(deserialize_with = "given::each")]
+    categories: Vec<given::Object<CategorySaid>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct CategorySaid {
+    name: String,
+    tokens: Option<serde_json::Number>,
+    #[serde(default, deserialize_with = "given::string")]
+    kind: Option<String>,
+}
+
+impl ContextSaid {
+    /// As it's kept: None for one with neither a window nor a wish to be shown without one.
+    pub(crate) fn kept(self) -> Option<ContextUsage> {
+        let max_tokens = self.max_tokens.filter(|t| t.as_number().as_f64().is_some_and(|t| t > 0.0));
+        if max_tokens.is_none() && !self.show_without_limit {
+            return None;
+        }
+        let category = |given::Object(c): given::Object<CategorySaid>| wire::ContextCategory {
+            name: c.name,
+            tokens: (c.tokens.and_then(|t| t.as_f64()).unwrap_or_default() as i64).into(),
+            kind: Some(c.kind),
+        };
+        Some(ContextUsage {
+            total_tokens: Some(self.total_tokens),
+            max_tokens: Some(max_tokens),
+            show_without_limit: Some(self.show_without_limit),
+            categories: Some(self.categories.into_iter().map(category).collect()),
         })
-        .collect();
-    Some(
-        json!({"totalTokens": used, "maxTokens": total, "showWithoutLimit": show, "categories": categories}),
-    )
+    }
 }
 
 /// Whether a value is truthy, for fields a head may send as any JSON.
@@ -1114,38 +1130,26 @@ impl TranscriptInfo {
         }
         let untyped = self.first_prompt.is_none();
         while let Some(line) = lines.next_whole() {
-            let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            let Some(line) = Line::of(line).filter(|l| !l.sidechain) else {
                 continue;
             };
-
-            if value["isSidechain"] == true {
-                continue;
-            }
-            let named = |key: &str| text(&value[key]).map(str::to_owned);
-            match value["type"].as_str().unwrap_or_default() {
-                "custom-title" => self.title = named("customTitle").or(self.title.take()),
-                "agent-name" => self.agent_name = named("agentName").or(self.agent_name.take()),
-                "last-prompt" => self.last_prompt = named("lastPrompt").or(self.last_prompt.take()),
-                "summary" => self.summary = named("summary").or(self.summary.take()),
+            match line.kind.as_deref().unwrap_or_default() {
+                "custom-title" => self.title = line.custom_title.clone().or(self.title.take()),
+                "agent-name" => self.agent_name = line.agent_name.clone().or(self.agent_name.take()),
+                "last-prompt" => self.last_prompt = line.last_prompt.clone().or(self.last_prompt.take()),
+                "summary" => self.summary = line.summary.clone().or(self.summary.take()),
                 _ => {}
             }
-            if let Some(when) = value["timestamp"]
-                .as_str()
-                .and_then(|time| time.parse::<jiff::Timestamp>().ok())
-            {
+            if let Some(when) = line.at() {
                 let when = when.as_second() as f64 + f64::from(when.subsec_nanosecond()) / 1e9;
                 self.born.get_or_insert(when);
                 self.said = Some(self.said.unwrap_or(when).max(when));
             }
-            if is_prompt(&value) {
+            if is_prompt(&line) {
                 self.prompts += 1;
                 if self.first_prompt.is_none() {
-                    self.first_prompt = Some(command_text(
-                        &prompt_texts(&value["message"]["content"])
-                            .into_iter()
-                            .next()
-                            .unwrap_or_default(),
-                    ));
+                    self.first_prompt =
+                        Some(command_text(&prompt_texts(&line.message.content).into_iter().next().unwrap_or_default()));
                 }
             }
         }
@@ -1170,17 +1174,9 @@ const NOT_TYPED: &[&str] = &[
 
 /// The parts of a user message the person wrote: text blocks, leading reminders taken off,
 /// injected text left out.
-fn prompt_texts(content: &Value) -> Vec<String> {
-    let texts: Vec<&str> = match content {
-        Value::String(s) => vec![s.as_str()],
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|b| b["type"] == "text")
-            .map(|b| b["text"].as_str().unwrap_or_default())
-            .collect(),
-        _ => Vec::new(),
-    };
-    texts
+fn prompt_texts(content: &Content) -> Vec<String> {
+    content
+        .texts()
         .into_iter()
         .map(baude_wire::text::strip_reminders)
         .filter(|t| {
@@ -1193,21 +1189,10 @@ fn prompt_texts(content: &Value) -> Vec<String> {
 }
 
 /// A user record the person typed.
-pub(crate) fn is_prompt(rec: &Value) -> bool {
-    if rec["type"] != "user"
-        || truthy(&rec["isMeta"])
-        || truthy(&rec["turnCompanion"])
-        || truthy(&rec["isSidechain"])
-        || truthy(&rec["isCompactSummary"])
-    {
-        return false;
-    }
-    let content = &rec["message"]["content"];
-    let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-    if blocks.iter().any(|c| c["type"] == "tool_result") {
-        return false;
-    }
-    !prompt_texts(content).is_empty() || blocks.iter().any(|c| c["type"] == "image")
+pub(crate) fn is_prompt(line: &Line) -> bool {
+    let content = &line.message.content;
+    let has = |kind: &str| content.blocks().iter().any(|b| b.is(kind));
+    line.users() && !has("tool_result") && (!prompt_texts(content).is_empty() || has("image"))
 }
 
 /// '<command-name>/foo</command-name><command-args>x</command-args>' -> '/foo x'.
@@ -1301,12 +1286,29 @@ mod title_tests {
     }
 
     #[test]
+    fn a_context_count_is_kept_as_its_agent_said_it() {
+        let kept = |said: Value| given::read_as::<ContextSaid>(&said).unwrap().kept().map(|c| json!(c));
+        assert_eq!(
+            kept(json!({"totalTokens": 5, "maxTokens": 200000, "percentage": 1.5, "categories": [
+                {"name": "a", "tokens": 7.9, "kind": "deferred", "color": "x"}, {"name": "b", "tokens": null, "kind": 1},
+                {"name": "c", "tokens": "7"}, {"tokens": 1}, "d", ["e", 5, "k"]]})),
+            Some(json!({"totalTokens": 5, "maxTokens": 200000, "showWithoutLimit": false, "categories": [
+                {"name": "a", "tokens": 7, "kind": "deferred"}, {"name": "b", "tokens": 0, "kind": null}]}))
+        );
+        assert_eq!(
+            kept(json!({"totalTokens": 5.5, "maxTokens": 0, "showWithoutLimit": true})),
+            Some(json!({"totalTokens": null, "maxTokens": null, "showWithoutLimit": true, "categories": []}))
+        );
+        assert_eq!((kept(json!({"totalTokens": 5})), kept(json!({"maxTokens": "7"}))), (None, None));
+    }
+
+    #[test]
     fn a_transcripts_title_is_its_first_prompts_words() {
         let mut info = TranscriptInfo::default();
         info.first_prompt = Some(command_text(
-            &prompt_texts(&serde_json::json!([
-                {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
-            ]))[0],
+            &prompt_texts(&Content::Text(
+                "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>".into(),
+            ))[0],
         ));
         info.words = info.prompt_words();
         assert_eq!(info.title().as_deref(), Some("list the files"));

@@ -48,6 +48,11 @@ impl Writer {
         (Self { jobs, failures, warned: false }, restored)
     }
 
+    /// One that keeps nothing: put in another's place, that one's file is let go of.
+    pub fn ended() -> Self {
+        Self { jobs: mpsc::channel().0, failures: mpsc::channel().1, warned: false }
+    }
+
     pub fn submit(&self, books: Vec<Books>, complete: impl FnOnce(bool) + Send + 'static) {
         if let Err(e) = self.jobs.send((books, Box::new(move |r| complete(r.is_ok())))) {
             (e.0.1)(Err(io::ErrorKind::BrokenPipe.into()));

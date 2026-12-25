@@ -19,6 +19,29 @@ pub fn is_pipe_path(path: &Path) -> bool {
     s.starts_with(r"\\.\pipe\") || s.starts_with("//./pipe/")
 }
 
+/// The file at path (made if there's none), locked for as long as it's open; None: another has it (or a program that
+/// one was starting right then, till that's started: worth asking again).
+pub fn lock(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        // (or a disk with no locks)
+        _ => Ok(Some(file)),
+    }
+}
+
+/// record.sock, where the Record running here takes requests, in its folder.
+pub fn record_socket(folder: &Path) -> PathBuf {
+    folder.join("record.sock")
+}
+
+/// The place of the one Record there may be on a folder, or of the host as it writes there with none running: the lock
+/// beside record.sock. None: another has it.
+pub fn record_place(folder: &Path) -> std::io::Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(folder)?;
+    lock(&folder.join("record.lock"))
+}
+
 fn hash(bytes: &[u8]) -> String {
     let mut sha = sha1_smol::Sha1::new();
     sha.update(bytes);
@@ -30,6 +53,9 @@ pub fn pipe_name_for(path: &Path) -> PathBuf {
     if is_pipe_path(path) {
         return path.to_path_buf();
     }
+    // (spelled one way: Windows takes both \ and /)
+    #[cfg(windows)]
+    let path: &Path = &path.components().collect::<PathBuf>();
     PathBuf::from(format!(
         r"\\.\pipe\baude-path-{}",
         hash(path.as_os_str().as_encoded_bytes())

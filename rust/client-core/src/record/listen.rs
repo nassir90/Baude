@@ -4,15 +4,18 @@
 //! - the host process's change to this machine's notebooks from another host's Record: {"notes": changes},
 //!   answered "notes" once the window's taken them in (they're in records.json then), else "no".
 //!
-//! Two Records would each save records.json over the other's, so a later start hands its request to this one.
+//! Two Records would each save records.json over the other's, so there's one: it holds its place (a lock) from before it
+//! reads them till it goes, and a later start hands its request to it.
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{fs::File, io, path::PathBuf, sync::Mutex, time::Duration};
 
 use serde::Deserialize;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::{mpsc::UnboundedSender, oneshot},
+use tokio::sync::{
+    mpsc::{UnboundedSender, unbounded_channel},
+    oneshot,
 };
+
+use crate::lines::{self, Server};
 
 /// How long the window has to take changes in before they're answered no (within the host process's own wait).
 const TAKE_IN: Duration = Duration::from_secs(4);
@@ -46,91 +49,64 @@ struct Line {
     open: Open,
 }
 
-/// record.sock listened on; dropped, the socket goes.
-pub struct Listener {
-    path: PathBuf,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.task.abort();
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 pub fn socket_path() -> PathBuf {
-    super::data_dir().join("record.sock")
+    baude_pipe::record_socket(&super::data_dir())
 }
 
-/// record.sock listened on, each request sent to the window (on its own thread, by asked).
-#[cfg(unix)]
-pub fn listen(asked: UnboundedSender<Request>) -> io::Result<Listener> {
+static PLACE: Mutex<Option<File>> = Mutex::new(None);
+
+/// The place of the one Record here taken, for as long as this process runs (or till leave_place): whether it's this
+/// one's, now or already.
+pub fn take_place() -> io::Result<bool> {
+    let mut place = PLACE.lock().expect("Record's place");
+    if place.is_none() {
+        *place = baude_pipe::record_place(&super::data_dir())?;
+    }
+    Ok(place.is_some())
+}
+
+/// Its place let go of, for the Record started in place of this one.
+pub fn leave_place() {
+    *PLACE.lock().expect("Record's place") = None;
+}
+
+/// record.sock listened on, each request sent to the window (on its own thread, by asked). Dropped, it's gone.
+pub fn listen(asked: UnboundedSender<Request>) -> io::Result<Server> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // (one answering there is another Record, started at the same moment: not taken from it; one that doesn't,
-    // left by a Record that's gone)
-    if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+    // (one answering there is a Record from before there was a place to hold: not taken from it; one that doesn't, left
+    // by a Record that's gone)
+    #[cfg(unix)]
+    if baude_pipe::answers(&path) {
         return Err(io::Error::new(
             io::ErrorKind::AddrInUse,
             "another Record is running here",
         ));
     }
-    let _ = std::fs::remove_file(&path);
-    let rt = crate::lines::runtime();
-    let listener = {
-        let _guard = rt.enter();
-        tokio::net::UnixListener::bind(&path)?
-    };
-    let task = rt.spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let asked = asked.clone();
-            tokio::spawn(async move {
-                let (read, mut write) = stream.into_split();
-                let mut line = String::new();
-                let mut reader = BufReader::new(read);
-                let read_one = reader.read_line(&mut line);
-                if tokio::time::timeout(Duration::from_secs(5), read_one)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .is_none()
-                {
-                    return;
-                }
-                let Ok(req) = serde_json::from_str::<Line>(line.trim()) else {
-                    return;
-                };
-                if let Some(changes) = req.notes {
-                    let (tx, rx) = oneshot::channel();
-                    let taken = baude_notesync::ok(&changes)
-                        && asked.send(Request::Notes { changes, taken: tx }).is_ok()
-                        && tokio::time::timeout(TAKE_IN, rx)
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .unwrap_or(false);
-                    let _ = write
-                        .write_all(if taken { b"notes\n" } else { b"no\n" })
-                        .await;
-                    return;
-                }
-                let _ = write
-                    .write_all(format!("ok {}\n", std::process::id()).as_bytes())
-                    .await;
-                let _ = asked.send(Request::Open(req.open));
-            });
+    let (tx, mut rx) = unbounded_channel::<lines::Asked>();
+    let server = Server::listen(path, "record", tx)?;
+    lines::runtime().spawn(async move {
+        while let Some(req) = rx.recv().await {
+            tokio::spawn(answer(req, asked.clone()));
         }
     });
-    Ok(Listener { path, task })
+    Ok(server)
 }
 
-#[cfg(not(unix))]
-pub fn listen(_asked: UnboundedSender<Request>) -> io::Result<Listener> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "record.sock is Unix's",
-    ))
+async fn answer(req: lines::Asked, asked: UnboundedSender<Request>) {
+    let Ok(line) = req.parse::<Line>() else {
+        return;
+    };
+    let Some(changes) = line.notes else {
+        req.answer_line(&format!("ok {}", std::process::id()));
+        let _ = asked.send(Request::Open(line.open));
+        return;
+    };
+    let (tx, rx) = oneshot::channel();
+    let taken = baude_notesync::ok(&changes)
+        && asked.send(Request::Notes { changes, taken: tx }).is_ok()
+        && matches!(tokio::time::timeout(TAKE_IN, rx).await, Ok(Ok(true)));
+    req.answer_line(if taken { "notes" } else { "no" });
 }

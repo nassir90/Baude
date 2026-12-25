@@ -28,6 +28,7 @@ use crate::{
     agentmsg::{input::{ToAgent, Wanted}, out::{Decision, Out, RpcId}},
     agent_access::{self, Writer},
     forms,
+    given::{self, Scalar},
     pictures::{self, Copied},
     server::{Host, Server, denied},
     state::{now, number, truthy},
@@ -2055,6 +2056,25 @@ fn to_model(host: &Host, server: &mut Server, aid: &str, model: &str, effort: Op
     Ok(aid.to_owned())
 }
 
+/// What a model asked to answer an ask picked: a button (its label or its place), the form's values, and why.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Picked {
+    button: Scalar,
+    // (any JSON: the form reads its own fields out of it, forms::answered)
+    values: Value,
+    #[serde(deserialize_with = "given::string")]
+    why: Option<String>,
+}
+
+impl Picked {
+    /// Read out of what it said: the JSON object in it (none, or not one: nothing picked).
+    fn of(said: &str) -> Self {
+        let object = said.find('{').zip(said.rfind('}')).filter(|(a, b)| a < b).map(|(a, b)| &said[a..=b]);
+        object.and_then(|o| given::parse(o.as_bytes())).unwrap_or_default()
+    }
+}
+
 /// A model's answer to the ask aid (what it said), or why it failed: its proposal.
 fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Option<String>) {
     let Some(ask) = server.inbox.get(aid).cloned() else {
@@ -2067,20 +2087,12 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
     }
     let v = ask.last().cloned().unwrap_or_default();
     let said_text = said_text.unwrap_or_default();
-    // (what the model said: any JSON it wrote, its {button, values, why} read out of it)
-    let got = if failed.is_none() {
-        match (said_text.find('{'), said_text.rfind('}')) {
-            (Some(a), Some(b)) if a < b => serde_json::from_str::<Value>(&said_text[a..=b]).ok(),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let button = got.as_ref().and_then(|g| match &g["button"] {
-        Value::String(label) => v.buttons.iter().position(|b| &b.label == label).map(|i| i as i64),
-        Value::Number(n) => n.as_i64(),
+    let picked = if failed.is_none() { Picked::of(said_text) } else { Picked::default() };
+    let button = match &picked.button {
+        Scalar::Text(label) => v.buttons.iter().position(|b| &b.label == label).map(|i| i as i64),
+        Scalar::Int(n) => Some(*n),
         _ => None,
-    });
+    };
     let p = mut_ask(server, aid).proposal.as_mut().unwrap();
     match button.filter(|b| (0..v.buttons.len() as i64).contains(b)) {
         None => {
@@ -2090,15 +2102,14 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
             p.text = Some(Some(why));
         }
         Some(b) => {
-            let got = got.unwrap_or(Value::Null);
             let values: BTreeMap<String, Value> = if v.form.is_empty() {
                 BTreeMap::new()
             } else {
-                forms::answered(&got["values"], &v.form).map(|v| forms::wire_values(&v)).unwrap_or_else(|_| {
+                forms::answered(&picked.values, &v.form).map(|v| forms::wire_values(&v)).unwrap_or_else(|_| {
                     let mut fit = BTreeMap::new();
                     for f in &v.form {
                         let name = f.name.as_str();
-                        if let Some(given) = got["values"].get(name)
+                        if let Some(given) = picked.values.get(name)
                             && let Ok(mut one) = forms::answered(&json!({name: given}), std::slice::from_ref(f))
                             && let Some(val) = one.remove(name)
                         {
@@ -2108,7 +2119,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
                     fit
                 })
             };
-            let why: String = got["why"].as_str().map(str::trim).unwrap_or_default().chars().take(1000).collect();
+            let why: String = picked.why.as_deref().unwrap_or_default().trim().chars().take(1000).collect();
             p.status = wire::InboxProposalStatus::Ready;
             p.button = Some(Some(b.into()));
             p.values = Some(Some(values));
@@ -2695,6 +2706,17 @@ mod tests {
     use super::*;
 
     use crate::given::what_it_says as said;
+
+    #[test]
+    fn a_models_pick_is_read_out_of_what_it_said() {
+        let picked = Picked::of("Sure:\n{\"button\": \"Yes\", \"values\": {\"n\": 1.50}, \"why\": \" ok \"} done");
+        assert_eq!((picked.button, picked.values.to_string(), picked.why.as_deref()), (Scalar::Text("Yes".into()), r#"{"n":1.50}"#.into(), Some(" ok ")));
+        let picked = Picked::of(r#"{"button": 1, "why": 7}"#);
+        assert!(picked.button == Scalar::Int(1) && picked.values.is_null() && picked.why.is_none());
+        for nothing in ["", "Yes", "} {", "{button: 1}"] {
+            assert_eq!(Picked::of(nothing).button, Scalar::default(), "{nothing}");
+        }
+    }
 
     /// An AskUserQuestion's input is read as the Inbox takes it, kept, read back the same, and answered by question.
     #[test]

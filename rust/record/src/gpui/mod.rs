@@ -377,6 +377,8 @@ pub struct Record {
     pending_writer: pending::Writer,
     reviewed_draft: Option<(String, String, String, Option<String>)>,
     flushed: bool,
+    /// record.sock, as long as this is the Record running here.
+    listener: Option<client_core::lines::Server>,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
     wake_writer: tokio::sync::mpsc::UnboundedSender<()>,
     wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
@@ -599,6 +601,7 @@ impl Record {
             pending_writer,
             reviewed_draft: None,
             flushed: false,
+            listener: None,
             wake_writer,
             wrote_tx,
             wrote_rx,
@@ -941,25 +944,7 @@ impl Record {
             me.come_back(kept, window, cx);
         }
         me.remember_reading(cx);
-        // (the Record running here: later starts' requests, other hosts' changes: record.sock, client-core listen)
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        match client_core::record::listen::listen(tx) {
-            Ok(listener) => {
-                cx.spawn_in(window, async move |this, cx| {
-                    let _listener = listener; // (the socket kept as long as requests are taken)
-                    while let Some(req) = rx.recv().await {
-                        if this
-                            .update_in(cx, |this, window, cx| this.asked(req, window, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-            }
-            Err(e) => eprintln!("record: record.sock: {e}"),
-        }
+        me.listen(window, cx);
         // (RECORD_ACT: one of the window's actions (the gtk-rs window's names) done a moment after it's up, for the
         // screenshot drivers)
         if let Ok(act) = std::env::var("RECORD_ACT") {
@@ -1001,6 +986,10 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
+                    // (restart[:PROGRAM]: ☰ → Restart Record, onto that program)
+                    act if act == "restart" || act.starts_with("restart:") => {
+                        this.restart_onto(act.strip_prefix("restart:").map(PathBuf::from), window, cx);
+                    }
                     // (as ☰ → Restart Daemon asks it, its toast up; the host reached and its terminal open first)
                     "restart-daemon" => {
                         cx.spawn_in(window, async move |this, cx| {
@@ -1509,6 +1498,21 @@ impl Record {
         }
     }
 
+    /// The Record running here, from now on: later starts' requests and other hosts' changes taken (record.sock,
+    /// client-core listen).
+    fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        self.listener = client_core::record::listen::listen(tx).inspect_err(|e| eprintln!("record: record.sock: {e}")).ok();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(req) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.asked(req, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// A request on record.sock: what a later start was for, or another host's changes taken in.
     fn asked(
         &mut self,
@@ -1531,17 +1535,7 @@ impl Record {
                 // (what's typed here first, so a page changed both ways keeps both)
                 self.save_now();
                 let ok = self.store.take_changes(&changes);
-                self.reread_notes(window, cx);
-                let open = self
-                    .store
-                    .open
-                    .clone()
-                    .filter(|id| self.store.find(id).is_some());
-                // (a notebook asked for and still being read is the one to show)
-                if self.pending_notebook.is_none() {
-                    self.show(open.as_deref(), window, cx);
-                }
-                cx.notify();
+                self.notes_changed(window, cx);
                 let _ = taken.send(ok);
             }
         }
@@ -1611,6 +1605,8 @@ impl Record {
     }
 
     fn finish_saves(&mut self) {
+        // (a start from now on waits for this one to be gone, not to be told it's there)
+        self.listener = None;
         if self.flushed { return; }
         self.flushed = true;
         if let Err(e) = self.flush_saves() {
@@ -2613,17 +2609,70 @@ impl Record {
         if let Some(version) = client_core::app_update::running_build().restart_version() {
             command.env(crate::PREVIOUS_BUILD, version);
         }
+        // (done once)
+        command.env_remove("RECORD_ACT");
         if let Err(e) = self.flush_saves() {
             return self.toast(e.to_string(), window, cx);
         }
         // (one that couldn't be kept isn't lost for it: no restart then)
         let error = match client_core::restart::keep(&self.kept_window(window, cx)) {
-            Ok(()) => client_core::restart::exec_command(&mut command),
+            Ok(()) => {
+                // (on Windows this one waits while the next comes up, which is to be the Record here, not to hand what
+                // it's for to this)
+                self.listener = None;
+                self.pending_writer = pending::Writer::ended();
+                client_core::record::listen::leave_place();
+                let error = client_core::restart::exec_command(&mut command);
+                if !self.back(window, cx) {
+                    // (the notebooks are another's now: nothing's saved over them on the way out)
+                    client_core::restart::forget();
+                    return cx.quit();
+                }
+                error
+            }
             Err(error) => error,
         };
         client_core::restart::forget();
         self.flushed = false;
         self.toast(error.to_string(), window, cx);
+    }
+
+    /// The Record here again, after another couldn't be started in its place: whether it is, or one started meanwhile
+    /// is. The notebooks are read again, as the host may have written them.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match client_core::record::listen::take_place() {
+                Ok(true) => break,
+                // (the host has it as it writes)
+                Ok(false) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                Ok(false) => return false,
+                Err(e) => {
+                    eprintln!("record: record.lock: {e}");
+                    break;
+                }
+            }
+        }
+        self.pending_writer = pending::Writer::open(Self::pending_path()).0;
+        self.store = Store::open();
+        self.notes_changed(window, cx);
+        self.listen(window, cx);
+        true
+    }
+
+    /// The window as the notebooks are now, once they've been changed under it.
+    fn notes_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reread_notes(window, cx);
+        let open = self
+            .store
+            .open
+            .clone()
+            .filter(|id| self.store.find(id).is_some());
+        // (a notebook asked for and still being read is the one to show)
+        if self.pending_notebook.is_none() {
+            self.show(open.as_deref(), window, cx);
+        }
+        cx.notify();
     }
 
     fn keep_open(&mut self, cx: &mut Context<Self>) {

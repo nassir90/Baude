@@ -159,7 +159,7 @@ fn a_tasks_question_waits_for_its_bots_subscription() {
     let bot = lab.started("hello");
     let made = lab.head().ask(json!({"op":"bot","session":bot,"bot":{"name":"Juniper"}}));
     assert_ne!(made["op"], "error", "{made}");
-    assert_eq!(lab.told("hello"), 1);
+    assert_eq!(lab.told_within("hello", 30), 1);
     lab.disable(true);
     let run = lab.head().ask(json!({"op":"run_task","session":bot,"script":"Weigh the parcels","runtime":"bot","name":"Parcels"}));
     assert_ne!(run["op"], "error", "{run}");

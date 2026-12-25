@@ -2218,7 +2218,7 @@ pub(crate) fn claude_message(
             return false;
         }
         (Some("system"), Some("codex_context")) => {
-            crate::sessions::keep_context(server, session, said.usage.as_ref().unwrap_or(&Value::Null));
+            crate::sessions::keep_context(server, session, said.usage.clone().unwrap_or_default());
             return false;
         }
         _ => {}

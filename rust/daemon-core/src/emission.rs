@@ -142,13 +142,9 @@ struct WatchAsk {
     max_h: Option<baude_wire::Integer>,
 }
 
-/// Where Emission keeps its profiles: its own word for it (client_core's folders), on Windows too, where the daemon's
-/// own files are elsewhere (state::xdg).
+/// Where Emission keeps its profiles.
 fn data_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| crate::state::home().join(".local/share"), PathBuf::from)
-        .join("baude/emission")
+    crate::state::apps_data().join("baude/emission")
 }
 
 fn os_said(e: &io::Error) -> String {

@@ -56,7 +56,7 @@ pub fn found_in(marks: FindMarks, nth: Option<usize>, spot: FoundSpot, child: An
 }
 
 /// child, in a box that scrolls by itself: a match in it is brought into view there too.
-pub(super) fn scrolling_box(handle: ScrollHandle, child: impl IntoElement) -> FoundIn {
+pub(crate) fn scrolling_box(handle: ScrollHandle, child: impl IntoElement) -> FoundIn {
     FoundIn { around: Around::Box(handle), child: child.into_any_element(), placed: None }
 }
 

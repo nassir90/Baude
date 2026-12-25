@@ -283,10 +283,22 @@ class DocsState(val hostId: String, val sid: String,
     private var review = false
     private var listing = 0
 
+    /** The host that keeps the Shared docs, when these are another's copy of them (that one's out of reach): only read. */
+    var copyOf by mutableStateOf<String?>(null)
+
+    /** Whether a page has something written in it its host hasn't got yet. */
+    val unsent get() = drafts.all.isNotEmpty()
+
     val current get() = doc?.let(opened::get)
 
-    private fun ask(msg: JSONObject, answered: (JSONObject) -> Unit) =
-        request(msg.put("op", "bot_docs").put("session", sid), answered)
+    private fun ask(msg: JSONObject, answered: (JSONObject) -> Unit) {
+        val reads = msg.optString("action") in listOf("list", "read")
+        if (sid == SHARED_SESSION && reads) msg.put("copy", true)
+        request(msg.put("op", "bot_docs").put("session", sid)) { r ->
+            if (reads && r.optString("op") == "bot_docs") copyOf = r.optString("copy_of").ifEmpty { null }
+            answered(r)
+        }
+    }
 
     fun list(fallback: Boolean = true, then: () -> Unit = {}) {
         val asked = ++listing
@@ -557,7 +569,11 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     val say = { t: String -> toast(t, ctx = ctx) }
     var tree by remember(hostId, sid) { mutableStateOf(false) }
     LaunchedEffect(here) {
-        if (here) { d.list(); d.refresh(say); m.load() }
+        if (here) {
+            // (not listed yet: which pages there are first, or the one open looks like one not written yet)
+            if (d.files.isEmpty()) d.list { d.refresh(say) } else { d.list(); d.refresh(say) }
+            m.load()
+        }
         else { d.save(say); m.save(said = say) }
     }
     DisposableEffect(d, m) {
@@ -614,8 +630,12 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
                     val status = page.structural?.let { kind ->
                         page.from?.let { Wording.BotMemory.docMovedFrom(path = it) } ?: docChange(kind)
                     }
-                    ReviewText(page, page.seen, page.text, !page.saving, status, d::edit) { index, accept, all ->
-                        d.decide(index, accept, all, say)
+                    val keeper = d.copyOf
+                    Column(Modifier.fillMaxSize()) {
+                        if (keeper != null) GreyBanner(Wording.BotMemory.sharedCopy(host = keeper))
+                        ReviewText(page, page.seen, page.text, !page.saving && keeper == null, status, d::edit) { index, accept, all ->
+                            d.decide(index, accept, all, say)
+                        }
                     }
                 }
             }

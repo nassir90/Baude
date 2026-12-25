@@ -30,6 +30,10 @@
     "path": {
       "type": "string",
       "description": "Where it is, on the host."
+    },
+    "copy_of": {
+      "type": "string",
+      "description": "This is the answering host's last copy of the Shared docs, to read only: the name of the host that keeps them."
     }
   },
   "required": ["op", "session"],

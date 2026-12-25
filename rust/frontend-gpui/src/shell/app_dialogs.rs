@@ -1517,9 +1517,10 @@ pub(super) fn launch_record<T: 'static>(
                         if let Some(said) = client_core::record_launch::died(&mut child) {
                             let _ = weak.update(cx, |this, cx| toast(this, said, cx));
                         }
-                        break;
+                        return;
                     }
                 }
+                baude_children::leave(child);
             })
             .detach();
         }

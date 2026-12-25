@@ -448,13 +448,6 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// Tried again till it's so, as a window tries for the home socket: a program another test is starting holds a place
-    /// let go of here a moment longer.
-    #[cfg(unix)]
-    fn in_time(mut ok: impl FnMut() -> bool) -> bool {
-        (0..500).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
-    }
-
     /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
     /// does till its input ends.
     #[cfg(unix)]
@@ -511,13 +504,9 @@ mod tests {
         end(third);
         drop(ours);
         assert!(!path.exists());
-        let mut fourth = None;
-        assert!(in_time(|| {
-            let (child, has) = start();
-            if has { fourth = Some(child) } else { end(child) }
-            has
-        }) && reached());
-        end(fourth.unwrap());
+        let (fourth, has) = start();
+        assert!(has && reached());
+        end(fourth);
     }
 
     #[cfg(unix)]
@@ -528,23 +517,21 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
         let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
-        let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
-        let taken = |ours: &mut Option<AtHome>| in_time(|| {
-            keep(ours);
-            ours.is_some()
-        });
+        let (mut ours, mut keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
         let first = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached(), "it was there before");
         drop(first);
-        assert!(taken(&mut ours));
+        keep(&mut ours);
+        assert!(ours.is_some());
         // (it puts its own over ours, and takes that away as it goes)
         let second = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached());
         drop(second);
         assert!(!reached());
-        assert!(taken(&mut ours) && reached());
+        keep(&mut ours);
+        assert!(ours.is_some() && reached());
     }
 
     #[cfg(unix)]

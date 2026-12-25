@@ -297,6 +297,22 @@ pub struct PopupMenu {
     _subscriptions: Vec<Subscription>,
 }
 
+thread_local! {
+    /// The menu made last.
+    static LAST: std::cell::RefCell<Option<WeakEntity<PopupMenu>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What has the focus, or, where that's a menu still open, what had it before the menu. (Not while a menu's being
+/// updated: it's read.)
+pub(super) fn focus_before(window: &Window, cx: &App) -> Option<FocusHandle> {
+    let focused = window.focused(cx);
+    let menu = LAST.with_borrow(|last| last.as_ref().and_then(WeakEntity::upgrade));
+    match (menu, &focused) {
+        (Some(menu), Some(had)) if menu.read(cx).outermost(cx).contains(had, window) => menu.read(cx).goes_back_to(cx),
+        _ => focused,
+    }
+}
+
 impl PopupMenu {
     pub(crate) fn new(cx: &mut App) -> Self {
         Self {
@@ -326,7 +342,9 @@ impl PopupMenu {
         f: impl FnOnce(Self, &mut Window, &mut Context<PopupMenu>) -> Self,
     ) -> Entity<Self> {
         let came_from = window.focused(cx);
-        cx.new(|cx| f(Self { came_from, ..Self::new(cx) }, window, cx))
+        let menu = cx.new(|cx| f(Self { came_from, ..Self::new(cx) }, window, cx));
+        LAST.set(Some(menu.downgrade()));
+        menu
     }
 
     /// Set min width of the popup menu, default is 120px
@@ -812,9 +830,16 @@ impl PopupMenu {
         self.action_context.clone().or_else(|| parent.map_or_else(|| self.came_from.clone(), |menu| menu.read(cx).goes_back_to(cx)))
     }
 
+    /// The first menu's focus, round every submenu's.
+    fn outermost(&self, cx: &App) -> FocusHandle {
+        let parent = self.parent_menu.as_ref().and_then(WeakEntity::upgrade);
+        parent.map_or_else(|| self.focus_handle.clone(), |menu| menu.read(cx).outermost(cx))
+    }
+
     /// The focus given back, while it's still the menu's (what was picked may have taken it: a dialog's box).
     fn give_back(&self, window: &mut Window, cx: &mut App) {
-        if (window.focused(cx).is_none() || self.focus_handle.contains_focused(window, cx))
+        let menu = self.outermost(cx);
+        if (window.focused(cx).is_none() || menu.contains_focused(window, cx))
             && let Some(to) = self.goes_back_to(cx)
         {
             window.focus(&to, cx);

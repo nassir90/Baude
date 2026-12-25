@@ -30,7 +30,7 @@ pub(super) fn of(block: &ChatBlock, disclosed: &BTreeSet<(String, bool)>, asks: 
     match block {
         // (a message another chat sent: its words, not the tag its host put at their head)
         ChatBlock::User(text) => out.words(client_core::sender::said_by(text).map_or(text.as_str(), |(_, said)| said)),
-        ChatBlock::StartPrompt(text) | ChatBlock::Reply(text) | ChatBlock::Thinking(text) => out.words(text),
+        ChatBlock::StartPrompt { text, .. } | ChatBlock::Reply(text) | ChatBlock::Thinking(text) => out.words(text),
         ChatBlock::Compaction(compaction) if out.open(&compaction_key(compaction), false) => {
             out.words(compaction.summary.as_deref().unwrap_or(""));
         }
@@ -238,7 +238,7 @@ mod scene {
                 dismissed: false,
                 the_ask: Some(ask.into()),
             }),
-            ChatBlock::StartPrompt("Look after the garden.".into()),
+            ChatBlock::StartPrompt { text: "Look after the garden.".into(), images: vec![] },
             ChatBlock::User("<baude-sender name=\"Shed\" host=\"6a78\" host_name=\"shed\" session=\"78a4\" kind=\"bot\">never copied</baude-sender>\n\nThe hose is fixed.".into()),
             ChatBlock::ApiError("API Error: never copied".into()),
             ChatBlock::Interrupted,

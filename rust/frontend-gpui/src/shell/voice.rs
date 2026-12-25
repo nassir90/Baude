@@ -45,7 +45,7 @@ pub(super) struct Voice {
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
     #[cfg(feature = "snapshot")]
-    scene_foreground: bool,
+    pub(super) scene_foreground: bool,
     /// The floating card's window, while it's open.
     card: Option<gpui::AnyWindowHandle>,
     failed_card: Option<super::voice_widget::Look>,

@@ -5,7 +5,7 @@
 //! #rrggbbaa. A theme kept as a package is brought up to date from the site's index at most hourly, in the background.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -1160,8 +1160,44 @@ pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
     Ok(before)
 }
 
+/// An op of these answered on tx from a blocking task, off the host's lock: they read and write files, and none reads
+/// the host's state. One at a time, in the order they were asked (called under the host's lock): a listing never
+/// reads a theme half saved, and one asked for after a save has it.
+pub(crate) fn answer(tx: crate::server::Sender, request: Request) {
+    static ASKED: InTurn = InTurn::new();
+    ASKED.add(Box::new(move || crate::server::send_on(&tx, handle(&request))));
+    tokio::task::spawn_blocking(|| ASKED.next());
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Work done one at a time, in the order it was added, by whichever thread asks for the next.
+struct InTurn {
+    waiting: Mutex<VecDeque<Work>>,
+    doing: Mutex<()>,
+}
+
+impl InTurn {
+    const fn new() -> Self {
+        Self { waiting: Mutex::new(VecDeque::new()), doing: Mutex::new(()) }
+    }
+
+    fn add(&self, work: Work) {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back(work);
+    }
+
+    /// The next done, once what's being done is. (One that panicked leaves the rest to go on.)
+    fn next(&self) {
+        let _doing = self.doing.lock().unwrap_or_else(|e| e.into_inner());
+        let work = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+        if let Some(work) = work {
+            work();
+        }
+    }
+}
+
 /// The ops: themes, theme_file, theme_save, theme_remove.
-pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
+fn handle(request: &Request) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
     let fail = |e: String| crate::server::failed(req.clone(), e).into();
     match request {
@@ -1197,6 +1233,26 @@ pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_is_done_in_the_order_it_was_added_whoever_does_it() {
+        let turns = InTurn::new();
+        let done = std::sync::Arc::new(Mutex::new(Vec::new()));
+        for n in 0..40 {
+            let done = done.clone();
+            turns.add(Box::new(move || {
+                // (the first takes longest: one that didn't wait its turn would be done before it)
+                std::thread::sleep(std::time::Duration::from_micros(400 - 10 * n));
+                done.lock().unwrap().push(n);
+                assert_ne!(n, 5, "one that fails stops none after it");
+            }));
+        }
+        std::thread::scope(|scope| {
+            let all: Vec<_> = (0..40).map(|_| scope.spawn(|| turns.next())).collect();
+            assert_eq!(all.into_iter().filter_map(|t| t.join().err()).count(), 1);
+        });
+        assert_eq!(*done.lock().unwrap(), (0..40).collect::<Vec<_>>());
+    }
 
     #[test]
     fn bundled_themes_over_wire() {

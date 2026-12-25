@@ -314,6 +314,9 @@ mod account_mid_turn;
 #[cfg(unix)]
 #[path = "serve/permission_mode.rs"]
 mod permission_mode;
+#[cfg(unix)]
+#[path = "serve/themes_in_turn.rs"]
+mod themes_in_turn;
 
 /// One that subscribed with changes is sent all the chats once, then only the one renamed and the id of one deleted.
 #[cfg(unix)]

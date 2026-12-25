@@ -148,7 +148,7 @@ impl SideQuestion {
     /// from before either kept for Esc.
     pub fn revert(&mut self, uuid: &str) -> bool {
         let Some(asked) = self.asks.iter().skip(1).find(|a| a.uuid == uuid) else { return false };
-        let before = std::mem::replace(&mut self.draft, asked.text.clone());
+        let before = std::mem::replace(&mut self.draft, crate::markdown_box::with_bullets(&asked.text));
         revert::begin(&mut self.reverting, uuid, before);
         true
     }

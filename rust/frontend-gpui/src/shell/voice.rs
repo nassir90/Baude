@@ -1,7 +1,7 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
-use super::composer_corner::Corner;
+use frontend_gpui::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
@@ -691,7 +691,7 @@ impl Shell {
         let media = match path {
             Some(path) => super::linked_media::File::here(path.as_ref()).expect("local media fixture").shown(),
             None => super::lightbox::Shown {
-                data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
+                data: std::sync::Arc::new(include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").to_vec().into()),
                 name: "flow.png".into(), ..Default::default()
             },
         };

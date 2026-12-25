@@ -16,6 +16,26 @@ pub(crate) fn sample_at(runs: impl Iterator<Item = (u32, u32)>, ticks: u64) -> u
     sample.saturating_sub(1).max(1)
 }
 
+/// When a sample (from 1) is read, in ticks. runs: stts, as sample_at's.
+pub(crate) fn read_at(runs: impl Iterator<Item = (u32, u32)>, sample: u32) -> u64 {
+    let (mut left, mut time) = (sample.saturating_sub(1), 0u64);
+    for (count, each) in runs {
+        let n = left.min(count);
+        time += u64::from(n) * u64::from(each);
+        left -= n;
+    }
+    time
+}
+
+/// What the table says of a sample (from 1). runs: of how many samples each says it (ctts).
+pub(crate) fn said_of<T>(mut runs: impl Iterator<Item = (u32, T)>, sample: u32) -> Option<T> {
+    let mut last = 0u32;
+    runs.find_map(|(count, said)| {
+        last = last.saturating_add(count);
+        (sample <= last).then_some(said)
+    })
+}
+
 /// When each chunk of samples is played, by where it is (chunks). runs: from which chunk (from 1) on they hold how
 /// many samples (stsc); times: stts.
 pub(crate) fn places(chunks: &[u64], runs: &[(u32, u32)], times: impl Iterator<Item = (u32, u32)>, timescale: u32) -> Vec<(u64, Duration)> {
@@ -62,6 +82,8 @@ mod tests {
         let runs = [(3, 10), (5, 20)];
         let at = |ticks| sample_at(runs.into_iter(), ticks);
         assert_eq!([0, 9, 10, 29, 30, 49, 50, 9999].map(at), [1, 1, 2, 3, 4, 4, 5, 8]);
+        assert_eq!([1, 2, 4, 5, 8].map(|n| read_at(runs.into_iter(), n)), [0, 10, 30, 50, 110]);
+        assert_eq!([1, 3, 4, 8, 9].map(|n| said_of(runs.into_iter(), n)), [Some(10), Some(10), Some(20), Some(20), None]);
     }
 
     #[test]

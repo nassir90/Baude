@@ -1,0 +1,8 @@
+{
+  "id": "588-measured-rest",
+  "rows": ["P435-1", "P453-1", "P559-1", "P742-1", "P750-1", "P947-1"],
+  "feature": "What the app costs at rest, and what it gives back: frames drawn, windows closed, pictures",
+  "check": "Given the app open on an idle chat, when nothing is touched for 12 seconds, then the only frames drawn are the box's blinking caret (about two a second); the Inbox's Pictures and Meta draw none. With a chat at work, its dots and spinners move while the window is drawn only as the dots take a step, not at every screen refresh. Open the Inbox's Pictures on an ask with a dozen large screenshots (2880 × 1800): each tile is sharp at its size, and the app holds its pictures at about the size they're shown, not their own; opened large, a picture is whole. Start the host and the app on a long chat of screenshots (24 MB): it opens reading about the last 2 MB, not all of it. Read it back to its start, then open another chat: the app's memory comes back to near what it was before. A picture in the chat still opens large, copies and saves as the file it was. Open five more windows and close them: each is gone whole, and the app's memory comes back.",
+  "gtk": "",
+  "gpui": "frontend-gpui --scene cycle-chats:N, --scene cycle-windows:N and --scene rest:SECS say the numbers (frontend-gpui/src/shell/cycle_probe.rs), on an isolated daemon with seed-scenes; SCENE_STILLS=<folder> adds an ask with that folder's pictures"
+}

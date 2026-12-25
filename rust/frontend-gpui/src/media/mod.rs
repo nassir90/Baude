@@ -50,7 +50,7 @@ pub fn icon(kind: Kind) -> &'static str {
 /// bytes, that picture's size, how long it is, its sound's shape (0 to 1, PEAKS of them), its pages.
 #[derive(Clone, Debug, Default)]
 pub struct Preview {
-    pub picture: Option<Arc<[u8]>>,
+    pub picture: Option<Arc<client_core::encoded::Encoded>>,
     pub size: (u32, u32),
     pub length: Duration,
     pub peaks: Vec<f32>,
@@ -89,7 +89,7 @@ fn picture(path: &Path, tall: u32) -> Result<Preview, String> {
         None => image::ImageReader::with_format(std::io::Cursor::new(&data), format).into_dimensions().map_err(|e| e.to_string())?,
     };
     if data.len() <= SMALL || format == image::ImageFormat::Gif {
-        return Ok(Preview { picture: Some(Arc::from(data)), size, ..Preview::default() });
+        return Ok(Preview { picture: Some(Arc::new(data.into())), size, ..Preview::default() });
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&data), format);
     reader.limits(image::Limits::default());
@@ -100,7 +100,7 @@ fn picture(path: &Path, tall: u32) -> Result<Preview, String> {
 }
 
 /// A picture's pixels as a file's bytes (a JPEG where nothing shows through it, much the smaller).
-fn file_of(image: &image::RgbaImage) -> Result<Arc<[u8]>, String> {
+fn file_of(image: &image::RgbaImage) -> Result<Arc<client_core::encoded::Encoded>, String> {
     let mut out = std::io::Cursor::new(Vec::new());
     let written = if image.pixels().all(|p| p.0[3] == 255) {
         let rgb = image::DynamicImage::ImageRgba8(image.clone()).into_rgb8();
@@ -109,7 +109,7 @@ fn file_of(image: &image::RgbaImage) -> Result<Arc<[u8]>, String> {
         image.write_to(&mut out, image::ImageFormat::Png)
     };
     written.map_err(|e| e.to_string())?;
-    Ok(Arc::from(out.into_inner()))
+    Ok(Arc::new(out.into_inner().into()))
 }
 
 /// Played silently: a page drawn to a picture (BAUDE_SNAPSHOT_RENDER), a test.

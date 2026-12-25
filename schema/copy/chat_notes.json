@@ -18,6 +18,8 @@
     "worktree_removed": "Worktree {$name} was removed: it's made again from its branch when you write",
     "resumed": "— Resumed —",
     "resumed_from": "— Resumed from {$reason} —",
+    "exited": "claude binary error",
+    "lost": "network error",
     "cant_attach_file": "Can't attach {$path}: not a file",
     "cant_attach_image": "Can't attach image: {$why}",
     "paste_failed": "Paste failed: {$why}",

@@ -107,6 +107,7 @@ impl Changes {
 impl Shell {
     pub(super) fn change_mode(&mut self, chat: HostItem, mode: String, cx: &mut Context<Self>) {
         self.failure = None;
+        let same = self.already(&chat, &ChatSetting::Mode(mode.clone())) && !self.mode_changes.pending.contains_key(&chat);
         let selection = self.mode_changes.begin(chat.clone(), mode.clone());
         let network = self.network.clone();
         let target = chat.clone();
@@ -130,6 +131,7 @@ impl Shell {
             let _ = weak.update(cx, |this, cx| {
                 if let Some(reply) = reply {
                     if let Some(setting) = this.mode_changes.finish(&chat, selection, reply) {
+                        if !same { this.note_setting(&chat, &setting, this.model_of(&chat).as_deref()); }
                         this.child_drafts.setting(&chat, setting);
                     }
                 } else {

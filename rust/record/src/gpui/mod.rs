@@ -85,6 +85,9 @@ pub fn run(launch: Launch) -> ExitCode {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
+            // (a chat's pictures from the web fetched, as Baude fetches them: only the web's own addresses)
+            cx.set_http_client(frontend_gpui::http::Client::new());
+            gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
             frontend_gpui::markdown_style::colour_code();
             // (light or dark as the system has it, as Baude's window is (gpui_kit::init read it); --dark for a shot)
             let light = launch.snapshot.is_some() && launch.scene.iter().any(|s| s == "light");
@@ -115,6 +118,7 @@ pub fn run(launch: Launch) -> ExitCode {
                         }
                         let view = cx.new(|cx| {
                             link_hooks(window.window_handle().window_id(), cx.weak_entity(), cx);
+                            picture_hooks(window.window_handle().window_id(), cx.weak_entity());
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.scale = scale;
                             me.apply_sizes();
@@ -3965,7 +3969,7 @@ impl Record {
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
                                         TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                            .links_from(found_links).selectable(true).passage_marks(marks.clone()),
+                                            .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()),
                                     ),
                             )
                             .into_any_element(),
@@ -3976,11 +3980,11 @@ impl Record {
                             let red = c.unexplained.of(i, text);
                             let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
                                 TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .links_from(found_links).selectable(true).passage_marks(marks.clone()).red_words(red.clone())
+                                    .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(red.clone())
                                     .into_any_element()
                             };
                             let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, red.as_ref(), &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).links_from(found_links).selectable(true).passage_marks(marks.clone()).red_words(red.clone()).into_any_element()
+                                TextView::markdown(said_id(c, i), text.clone(), window, cx).links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(red.clone()).into_any_element()
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
@@ -3990,7 +3994,7 @@ impl Record {
                             .child(
                                 TextView::markdown(said_id(c, i), text.clone(), window, cx)
                                     .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .links_from(found_links).selectable(true).passage_marks(marks.clone()),
+                                    .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()),
                             )
                             .into_any_element(),
                         Said::Note { text, failed, .. } => div()
@@ -4638,13 +4642,19 @@ impl Render for Record {
 impl Record {
     /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
     fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::menu::{MenuAt, PopupMenu, PopupMenuItem};
+        use gpui_kit::menu::PopupMenuItem;
         let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
         if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
             items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
             }));
         }
+        self.show_chat_menu(items, at, window, cx);
+    }
+
+    /// The menu of what's right-clicked in a chat, at the pointer.
+    fn show_chat_menu(&mut self, items: Vec<gpui_kit::menu::PopupMenuItem>, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::menu::{MenuAt, PopupMenu};
         self.link_menu = Some(MenuAt::open(
             at,
             None,
@@ -5641,6 +5651,24 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
                     this.show_link_menu(client_core::links::Copied::Link(url.to_owned()), at, in_window, cx);
                 })
                 .is_ok()
+    });
+}
+
+/// The pictures in a chat's Markdown as Baude's have them: where each is from over it, a link that opens it, and their
+/// right-click menu.
+fn picture_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>) {
+    gpui_kit::text::set_picture_line(frontend_gpui::picture_links::over);
+    gpui_kit::text::set_picture_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
+        let (copied, failed) = (me.clone(), me.clone());
+        let items = frontend_gpui::picture_links::menu(
+            url,
+            None,
+            move |window, cx| drop(copied.update(cx, |this, cx| this.toast(say("images.copied", &[]), window, cx))),
+            move |why, window, cx| drop(failed.update(cx, |this, cx| this.toast(why, window, cx))),
+        );
+        in_window.window_handle().window_id() == window
+            && !items.is_empty()
+            && me.update(cx, |this, cx| this.show_chat_menu(items, at, in_window, cx)).is_ok()
     });
 }
 

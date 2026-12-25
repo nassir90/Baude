@@ -2233,9 +2233,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let dot = match chat_row.dot {
                     Dot::Working => Some((row_ink.unwrap_or(theme.foreground).opacity(0.55), say("common.working", &[]))),
-                    Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
+                    Dot::Waiting => Some((frontend_gpui::theme::token_or("status.waiting", theme.warning, cx), say("asks.waiting", &[]))),
                     // (blue on a selected row's blue isn't seen: its words' colour there)
-                    Dot::Done => Some((row_ink.filter(|_| active).unwrap_or(gpui::rgb(0x3584e4).into()), say("sidebar.finished", &[]))),
+                    Dot::Done => Some((row_ink.filter(|_| active).unwrap_or_else(|| frontend_gpui::theme::token_or("status.done", theme.primary, cx)), say("sidebar.finished", &[]))),
                     Dot::Inactive => None,
                 };
                 let line = line
@@ -4430,7 +4430,7 @@ fn queued_turns(
             }))
             .child(
                 button(SharedString::from(format!("held-send-{i2}")), say("held.send", &[]))
-                    .child(icon("icons/arrow-up.svg").text_color(dim))
+                    .child(icon("lucide/arrow-up.svg").text_color(dim))
                     .on_click(move |_, _, cx| {
                         let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
                     }),
@@ -4475,7 +4475,7 @@ fn queued_turns(
             }))
             .child(
                 button(SharedString::from(format!("queued-send-{i2}")), say("chat_turns.queued_send_now", &[]))
-                    .child(icon("icons/arrow-up.svg").text_color(dim))
+                    .child(icon("lucide/arrow-up.svg").text_color(dim))
                     .on_click(move |_, _, cx| {
                         let _ = e2.update(cx, |this, cx| this.queue_change(c2.clone(), super::QueueChange::SendNow(i2.clone()), cx));
                     }),

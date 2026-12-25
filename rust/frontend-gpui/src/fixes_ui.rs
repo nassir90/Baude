@@ -851,7 +851,7 @@ enum Act {
 /// Where it stands, as a pill (GTK's .fix-status): working in the accent, ready amber, merged or resolved green,
 /// rejected red, the rest faint.
 fn pill(status: &str, theme: &gpui_kit::Theme) -> AnyElement {
-    let amber: Hsla = gpui::rgb(0xc88800).into();
+    let amber = crate::settings_ui::accent_hsla(Some("yellow")).unwrap_or(theme.warning);
     let (bg, fg) = match status {
         fp::WORKING => (theme.primary.opacity(0.14), crate::theme::accent_text_of(theme)),
         fp::READY => (amber.opacity(0.16), amber),

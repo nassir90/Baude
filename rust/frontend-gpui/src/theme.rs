@@ -337,6 +337,13 @@ fn fixed(tree: &serde_json::Value, path: &str) -> Option<Hsla> {
     Some(Rgba { r, g, b, a: alpha }.into())
 }
 
+/// A colour the same light and dark in every theme (base.tokens.json's own), where no theme's in hand.
+pub fn fixed_token(path: &str) -> Option<Hsla> {
+    let value = client_core::prefs::token(path)?.get("$value")?;
+    let alpha = value.get("alpha").and_then(client_core::prefs::TokenNode::as_f64).unwrap_or(1.) as f32;
+    Some(crate::faces::hex(value.get("hex")?.as_str()?).opacity(alpha))
+}
+
 /// token, or fallback where there's no such colour.
 pub fn token_or(path: &str, fallback: Hsla, cx: &App) -> Hsla {
     token(path, cx).unwrap_or(fallback)

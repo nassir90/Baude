@@ -22,6 +22,37 @@ pub fn is_svg(data: &[u8]) -> bool {
     std::str::from_utf8(head).is_ok_and(|t| t.trim_start().starts_with('<') && t.contains("<svg"))
 }
 
+/// Whether the bytes are a picture's, of a kind drawn here.
+pub fn is_picture(data: &[u8]) -> bool {
+    !data.is_empty() && (is_svg(data) || image::guess_format(data).is_ok())
+}
+
+/// A picture's bytes put on the clipboard, as a picture.
+pub fn copy(data: Vec<u8>, cx: &mut App) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format_of(&data), data)));
+}
+
+/// A picture with no file of its own (or whose file is on another host) kept in the temporary folder, to be opened or
+/// shown in its folder: where. One file a picture, by what's in it.
+pub fn kept(data: &[u8]) -> Option<std::path::PathBuf> {
+    let ext = match format_of(data) {
+        gpui::ImageFormat::Jpeg => "jpg",
+        gpui::ImageFormat::Gif => "gif",
+        gpui::ImageFormat::Webp => "webp",
+        gpui::ImageFormat::Svg => "svg",
+        gpui::ImageFormat::Bmp => "bmp",
+        gpui::ImageFormat::Tiff => "tiff",
+        _ => "png",
+    };
+    let dir = std::env::temp_dir().join("baude-images");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{:016x}.{ext}", crate::ui::hash(data)));
+    if !path.is_file() {
+        std::fs::write(&path, data).ok()?;
+    }
+    Some(path)
+}
+
 /// What gpui's to read the bytes as (Files' pictures can be any of the kinds it reads, not only what tools send).
 pub fn format_of(data: &[u8]) -> gpui::ImageFormat {
     if is_svg(data) {
@@ -185,10 +216,11 @@ impl Held {
         }
     }
 
-    /// file's picture as it was decoded smaller for somewhere else, if that's held.
-    fn smaller(&self, file: &File) -> Option<File> {
+    /// file's picture as it was decoded at another size (a chat's card, the large view before it was zoomed), if that's
+    /// held.
+    fn stand_in(&self, file: &File) -> Option<File> {
         self.all.iter().rev().find_map(|e| match &e.of {
-            Of::File(f) if f.digest == file.digest && f.tall.is_some() && e.bytes.is_some_and(|b| b > 0) => Some(f.clone()),
+            Of::File(f) if f.digest == file.digest && f.tall != file.tall && e.bytes.is_some_and(|b| b > 0) => Some(f.clone()),
             _ => None,
         })
     }
@@ -274,9 +306,41 @@ pub fn source(data: &Arc<[u8]>) -> ImageSource {
     let data = Arc::clone(data);
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
         let file = PICTURES.with_borrow(|p| p.file(&data, None));
-        drawn::<Decode>(&Of::File(file.clone()), &file, window, cx).or_else(|| {
-            let smaller = PICTURES.with_borrow(|p| p.smaller(&file))?;
-            drawn::<Decode>(&Of::File(smaller.clone()), &smaller, window, cx)
+        whole_or_held(&file, window, cx)
+    }))
+}
+
+/// file's picture; till it's decoded, the same one at another size, if that's here.
+fn whole_or_held(file: &File, window: &mut Window, cx: &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    drawn::<Decode>(&Of::File(file.clone()), file, window, cx).or_else(|| {
+        let held = PICTURES.with_borrow(|p| p.stand_in(file))?;
+        drawn::<Decode>(&Of::File(held.clone()), &held, window, cx)
+    })
+}
+
+/// How tall to decode a picture own px in size for it to be drawn need px tall: its own height, halved as often as
+/// that's still enough (drawn at a fraction of its size, only a few of its pixels would be looked at, and its lines
+/// break up), and as often as its longer side takes to fit on the GPU. None: its own.
+fn step(own: (u32, u32), need: u32) -> Option<u32> {
+    const MOST: u32 = 8192;
+    let mut halved = 1;
+    while own.1 / (halved * 2) >= need.max(1) || own.0.max(own.1) / halved > MOST {
+        halved *= 2;
+    }
+    (halved > 1).then(|| (own.1 / halved).max(1))
+}
+
+/// source, drawn shown tall (the large view, as far as it's zoomed): decoded no larger than that needs, a step at a
+/// time. Till that's done, the size held before it; or meanwhile's (a smaller copy of the same picture).
+pub fn source_at(data: &Arc<[u8]>, shown: Pixels, meanwhile: Option<Arc<[u8]>>) -> ImageSource {
+    let data = Arc::clone(data);
+    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
+        let need = (f32::from(shown) * window.scale_factor()).ceil() as u32;
+        let file = PICTURES.with_borrow(|p| p.file(&data, size(&data).and_then(|own| step(own, need))));
+        whole_or_held(&file, window, cx).or_else(|| {
+            let small = meanwhile.as_ref()?;
+            let small = PICTURES.with_borrow(|p| p.file(small, size(small).and_then(|own| step(own, need))));
+            whole_or_held(&small, window, cx)
         })
     }))
 }
@@ -356,10 +420,9 @@ pub fn size(data: &Arc<[u8]>) -> Option<(u32, u32)> {
     SIZES.with_borrow_mut(|sizes| {
         let key = data.as_ptr() as usize;
         if let Some((_, size)) = sizes.get(&key) { return *size; }
-        if sizes.len() >= 64 && sizes.len() % 32 == 0 {
-            sizes.retain(|_,(d,_)| d.strong_count() > 0);
-        }
-        let size = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+        // (a Weak keeps its bytes' room: let go of as soon as one's not in use)
+        sizes.retain(|_,(d,_)| d.strong_count() > 0);
+        let size = client_core::pictures::size(data);
         sizes.insert(key, (Arc::downgrade(data), size));
         size
     })
@@ -464,14 +527,27 @@ mod tests {
         let (small, whole) = (held.file(&data(3), Some(720)), held.file(&data(3), None));
         held.drawn(&Of::File(small.clone()), w);
         // (not while it's being decoded itself)
-        assert!(held.smaller(&whole).is_none());
+        assert!(held.stand_in(&whole).is_none());
         held.decoded(&Of::File(small.clone()), 3 * MB);
-        assert_eq!(held.smaller(&whole).and_then(|f| f.tall), Some(720));
+        assert_eq!(held.stand_in(&whole).and_then(|f| f.tall), Some(720));
+        assert!(held.stand_in(&small).is_none());
         // (two pictures as far as what's held goes)
         held.drawn(&Of::File(whole.clone()), w);
         held.decoded(&Of::File(whole), 6 * MB);
         assert_eq!(held.all.iter().map(|e| e.bytes).collect::<Vec<_>>(), [Some(3 * MB), Some(6 * MB)]);
-        assert!(held.smaller(&held.file(&data(4), None)).is_none());
+        assert!(held.stand_in(&held.file(&data(4), None)).is_none());
+    }
+
+    #[test]
+    fn decoded_as_large_as_its_drawn_a_halving_at_a_time() {
+        assert_eq!(step((3200, 2000), 2000), None);
+        assert_eq!(step((3200, 2000), 1001), None);
+        assert_eq!(step((3200, 2000), 1000), Some(1000));
+        assert_eq!(step((3200, 2000), 300), Some(500));
+        assert_eq!(step((640, 400), 3000), None);
+        // (too large for the GPU, however far it's zoomed)
+        assert_eq!(step((20000, 1000), 4000), Some(250));
+        assert_eq!(step((1, 1), 0), None);
     }
 
     #[test]

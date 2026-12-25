@@ -5,7 +5,6 @@
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-use serde_json::json;
 
 use crate::{
     server::{Host, Server},
@@ -392,7 +391,12 @@ fn send(server: &mut Server, id: &str) {
         || !wanted(&s.meta);
     let busy = s.busy;
     let queued = s.meta.queue.as_ref().is_some_and(|q| !q.turns.is_empty());
-    if !skip && queued {
+    // (another of its limits still used up: its queue goes once that's reset too, send_ready)
+    let out = crate::sessions::queue_paused(&server.dir, &s);
+    if !skip && queued && out {
+        s.meta.queue_paused = true;
+        let _ = s.save(&server.dir);
+    } else if !skip && queued {
         // (what was queued while it was out carries it on: one turn, not two)
         s.meta.queue_paused = Default::default();
         let _ = crate::sessions::send_queue(server, &mut s);
@@ -408,9 +412,8 @@ fn send(server: &mut Server, id: &str) {
         return;
     }
     let message = crate::wording::say("limit_resume.message", &[]);
-    let value = json!({"type": "user", "uuid": crate::state::new_id(), "message": {"role": "user", "content": message}});
-    match crate::sessions::take_input(server, id, value, None) {
-        Ok(()) => {
+    match crate::sessions::take_or_wait(server, id, crate::state::new_id(), &message, None, crate::agent_access::Writer::Host) {
+        Ok(_) => {
             if let Some(s) = server.sessions.get_mut(id) {
                 let n = s.meta.resumed.as_ref().map_or(0, |r| r.n) + 1;
                 s.meta.resumed = Some(crate::meta::Resumed { n, at: now() });
@@ -456,6 +459,7 @@ pub(crate) fn watch(host: &Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn resets_said_as_python_reads_them() {

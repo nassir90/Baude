@@ -2659,6 +2659,25 @@ pub(crate) fn stop_all(server: &mut Server) {
     for rid in rids {
         stop(server, &rid, &copy("tasks.host_stopped"));
     }
+    // (their questions still in their Bots' queues: nothing would take the answers once the host's back)
+    let asked: Vec<(String, String)> = server.tasks.waiting.iter()
+        .flat_map(|(sid, keys)| keys.iter().map(move |k| (sid, k)))
+        .filter_map(|(sid, k)| server.tasks.waits.get(k).filter(|w| w.queued).map(|w| (sid.clone(), w.said.clone())))
+        .collect();
+    for (sid, said) in asked {
+        unqueue(server, &sid, &said);
+    }
+}
+
+/// The question said taken out of the queue of the chat sid, if it's still there.
+fn unqueue(server: &mut Server, sid: &str, said: &str) {
+    let Some(mut s) = server.sessions.remove(sid) else { return };
+    let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
+    if turns.iter().any(|t| t.id == said) {
+        let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said).collect();
+        let _ = sessions::put_queue(server, &mut s, &rest, upto.flatten().as_deref(), None);
+    }
+    server.sessions.insert(sid.to_owned(), s);
 }
 
 /// Each run going, as a pending restart lists it (RestartBlocker).
@@ -3234,7 +3253,7 @@ async fn ask_turn(
 }
 
 /// said sent the Bot sid and waited for: None, or (why, true) if it couldn't be sent. At a turn, it's put in the
-/// Bot's queue at once and sent as the turn ends.
+/// Bot's queue at once and sent as the turn ends; its subscription out, as that's back.
 #[allow(clippy::too_many_arguments)]
 async fn send(
     host: &Host,
@@ -3275,20 +3294,13 @@ async fn send(
             .push(key);
         if s.busy {
             server.tasks.waits.get_mut(&key).unwrap().queued = true;
-            let wire::ChatQueue { mut turns, upto, .. } = sessions::queue(&s);
-            turns.push(wire::QueuedMessage {
-                id: said_id.clone(),
-                text: said.to_owned(),
-                content: wire::QueuedMessageContent::String(said.to_owned()),
-                at: Some(Some(crate::state::number(now()))),
-                sender: Some(Some(sender.clone())),
-            });
-            let _ = sessions::put_queue(&server, &mut s, &turns, upto.flatten().as_deref(), None);
+            let _ = sessions::put_off(&server, &mut s, said_id, said, Some(sender), crate::agent_access::Writer::Host);
             server.sessions.insert(sid.to_owned(), s);
         } else {
-            let value = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": said}});
             server.sessions.insert(sid.to_owned(), s);
-            let sent = sessions::take_input(&mut server, sid, value, Some(sender));
+            let sent = sessions::take_or_wait(&mut server, sid, said_id, said, Some(sender), crate::agent_access::Writer::Host);
+            // (its subscription out: in its queue, as at a turn)
+            server.tasks.waits.get_mut(&key).unwrap().queued = matches!(sent, Ok(true));
             if let Err(e) = sent {
                 if let Some(list) = server.tasks.waiting.get_mut(sid) {
                     list.retain(|k| *k != key);
@@ -3328,13 +3340,8 @@ async fn send(
         let w = &server.tasks.waits[&key];
         (w.queued, w.said.clone())
     };
-    if queued && let Some(mut s) = server.sessions.remove(sid) {
-        let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
-        if turns.iter().any(|t| t.id == said_id) {
-            let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said_id).collect();
-            let _ = sessions::put_queue(&server, &mut s, &rest, upto.flatten().as_deref(), None);
-        }
-        server.sessions.insert(sid.to_owned(), s);
+    if queued {
+        unqueue(&mut server, sid, &said_id);
     }
     if let Some(list) = server.tasks.waiting.get_mut(sid) {
         list.retain(|k| *k != key);
@@ -3636,7 +3643,9 @@ async fn tell(host: &Host, cid: &str) {
             if free {
                 let b = &server.sessions[&bot];
                 let mut gave = false;
-                if b.deleting.is_none() && !b.busy && !b.meta.archived {
+                // (its subscription out: kept till it's back)
+                let out = sessions::queue_paused(&dir, b);
+                if b.deleting.is_none() && !b.busy && !b.meta.archived && !out {
                     let c = &server.sessions[cid];
                     let sender = wire::Sender {
                         kind: wire::SenderKind::Subagent,
@@ -3682,7 +3691,7 @@ async fn tell(host: &Host, cid: &str) {
                             gave = true;
                         }
                     }
-                } else if begun.elapsed().as_secs_f64() > BUSY_SAID_S
+                } else if !out && begun.elapsed().as_secs_f64() > BUSY_SAID_S
                     && said.insert(("busy".to_owned(), at.clone().unwrap_or_default()))
                 {
                     let title = server.sessions[cid].title().unwrap_or_default();

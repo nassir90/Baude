@@ -647,19 +647,32 @@ impl Shell {
             },
         };
         let composer = self.composer.clone();
-        self.voice.dictation = baude_voice::Dictation::scene("listening");
-        self.voice.dictation_owner = self.box_key();
-        self.watch_dictation(composer.clone(), window, cx);
         cx.spawn_in(window, async move |owner, cx| {
+            // (the chat's box first: dictation begun before it's open is handed over as it opens)
+            for _ in 0..200 {
+                if !matches!(owner.update(cx, |shell, _| shell.box_key().is_none()), Ok(true)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
             // Snapshot windows can be occluded. Draw between input events so
             // dispatch sees the new focus tree even without a display tick.
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
+                shell.voice.dictation = baude_voice::Dictation::scene("listening");
+                shell.voice.dictation_owner = shell.box_key();
+                shell.watch_dictation(composer.clone(), window, cx);
                 composer.update(cx, |input, cx| input.focus(window, cx));
                 shell.open_picture(&media, None, window, cx);
                 shell.voice.dictation.as_mut().unwrap().preview.partial("Still".into());
             });
-            cx.background_executor().timer(Duration::from_millis(500)).await;
+            // (words are typed out as they're heard, at the display's pace: 10 seconds at most)
+            for _ in 0..200 {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                if composer.read_with(cx, |i, _| i.value().as_ref() == "Still") {
+                    break;
+                }
+            }
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert_eq!(composer.read(cx).value().as_ref(), "Still");
@@ -685,13 +698,21 @@ impl Shell {
                 assert!(recording.listening());
                 recording.preview.partial("Still recording".into());
             });
-            cx.background_executor().timer(Duration::from_millis(600)).await;
+            for _ in 0..200 {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                let home = owner.update(cx, |shell, _| shell.lightbox.is_none()).unwrap_or(true);
+                if home && composer.read_with(cx, |i, _| i.value().as_ref() == "Still recording") {
+                    break;
+                }
+            }
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert!(shell.lightbox.is_none());
                 assert!(shell.dictation_focused(window, cx));
                 assert!(shell.voice.dictation.as_ref().is_some_and(|d| d.listening()));
                 assert_eq!(composer.read(cx).value().as_ref(), "Still recording");
                 eprintln!("voice:escape-media passed for {}", media.name);
+                cx.quit();
             });
         }).detach();
     }
@@ -1639,65 +1660,38 @@ impl Shell {
         cx.notify();
     }
     pub(super) fn voice_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        use gpui::FontWeight;
-        use gpui_kit::input::Input;
+        use frontend_gpui::pick_list::{self, PickList, PickRow};
         let theme = cx.theme().clone();
         let fg = theme.popover_foreground;
-        let query = self.model_search.read(cx).value().to_lowercase();
-        let mut list = view::column().gap(px(2.));
-        let mut group = "";
         let mut rows = if self.voice.settings.effective(self.voice_codex()).output == Engine::Codex {
             self.voice.provider.rows(&self.network)
         } else {Vec::new()};
         rows.extend(self.voice.settings.rows(self.voice_codex(), &self.voice.account));
-        for (i, r) in rows.into_iter().enumerate() {
-            if !r.matches(&query) {
-                continue;
-            }
-            if group != r.group {
-                group = r.group;
-                list = list.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(8.))
-                        .pb(px(2.))
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(group),
-                );
-            }
-            let mark = prefs_kit::icon(prefs_kit::icon_path(r.icon), 16.)
-                .text_color(fg)
-                .into_any_element();
-            let row = model_palette::model_row(
-                format!("voice-row-{i}").into(),
-                mark,
-                &r.label,
-                r.checked,
-                fg,
-            )
-            .font_weight(FontWeight::NORMAL);
-            if let Some(choice) = r.choice {
-                list = list.child(
-                    row.cursor_pointer()
-                        .hover(move |s| s.bg(fg.opacity(0.08)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_voice(choice.clone(), window, cx)
-                        })),
-                );
-            } else {
-                list = list.child(row)
-            }
-        }
-        if group.is_empty() {
-            list = list.child(
-                div()
-                    .p_2()
-                    .text_color(theme.muted_foreground)
-                    .child(say("model_picker.none", &[])),
-            )
-        }
+        let ink = model_palette::Ink { fg, dim: theme.muted_foreground };
+        let mut choices = std::collections::HashMap::new();
+        let rows: Vec<PickRow> = rows.into_iter().map(|r| {
+            // (two hosts, or two voices, can have one name)
+            let own = match &r.choice {
+                Some(Choice::Provider(id) | Choice::Account(id)) => id.as_str(),
+                _ => "",
+            };
+            let key = format!("{}/{}/{own}", r.group, r.label);
+            let row = PickRow {
+                words: r.words(),
+                group: Some(r.group.to_owned()),
+                mark: Some(pick_list::mark(r.icon, ink)),
+                ticked: r.checked,
+                barred: r.choice.is_none(),
+                ..PickRow::new(key.clone(), r.label)
+            };
+            if let Some(choice) = r.choice { choices.insert(key, choice); }
+            row
+        }).collect();
+        let shell = cx.entity().downgrade();
+        let list = PickList::new("voice-model", &self.model_search, rows, ink, say("model_picker.none", &[]), move |key, window, cx| {
+            let Some(choice) = choices.get(key).cloned() else { return };
+            let _ = shell.update(cx, |this, cx| this.pick_voice(choice, window, cx));
+        });
         // (the local models its voices need not installed: said at its top, and where to install them)
         let missing = baude_voice::models_ready(self.voice.settings.clone()).err().map(|why| {
             view::column()
@@ -1741,14 +1735,7 @@ impl Shell {
                     cx.notify()
                 }
             }))
-            .child(frontend_gpui::fields::search_field(Input::new(&self.model_search), cx))
-            .child(
-                div()
-                    .id("voice-model-list")
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .child(list),
-            )
+            .child(list)
             .into_any_element()
     }
 }

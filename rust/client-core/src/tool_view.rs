@@ -525,6 +525,7 @@ mod tests {
             failed: false,
             ended: true,
             interrupted: false,
+            background: None,
         }
     }
 

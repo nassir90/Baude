@@ -86,6 +86,8 @@ pub mod link_pills;
 pub mod settings_ui;
 /// The model palette (a search over the models by family): Baude's header's and both apps' Settings → Meta.
 pub mod model_palette;
+/// The one searchable list to pick from.
+pub mod pick_list;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
 

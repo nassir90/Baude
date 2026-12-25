@@ -42,6 +42,8 @@ mod account_menu;
 mod app_dialogs;
 mod app_update;
 mod area;
+#[cfg(feature = "snapshot")]
+mod attach_scene;
 mod attachments;
 mod resources_host;
 mod bookmarks;
@@ -1532,6 +1534,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("attach:")) {
+            shell.scene_attach_file(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {

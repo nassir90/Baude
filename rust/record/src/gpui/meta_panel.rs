@@ -16,6 +16,7 @@ use client_core::{
     wire::types::SessionState,
 };
 use frontend_gpui::chat_find::{ChatFind, Scroller};
+use frontend_gpui::{composer_corner::{self, Corner}, message_box, ui};
 use frontend_gpui::meta_forms::{MetaForm, MetaFormsHost, MetaFormsOps as _};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_kit::{
@@ -66,6 +67,8 @@ pub(super) struct MetaPanel {
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
+    /// Whether it was answering when last looked: its stop button's drawn, and gone, as that changes.
+    answering: bool,
     /// What was said first, shown till the transcript has it.
     pub(super) first_said: Option<String>,
     /// Its transcript's been asked for since: read once its first turn's over, for that first message's own record (the
@@ -108,22 +111,21 @@ pub(super) struct MetaPanel {
 impl MetaPanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Record>) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .auto_grow(1, 8)
-                // (Markdown as it's typed, as Baude's boxes have it)
-                .styled(frontend_gpui::markdown_style::styler())
+            message_box::dress(InputState::new(window, cx), 8)
                 // (its first line, as Baude's Meta box: the rest is the tooltip's)
                 .placeholder(
-                    say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
+                    say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", message_box::send_key().into())])
                         .lines()
                         .next()
                         .unwrap_or_default()
                         .to_owned(),
                 )
         });
-        cx.subscribe_in(&input, window, |this: &mut Record, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: false } = event {
-                this.meta_send(window, cx);
+        message_box::follow_bullets(&input, window, cx);
+        // (its send button comes and goes with what's in it)
+        cx.subscribe_in(&input, window, |_: &mut Record, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
         })
         .detach();
@@ -139,6 +141,7 @@ impl MetaPanel {
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
+            answering: false,
             first_said: None,
             read_back: false,
             note: None,
@@ -264,7 +267,9 @@ impl Record {
         cx.spawn(async move |weak, cx| {
             while changes.changed().await.is_ok() {
                 let alive = weak.update(cx, |this, cx| {
-                    if this.meta.chat().is_some() && this.meta_refresh() {
+                    let answering = this.meta_answering().is_some();
+                    let turned = std::mem::replace(&mut this.meta.answering, answering) != answering;
+                    if (this.meta.chat().is_some() && this.meta_refresh()) || turned {
                         cx.notify();
                     }
                 });
@@ -501,13 +506,13 @@ impl Record {
 
     /// What's typed sent to Meta: its chat started with it (and what's open) the first time, else said to it.
     pub(super) fn resume_meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.waiting() && self.project.resume(self.meta.input.read(cx).value().trim(), &self.meta.passages) {
+        if self.project.waiting() && self.project.resume(client_core::markdown_box::to_markdown(&self.meta.input.read(cx).value()).trim(), &self.meta.passages) {
             self.meta_send(window, cx);
         }
     }
 
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.meta.input.read(cx).value().trim().to_owned();
+        let text = client_core::markdown_box::to_markdown(&self.meta.input.read(cx).value()).trim().to_owned();
         if (text.is_empty() && self.meta.passages.label().is_none()) || self.meta.starting || revert::asked(&self.meta.reverting) {
             return;
         }
@@ -648,7 +653,7 @@ impl Record {
                         this.meta.marks = marks;
                         this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
-                        input.update(cx, |i, cx| i.set_value(question, window, cx));
+                        input.update(cx, |i, cx| message_box::put_back(i, &question, window, cx));
                     } else {
                         this.meta.failed.push((source, passages, question, marks, source_chat));
                     }
@@ -699,7 +704,7 @@ impl Record {
         self.meta.restored = true;
         self.meta.input.update(cx, |input, cx| {
             revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
-            input.set_value(text, window, cx);
+            message_box::put_back(input, &text, window, cx);
             input.focus(window, cx);
         });
         cx.notify();
@@ -875,11 +880,95 @@ impl Record {
         Some(block.into_any_element())
     }
 
+    /// Meta's box, as Baude's: the passages quoted over what's written, its + and its send button (stop while it's
+    /// answering) over the corner.
+    fn meta_box(&mut self, size: gpui::Pixels, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = cx.theme().clone();
+        let (side, _) = composer_corner::sizes(cx);
+        let button = |id: &'static str| div().id(id).size(px(side)).flex_shrink_0()
+            .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
+        let plus = button("meta-files")
+            .hover(|s| s.bg(theme.foreground.opacity(0.1)))
+            .child(ui::tinted("adwaita/list-add-symbolic.svg", theme.foreground))
+            .on_click(cx.listener(|_, _, window, cx| {
+                let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+                cx.spawn_in(window, async move |weak, cx| {
+                    if let Ok(Ok(Some(paths))) = paths.await {
+                        let _ = weak.update_in(cx, |this, window, cx| {
+                            this.meta.input.update(cx, |input, cx| message_box::name_files(input, &paths, window, cx));
+                        });
+                    }
+                }).detach();
+            }));
+        let answering = self.meta_answering();
+        let written = !self.meta.input.read(cx).value().trim().is_empty() || self.meta.passages.label().is_some();
+        let send = (written && answering.is_none()).then(|| {
+            button("meta-send")
+                .bg(theme.foreground.opacity(0.1))
+                .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+                .child(ui::tinted("baude/baude-return-symbolic.svg", theme.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.meta_send(window, cx)))
+        });
+        let stop = answering.map(|chat| {
+            button("meta-stop")
+                .bg(theme.danger.opacity(0.22))
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx))
+                .child(ui::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+                .on_click(cx.listener(move |this, _, _, _| this.meta_stop(&chat)))
+        });
+        let line = size * 1.4;
+        let corner = Corner::default().line(line).button(Some(plus)).button(send).button(stop);
+        // (one line as tall as its buttons, so they're centred on it at any text size)
+        let inset = ((px(side) - line) / 2.).max(px(0.));
+        let input = Input::new(&self.meta.input).text_size(size).line_height(line).appearance(false).px(px(0.)).py(inset);
+        let text = message_box::keys(div().w_full().min_w_0(), &self.meta.input, |this: &mut Self, window, cx| this.meta_send(window, cx), cx)
+            .child(corner.wrap(input, px(0.), cx));
+        let quoted = self.meta.passages.label().map(|label| {
+            div().pt(px(4.)).pb(px(4.)).flex().gap(px(6.)).items_start()
+                .child(div().flex_1().min_w_0().border_l(px(theme.quote_width)).border_color(theme.foreground.opacity(theme.quote_rule_opacity))
+                    .pl(px(theme.quote_padding)).text_size(size).line_height(line).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
+                .child(Button::new("remove-meta-passage").ghost().small()
+                    .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
+                    .tooltip(say("record_meta.drop_quote", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.meta.marks.clear();
+                        this.meta.passages = Default::default();
+                        this.meta.input.update(cx, |i, cx| i.focus(window, cx));
+                        cx.notify();
+                    })))
+        });
+        div().relative().w_full().flex().flex_col().pl(px(10.)).pr(px(4.)).py(px(4.))
+            .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
+            .border_1()
+            .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
+            .bg(frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx))
+            .children(quoted)
+            .child(text)
+            .child(corner.over(cx))
+            .into_any_element()
+    }
+
+    /// Meta's conversation, while it's answering.
+    fn meta_answering(&self) -> Option<HostItem> {
+        self.meta.chat().filter(|chat| self.network.read(|app| app.session(chat).is_some_and(|s| s.state == Some(SessionState::Working))))
+    }
+
+    /// Esc in Meta: its answer stopped, if one's coming.
+    pub(super) fn meta_escape(&mut self) -> bool {
+        self.meta_answering().inspect(|chat| self.meta_stop(chat)).is_some()
+    }
+
+    /// Meta's answer stopped where it is.
+    fn meta_stop(&self, chat: &HostItem) {
+        let Some(client) = self.network.client(&chat.host) else { return };
+        let id = chat.id.clone();
+        drop(bots_runtime().spawn(async move { client.control(&id, &client_core::chat::ControlRequest::Interrupt).await }));
+    }
+
     /// Meta's page: the conversation, this turn's changes with Undo, why a send failed, the box.
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
         let theme = cx.theme().clone();
-        let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
         let reading_size = px(self.body * self.reading_zoom());
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         let mut shown: Vec<ChatBlock> = match &self.meta.first_said {
@@ -1056,30 +1145,12 @@ impl Record {
                         this.meta.marks = marks;
                         this.meta.source_chat = source_chat;
                         this.meta.passages = passages;
-                        input.update(cx, |i, cx| { i.set_value(question, window, cx); i.focus(window, cx); });
+                        input.update(cx, |i, cx| { message_box::put_back(i, &question, window, cx); i.focus(window, cx); });
                         cx.notify();
                     })))
             })
             .when(self.meta.passages.limited, |el| el.child(quiet(&theme, say("record_meta.quote_limit", &[]))))
-            .child(div().flex_none().p(px(10.)).child(match self.meta.passages.label() {
-                None => Input::new(&self.meta.input).text_size(reading_size).line_height(reading_size * 1.4).into_any_element(),
-                Some(label) => div().flex().flex_col().border_1().border_color(theme.border)
-                    .rounded(px(8.)).bg(theme.background)
-                    .child(div().pt(px(8.)).px(px(10.)).flex().gap(px(6.)).items_start()
-                        .child(div().flex_1().min_w_0().border_l(px(theme.quote_width)).border_color(quote_rule)
-                            .pl(px(theme.quote_padding)).text_size(reading_size).line_height(reading_size * 1.4).text_color(theme.muted_foreground).line_clamp(3).text_ellipsis().child(label))
-                        .child(Button::new("remove-meta-passage").ghost().small()
-                            .icon(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg"))
-                            .tooltip(say("record_meta.drop_quote", &[]))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.meta.marks.clear();
-                                this.meta.passages = Default::default();
-                                this.meta.input.update(cx, |i, cx| i.focus(window, cx));
-                                cx.notify();
-                            }))))
-                    .child(Input::new(&self.meta.input).text_size(reading_size).line_height(reading_size * 1.4).appearance(false))
-                    .into_any_element(),
-            }))
+            .child(div().flex_none().p(px(10.)).child(self.meta_box(reading_size, cx)))
             .into_any_element()
     }
 }

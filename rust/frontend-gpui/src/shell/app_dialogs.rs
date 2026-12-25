@@ -53,8 +53,8 @@ impl Shell {
                 Overlay::TranscriptSearch => self.transcript_search_view(look, cx),
                 Overlay::Changelog { .. } => self.changelog_view(i, look, cx),
                 Overlay::Mesh => self.mesh_view(look, cx),
-                Overlay::Restart(key) => {
-                    let key = key.clone();
+                Overlay::Restart(shown) => {
+                    let key = shown.key().to_owned();
                     frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx)
                 }
                 Overlay::Feedback => frontend_gpui::feedback_ui::dialog(self, look, cx),
@@ -89,28 +89,35 @@ impl Shell {
         if asks || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
             window.focus(&self.overlay_focus, cx);
         }
+        // (one that says a restart's paused goes with that: it was let go of elsewhere, or the host has restarted)
+        self.area.toasts.retain(|t| t.pausing.as_ref().is_none_or(|p| p.pausing()));
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
-            let toasts: Vec<(String, Option<(String, ToastAction)>)> = self
-                .area
-                .toasts
-                .iter()
-                .map(|t| (t.text.clone(), t.button.clone()))
-                .collect();
-            for (i, (text, button)) in toasts.into_iter().enumerate() {
+            let toasts: Vec<_> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone(), t.at)).collect();
+            for (i, (text, button, at)) in toasts.into_iter().enumerate() {
                 let b = button.map(|(label, action)| {
                     kit::text_button(SharedString::from(format!("toast-{i}")), label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.toast_action(action.clone(), window, cx)
+                            this.toast_action(action.clone(), window, cx);
+                            // (its button pressed, it's done with; after, for a pause it keeps to be the dialog's first)
+                            this.area.toasts.retain(|t| t.at != at);
+                            cx.notify();
                         }))
                         .into_any_element()
                 });
-                col = col.child(kit::toast(text, b));
+                // (a pause it keeps is let go of with it)
+                let close = kit::toast_close(SharedString::from(format!("toast-close-{i}"))).on_click(cx.listener(move |this, _, _, cx| {
+                    this.area.toasts.retain(|t| t.at != at);
+                    cx.notify();
+                }));
+                col = col.child(kit::toast(text, b, close));
             }
+            // (a paused restart's stays up: over the message box, not on it)
+            let up = if self.area.toasts.iter().any(|t| t.pausing.is_some()) { 84. } else { 24. };
             out.push(
                 div()
                     .absolute()
-                    .bottom(px(24.))
+                    .bottom(px(up))
                     .left_0()
                     .right_0()
                     .flex()
@@ -185,6 +192,30 @@ impl Shell {
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, host, cx);
             }
         }
+    }
+
+    /// The hosts whose restarts a toast keeps paused asked where they stand while it's up, as a dialog's is: the pause
+    /// is sent again after a reconnect, and the toast goes once no restart's pending.
+    fn keep_paused(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(client_core::mesh_versions::LOOK_S)).await;
+                let kept = weak.update(cx, |this, cx| {
+                    let keys: Vec<String> =
+                        this.area.toasts.iter().filter_map(|t| t.pausing.as_ref()).map(|p| p.key().to_owned()).collect();
+                    for key in &keys {
+                        let (network, key) = (this.network.clone(), key.clone());
+                        this.runtime.spawn(async move { client_core::restart_status::look(&network, &key).await });
+                    }
+                    cx.notify();
+                    !keys.is_empty()
+                });
+                if !kept.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     // ---- Changelog
@@ -806,7 +837,7 @@ impl Shell {
         });
         let typed = bot_settings::name_of(&name.read(cx).value());
         let face: AnyElement = match shown.clone() {
-            Some(png) => img(frontend_gpui::picture::source_in(&Arc::from(png), px(64.)))
+            Some(png) => img(frontend_gpui::picture::source_in(&std::sync::Arc::new(png.into()), px(64.)))
             .size(px(64.))
             .rounded_full()
             .into_any_element(),
@@ -1440,6 +1471,8 @@ impl Shell {
                     .unwrap_or_default();
                 frontend_gpui::operators_ui::OperatorsOps::open_share(self, client_core::state::HostItem { host, id }, &title, cx);
             }
+            // (toast:WORDS, a scene's: a toast that says them)
+            "toast" => self.toast_with(arg.unwrap_or_default(), None, 30, cx),
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
                 // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting
@@ -1450,7 +1483,7 @@ impl Shell {
                     let client = self.network.client(&key);
                     self.runtime.spawn(async move {
                         let _ = restart::send_restart(client.clone(), &restart::restart_msg(false)).await;
-                        let _ = restart::send_restart(client, &restart::pause_msg()).await;
+                        let _ = restart::send_restart(client, &client_core::restart_status::pause_msg()).await;
                     });
                 }
                 // (waiting-for:NAME, a scene's: another host's)
@@ -1675,7 +1708,10 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         cx.notify();
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
-        self.area.overlays.push(Overlay::Restart(key));
+        // (its toast's pause is the dialog's now)
+        let shown = client_core::restart_status::Shown::new(&self.network, &key);
+        self.ad_unpause(&key);
+        self.area.overlays.push(Overlay::Restart(shown));
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
@@ -1691,16 +1727,29 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         // (the topmost of them: a restart dialog over Mesh is the one looked at)
         let shown = self.area.overlays.iter().rev().find_map(|o| match o {
             Overlay::Mesh => Some(RestartsShown::All),
-            Overlay::Restart(key) => Some(RestartsShown::Of(key.clone())),
+            Overlay::Restart(shown) => Some(RestartsShown::Of(shown.key().to_owned())),
             _ => None,
         });
         shown.unwrap_or(RestartsShown::None)
+    }
+    fn ad_unpause(&mut self, key: &str) {
+        self.area.toasts.retain(|t| t.pausing.as_ref().is_none_or(|p| p.key() != key));
     }
     fn ad_sees_chats(&self) -> bool {
         true
     }
     fn ad_see_chat(&mut self, chat: client_core::state::HostItem, window: &mut Window, cx: &mut Context<Self>) {
-        self.area.overlays.clear();
+        // (the restart paused still while the chat's looked at, as the toast says)
+        let shown = self.area.overlays.drain(..).filter_map(|o| match o {
+            Overlay::Restart(shown) => Some(shown),
+            _ => None,
+        });
+        if let Some(shown) = shown.last().filter(|s| s.pausing()) {
+            let button = Some((say("hosts.restart_details", &[]), ToastAction::WaitingFor(shown.key().to_owned())));
+            let said = frontend_gpui::app_dialogs_ui::on_host(self, shown.key(), client_core::restart_status::waits(true, 0));
+            self.area.toasts.push(super::area::Toast { text: said, at: std::time::Instant::now(), secs: 0, button, pausing: Some(shown) });
+            self.keep_paused(cx);
+        }
         self.open_chat(chat, window, cx);
     }
 }

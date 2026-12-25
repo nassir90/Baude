@@ -957,6 +957,14 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
+                    // (as ☰ → Restart Daemon asks it, its toast up; the host reached and its terminal open first)
+                    "restart-daemon" => {
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(3)).await;
+                            let _ = this.update(cx, |this, cx| frontend_gpui::app_dialogs_ui::restart_daemon(this, cx));
+                        })
+                        .detach();
+                    }
                     // (add-subscription, add-account[:PROVIDER]: Settings → Subscriptions, then Add Subscription, or its
                     // account form, the provider's (claude unless given), once the host's answered)
                     act if act == "add-subscription" || act.starts_with("add-account") => {
@@ -3133,22 +3141,10 @@ impl Record {
             this.settings_open = false;
             cx.notify();
         }));
-        // (its pages switched across its header, as Baude's: General, then the host pages (frontend_gpui::host_pages))
-        let tabs = frontend_gpui::host_pages::HostPagesOps::page_tabs(self, look, cx);
-        let header = kit::header(vec![], tabs, vec![close.into_any_element()]);
+        // (its pages switched as Baude's: General, then the host pages (frontend_gpui::host_pages))
         if let Some(body) = frontend_gpui::host_pages::HostPagesOps::page_body(self, look, window, cx) {
-            let page = kit::column()
-                .id("record-settings-page")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(32.))
-                .py(px(24.))
-                .gap(px(24.))
-                .children(body);
-            let height = f32::from(window.viewport_size().height) - 48.;
-            return kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look)
-                .into_any_element();
+            let page = kit::column().id("record-settings-page").children(body);
+            return frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx);
         }
         // (a switch row, as Baude's switch_row)
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
@@ -3233,20 +3229,13 @@ impl Record {
         let shared = frontend_gpui::settings_ui::shared_rows(self, false, look, cx);
         let page = kit::column()
             .id("record-settings-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
-            .gap(px(24.))
             .child(meta)
             .child(kit::group(None, None, [full,check].into_iter().chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look))
             .child(kit::group(None, None, feedback, look));
-        let height = f32::from(window.viewport_size().height) - 48.;
-        kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
+        frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx)
     }
 
     // ---- drawing
@@ -4047,12 +4036,12 @@ impl Record {
                         Said::Assistant { text, .. } => {
                             let names = frontend_gpui::signal_ui::names(text, &weak, cx);
                             let body = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).names(names).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(c.unexplained.of(i, text));
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
                         Said::Start { text, .. } => {
                             let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone())
                                 .into_any_element();
                             let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);
@@ -4805,7 +4794,7 @@ impl Record {
         Some(find)
     }
 
-    /// Esc in a conversation: Meta's find or its revert, else the chat read's find.
+    /// Esc in a conversation: Meta's find, its revert or its answer, else the chat read's find.
     fn escape_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_meta = self.meta.focus.contains_focused(window, cx);
         let find = if in_meta { self.meta.find.clone() } else {
@@ -4817,7 +4806,7 @@ impl Record {
             find.update(cx, |find, cx| find.close(window, cx));
             return true;
         }
-        in_meta && self.meta_cancel_revert(window, cx)
+        in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
     /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
@@ -5054,12 +5043,32 @@ fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityI
     )
 }
 
-/// What a toast of Record's says, shown for 4 s (B-58).
+/// What a toast of Record's says, shown for 4 s (B-58), its ✕ beside it.
 fn toast_of(said: impl Into<SharedString>) -> Notification {
-    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4))
+    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4)).close_shown()
+}
+
+/// That toast with a button, which does act and puts the toast away.
+fn with_button(note: Notification, label: String, act: impl Fn(&mut App) + 'static) -> Notification {
+    let act = std::rc::Rc::new(act);
+    note.action(move |_, _, cx| {
+        let act = act.clone();
+        Button::new("toast-button").outline().label(label.clone()).on_click(cx.listener(move |note, _, window, cx| {
+            note.dismiss(window, cx);
+            act(cx);
+        }))
+    })
 }
 
 impl Record {
+    /// A toast shown in the window, once what asked for it is done.
+    fn push_toast(&self, note: Notification, cx: &mut Context<Self>) {
+        let Some(handle) = self.handle else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+        });
+    }
+
     /// ☰'s rows, Baude's ☰'s own (frontend_gpui::menu_ui), in Record's sections: the chat and the page, the view, the
     /// views over the window (each a split: its name on this machine's host, its caret another: P506-2), the chat's
     /// subscription's usage (P501-2), the notebooks' exports, Settings, the feedback, Restart.
@@ -5220,9 +5229,9 @@ impl Record {
 enum AppDialog {
     Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
     Mesh,
-    /// A host's restart (its key): what it waits for, Restart and Force Restart; mesh: opened from Mesh, which it
-    /// closes to.
-    Restart { key: String, mesh: bool },
+    /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile; mesh: opened from
+    /// Mesh, which it closes to.
+    Restart { shown: client_core::restart_status::Shown, mesh: bool },
 }
 
 impl Record {
@@ -5269,8 +5278,8 @@ impl Record {
                 let (body, end) = frontend_gpui::app_dialogs_ui::mesh_body(self, look, cx);
                 ("mesh", kit::heading(say("mesh_versions.title", &[])).into_any_element(), end, body)
             }
-            AppDialog::Restart { key, .. } => {
-                let key = key.clone();
+            AppDialog::Restart { shown, .. } => {
+                let key = shown.key().to_owned();
                 return Some(frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx));
             }
         };
@@ -5290,8 +5299,15 @@ impl Record {
 /// Record's window as ☰'s app dialogs' host (frontend_gpui::app_dialogs_ui, Baude's): its toasts, its own asks for a
 /// host's new name and its removal.
 impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
-    fn ad_toast(&mut self, said: String, _waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
-        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, secs.max(4), cx);
+    fn ad_toast(&mut self, said: String, waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
+        let mut note = toast_of(said).shown_for(std::time::Duration::from_secs(secs.max(4)));
+        if let Some(key) = waiting {
+            let me = cx.weak_entity();
+            note = with_button(note, say("hosts.restart_details", &[]), move |cx| {
+                let _ = me.update(cx, |this, cx| this.ad_restart_host(key.clone(), cx));
+            });
+        }
+        self.push_toast(note, cx);
     }
     fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         self.app_dialog = Some(AppDialog::Changelog { log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx), all: false });
@@ -5299,7 +5315,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
         let mesh = matches!(self.app_dialog, Some(AppDialog::Mesh | AppDialog::Restart { mesh: true, .. }));
-        self.app_dialog = Some(AppDialog::Restart { key, mesh });
+        self.app_dialog = Some(AppDialog::Restart { shown: client_core::restart_status::Shown::new(&self.network, &key), mesh });
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
@@ -5315,7 +5331,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
         match &self.app_dialog {
             Some(AppDialog::Mesh) => RestartsShown::All,
-            Some(AppDialog::Restart { key, .. }) => RestartsShown::Of(key.clone()),
+            Some(AppDialog::Restart { shown, .. }) => RestartsShown::Of(shown.key().to_owned()),
             _ => RestartsShown::None,
         }
     }
@@ -5476,26 +5492,18 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Record {
         &mut self,
         said: String,
         link: Option<(String, frontend_gpui::feedback_ui::Link)>,
-        _secs: u64,
+        secs: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(handle) = self.handle else { return };
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                let mut note = toast_of(said);
-                if let Some((label, to)) = link {
-                    let target = match to {
-                        frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
-                        frontend_gpui::feedback_ui::Link::Url(url) => url,
-                    };
-                    note = note.action(move |_, _, _| {
-                        let target = target.clone();
-                        Button::new("feedback-open").label(label.clone()).small().on_click(move |_, _, cx| cx.open_url(&target))
-                    });
-                }
-                window.push_notification(note, cx);
-            });
-        });
+        let mut note = toast_of(said).shown_for(std::time::Duration::from_secs(secs.max(4)));
+        if let Some((label, to)) = link {
+            let target = match to {
+                frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
+                frontend_gpui::feedback_ui::Link::Url(url) => url,
+            };
+            note = with_button(note, label, move |cx| cx.open_url(&target));
+        }
+        self.push_toast(note, cx);
     }
 }
 
@@ -5531,13 +5539,13 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
         Self::ask_first(heading, body, go, kind, window, cx, move |this, _, cx| frontend_gpui::fixes_ui::act(this, what, cx));
     }
 
-    fn fixes_open_picture(&mut self, data: std::sync::Arc<[u8]>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+    fn fixes_open_picture(&mut self, data: std::sync::Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
         // (a file here opened as it is; a round's, from the host, written to a temporary file first)
         let file = match path.filter(|p| std::path::Path::new(p).is_file()) {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
-                if std::fs::write(&file, &data).is_err() {
+                if std::fs::write(&file, &data[..]).is_err() {
                     return;
                 }
                 file

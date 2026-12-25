@@ -648,6 +648,9 @@ pub fn hand_over(_pid: &str, _urls: &[String]) -> bool {
 /// urls opened in the Emission that has pid's profile: whether it took them.
 #[cfg(unix)]
 pub fn hand_over(pid: &str, urls: &[String]) -> bool {
+    if crate::links::kept_in().is_some() {
+        return false;
+    }
     call::<_, OkReply>(
         pid,
         &OpenRequest {

@@ -44,7 +44,7 @@ impl Shell {
         self.reverting = Some(Reverting { uuid: uuid.into(), chat, draft, well, asked: false });
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
+            frontend_gpui::message_box::put_back(input, &text, window, cx);
             input.focus(window, cx);
         });
         self.list.remeasure();

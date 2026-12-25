@@ -48,12 +48,12 @@ pub(super) fn call(id: &str, image: bool, ended: bool) -> Arc<ChatBlock> {
 }
 
 /// A picture made here: a plain two-tone square.
-fn png() -> Arc<[u8]> {
+fn png() -> Arc<client_core::encoded::Encoded> {
     let mut data = Vec::new();
     image::RgbaImage::from_fn(64, 64, |x, y| if (x / 16 + y / 16) % 2 == 0 { image::Rgba([70, 130, 180, 255]) } else { image::Rgba([240, 200, 90, 255]) })
         .write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png)
         .unwrap();
-    data.into()
+    Arc::new(data.into())
 }
 
 pub(super) fn run(name: &str, calls: usize, image: bool, ended: bool) -> ToolRun {

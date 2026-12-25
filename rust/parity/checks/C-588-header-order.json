@@ -1,0 +1,7 @@
+{
+ "id": "C-588-header-order",
+ "rows": ["P951-1"],
+ "feature": "The chat header's fast button and health light",
+ "check": "Given a chat whose model has a fast mode, when its header is drawn, then the fast button is right before the model, after the provider and the account. The health light is close beside the sidebar's button.",
+ "gpui": "frontend-gpui --session ID, with an account and a model that has a fast mode"
+}

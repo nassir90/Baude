@@ -628,13 +628,15 @@ impl Shell {
                         forget(&file, &visit);
                         continue;
                     }
-                    let room = HELD.with_borrow_mut(|h| {
+                    // (a video there waits its turn at LOOKS instead, maybe behind Files' ones: it holds up nothing here)
+                    let counted = !file.film_there();
+                    let room = !counted || HELD.with_borrow_mut(|h| {
                         let room = h.making < MAKING;
                         h.making += usize::from(room);
                         room
                     });
                     if room {
-                        self.make_preview(file, visit, cx)
+                        self.make_preview(file, visit, counted, cx)
                     } else {
                         later.push(Want::Preview(file, visit))
                     }
@@ -698,7 +700,8 @@ impl Shell {
         .detach();
     }
 
-    fn make_preview(&mut self, file: File, visit: Visit, cx: &mut Context<Self>) {
+    /// file's preview made and kept (counted: as one of MAKING).
+    fn make_preview(&mut self, file: File, visit: Visit, counted: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
             let made = Self::made_preview(&weak, &file, &visit, cx).await;
             let away = made.is_none();
@@ -709,7 +712,7 @@ impl Shell {
             });
             let key = file.key();
             HELD.with_borrow_mut(|h| {
-                h.making -= 1;
+                h.making -= usize::from(counted);
                 h.complete(key.clone(), &visit, made);
             });
             let drawn = weak.update(cx, |this, cx| {
@@ -719,14 +722,8 @@ impl Shell {
             if !away || drawn.is_err() {
                 return;
             }
-            let (since, mut gone) = (Instant::now(), false);
-            while visit.current() && since.elapsed() < ANEW || gone {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(there) = weak.update(cx, |this, _| this.host_there(&file)) else { return };
-                if !visit.current() || gone && there {
-                    break;
-                }
-                gone = !there;
+            if Self::anew(&weak, &file, &visit, cx).await.is_err() {
+                return;
             }
             // (what's shown of it stays till it's made; unless it's being made already)
             let again = HELD.with_borrow_mut(|h| {
@@ -748,6 +745,20 @@ impl Shell {
         .detach();
     }
 
+    /// Waits till a preview file's host was away for is to be made again: ANEW later, or as it's back (or it's not shown).
+    async fn anew(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
+        let (since, mut gone) = (Instant::now(), false);
+        while visit.current() && since.elapsed() < ANEW || gone {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let there = weak.update(cx, |this, _| this.host_there(file))?;
+            if !visit.current() || gone && there {
+                break;
+            }
+            gone = !there;
+        }
+        Ok(())
+    }
+
     fn host_there(&self, file: &File) -> bool {
         file.from.as_ref().is_none_or(|(host, _)| self.network.client(host).is_some())
     }
@@ -756,6 +767,8 @@ impl Shell {
     /// its host's away.
     async fn made_preview(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> Option<Result<Preview, String>> {
         let tall = file.tall();
+        // (one fetched whole keeps its turn till it's here)
+        let mut _held = None;
         if file.film_there() {
             let (of, seen) = (file.clone(), visit.clone());
             let made = weak.update(cx, |this, _| {
@@ -771,14 +784,14 @@ impl Shell {
                     let known = of.clone();
                     let opened = async {
                         // (its card and Files both want it: one looks, the other has what's kept)
-                        let turn = turn.lock().await;
+                        let turn = turn.lock_owned().await;
                         if let Ok(Some(kept)) = tokio::task::spawn_blocking(move || kept(&known)).await {
                             return Err(kept);
                         }
                         let look = LOOKS.acquire().await;
                         Ok((tokio::time::timeout(OPENS, opened).await.unwrap_or(Err(Trouble::Away)), look, turn))
                     };
-                    let (opened, _look, _turn) = tokio::select! {
+                    let (opened, look, turn) = tokio::select! {
                         opened = opened => match opened {
                             Ok(opened) => opened,
                             Err(kept) => return Ok(Some(Ok(kept))),
@@ -789,14 +802,14 @@ impl Shell {
                         Ok(stream) => film(stream, of, seen, || network.client(&host).is_some()).await,
                         Err(Trouble::Away) => None,
                         // (a host that can't send part of one: by the rule for any other file, below)
-                        Err(Trouble::Whole) => return Err(Trouble::Whole),
+                        Err(Trouble::Whole) => return Err((look, turn)),
                         Err(Trouble::Refused(why)) => Some(Err(why)),
                     })
                 }))
             });
             match made.ok()??.await {
                 Ok(Ok(made)) => return made,
-                Ok(Err(_)) => {}
+                Ok(Err(held)) => _held = Some(held),
                 Err(e) => return Some(Err(e.to_string())),
             }
         }
@@ -860,7 +873,13 @@ impl Shell {
                 let (file, shell) = (there(&filmed, path, item), films.clone());
                 cx.spawn(async move |cx| {
                     let file = file?;
-                    let made = Self::made_preview(&shell, &file, &visit, cx).await?;
+                    let made = loop {
+                        match Self::made_preview(&shell, &file, &visit, cx).await {
+                            Some(made) => break made,
+                            None if !visit.current() => return None,
+                            None => Self::anew(&shell, &file, &visit, cx).await.ok()?,
+                        }
+                    };
                     made.inspect_err(|why| eprintln!("{}: no preview of it: {why}", file.path.display())).ok()?.picture
                 })
             }),

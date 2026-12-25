@@ -1663,7 +1663,7 @@ where
                 }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
                 let mut next = dispatch(&host, conn, message);
-                // (what was fetched or copied for it above, if it's one of those: no other request takes the lock again)
+                // (what was fetched or copied for it above let go of: only these requests have any)
                 if matches!(op.as_str(), "start" | "inbox_raise" | "inbox_revise" | "task_report") {
                     let done = {
                         let mut server = host.lock().unwrap();

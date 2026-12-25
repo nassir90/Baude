@@ -272,8 +272,13 @@ mod tests {
         assert!(matches!(outbox.recv().await, Some(Line::Message(said)) if said["op"] == "quitting"));
         // (the host lets go of the connection: it ends, and what's made for it later goes nowhere)
         drop(tx);
-        assert_eq!(outbox.recv().await, None);
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), outbox.recv()).await;
+        assert_eq!(end.expect("ended"), None);
         assert!(answerer.send(wire::Quitting::default()).is_err());
+        // (one its app closed: gone though the host hasn't let go of it yet)
+        let (tx, outbox) = channel();
+        drop(outbox);
+        assert!(tx.answerer().send(wire::Quitting::default()).is_err());
     }
 
     fn listing(text: &str) -> Arc<[u8]> {

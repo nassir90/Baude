@@ -122,6 +122,8 @@ impl PartialEq for Encoded {
     }
 }
 
+impl Eq for Encoded {}
+
 impl Hash for Encoded {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self[..].hash(state);

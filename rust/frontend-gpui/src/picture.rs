@@ -128,7 +128,9 @@ impl Asset for Cover {
         let svg = cx.svg_renderer();
         async move {
             let bytes = std::fs::read(&from.path).map_err(|e| ImageCacheError::Io(Arc::new(e)))?;
-            let decoded = gpui::Image::from_bytes(format_of(&bytes), bytes).to_image_data(svg)?;
+            // (what's no picture known by its first bytes is an SVG, as gpui takes a file to be)
+            let format = if image::guess_format(&bytes).is_ok() { format_of(&bytes) } else { gpui::ImageFormat::Svg };
+            let decoded = gpui::Image::from_bytes(format, bytes).to_image_data(svg)?;
             let own = decoded.size(0);
             let tall = covering((own.width.0 as f64, own.height.0 as f64), (from.wide.into(), from.tall.into()));
             Ok(shrunk(&decoded, tall).unwrap_or(decoded))
@@ -256,6 +258,14 @@ impl Held {
     fn stand_in(&self, file: &File) -> Option<File> {
         self.all.iter().rev().find_map(|e| match &e.of {
             Of::File(f) if f.digest == file.digest && f.tall != file.tall && e.bytes.is_some_and(|b| b > 0) => Some(f.clone()),
+            _ => None,
+        })
+    }
+
+    /// cover's picture as it was decoded for a tile of another size (the window resized since), if that's held.
+    fn other_cover(&self, cover: &Cover) -> Option<Cover> {
+        self.all.iter().rev().find_map(|e| match &e.of {
+            Of::Cover(c) if c.path == cover.path && c != cover && e.bytes.is_some_and(|b| b > 0) => Some(c.clone()),
             _ => None,
         })
     }
@@ -401,7 +411,10 @@ pub fn cover(path: Arc<Path>, tile: Size<Pixels>) -> ImageSource {
         }
         let px = |side: Pixels| ((f32::from(side) * window.scale_factor()).ceil() as u32).next_power_of_two();
         let cover = Cover { path: Arc::clone(&path), wide: px(tile.width), tall: px(tile.height) };
-        drawn::<Cover>(&Of::Cover(cover.clone()), &cover, window, cx)
+        drawn::<Cover>(&Of::Cover(cover.clone()), &cover, window, cx).or_else(|| {
+            let held = PICTURES.with_borrow(|p| p.other_cover(&cover))?;
+            drawn::<Cover>(&Of::Cover(held.clone()), &held, window, cx)
+        })
     }))
 }
 

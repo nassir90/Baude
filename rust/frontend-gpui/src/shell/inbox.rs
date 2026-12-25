@@ -2601,7 +2601,8 @@ impl Shell {
             return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty)).into_any_element();
         }
         // (as wide as it's laid out, measured as it's drawn)
-        let wide = self.inbox_inputs.gallery_width.get();
+        // (not laid out yet: about what it'll be, so its pictures aren't read for tiles of no width first)
+        let wide = Some(self.inbox_inputs.gallery_width.get()).filter(|w| *w > 0.).unwrap_or((GALLERY_TILE + GALLERY_GAP) * GALLERY_ROW as f32);
         let per_row = (((wide + GALLERY_GAP) / (GALLERY_TILE + GALLERY_GAP)).floor() as usize).clamp(1, GALLERY_ROW);
         let tile_w = ((wide - GALLERY_GAP * (per_row - 1) as f32) / per_row as f32).max(80.);
         // (the pictures here, in the gallery's order: one clicked opens large, ← → through them all)

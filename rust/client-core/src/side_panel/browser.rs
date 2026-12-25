@@ -330,6 +330,8 @@ pub struct Pane {
     pub pointer: pointer::BotPointer,
     pointer_seen: Option<i64>,
     capture_delay: u64,
+    /// Something was done in the browser while its page was being looked at again: looked at once more, as soon as that fails.
+    look_again: bool,
     after_pdf: Option<SaidLine>,
     watch: Option<Watch>,
     /// Counts each watch and each browser shown: what a stale one says is let be.
@@ -415,6 +417,7 @@ impl Pane {
             pointer: pointer::BotPointer::default(),
             pointer_seen: None,
             capture_delay: 0,
+            look_again: false,
             after_pdf: None,
             watch: None,
             generation: 0,
@@ -717,6 +720,7 @@ impl Pane {
     /// No more watching (keep: the same browser's, watched again once the page is shown again).
     fn stop(&mut self, keep: bool) {
         self.capture_delay = 0;
+        self.look_again = false;
         self.after_pdf = None;
         self.timers[Timer::PdfResult as usize] += 1;
         self.timers[Timer::Retry as usize] += 1;
@@ -773,6 +777,7 @@ impl Pane {
 
     fn ended(&mut self, why: Ended) {
         self.watch = None;
+        let look_again = std::mem::take(&mut self.look_again);
         let (capture, why) = match why {
             Ended::Idle => {
                 self.capture_delay = 0;
@@ -788,7 +793,7 @@ impl Pane {
         // picture arrives, preserve the first error and continue backing off.
         if self.capture_delay != 0 {
             self.capture_delay = (self.capture_delay * 2).min(60);
-            self.later(Timer::Retry, Duration::from_secs(self.capture_delay));
+            self.later(Timer::Retry, if look_again { Duration::ZERO } else { Duration::from_secs(self.capture_delay) });
             return;
         }
         if capture {
@@ -910,6 +915,7 @@ impl Pane {
 
     fn got_frame(&mut self, frame: Frame) {
         self.capture_delay = 0;
+        self.look_again = false;
         self.after_pdf = None;
         self.timers[Timer::PdfResult as usize] += 1;
         self.quiet_ends = 0;
@@ -1241,6 +1247,14 @@ impl Pane {
                 });
             }
             Ok(_) if self.capture_delay == 0 && !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
+            // (no picture of the page before: looked at again now, not once the wait since is over, BaudeInternal#791)
+            Ok(_) if self.capture_delay != 0 && matches!(op, "navigate" | "select_tab" | "close_tab" | "new_tab") => {
+                if self.watch.is_some() {
+                    self.look_again = true;
+                } else {
+                    self.later(Timer::Retry, Duration::ZERO);
+                }
+            }
             _ => {}
         }
         if let Then::SavePdf(path) = &then {
@@ -1774,6 +1788,11 @@ mod tests {
             pane.answered("click", Then::Nothing, Err("offline".into()));
             pane.answered("click", Then::Nothing, Ok(CallResult::default()));
             assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
+            // (another tab picked: looked at again at once, the wait after the next failure as it was)
+            assert_eq!(pane.timers[Timer::Retry as usize], previous + 1);
+            pane.answered("select_tab", Then::Nothing, Ok(CallResult::default()));
+            assert_eq!(pane.timers[Timer::Retry as usize], previous + 2);
+            assert_eq!(pane.capture_delay, delay);
         }
         let generation = pane.generation;
         pane.generation += 1; // a retry started before the export replied
@@ -1802,6 +1821,33 @@ mod tests {
         assert!(pane.said.is_some());
         pane.show_profile(ProfileTarget::Default("other".into()));
         assert!(pane.said.is_none());
+    }
+
+    #[test]
+    fn a_tab_picked_as_its_page_is_tried_again_is_looked_at_once_thats_failed() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, mut rx) = Pane::new(rt.handle().clone(), net, true);
+        let mut soon = || rt.block_on(async {
+            let until = tokio::time::Instant::now() + Duration::from_millis(300);
+            while let Ok(Some(event)) = tokio::time::timeout_at(until, rx.recv()).await {
+                if matches!(event, Event::Timer(Timer::Retry, _)) { return true; }
+            }
+            false
+        });
+        pane.ended(Ended::Capture("No frame".into()));
+        assert!(!soon());
+        // (picked with a try under way, its watch there)
+        pane.look_again = true;
+        pane.ended(Ended::Capture("No frame".into()));
+        assert!(soon());
+        assert_eq!(pane.capture_delay, 6);
+        pane.ended(Ended::Capture("No frame".into()));
+        assert!(!soon());
     }
 
     #[test]

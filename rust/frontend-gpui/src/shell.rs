@@ -441,7 +441,7 @@ fn snapshot_once_settled(
         eprintln!("baude: settled");
         // (wait:MS longer, drawn meanwhile, for what comes after the window's settled (another head's draft))
         let until = std::time::Instant::now() + Duration::from_millis(wait);
-        while std::time::Instant::now() < until {
+        while std::time::Instant::now() < until || frontend_gpui::snapshot::Undone::any() {
             draw(cx);
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }

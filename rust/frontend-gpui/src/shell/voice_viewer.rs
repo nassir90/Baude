@@ -90,6 +90,7 @@ impl Shell {
         }
         let tip = "Show voice controls";
         let mic = button().occlude().role(gpui::Role::Button).aria_label(tip)
+            .children(gpui_kit::scene::named("voice-mic"))
             .child(prefs_kit::icon("adwaita/audio-input-microphone-symbolic.svg", 16.).text_color(gpui::white()))
             .child(prefs_kit::icon("adwaita/go-up-symbolic.svg", 14.).text_color(gpui::white()))
             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))

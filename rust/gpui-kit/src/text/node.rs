@@ -472,19 +472,18 @@ impl CodeBlock {
                                         self.state.clone(),
                                         vec![],
                                         self.styles.clone(),
-                                    )),
+                                    ).measure_first_line()),
                             ),
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(
-                            div()
-                                .absolute()
-                                .top_2()
-                                .right_2()
-                                .bg(cx.theme().muted)
-                                .rounded(cx.theme().radius)
-                                .child(actions(&self, window, cx)),
+                            super::corner::CodeCorner::new(
+                                style.over.map_or(cx.theme().list, |fill| cx.theme().list.blend(fill)),
+                                cx.theme().radius,
+                                div().pt_2().pr_2().pl(px(4.)).pb(px(3.)).child(actions(&self, window, cx)),
+                            )
+                            .over(self.state.clone()),
                         )
                     }),
             )

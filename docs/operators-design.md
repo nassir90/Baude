@@ -10,6 +10,8 @@ The wire types are in `schema/types` (`Operator`, `Grant`, `Share`, `Presence`, 
 
 - An operator is an Ed25519 key and a profile `{id, name, color, picture, at}` signed with it. The key stays on the
   machine where the operator was made (`operator-key`, readable only by its user).
+- One with no colour of their own has the same one in every app: FNV-1a (32 bits) over their id's text, modulo 8, into
+  `#257DE0 #F47230 #00B894 #F2A600 #EE7FAC #008A17 #6A4CE2 #EC4647`.
 - A machine acts for **one** operator. Its card (`OperatorCard`), carried in its mesh record, holds the signed profile
   and a certificate: "this member, with this key, acts for this operator". Records pass through other people's hosts,
   so a host believes a card only if both signatures check, the certificate names the member and key it has pinned, and

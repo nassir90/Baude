@@ -162,7 +162,7 @@ pub(crate) fn handle(
                 let said: Outgoing = match telemetry.keep(&told) {
                     Ok(changed) => {
                         if changed {
-                            host.lock().unwrap().info_dirty = true;
+                            host.fixed.info_dirty.set();
                         }
                         wire::TelemetryKept { req: Some(told.req.clone().flatten()), ..Default::default() }.into()
                     }
@@ -303,7 +303,7 @@ fn refresh_providers(host: &Host) {
         let published = |ps: &[wire::Provider]| ps.iter().map(published).collect::<Vec<_>>();
         if published(&found) != published(&server.setup.providers) {
             server.setup.providers = found;
-            server.info_dirty = true;
+            server.info_dirty.set();
             crate::mesh::Mesh::publish(&mut server);
         } else {
             server.setup.providers = found;

@@ -130,7 +130,7 @@ pub(crate) async fn listen(host: Weak<ServerLock>, member: String) {
             task = listener.map(|l| tokio::spawn(accept(Arc::downgrade(&host), l)));
         }
         tokio::time::sleep(LOOK).await;
-        if host.upgrade().is_none_or(|h| h.lock().unwrap().stopped) {
+        if host.upgrade().is_none_or(|h| h.fixed.stopped.is_set()) {
             if let Some(task) = task.take() {
                 task.abort();
             }
@@ -269,7 +269,7 @@ pub(crate) async fn dial(
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let nonce = new_id();
-    let own = host.lock().unwrap().id().to_owned();
+    let own = host.fixed.id.clone();
     say(&mut write, &Meet { meet: own.clone(), nonce: nonce.clone() }).await.map_err(failed)?;
     let answer: Meeting = hear(&mut read).await.ok_or_else(|| (format!("{at}: it didn't answer"), false))?;
     if let Some(why) = answer.error {

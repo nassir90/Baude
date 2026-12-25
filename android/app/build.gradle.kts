@@ -73,7 +73,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true // (R8: what's never used left out and the rest made faster; what it leaves alone, proguard-rules.pro)
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // (signed as the debug builds the site's shipped are: phones that have one update to it, as Android takes
             // an update only from the key it's installed with)
             signingConfig = signingConfigs.getByName("debug")

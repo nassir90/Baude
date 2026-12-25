@@ -15,21 +15,25 @@ use super::Shell;
 const WORDS: &str = "Which host is this";
 
 impl Shell {
+    /// The key of the host called name, once it's reached and the launch's own New session is open.
+    pub(super) async fn scene_host_named(owner: &gpui::WeakEntity<Self>, name: &str, cx: &mut gpui::AsyncWindowContext) -> Option<String> {
+        for _ in 0..600 {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let key = owner.update(cx, |s, _| {
+                let ready = !s.pending && s.view.selected_chat.is_some();
+                s.frame.new_hosts.iter().find(|h| ready && h.name == name).map(|h| h.remote.clone())
+            }).ok().flatten();
+            if key.is_some() { return key; }
+        }
+        None
+    }
+
     pub(super) fn scene_new_host(&mut self, spec: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
             let _undone = frontend_gpui::snapshot::Undone::new();
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
             let (case, name) = spec.split_once(':').unwrap_or((&spec, ""));
-            // (the launch's own New session open, the other host reached)
-            let mut key = None;
-            for _ in 0..600 {
-                wait(cx, 100).await;
-                key = owner.update(cx, |s, _| {
-                    let ready = !s.pending && s.view.selected_chat.is_some();
-                    s.frame.new_hosts.iter().find(|h| ready && h.name == name).map(|h| h.remote.clone())
-                }).ok().flatten();
-                if key.is_some() { break; }
-            }
+            let key = Shell::scene_host_named(&owner, name, cx).await;
             let Some(key) = key else {
                 eprintln!("new-host {case}: {name} never came");
                 return;

@@ -83,6 +83,10 @@ pub(crate) struct SessionMeta {
     pub profiles: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub account_picked: bool,
+    /// The accounts picked for it while a turn was going (by program, as profiles): the ones it's on from then, carried
+    /// out as its agent's next started (accounts::settle).
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles_next: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

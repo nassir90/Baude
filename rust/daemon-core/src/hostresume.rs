@@ -173,7 +173,7 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
         {
             let _ = s.save(&server.dir);
         }
-        if let Some(key) = crate::accounts::subscription(&s.meta) {
+        if let Some(key) = crate::accounts::agent_subscription(server, s) {
             let f = family(&key, model.as_deref());
             if LIMIT_SAID
                 .lock()
@@ -193,7 +193,7 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
         return;
     }
     let reset = reset.or_else(|| said.result_str().and_then(|r| said_reset(r, None)));
-    let (Some(reset), Some(key)) = (reset, crate::accounts::subscription(&s.meta)) else {
+    let (Some(reset), Some(key)) = (reset, crate::accounts::agent_subscription(server, s)) else {
         return;
     };
     let f = family(&key, model.as_deref());
@@ -211,7 +211,10 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
     if auto_off(&key) == Some(None) {
         let _ = store::mark_auto_off(&key, Some(after(reset)));
     }
-    keep(server, s, Some(reset));
+    if crate::accounts::subscription(&s.meta).as_ref() == Some(&key) {
+        // (else it's on another by now, which this limit doesn't stop)
+        keep(server, s, Some(reset));
+    }
 }
 
 fn spent(dir: &std::path::Path, key: &str, model: Option<&str>) -> Option<Vec<store::Limit>> {

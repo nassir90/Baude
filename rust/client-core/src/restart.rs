@@ -701,6 +701,9 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        // (a test's restarts into a test's)
+        crate::dock::hand_on(command);
+        let _off = crate::dock::OffDock::take(command.get_program().as_ref());
         command.exec()
     }
     #[cfg(not(unix))]

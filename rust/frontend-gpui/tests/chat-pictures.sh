@@ -7,7 +7,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_PICTURES_CASE:-}"; then
-    test $# -gt 0 || set -- light dark menu fitted zoomed zoomed-dark narrow record record-dark
+    test $# -gt 0 || set -- light dark menu fitted zoomed zoomed-dark narrow record record-dark record-large record-large-dark record-next record-closed record-tabbed record-menu record-view record-gone
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_PICTURES_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -83,6 +83,19 @@ case $case in
     record*)
         theme=light
         case $case in *dark) theme=dark ;; esac
+        # (the river's picture clicked; → to the web's; Esc, back in the chat)
+        open="left@${RECORD_PICTURE:-400:400} up wait=1500"
+        case $case in
+            record-large*) export BAUDE_POINTER="$open" ;;
+            record-next) export BAUDE_POINTER="$open key=right wait=1500" ;;
+            record-menu) export BAUDE_POINTER="right@400:400 up wait=500" ;;
+            # (Tab, then Esc: still the picture's)
+            record-tabbed) export BAUDE_POINTER="$open key=tab key=tab wait=300 key=escape wait=500" ;;
+            record-view) export BAUDE_POINTER="right@400:400 up wait=500 left@424:420 up wait=1500" ;;
+            # (its file deleted since it was drawn)
+            record-gone) (sleep 9; mv "$trail/charts/river.png" "$trail/charts/away.png") & export BAUDE_POINTER="wait=8000 $open" ;;
+            record-closed) export BAUDE_POINTER="$open key=escape wait=500" ;;
+        esac
         draw "$bin/record-gpui" --chat "$trail/chat.jsonl" --snapshot "$sandbox/check.png" --size 1100x1200 \
             --scene "$theme" --scene right-shut --scene wait:5000
         exit

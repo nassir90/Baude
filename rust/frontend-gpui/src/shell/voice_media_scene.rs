@@ -59,6 +59,23 @@ impl Hands<'_> {
         });
     }
 
+    /// The middle of what has this name (gpui_kit::scene::named), drawn from now on.
+    async fn named(&mut self, name: &str) -> Point<gpui::Pixels> {
+        gpui_kit::scene::forget_places();
+        let mut at = Point::default();
+        self.until(&format!("{name} drawn"), |_, window, _| {
+            at = gpui_kit::scene::place(name, window).map_or(at, |place| place.center());
+            at != Point::default()
+        })
+        .await;
+        at
+    }
+
+    async fn click_named(&mut self, name: &str) {
+        let at = self.named(name).await;
+        self.click(at).await;
+    }
+
     async fn click(&mut self, position: Point<gpui::Pixels>) {
         self.click_count(position, 1).await;
     }
@@ -244,10 +261,13 @@ impl Hands<'_> {
             let owner = self.owner.clone();
             if last {
                 let _ = self.cx.update(|window, _| window.remove_window());
-                self.cx.background_executor().timer(Duration::from_millis(300)).await;
-                if !owner.update(&mut **self.cx, |shell, _| shell.lightbox.is_none()).unwrap_or(false) {
-                    eprintln!("voice scene FAILED: the frame closed, its picture still open");
-                    std::process::exit(1);
+                let start = Instant::now();
+                while !owner.update(&mut **self.cx, |shell, _| shell.lightbox.is_none()).unwrap_or(false) {
+                    if start.elapsed() > MOST {
+                        eprintln!("voice scene FAILED: the frame closed, its picture still open");
+                        std::process::exit(1);
+                    }
+                    self.cx.background_executor().timer(Duration::from_millis(40)).await;
                 }
                 return;
             }
@@ -545,7 +565,7 @@ impl Shell {
             // (the Baude window's from here: this one's gone)
             let start = Instant::now();
             let mut watched = false;
-            while !watched && start.elapsed() < Duration::from_secs(5) {
+            while !watched && start.elapsed() < MOST {
                 hands.cx.background_executor().timer(Duration::from_millis(100)).await;
                 speaker.say("on");
                 watched = main
@@ -606,25 +626,14 @@ impl Shell {
                     from = shell.list.logical_scroll_top().item_ix;
                     shell.chat_sel.as_ref().is_some_and(|s| s.selects())
                 }).await;
-                // (held still. The machine's own pointer can be read into the hidden window meanwhile: put back then only)
-                let at = gpui::point(middle.x, y);
-                let mut there = false;
-                for _ in 0..10 {
-                    hands.event(held(at));
-                    hands
-                        .until(&format!("held at the {edge}, the chat scrolls on"), |shell, window, _| {
-                            let now = shell.list.logical_scroll_top().item_ix;
-                            there = if up { now + 8 <= from } else { now >= from + 8 };
-                            there || window.mouse_position() != at
-                        })
-                        .await;
-                    if there {
-                        break;
-                    }
-                }
-                if !there {
-                    fail(&format!("held at the {edge}, its pointer its own"), hands.cx);
-                }
+                // (held still)
+                hands.event(held(gpui::point(middle.x, y)));
+                hands
+                    .until(&format!("held at the {edge}, the chat scrolls on"), |shell, _, _| {
+                        let now = shell.list.logical_scroll_top().item_ix;
+                        if up { now + 8 <= from } else { now >= from + 8 }
+                    })
+                    .await;
                 hands.until("what's scrolled past selected too", |shell, _, _| shell.sel_span().is_some_and(|(a, b)| a.0.abs_diff(b.0) > 12)).await;
                 if up {
                     let _ = hands.cx.update(|window, cx| shoot("", window, cx));
@@ -948,8 +957,7 @@ impl Shell {
                     }).await;
                     hands.until("the picture open", |shell, window, _| shell.lightbox_focus(window).is_some_and(|f| f.is_focused(window))).await;
                     hands.cx.background_executor().timer(Duration::from_millis(850)).await;
-                    let size = hands.cx.update(|window, _| window.viewport_size()).unwrap();
-                    hands.click(point(size.width - px(42.), size.height - px(27.))).await;
+                    hands.click_named("voice-mic").await;
                     hands.until("its voice card", |s, _, _| s.viewer_card().is_some()).await;
                 }
                 let of = |words: &str| format!("{} {words}", by.name());
@@ -1060,10 +1068,10 @@ impl Shell {
             hands.key("escape", false);
             hands.up("escape");
             hands.until("Escape closes the menu", |shell, _, _| shell.row_menu_open.is_none()).await;
-            // (Open in Files, its third: the Baude window's page)
+            // (Open in Files: the Baude window's page)
             hands.press(at, MouseButton::Right).await;
             hands.until("the link's menu again", |shell, _, _| shell.row_menu_open.is_some()).await;
-            hands.click(at + gpui::point(px(40.), px(78.))).await;
+            hands.click_named(&format!("menu:{}", client_core::copy::say("linked_media.open_in_files", &[]))).await;
             hands
                 .until("Open in Files shows them beside the chat", |shell, _, _| {
                     shell.row_menu_open.is_none() && shell.side.page == client_core::side_panel::Page::Files
@@ -1074,7 +1082,16 @@ impl Shell {
             hands.dictate().await;
             hands.until("the chat's text selected", |shell, _, cx| { shell.chat_select_all(cx); true }).await;
             hands.write().await;
-            hands.press(at + gpui::point(px(0.), px(90.)), MouseButton::Right).await;
+            // (on a message of the person's: no link there)
+            let mut at = at;
+            hands.until("a message in view", |shell, _, _| {
+                let view = shell.list.viewport_bounds();
+                let mine = shell.shown.iter().enumerate().filter(|(_, b)| matches!(b.as_ref(), ChatBlock::User(_)));
+                let middle = mine.filter_map(|(ix, _)| Some(shell.list.bounds_for_item(ix)?.center())).find(|c| view.contains(c));
+                at = middle.unwrap_or(at);
+                middle.is_some()
+            }).await;
+            hands.press(at, MouseButton::Right).await;
             hands.until("the passage's menu", |shell, window, _| shell.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle()))).await;
             let _ = hands.cx.update(|window, cx| shoot("-passage", window, cx));
             hands.write().await;
@@ -1454,17 +1471,14 @@ impl Shell {
             }).await;
             hands.cx.background_executor().timer(Duration::from_millis(850)).await;
             let _ = hands.cx.update(|window, cx| shoot("-viewer", window, cx));
-            let size = hands.cx.update(|window, _| window.viewport_size()).unwrap();
-            let playback = matches!(media.media.as_ref().unwrap().kind, client_core::linked_media::Kind::Audio | client_core::linked_media::Kind::Video);
-            let at = |x, y| point(size.width - px(x), size.height - px(y) - px(if playback { 38. } else { 0. }));
-            hands.click(at(42., 27.)).await;
+            hands.click_named("voice-mic").await;
             hands.until("voice card", |s, _, _| s.viewer_card().is_some()).await;
             let _ = hands.cx.update(|window, cx| shoot("-open", window, cx));
-            hands.click(at(181., 35.)).await;
+            hands.click_named("voice-pause").await;
             hands.until("paused", |s, _, _| s.voice.dictation.as_ref().is_some_and(|d| d.mic_muted())).await;
-            hands.click(at(181., 35.)).await;
+            hands.click_named("voice-pause").await;
             hands.until("resumed", |s, _, _| s.voice.dictation.as_ref().is_some_and(|d| !d.mic_muted())).await;
-            hands.click(at(130., 59.)).await;
+            hands.click_named("voice-title").await;
             hands.until("session search has the keyboard", |s, w, cx| {
                 s.viewer_card().and_then(|c| c.search.as_ref()).is_some_and(|search| {
                     gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(w)
@@ -1482,10 +1496,10 @@ impl Shell {
             hands.up("escape");
             hands.until("viewer after card", |s, window, _| s.viewer_card().is_none() && s.lightbox_focus(window).is_some()).await;
             hands.say(&speaker, "Still listening.", "Still listening.").await;
-            hands.click(at(42., 27.)).await;
+            hands.click_named("voice-mic").await;
             let _ = hands.cx.update(|window, cx| shoot("-words", window, cx));
             hands.until("caption expires", |s, _, _| s.widget_look().is_some_and(|look| look.caption.is_empty())).await;
-            hands.click(at(147., 35.)).await;
+            hands.click_named("voice-cancel").await;
             hands.until("× keeps the draft", |s, w, cx| {
                 s.voice.dictation.is_none() && s.lightbox_focus(w).is_some() && s.composer.read(cx).value().trim() == "Still listening."
             }).await;
@@ -1495,15 +1509,18 @@ impl Shell {
                 cx.notify();
             });
             hands.until("next recording collapsed", |s, _, _| s.viewer_card().is_none()).await;
-            hands.click(at(37., 27.)).await;
-            hands.click_count(at(37., 27.), 2).await;
+            // (both on one place: the card's ↵ comes up under the mic)
+            let mic = hands.named("voice-mic").await;
+            hands.click(mic).await;
+            hands.until("↵ where the mic was", |_, window, _| gpui_kit::scene::place("voice-send", window).is_some_and(|send| send.contains(&mic))).await;
+            hands.click_count(mic, 2).await;
             hands.until("double-clicking the mic sends nothing", |s, _, cx| {
                 let draft = s.composer.read(cx).value();
                 let d = s.voice.dictation.as_mut().unwrap();
                 assert!(d.listening() && d.poll_editor(&draft).is_none());
                 s.viewer_card().is_some()
             }).await;
-            hands.click(at(37., 35.)).await;
+            hands.click_named("voice-send").await;
             hands.until("↵ sends once, and dictation and its card go on", |s, w, cx| {
                 let draft = s.composer.read(cx).value();
                 let d = s.voice.dictation.as_mut().unwrap();

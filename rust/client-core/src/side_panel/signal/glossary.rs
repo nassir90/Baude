@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::refs::{Loc, Ref, RefData};
-use crate::side_panel::files::{git_out, repo_top};
+use crate::side_panel::files::checkout;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entity (id INTEGER PRIMARY KEY, checkout TEXT NOT NULL DEFAULT '',
@@ -51,7 +51,7 @@ pub fn place(folder: &str) -> Place {
     let folder = std::fs::canonicalize(folder)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| folder.to_owned());
-    let Some(top) = repo_top(&folder) else {
+    let Some(found) = checkout(&folder) else {
         return Place {
             store: Path::new(&folder).join(".baude"),
             checkout: String::new(),
@@ -59,14 +59,8 @@ pub fn place(folder: &str) -> Place {
             top: None,
         };
     };
-    let top = std::fs::canonicalize(&top)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or(top);
-    let common =
-        git_out(&folder, &["rev-parse", "--git-common-dir"]).unwrap_or_else(|| ".git".into());
-    let common = std::fs::canonicalize(Path::new(&folder).join(&common))
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or(common);
+    let top = found.top.to_string_lossy().into_owned();
+    let common = found.common.to_string_lossy().into_owned();
     let main = if Path::new(&common).file_name().is_some_and(|n| n == ".git") {
         crate::side_panel::files::parent(&common)
     } else {

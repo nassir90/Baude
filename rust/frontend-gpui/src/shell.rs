@@ -97,10 +97,12 @@ mod prefs_kit;
 mod lost_answer_scene;
 mod outgoing;
 mod palette;
+use frontend_gpui::app_window;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod cycle_probe;
+mod switch_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
@@ -308,7 +310,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let wait = launch.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok()).unwrap_or(0);
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
-                || cycle_probe::rest(&launch.scene).is_some();
+                || cycle_probe::rest(&launch.scene).is_some()
+                || switch_probe::rounds(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
@@ -324,7 +327,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let count = n.next()?.parse().ok()?;
                 Some((count, point(px(n.next()?.parse().ok()?), px(n.next()?.parse().ok()?))))
             });
-            let (first, others) = if snapshot.is_none() { app_dialogs::take_restored() } else { (None, Vec::new()) };
+            let (first, others) = if snapshot.is_none() || client_core::restart::restarting() { app_dialogs::take_restored() } else { (None, Vec::new()) };
             let first_kept = first.clone();
             let mut launch = launch;
             if let Some(first) = first {
@@ -334,11 +337,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 launch.unfinished = first.unfinished;
                 launch.new_session = first.new_session;
             }
-            let theme_path = launch.theme.clone();
+            let (theme_path, asked_mode) = (launch.theme.clone(), launch.mode);
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
             // (a restart's first window where it was, maximized if it was: BaudeInternal#708)
             let first_bounds = match &first_kept {
-                Some(kept) => restored_bounds(kept, bounds, cx),
+                Some(kept) => app_window::restored(&kept.place, bounds, cx),
                 None => WindowBounds::Windowed(bounds),
             };
             app_update::keep_at_quit(cx);
@@ -347,7 +350,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // opened after the first, so it's still the one that answers Meta's tools)
             for (n, other) in others.into_iter().enumerate() {
                 let Ok(package) = frontend_gpui::theme::load(theme_path.as_deref()) else { continue };
-                let (w, h) = other.size.map_or((width, height), |(w, h)| (w as f32, h as f32));
+                let (w, h) = other.place.size.map_or((width, height), |(w, h)| (w as f32, h as f32));
                 let step = px(28. * (n + 1) as f32);
                 let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
                 bounds.origin = bounds.origin + point(step, step);
@@ -360,9 +363,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     dictation: other.dictation.clone(),
                     unfinished: other.unfinished.clone(),
                     new_session: other.new_session.clone(),
+                    mode: asked_mode,
                     ..Launch::default()
                 };
-                let bounds = restored_bounds(&other, bounds, cx);
+                let bounds = app_window::restored(&other.place, bounds, cx);
                 open_shell(launch, package, more_runtime.clone(), more_network.clone(), bounds, cx).detach();
             }
             // (the magnifying glass over pictures that open large, as GTK's shows: gpui_kit::text::PICTURE_CURSOR)
@@ -441,7 +445,7 @@ fn snapshot_once_settled(
         eprintln!("baude: settled");
         // (wait:MS longer, drawn meanwhile, for what comes after the window's settled (another head's draft))
         let until = std::time::Instant::now() + Duration::from_millis(wait);
-        while std::time::Instant::now() < until {
+        while std::time::Instant::now() < until || frontend_gpui::snapshot::Undone::any() {
             draw(cx);
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
@@ -521,30 +525,6 @@ fn time_frames((count, at): (usize, gpui::Point<gpui::Pixels>), window: &mut Win
     println!("frames: {} drawn, p50 {:.2} ms, p95 {:.2} ms, worst {:.2} ms", took.len(), part(0.5), part(0.95), part(1.));
 }
 
-/// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's on the main
-/// screen (client_core::restart::placed), else where `fallback` (centred, or stepped from the first) puts it; at its
-/// kept size; maximized if it was.
-fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gpui::Pixels>, cx: &App) -> WindowBounds {
-    // (the main screen only: gpui 0.3 tells no display's place among the others (every origin 0, 0 on macOS), and
-    // opens a window on the main screen; one kept on another screen comes back centred on this one, never off screen)
-    let displays: Vec<(i32, i32, i32, i32)> = cx
-        .primary_display()
-        .map(|d| {
-            let b = d.bounds();
-            (0, 0, f32::from(b.size.width) as i32, f32::from(b.size.height) as i32)
-        })
-        .into_iter()
-        .collect();
-    let mut bounds = fallback;
-    if let Some((w, h)) = kept.size {
-        bounds.size = size(px(w as f32), px(h as f32));
-    }
-    if let Some((x, y)) = client_core::restart::placed(kept, &displays) {
-        bounds.origin = point(px(x as f32), px(y as f32));
-    }
-    if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
-}
-
 /// Whether this process is a scene's that restarts (dictation_restart_scene.rs, unfinished_scene.rs,
 /// update_start_scene.rs).
 fn scene_restarts() -> bool {
@@ -564,7 +544,7 @@ fn open_shell(
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     // (measured, not looked at: never put in front of whoever's at the screen)
-    let hidden = cycle_probe::hidden(&launch.scene) || frontend_gpui::snapshot::hidden(launch.snapshot.is_some() || scene_restarts());
+    let hidden = cycle_probe::hidden(&launch.scene) || frontend_gpui::snapshot::hidden(launch.snapshot.is_some() || client_core::links::kept_in().is_some() || scene_restarts());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
@@ -959,7 +939,7 @@ struct Shell {
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
-    lightbox: Option<lightbox::Lightbox>,
+    lightbox: Option<lightbox::Lightbox<voice::ViewerCard>>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn (0); `lightbox:ZOOM`: its
     /// oldest, zoomed so far.
     scene_lightbox: Option<f32>,
@@ -1855,6 +1835,9 @@ impl Shell {
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);
+        if let Some(rounds) = switch_probe::rounds(&launch.scene) {
+            Self::switch_chats(rounds, &launch.scene, window.window_handle(), cx);
+        }
         if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
@@ -4937,6 +4920,7 @@ impl Shell {
         REBUILT.with(|_| ());
         let me = cx.entity_id();
         cx.spawn_in(window, async move |weak, cx| {
+            let mut checked = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 if WATCHER.with(|w| {
@@ -4950,7 +4934,21 @@ impl Shell {
                     continue;
                 }
                 let now = cx.background_executor().spawn(async { client_core::restart::program_stamp() }).await;
-                let settled = REBUILT.with_borrow_mut(|r| r.seen(now));
+                let mut settled = REBUILT.with_borrow_mut(|r| r.seen(now));
+                // (checked by the system while the app's still up, whether it restarts by itself or is asked to; a build
+                // since is looked at anew)
+                if settled && checked != now {
+                    checked = now;
+                    settled = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if let Some(program) = client_core::restart::program_path() {
+                                baude_children::checked(&program);
+                            }
+                            client_core::restart::program_stamp() == now
+                        })
+                        .await;
+                }
                 // (asked outside any window's update, as it looks into each; not now: again on the next tick)
                 let clear = settled && gpui::AsyncApp::update(cx, app_update::may_restart);
                 let Ok(failed) = weak.update_in(cx, |this, window, cx| {

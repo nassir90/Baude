@@ -710,6 +710,7 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
 /** Files picked (or shared from another app) attached to the chat's message: read, and pictures made small, off the
  * main thread; why one can't be, said. */
 fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
+    if (uris.isEmpty()) return // (a picker closed with nothing picked)
     val going = Taking(chat, uris.size)
     chat.taking.add(going)
     take(ctx, uris) { picked ->

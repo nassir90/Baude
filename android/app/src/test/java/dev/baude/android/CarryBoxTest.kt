@@ -31,6 +31,7 @@ class CarryBoxTest {
     private val picture = Picked("garden.png", "image/png", byteArrayOf(1, 2, 3))
     private val refused = "codex/gpt-refused"
     private var opened: String? = null
+    private var started = 0
     private val said = ArrayList<String>()
     private val asked = HashMap<String, String>()
 
@@ -44,7 +45,7 @@ class CarryBoxTest {
         for (h in listOf("h1", "h2")) FixtureConnection.up(activity, Host(id = h, name = h, user = "dev", address = "$h.example")) { msg ->
             if (msg.optString("op") != Op.START) null
             else if (msg.optString("model") == refused) JSONObject().put("op", Op.ERROR).put("error", "no such model")
-            else JSONObject().put("op", Op.STARTED).put("session", JSONObject().put("id", "on ${msg.optString("model")}"))
+            else JSONObject().put("op", Op.STARTED).put("session", JSONObject().put("id", "on ${msg.optString("model").ifEmpty { "its own, ${++started}" }}"))
         }
         Mesh.sessions["h1"] = listOf(Msg.Session(id = "new", cwd = "/home/dev/garden", state = "idle", model = "sonnet", draft = true))
     }
@@ -57,13 +58,16 @@ class CarryBoxTest {
         Shares.returns = false
     }
 
+    private val here: (String, String) -> Unit = { _, sid -> opened = sid } // (its screen's)
+
     private fun written() = Mesh.openChat("h1", "new").also {
+        it.openers.add(here)
         it.typed = "What grows here?"
         it.files.add(picture)
     }
 
     private fun pick(model: String) = pickModel("h1", "new", Mesh.session("h1", "new")!!, model, emptyList(), asked, { said += it },
-        { _, sid -> opened = sid }, {})
+        here, {})
 
     private fun boxOf(sid: String) = Mesh.openChat("h1", sid, hold = false).let { it.draft.value to it.files.map { f -> f.name } }
 
@@ -108,14 +112,54 @@ class CarryBoxTest {
         assertEquals("waited for there, not here", 1 to 0, new.taking.size to old.taking.size)
     }
 
-    /** The chat left before its host answered: what was kept of its box is carried. */
+    /** The chat left before its host answered: nothing opens, and its box is kept. */
     @Test fun leftMeanwhile() {
         val old = written()
         pick("codex/gpt-5.4")
+        old.openers.remove(here)
         Mesh.release(old)
         settle()
+        assertEquals(null, opened)
+        assertEquals("What grows here?" to listOf("garden.png"), boxOf("new"))
+    }
+
+    /** The phone turned before its host answered: the chat's screen, made again, opens it. */
+    @Test fun turnedMeanwhile() {
+        val before = written()
+        pick("codex/gpt-5.4")
+        before.openers.remove(here)
+        Mesh.release(before)
+        var again: String? = null
+        Mesh.openChat("h1", "new").openers.add { _, sid -> again = sid }
+        settle()
+        assertEquals(null to "on codex/gpt-5.4", opened to again)
         assertEquals("What grows here?" to listOf("garden.png"), boxOf("on codex/gpt-5.4"))
-        assertTrue("h1/new" !in Mesh.drafts)
+    }
+
+    /** One of the same maker picked before the other's chat was there: this chat, on it, is stayed in. */
+    @Test fun changedMyMind() {
+        val old = written()
+        pick("codex/gpt-5.4")
+        pick("haiku")
+        settle()
+        assertEquals(null, opened)
+        assertEquals("What grows here?" to 1, old.typed to old.files.size)
+    }
+
+    /** New chat, for one its host no longer has, tapped twice: the box is in the one that opens. */
+    @Test fun newChatTwice() {
+        val old = written()
+        Mesh.sessions["h1"] = emptyList()
+        repeat(2) { newChatOn(old, here, carry = true) }
+        settle()
+        assertEquals("What grows here?" to listOf("garden.png"), boxOf(opened!!))
+    }
+
+    /** A file picker closed with nothing picked: nothing's waited for. */
+    @Test fun nothingPicked() {
+        val chat = written()
+        take(activity, chat, emptyList())
+        assertEquals(0, chat.taking.size)
     }
 
     /** A chat on the page moves to another host (a machine reached another way): its box is as it was. */

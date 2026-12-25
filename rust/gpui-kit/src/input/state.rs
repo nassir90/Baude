@@ -985,6 +985,33 @@ impl InputState {
         self.disabled = was_disabled;
     }
 
+    /// Edits made elsewhere put in (each a range of the text as it is, in order, none over another), as one change. The
+    /// caret and the selection stay on the words they're at. What was typed can still be undone, as far as what these
+    /// are about; they themselves aren't undone. Not while an input method's composing: its text would be lost.
+    pub fn put_elsewhere(&mut self, edits: &[(Range<usize>, String)], window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((first, _)), Some((last, _))) = (edits.first(), edits.last()) else { return };
+        debug_assert!(!self.is_composing());
+        let whole = first.start..last.end;
+        let mut put = String::new();
+        let mut at = whole.start;
+        for (range, text) in edits {
+            put.push_str(&self.text.slice(at..range.start).to_string());
+            put.push_str(text);
+            at = range.end;
+        }
+        let (selected, reversed) = (self.selected_range, self.selection_reversed);
+        let was_disabled = std::mem::take(&mut self.disabled);
+        let was_ignored = std::mem::replace(&mut self.history.ignore, true);
+        let whole = self.range_to_utf16(&whole);
+        self.replace_text_in_range_silent(Some(whole), &put, window, cx);
+        self.history.ignore = was_ignored;
+        self.disabled = was_disabled;
+        super::change::rebase(&mut self.history, edits);
+        let start = super::change::moved(selected.start, false, edits);
+        let end = if selected.is_empty() { start } else { super::change::moved(selected.end, true, edits) };
+        self.restore_selection(start..end.max(start), reversed, cx);
+    }
+
     /// Nothing before now can be undone (the text's another's, or another page's).
     pub fn forget_history(&mut self) {
         self.history.clear();
@@ -2437,8 +2464,11 @@ impl EntityInputHandler for InputState {
             .map(|range| self.range_to_utf16(&range.into()))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.ime_marked_range = None;
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // (what was being composed stays, as it is: only now is it told, as composing isn't)
+        if self.ime_marked_range.take().is_some() {
+            cx.emit(InputEvent::Change);
+        }
     }
 
     /// Replace text in range.

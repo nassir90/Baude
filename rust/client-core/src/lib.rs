@@ -157,6 +157,8 @@ pub mod tool_view;
 pub mod transcript_report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_search;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod unsaved_pages;
 pub mod when;
 
 pub use baude_wire as wire;

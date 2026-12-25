@@ -193,14 +193,22 @@ fn both(base: &str, first: &str, second: &str, over: bool) -> Option<String> {
         made.push(hunk);
     }
     made.sort();
-    let mut out = String::new();
+    let mut all: Vec<&str> = Vec::new();
     let mut at = 0;
-    for (i1, i2, put) in made {
-        out.extend(a[at..i1].iter().copied());
-        out.extend(put.iter().map(String::as_str));
-        at = i2;
+    for (i1, i2, put) in &made {
+        all.extend(&a[at..*i1]);
+        all.extend(put.iter().map(String::as_str));
+        at = *i2;
     }
-    out.extend(a[at..].iter().copied());
+    all.extend(&a[at..]);
+    // (a last line with no break of its own, and lines put after it by the other: still lines of their own)
+    let mut out = String::new();
+    for line in all {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
     Some(out)
 }
 
@@ -1081,6 +1089,8 @@ mod tests {
             Some("A\nb\nC\n")
         );
         assert_eq!(merge(base, "A\nb\nc\n", "X\nb\nc\n"), None);
+        // (its last line left with no break, and one put after it by the other)
+        assert_eq!(merge(base, "a\nb\nc more", "a\nb\nc\nd\n").as_deref(), Some("a\nb\nc more\nd\n"));
         assert_eq!(merge_over(base, "A\nb\nc\n", "X\nb\nC\n"), "A\nb\nC\n");
         assert_eq!(
             merge(base, "A\nb\nc\n", "A\nb\nc\n").as_deref(),

@@ -142,11 +142,11 @@ pub struct Status {
     pub text: String,
 }
 
-/// How long till a page left behind is saved again, its last save not taken.
+/// How long till a page's saved again, its last save not taken.
 const AGAIN_S: u64 = 20;
 
 /// A number no view or round had before.
-fn fresh() -> u64 {
+pub fn fresh() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -157,7 +157,7 @@ pub struct DocsView {
     /// Pages left with something in them their host hasn't taken yet: each as it was, saved in the background till it
     /// has, and shown as it is if it's come back to first.
     left: Vec<DocsView>,
-    /// What was last said of one left behind.
+    /// What was last said of the page, till a save of it's taken.
     said: Option<String>,
     target: Option<DocsTarget>,
     alive: bool,
@@ -194,8 +194,10 @@ pub struct DocsView {
     /// The page's text and what's accepted of it, each time it was sent to be saved since the host last said it had been:
     /// a host that has just one of those has ours, whatever became of its reply.
     doc_sent: Vec<(String, String)>,
-    /// The memory's text, the same.
-    sent: Vec<String>,
+    /// The memory's, the same: each text sent, and what was written here that it was made of (merged with the agent's).
+    sent: Vec<(String, String)>,
+    /// Not read since an earlier run of the app: read before anything of it's saved.
+    stale: bool,
     /// What a person wrote in the page (on what, and as it was) before the Bot put it in, took it away or moved it whole:
     /// kept till that's decided, and put in then.
     owed: Option<(String, String)>,
@@ -248,6 +250,14 @@ impl DocsView {
     /// Whether the editor's to draw tracked() afresh (it changed other than by what's typed in it), once.
     pub fn take_reload(&mut self) -> bool {
         std::mem::take(&mut self.reload)
+    }
+
+    /// Something to be said of the page: once, however often its save's tried.
+    fn toast(&mut self, what: String) {
+        if self.said.as_ref() != Some(&what) {
+            self.said = Some(what.clone());
+            self.toasts.push(what);
+        }
     }
 
     /// What's to be said in a toast, once.
@@ -454,11 +464,11 @@ impl DocsView {
         }
         (self.dirty, self.save_due, self.sending) = (false, None, 0);
         (self.doc_dirty, self.doc_save_due, self.doc_sending, self.deciding) = (false, None, false, false);
-        (self.doc_sent, self.sent, self.owed) = (Vec::new(), Vec::new(), None);
+        (self.doc_sent, self.sent, self.owed, self.stale, self.said) = (Vec::new(), Vec::new(), None, false, None);
         asks
     }
 
-    /// (left behind, nothing of it under way and nothing due: tried again in a while)
+    /// (not saved, nothing of it under way and nothing due: tried again in a while)
     fn wait(&mut self, now: Instant) {
         if !self.settled() && self.sending == 0 && !self.doc_sending && self.save_due.is_none() && self.doc_save_due.is_none() {
             let due = Some(now + Duration::from_secs(AGAIN_S));
@@ -482,7 +492,7 @@ impl DocsView {
         (self.doc_dirty, self.doc_save_due, self.doc_sending, self.deciding) =
             (l.doc_dirty, l.doc_save_due, l.doc_sending, l.deciding);
         (self.doc_base, self.doc_round) = (l.doc_base, l.doc_round);
-        (self.doc_sent, self.sent, self.owed) = (l.doc_sent, l.sent, l.owed);
+        (self.doc_sent, self.sent, self.owed, self.stale, self.said) = (l.doc_sent, l.sent, l.owed, l.stale, l.said);
         if self.doc.is_none() {
             self.base = l.base;
         }
@@ -607,7 +617,9 @@ impl DocsView {
         }
         for left in &mut self.left {
             asks.extend(left.tick(now));
+            self.toasts.append(&mut left.toasts);
         }
+        self.wait(now);
         self.done_with();
         asks
     }
@@ -625,7 +637,7 @@ impl DocsView {
             return Vec::new();
         };
         if !self.alive {
-            self.toasts.push(say("bot_memory.not_saved", &[]));
+            self.toast(say("bot_memory.not_saved", &[]));
             return Vec::new();
         }
         self.dirty = false;
@@ -636,14 +648,17 @@ impl DocsView {
     fn send(&mut self, base: Base, ours: String, seen: String, tries: u32) -> Ask {
         let mut text = ours.clone();
         if let Some(theirs) = &base.theirs {
-            // (what was last sent: saved, though its reply never came)
-            let on = if self.sent.contains(theirs) { theirs } else { &base.text };
-            text = page::merge(on, &ours, theirs).unwrap_or_else(|| {
-                self.toasts.push(say("bot_memory.conflict", &[]));
-                page::merge_over(on, theirs, &ours)
-            });
+            // (what was sent before: saved, though its reply never came)
+            let sent = self.sent.iter().rev().find(|(sent, _)| sent == theirs);
+            let on = sent.map_or(&base.text, |(_, ours)| ours);
+            let both = page::merge(on, &ours, theirs);
+            let clash = both.is_none();
+            text = both.unwrap_or_else(|| page::merge_over(on, theirs, &ours));
+            if clash {
+                self.toast(say("bot_memory.conflict", &[]));
+            }
         }
-        self.sent.push(text.clone());
+        self.sent.push((text.clone(), ours.clone()));
         self.sending += 1;
         let request = DocsRequest::Memory(Memory {
             op: MemoryOp::Value,
@@ -700,19 +715,39 @@ impl DocsView {
 
     /// A reply to an ask (Err: its host not reached, or gone before it answered: the transport's words).
     pub fn took(&mut self, token: Token, reply: Result<DocsReply, String>, now: Instant) -> Vec<Ask> {
+        let asks = self.answered(token, reply, now);
+        self.follow_move();
+        self.wait(now);
+        asks
+    }
+
+    /// The page the Bot moved to be the one shown, if it did.
+    fn moved_from(&self) -> Option<String> {
+        self.whole().filter(|w| *w == Whole::Moved)?;
+        let from = self.doc_base.as_ref()?.from.as_ref()?.as_deref()?;
+        Some(from.strip_suffix(".md").unwrap_or(from).replace('/', ":"))
+    }
+
+    /// What was written in a page before the Bot moved it to the one shown: that one's, put in once the move's decided.
+    fn follow_move(&mut self) {
+        let Some(from) = self.moved_from().filter(|_| self.owed.is_none()) else { return };
+        let held = |l: &DocsView| l.owed.is_some() && l.target == self.target && l.doc.as_ref() == Some(&from);
+        if let Some(n) = self.left.iter().position(held) {
+            self.owed = self.left.remove(n).owed;
+        }
+    }
+
+    fn answered(&mut self, token: Token, reply: Result<DocsReply, String>, now: Instant) -> Vec<Ask> {
         // (a page left behind's own save, or its page read to be merged; a list of pages or the memory read is whoever's)
         if token.view != self.view && !matches!(token.kind, Kind::List { .. } | Kind::ReadMemory) {
             let Some(n) = self.left.iter().position(|l| l.view == token.view) else { return Vec::new() };
             let left = &mut self.left[n];
             let asks = left.took(token, reply, now);
-            left.wait(now);
-            // (said once, however often it's tried)
+            let more = std::mem::take(&mut left.left);
             for toast in std::mem::take(&mut left.toasts) {
-                if left.said.as_ref() != Some(&toast) {
-                    left.said = Some(toast.clone());
-                    self.toasts.push(toast);
-                }
+                self.toasts.push(toast);
             }
+            self.left.extend(more);
             self.done_with();
             return asks;
         }
@@ -778,8 +813,7 @@ impl DocsView {
                         }
                         let why =
                             said_error(&err).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
-                        self.toasts
-                            .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
+                        self.toast(say("bot_memory.couldnt_save", &[("why", why.into())]));
                         self.dirty = true;
                         Vec::new()
                     }
@@ -789,13 +823,13 @@ impl DocsView {
                         } else {
                             why
                         };
-                        self.toasts
-                            .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
+                        self.toast(say("bot_memory.couldnt_save", &[("why", why.into())]));
                         self.dirty = true;
                         Vec::new()
                     }
                     Ok(DocsReply::Memory(r)) => {
                         self.sent.clear();
+                        self.said = None;
                         let text = r.text.clone().unwrap_or_default();
                         let mtime = r
                             .mtime
@@ -881,6 +915,13 @@ impl DocsView {
                 if !mine || doc_round != self.doc_round {
                     return Vec::new();
                 }
+                // (nothing written in it yet: empty, made as it's written in)
+                let reply = match reply {
+                    Ok(DocsReply::Error(err)) if missing_error(&err) => {
+                        Ok(DocsReply::BotDocs(BotDocsReply { session: self.target_session(), text: Some(String::new()), ..Default::default() }))
+                    }
+                    reply => reply,
+                };
                 match reply {
                     // (being saved: the save's reply has it later than this)
                     Ok(DocsReply::BotDocs(_)) if self.doc_sending => Vec::new(),
@@ -892,8 +933,8 @@ impl DocsView {
                         }
                         Vec::new()
                     }
-                    Ok(DocsReply::Error(err))
-                        if review && !self.review_docs && !missing_error(&err) =>
+                    Ok(DocsReply::Error(_))
+                        if review && !self.review_docs =>
                     {
                         vec![self.ask(
                             DocsRequest::BotDocs(BotDocs {
@@ -917,38 +958,15 @@ impl DocsView {
                             },
                         )]
                     }
-                    Ok(DocsReply::Error(err)) if missing_error(&err) => {
-                        // (nothing written in it yet: empty, made as it's written in)
-                        self.doc_read(
-                            &page,
-                            BotDocsReply {
-                                op: BotDocsReplyOp::Value,
-                                req: None,
-                                session: self.target_session(),
-                                entries: None,
-                                path: None,
-                                text: Some(String::new()),
-                                changes: None,
-                                seen: None,
-                                revision: None,
-                                change: None,
-                                from: None,
-                            },
-                            now,
-                        );
-                        Vec::new()
-                    }
                     Ok(DocsReply::Error(err)) => {
                         let why =
                             said_error(&err).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
-                        self.toasts
-                            .push(say("bot_memory.couldnt_load_doc", &[("why", why.into())]));
+                        self.toast(say("bot_memory.couldnt_load_doc", &[("why", why.into())]));
                         Vec::new()
                     }
                     Ok(DocsReply::Memory(_)) => Vec::new(),
                     Err(why) => {
-                        self.toasts
-                            .push(say("bot_memory.couldnt_load_doc", &[("why", why.into())]));
+                        self.toast(say("bot_memory.couldnt_load_doc", &[("why", why.into())]));
                         Vec::new()
                     }
                 }
@@ -960,8 +978,36 @@ impl DocsView {
                         if mine && doc_round == self.doc_round && self.doc_sending {
                             self.doc_sending = false;
                             self.sensitive = true;
-                            let sent = self.doc_sent.last().is_some_and(|(text, _)| r.text.as_ref() == Some(text));
-                            if self.owed.is_some() || self.doc_save_due.is_some() && !sent {
+                            self.said = None;
+                            let sent = self.doc_sent.last().filter(|_| !self.deciding).cloned();
+                            let as_sent = sent.as_ref().is_some_and(|(text, _)| r.text.as_ref() == Some(text));
+                            let from = self.moved_from().filter(|_| r.text.as_deref().unwrap_or("").is_empty() && r.change.flatten().is_none());
+                            if let Some(from) = from
+                                && let Some((on, wrote)) = self.owed.take()
+                            {
+                                // (the move rejected: what was written goes in the page as it was, where it was)
+                                let target = self.target.clone().expect("a notebook shown");
+                                self.left.push(DocsView::unread(
+                                    Unsaved {
+                                        host: target.host,
+                                        session: target.session,
+                                        page: Some(from),
+                                        text: wrote.clone(),
+                                        seen: wrote,
+                                        base_text: on.clone(),
+                                        base_seen: on,
+                                        ..Default::default()
+                                    },
+                                    now,
+                                ));
+                                self.doc_dirty = false;
+                                self.doc_read(&page, r, now);
+                            } else if self.owed.is_some() || self.doc_save_due.is_some() && !as_sent {
+                                // (its host put that with somebody else's: what's written since is on what was sent)
+                                if let (Some((text, seen)), Some(base)) = (sent, &mut self.doc_base) {
+                                    (base.text, base.seen) = (Some(text), Some(seen));
+                                    self.doc_sent.clear();
+                                }
                                 self.doc_merge(r, now);
                             } else if self.doc_save_due.is_some() {
                                 // (written in since: saved over this one)
@@ -994,7 +1040,7 @@ impl DocsView {
                             }
                         }
                         if !changed || self.deciding {
-                            self.toasts.push(say("bot_memory.couldnt_save", &[("why", why.into())]));
+                            self.toast(say("bot_memory.couldnt_save", &[("why", why.into())]));
                         }
                     }
                 }
@@ -1161,8 +1207,8 @@ impl DocsView {
         let text = r.text.clone().unwrap_or_default();
         let seen = r.seen.clone().unwrap_or_else(|| text.clone());
         // (it has what was last sent: saved, though its reply never came)
-        if let Some((sent, sent_seen)) = std::mem::take(&mut self.doc_sent).into_iter().rev().find(|(sent, _)| *sent == text) {
-            (was, was_seen) = (sent, sent_seen);
+        if self.doc_sent.iter().any(|(sent, sent_seen)| (sent, sent_seen) == (&text, &seen)) {
+            (was, was_seen) = (text.clone(), seen.clone());
         }
         let (mut written, mut kept) = (self.tracked.written(), self.tracked.kept.clone());
         let owed = self.owed.take();
@@ -1176,7 +1222,7 @@ impl DocsView {
         if Whole::of(change_str(r.change.flatten())).is_some() {
             if kept != was_seen {
                 if owed.is_none() {
-                    self.toasts.push(say("bot_memory.held", &[]));
+                    self.toast(say("bot_memory.held", &[]));
                 }
                 self.owed = Some((was_seen, kept));
             }
@@ -1185,7 +1231,7 @@ impl DocsView {
         // (the same lines written by both: what's written here kept, the host's shown as changes to it)
         let (ours, both) = (page::merge(&was, &written, &text), page::merge(&was_seen, &kept, &seen));
         if (ours.is_none() || both.is_none()) && owed.is_none() {
-            self.toasts.push(say("bot_memory.conflict", &[]));
+            self.toast(say("bot_memory.conflict", &[]));
         }
         let now_seen = both.unwrap_or_else(|| page::merge_over(&was_seen, &kept, &seen));
         let now_text = match ours {
@@ -1216,6 +1262,7 @@ impl DocsView {
             self.reload = true;
         }
         self.doc_sent.clear();
+        (self.stale, self.said) = (false, None);
         self.doc_base = Some(r);
         self.sensitive = true;
         self.editable = Whole::of(kind).is_none();
@@ -1233,13 +1280,19 @@ impl DocsView {
         let (Some(page), Some(base)) = (self.doc.clone(), self.doc_base.clone()) else {
             return Vec::new();
         };
+        // (read first: another run's, or one with something held till what the Bot did with the whole page is decided)
+        if decision.is_none() && (self.stale || self.whole().is_some() && self.owed.is_some()) {
+            return vec![self.load_doc(&page)];
+        }
         // (a page put in, taken away or moved whole takes nothing but that decided)
         if self.target.is_none() || decision.is_none() && self.whole().is_some() {
             return Vec::new();
         }
         let (text, seen) = (self.tracked.written(), self.tracked.kept.clone());
         let base_text = base.text.as_deref().unwrap_or("");
+        // (as it was, but its host may have what was sent since: then that's undone there)
         if decision.is_none()
+            && self.doc_sent.is_empty()
             && text == base_text
             && seen == base.seen.as_deref().unwrap_or(base_text)
         {
@@ -1276,7 +1329,8 @@ impl DocsView {
                 review: None,
                 seen: None,
                 revision: None,
-                was: None,
+                // (its host puts it with what's been written there since, or says it can't)
+                was: Some(base_text.to_owned()),
                 decision: None,
             })
         };
@@ -1346,7 +1400,7 @@ impl DocsView {
         let of = |v: &DocsView| {
             let target = v.target.clone().filter(|_| !v.settled())?;
             let (mut text, mut seen) = (v.tracked.written(), v.tracked.kept.clone());
-            let (mut base_text, mut base_seen, mtime, mut revision) = match (&v.doc, &v.doc_base, &v.base) {
+            let (mut base_text, mut base_seen, mtime, revision) = match (&v.doc, &v.doc_base, &v.base) {
                 (Some(_), Some(b), _) => {
                     let text = b.text.clone().unwrap_or_default();
                     (text.clone(), b.seen.clone().unwrap_or(text), None, b.revision.clone())
@@ -1356,10 +1410,10 @@ impl DocsView {
             };
             if let Some((on, wrote)) = &v.owed {
                 (text, seen, base_text, base_seen) = (wrote.clone(), wrote.clone(), on.clone(), on.clone());
-                revision = Some("held".into());
             }
             let page = v.doc.clone();
-            ((&text, &seen) != (&base_text, &base_seen)).then_some(Unsaved {
+            let sent = if page.is_some() { &v.doc_sent } else { &v.sent };
+            ((&text, &seen) != (&base_text, &base_seen) || !sent.is_empty()).then(|| Unsaved {
                 host: target.host,
                 session: target.session,
                 page,
@@ -1368,152 +1422,70 @@ impl DocsView {
                 base_text,
                 base_seen,
                 mtime,
+                theirs: v.base.as_ref().filter(|_| v.doc.is_none()).and_then(|b| b.theirs.clone()),
                 revision,
-                sent: match v.doc {
-                    Some(_) => v.doc_sent.clone(),
-                    None => v.sent.iter().map(|text| (text.clone(), text.clone())).collect(),
-                },
+                sent: sent.clone(),
             })
         };
         std::iter::once(self).chain(&self.left).filter_map(of).collect()
     }
 
-    /// Pages the app before had unsaved, saved in the background as if left behind here.
+    /// Pages an app before had unsaved, saved in the background as if left behind here.
     pub fn resume(&mut self, pages: Vec<Unsaved>, now: Instant) {
         // (a moment for its host to be reached)
-        let due = Some(now + Duration::from_secs(3));
-        for p in pages {
-            let mut v = DocsView {
-                view: fresh(),
-                round: fresh(),
-                doc_round: fresh(),
-                target: Some(DocsTarget { host: p.host, session: p.session.clone() }),
-                alive: true,
-                sensitive: true,
-                editable: true,
-                tracked: Tracked::new(&p.seen, &p.text),
+        self.left.extend(pages.into_iter().map(|p| DocsView::unread(p, now + Duration::from_secs(3))));
+    }
+
+    /// A page left behind with something unsaved in it, to be put with whatever its host has by due.
+    fn unread(p: Unsaved, due: Instant) -> Self {
+        let mut v = DocsView {
+            view: fresh(),
+            round: fresh(),
+            doc_round: fresh(),
+            target: Some(DocsTarget { host: p.host, session: p.session.clone() }),
+            alive: true,
+            sensitive: true,
+            editable: true,
+            tracked: Tracked::new(&p.seen, &p.text),
+            ..Default::default()
+        };
+        if p.page.is_some() {
+            (v.doc, v.doc_dirty, v.doc_save_due, v.stale) = (p.page, true, Some(due), true);
+            v.doc_sent = p.sent;
+            v.doc_base = Some(BotDocsReply {
+                session: p.session,
+                text: Some(p.base_text),
+                seen: Some(p.base_seen),
+                revision: p.revision,
                 ..Default::default()
-            };
-            if let Some(page) = p.page {
-                v.doc_sent = p.sent;
-                (v.doc, v.doc_dirty, v.doc_save_due) = (Some(page), true, due);
-                v.doc_base = Some(BotDocsReply {
-                    op: BotDocsReplyOp::Value,
-                    req: None,
-                    session: p.session,
-                    entries: None,
-                    path: None,
-                    text: Some(p.base_text),
-                    changes: None,
-                    seen: Some(p.base_seen),
-                    revision: p.revision,
-                    change: None,
-                    from: None,
-                });
-            } else {
-                v.sent = p.sent.into_iter().map(|(text, _)| text).collect();
-                (v.dirty, v.save_due) = (true, due);
-                v.base = Some(Base { text: p.base_text, seen: p.base_seen, mtime: p.mtime, theirs: None });
-            }
-            self.left.push(v);
+            });
+        } else {
+            (v.dirty, v.save_due, v.sent) = (true, Some(due), p.sent);
+            v.base = Some(Base { text: p.base_text, seen: p.base_seen, mtime: p.mtime, theirs: p.theirs });
         }
+        v
     }
 }
 
 /// A page with something written or decided in it that its host didn't have yet, and what it had.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Unsaved {
     host: String,
     session: String,
     /// None: the memory.
     page: Option<String>,
-    text: String,
+    pub(crate) text: String,
     seen: String,
     base_text: String,
     base_seen: String,
     mtime: Option<serde_json::Number>,
+    /// The memory as the agent made it since, if its host said so (Base::theirs).
+    #[serde(default)]
+    theirs: Option<String>,
     revision: Option<String>,
-    /// What was sent of it without a word back (each its text, what was accepted): its host may have that.
+    /// What was sent of it without a word back (a page's: doc_sent, the memory's: sent): its host may have that.
     #[serde(default)]
     sent: Vec<(String, String)>,
-}
-
-/// Where unsaved pages are kept between one run of the app and the next: this process's own file.
-fn unsaved_path() -> Option<std::path::PathBuf> {
-    use etcetera::BaseStrategy;
-    let strategy = etcetera::choose_base_strategy().ok()?;
-    let dir = strategy.state_dir().unwrap_or_else(|| strategy.data_dir()).join("baude");
-    Some(dir.join(format!("unsaved-pages-{}.json", std::process::id())))
-}
-
-/// A file of a person's notes: theirs alone to read.
-fn write_own(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    open.open(path)?.write_all(bytes)
-}
-
-/// This process's unsaved pages kept (as it quits; each page view adds its own).
-pub fn keep_unsaved(pages: Vec<Unsaved>) {
-    static KEPT: std::sync::Mutex<Vec<Unsaved>> = std::sync::Mutex::new(Vec::new());
-    let mut kept = KEPT.lock().unwrap();
-    kept.extend(pages);
-    let Some(path) = unsaved_path() else { return };
-    if kept.is_empty() {
-        let _ = std::fs::remove_file(path);
-        return;
-    }
-    let _ = path.parent().map(std::fs::create_dir_all);
-    if let Err(why) = serde_json::to_vec(&*kept).map_err(std::io::Error::from).and_then(|json| write_own(&path, &json)) {
-        eprintln!("baude: unsaved pages {}: {why}", path.display());
-    }
-}
-
-fn unsaved_files() -> Vec<std::path::PathBuf> {
-    let Some(own) = unsaved_path() else { return Vec::new() };
-    let files = own.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten();
-    let named = |path: &std::path::PathBuf| {
-        path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("unsaved-pages-") && n.ends_with(".json"))
-    };
-    files.map(|f| f.path()).filter(named).collect()
-}
-
-/// Whether an earlier run kept any.
-pub fn any_unsaved() -> bool {
-    !unsaved_files().is_empty()
-}
-
-/// What earlier runs kept, once in this one's life; in this process's file till it's saved (saved_all).
-pub fn take_unsaved() -> Vec<Unsaved> {
-    static TAKEN: std::sync::Once = std::sync::Once::new();
-    let mut all: Vec<Unsaved> = Vec::new();
-    TAKEN.call_once(|| {
-        let Some(own) = unsaved_path() else { return };
-        for path in unsaved_files() {
-            if let Some(pages) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Vec<Unsaved>>(&b).ok()) {
-                all.extend(pages);
-                if path != own {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-        }
-        if !all.is_empty()
-            && let Ok(json) = serde_json::to_vec(&all)
-        {
-            let _ = write_own(&own, &json);
-        }
-    });
-    all
-}
-
-/// Everything take_unsaved gave is saved.
-pub fn saved_all() {
-    if let Some(path) = unsaved_path() {
-        let _ = std::fs::remove_file(path);
-    }
 }
 
 /// Whether an error reply to a plain bot_docs read says the file isn't there.
@@ -1811,7 +1783,9 @@ mod tests {
             let read = view.took(save.token, Ok(refused), now).pop().unwrap().token;
             view.took(read, whole("", "a\n", BotDocsReplyChange::Removed), now);
             assert_eq!(view.take_toasts(), [say("bot_memory.held", &[])]);
-            assert!(!view.editable && view.due().is_none() && view.tick(later).is_empty());
+            // (looked at again now and then, never saved over)
+            let again = view.tick(later);
+            assert!(!view.editable && again.iter().all(|a| matches!(a.token.kind, Kind::ReadDoc { .. })));
             let decision = a_save(view.decide(accept, true, later));
             let after = if accept { "" } else { "a\n" };
             view.took(decision.token, doc(after, "8"), later);
@@ -1874,10 +1848,12 @@ mod tests {
             let mut next = DocsView::new();
             next.resume(serde_json::from_str(&kept).unwrap(), now);
             assert_eq!(next.unsaved(), view.unsaved());
-            let save = a_save(next.tick(later));
-            assert_eq!((save.host.as_str(), sent(&save).0.as_str()), ("h", "a first second\n"));
+            let mut asks = next.tick(later);
+            assert_eq!(asks[0].host, "h");
             // (its host has the save that was under way as the app quit: not a conflict with it)
             let save = if page == HOME {
+                let save = a_save(asks);
+                assert_eq!(sent(&save).0, "a first second\n");
                 let refused = DocsReply::Error(Box::new(WireError {
                     text: Some("a first\n".into()),
                     mtime: Some(Some(2.into())),
@@ -1885,9 +1861,8 @@ mod tests {
                 }));
                 a_save(next.took(save.token, Ok(refused), later))
             } else {
-                let refused = DocsReply::Error(Box::new(said(&say("host_errors.doc_changed", &[]))));
-                let read = next.took(save.token, Ok(refused), later).pop().unwrap().token;
-                next.took(read, doc("a first\n", "2"), later);
+                // (read first: what it has now's not known)
+                next.took(asks.remove(0).token, doc("a first\n", "2"), later);
                 a_save(next.tick(later + Duration::from_secs(5)))
             };
             assert_eq!(sent(&save), ("a first second\n".into(), "a first second\n".into()));
@@ -1904,6 +1879,348 @@ mod tests {
             assert_eq!(next.tracked().kept, "a first second\n");
         }
         assert!(DocsView::new().unsaved().is_empty());
+    }
+
+    fn changed() -> Result<DocsReply, String> {
+        Ok(DocsReply::Error(Box::new(said(&say("host_errors.doc_changed", &[])))))
+    }
+
+    fn page_shown(reply: Result<DocsReply, String>, now: Instant) -> DocsView {
+        let mut view = DocsView::new();
+        let read = view.show(target()).remove(0).token;
+        view.took(read, memory("a\n", "a\n", 1), now);
+        let read = view.pick("Notes").pop().unwrap().token;
+        view.took(read, reply, now);
+        view
+    }
+
+    /// Written in a line the agent's changing: the text to be saved is the same, what's accepted isn't. The save not
+    /// taken, the page as its host still has it isn't that save.
+    #[test]
+    fn a_save_not_taken_isnt_taken_for_one_that_was() {
+        let now = Instant::now();
+        let mut view = page_shown(saved("Notes", "plain two\n", "plain\n", 1), now);
+        view.typed("plain typed\n", now);
+        let save = a_save(view.tick(now + Duration::from_secs(5)));
+        assert_eq!(sent(&save), ("plain two\n".into(), "plain typed\n".into()));
+        view.took(save.token, Err("gone".into()), now);
+        let read = view.load_doc("Notes").token;
+        view.took(read, saved("Notes", "plain two\n", "plain\n", 1), now);
+        assert_eq!(view.tracked().kept, "plain typed\n");
+        assert_eq!(sent(&a_save(view.tick(now + Duration::from_secs(5)))).1, "plain typed\n");
+    }
+
+    /// The memory saved with the agent's writing put in, its reply lost: saved again, the agent's is still in it.
+    #[test]
+    fn what_was_merged_into_a_save_outlasts_its_reply_lost() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(5);
+        let refused = |text: &str, n: u32| {
+            Ok(DocsReply::Error(Box::new(WireError {
+                text: Some(text.into()),
+                mtime: Some(Some(n.into())),
+                ..said("changed")
+            })))
+        };
+        for quit in [false, true] {
+            let mut view = DocsView::new();
+            let read = view.show(target()).remove(0).token;
+            view.took(read, memory("a\nb\n", "a\nb\n", 1), now);
+            view.typed("mine\nb\n", now);
+            let save = a_save(view.tick(later));
+            let save = a_save(view.took(save.token, refused("a\nb\ntheirs\n", 2), later));
+            assert_eq!(sent(&save).0, "mine\nb\ntheirs\n");
+            if quit {
+                view.stop();
+                let kept = view.unsaved();
+                view = DocsView::new();
+                view.resume(kept, now);
+            } else {
+                view.took(save.token, Err("gone".into()), later);
+                view.typed("mine\nb more\n", later);
+            }
+            let save = a_save(view.tick(later + Duration::from_secs(5)));
+            let save = a_save(view.took(save.token, refused("mine\nb\ntheirs\n", 3), later));
+            assert_eq!(sent(&save).0, if quit { "mine\nb\ntheirs\n" } else { "mine\nb more\ntheirs\n" });
+        }
+    }
+
+    /// Written in a page the Bot's moving: it goes with it, to where it is once that's decided.
+    #[test]
+    fn whats_written_in_a_page_moved_goes_with_it() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        for accept in [true, false] {
+            let (mut view, save) = written_while_saved("Notes", now);
+            let read = view.took(save.token, changed(), now).pop().unwrap().token;
+            view.took(read, whole("", "a\n", BotDocsReplyChange::Removed), now);
+            let read = view.pick("Folder:New").pop().unwrap().token;
+            let Ok(DocsReply::BotDocs(mut moved)) = whole("a\n", "a\n", BotDocsReplyChange::Moved) else { unreachable!() };
+            moved.from = Some(Some("Notes.md".into()));
+            view.took(read, Ok(DocsReply::BotDocs(moved)), now);
+            assert!(view.left.is_empty(), "with the page shown");
+            assert_eq!(view.unsaved().len(), 1);
+            let decision = a_save(view.decide(accept, true, later));
+            view.took(decision.token, doc(if accept { "a\n" } else { "" }, "8"), later);
+            let later = later + Duration::from_secs(5);
+            if accept {
+                let save = a_save(view.tick(later));
+                assert_eq!(sent(&save).0, "a first second\n");
+                assert!(matches!(save.token.kind, Kind::WriteDoc { page, .. } if page == "Folder:New"));
+            } else {
+                assert_eq!(view.tracked().kept, "");
+                let read = view.tick(later).pop().unwrap().token;
+                view.took(read, doc("a\n", "9"), later);
+                let save = a_save(view.tick(later + Duration::from_secs(5)));
+                assert_eq!(sent(&save).0, "a first second\n");
+                assert!(matches!(save.token.kind, Kind::WriteDoc { page, .. } if page == "Notes"));
+            }
+        }
+    }
+
+    /// A page left with something held till a whole page's change is decided: looked at again till it is.
+    #[test]
+    fn a_page_left_with_something_held_is_read_till_its_decided() {
+        let now = Instant::now();
+        let (mut view, save) = written_while_saved("Notes", now);
+        let read = view.took(save.token, changed(), now).pop().unwrap().token;
+        view.took(read, whole("", "a\n", BotDocsReplyChange::Removed), now);
+        view.pick(HOME);
+        for reply in [whole("", "a\n", BotDocsReplyChange::Removed), doc("a\n", "8")] {
+            let at = view.due().expect("looked at again");
+            let read = view.tick(at).pop().unwrap().token;
+            view.took(read, reply, at);
+        }
+        let at = view.due().unwrap();
+        assert_eq!(sent(&a_save(view.tick(at))).0, "a first second\n");
+    }
+
+    /// A page with no file yet, written in, its save not taken: read again, what's written is still there.
+    #[test]
+    fn a_page_not_there_yet_keeps_whats_written_in_it() {
+        let now = Instant::now();
+        let missing = || Ok(DocsReply::Error(Box::new(said("No such file or directory"))));
+        let mut view = page_shown(missing(), now);
+        view.typed("new\n", now);
+        let save = a_save(view.tick(now + Duration::from_secs(5)));
+        view.took(save.token, Err("gone".into()), now);
+        let read = view.load_doc("Notes").token;
+        view.took(read, missing(), now);
+        assert_eq!(view.tracked().kept, "new\n");
+        let save = a_save(view.tick(now + Duration::from_secs(5)));
+        let DocsRequest::BotDocs(asked) = &save.request else { unreachable!() };
+        // (a host that keeps no changes: told what it's written on, so it puts the two together)
+        assert_eq!((asked.action, asked.was.as_deref()), (BotDocsAction::Write, Some("")));
+    }
+
+    /// Something written, saved with no word back, then undone: undone on the host too.
+    #[test]
+    fn an_undo_after_a_reply_lost_is_saved() {
+        let now = Instant::now();
+        let mut view = page_shown(doc("a\n", "1"), now);
+        view.typed("a first\n", now);
+        let save = a_save(view.tick(now + Duration::from_secs(5)));
+        view.took(save.token, Err("gone".into()), now);
+        view.typed("a\n", now);
+        assert_eq!(view.unsaved().len(), 1);
+        let save = a_save(view.tick(now + Duration::from_secs(5)));
+        let read = view.took(save.token, changed(), now).pop().unwrap().token;
+        view.took(read, doc("a first\n", "2"), now);
+        assert_eq!(sent(&a_save(view.tick(now + Duration::from_secs(5)))).0, "a\n");
+    }
+
+    /// A host with a Bot writing in its memory and a page, as the daemon keeps them.
+    #[derive(Default)]
+    struct Sim {
+        /// Its memory, its page: each what's in the file and what's accepted (None: not there), and how often it's changed.
+        pages: [(Option<String>, Option<String>, u32); 2],
+        words: Vec<String>,
+        written: usize,
+        seed: u64,
+    }
+
+    impl Sim {
+        fn roll(&mut self, n: usize) -> usize {
+            self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.seed >> 33) as usize) % n
+        }
+
+        /// text with a new word: at a line's end, or on a line of its own.
+        fn write(&mut self, text: &str, who: &str) -> String {
+            self.written += 1;
+            let word = format!("{who}{}.", self.written);
+            self.words.push(word.clone());
+            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            let at = self.roll(lines.len() + 1);
+            if at < lines.len() && self.roll(2) == 0 {
+                lines[at].push_str(&word);
+            } else {
+                lines.insert(at, word);
+            }
+            lines.join("\n") + if self.roll(4) == 0 { "" } else { "\n" }
+        }
+
+        fn page(&self, n: usize) -> BotDocsReply {
+            let (text, seen, changes) = &self.pages[n];
+            let change = match (text, seen) {
+                (Some(_), None) => Some(BotDocsReplyChange::Added),
+                (None, Some(_)) => Some(BotDocsReplyChange::Removed),
+                (text, seen) => (text != seen).then_some(BotDocsReplyChange::Edited),
+            };
+            BotDocsReply {
+                text: Some(text.clone().unwrap_or_default()),
+                seen: Some(seen.clone().unwrap_or_default()),
+                change: Some(change),
+                revision: Some(changes.to_string()),
+                ..Default::default()
+            }
+        }
+
+        fn answer(&mut self, request: &DocsRequest) -> DocsReply {
+            match request {
+                DocsRequest::Memory(asked) => {
+                    let (text, seen, changes) = &mut self.pages[0];
+                    let mut why = None;
+                    if let Some(new) = &asked.text {
+                        if asked.base_mtime == Some(Some((*changes).into())) {
+                            (*text, *seen, *changes) = (Some(new.clone()), asked.seen.clone(), *changes + 1);
+                        } else {
+                            why = Some("changed");
+                        }
+                    }
+                    let mtime = Some(Some((*changes).into()));
+                    match why {
+                        Some(why) => DocsReply::Error(Box::new(WireError { text: text.clone(), mtime, ..said(why) })),
+                        None => DocsReply::Memory(MemoryReply { text: text.clone(), seen: Some(seen.clone()), mtime, ..Default::default() }),
+                    }
+                }
+                DocsRequest::BotDocs(asked) if asked.action == BotDocsAction::List => {
+                    DocsReply::BotDocs(BotDocsReply { entries: Some(Vec::new()), changes: Some(Default::default()), ..Default::default() })
+                }
+                DocsRequest::BotDocs(asked) => {
+                    let now = self.page(1);
+                    if asked.action == BotDocsAction::Review {
+                        let whole = Whole::of(change_str(now.change.flatten()));
+                        if asked.revision != now.revision || whole.is_some() != asked.decision.is_some() {
+                            return changed().unwrap();
+                        }
+                        let (text, seen, changes) = &mut self.pages[1];
+                        match asked.decision {
+                            Some(true) => *seen = text.clone(),
+                            Some(false) => *text = seen.clone(),
+                            None => (*text, *seen) = (asked.text.clone(), asked.seen.clone()),
+                        }
+                        *changes += 1;
+                    }
+                    DocsReply::BotDocs(self.page(1))
+                }
+            }
+        }
+
+        fn has(&self, word: &str) -> bool {
+            self.pages.iter().any(|(text, seen, _)| [text, seen].into_iter().flatten().any(|t| t.contains(word)))
+        }
+    }
+
+    /// Whatever the order things happen in (written, the Bot writing, adding or taking the page away, replies late or
+    /// lost, pages left and come back to, changes decided, the app quit), every word a person or the Bot wrote is on the
+    /// host in the end, but those a decision took away.
+    #[test]
+    fn nothing_written_is_lost_whatever_the_order() {
+        let mut lost = Vec::new();
+        for seed in 0..4000u64 {
+            let mut sim = Sim { seed: seed.wrapping_mul(0x9E3779B97F4A7C15) ^ 77, ..Default::default() };
+            sim.pages = [(Some("a\nb\nc\n".into()), Some("a\nb\nc\n".into()), 1), (Some("d\ne\nf\n".into()), Some("d\ne\nf\n".into()), 1)];
+            let mut now = Instant::now();
+            let mut view = DocsView::new();
+            let mut asks = view.show(target());
+            let mut log = Vec::new();
+            for step in 0..60 {
+                let ending = step >= 40;
+                now += Duration::from_millis(if ending { 21_000 } else { 400 });
+                asks.extend(view.tick(now));
+                let what = if ending { 0 } else { sim.roll(16) };
+                match what {
+                    // (answered, or the reply lost, or never there)
+                    0..=5 => {
+                        while !asks.is_empty() {
+                            let ask = asks.remove(0);
+                            let fate = if ending { 0 } else { sim.roll(6) };
+                            let reply = if fate == 1 { None } else { Some(sim.answer(&ask.request)) };
+                            log.push(format!("{:?} fate {fate} {:?}", ask.token.kind, reply));
+                            asks.extend(view.took(ask.token, reply.filter(|_| fate != 2).ok_or_else(|| "gone".into()), now));
+                            if !ending {
+                                break;
+                            }
+                        }
+                    }
+                    6..=9 => {
+                        let kept = view.tracked().kept.clone();
+                        let text = sim.write(&kept, "p");
+                        view.typed(&text, now);
+                        if view.tracked().kept != text {
+                            sim.words.pop(); // (not to be written in now)
+                        }
+                        log.push(format!("typed {:?}", view.tracked()));
+                    }
+                    10..=11 => {
+                        let n = sim.roll(2);
+                        let text = sim.pages[n].0.clone();
+                        match text {
+                            // (taken away whole, when nothing in it's only there)
+                            Some(text) if n == 1 && sim.roll(5) == 0 && Some(&text) == sim.pages[1].1.as_ref() => sim.pages[1].0 = None,
+                            text => sim.pages[n].0 = Some(sim.write(&text.unwrap_or_default(), "b")),
+                        }
+                        sim.pages[n].2 += 1;
+                        log.push(format!("bot {n} {:?}", sim.pages[n]));
+                    }
+                    12 => {
+                        let to = if view.shown_page() == HOME { "Notes" } else { HOME };
+                        log.push(format!("pick {to}"));
+                        asks.extend(view.pick(to));
+                    }
+                    13 => {
+                        asks.extend(view.refresh());
+                        log.push("refresh".into());
+                    }
+                    14 => {
+                        let before = [view.tracked().kept.clone(), view.tracked().written(), sim.pages[1].0.clone().unwrap_or_default()].concat();
+                        let (accept, all) = (sim.roll(2) == 0, sim.roll(2) == 0);
+                        let decided = view.decide(accept, all, now);
+                        let after = [view.tracked().kept.clone(), view.tracked().written()].concat();
+                        let whole = !decided.is_empty();
+                        sim.words.retain(|w| !before.contains(w) || (!whole && after.contains(w)));
+                        log.push(format!("decide {accept} {all} {:?}", view.tracked()));
+                        asks.extend(decided);
+                    }
+                    _ => {
+                        if sim.roll(3) == 0 {
+                            asks.extend(view.stop());
+                            let kept = serde_json::to_string(&view.unsaved()).unwrap();
+                            for ask in std::mem::take(&mut asks) {
+                                if sim.roll(2) == 0 {
+                                    sim.answer(&ask.request);
+                                }
+                            }
+                            log.push(format!("quit {kept}"));
+                            view = DocsView::new();
+                            view.resume(serde_json::from_str(&kept).unwrap(), now);
+                            asks = view.show(target());
+                        }
+                    }
+                }
+            }
+            // (and nothing's left to do, once every reply comes)
+            assert!(view.unsaved().is_empty() || view.owed.is_some() || view.left.iter().any(|l| l.owed.is_some()), "seed {seed}: {:?}", view.unsaved());
+            let gone: Vec<&String> = sim.words.iter().filter(|w| !sim.has(w)).collect();
+            let kept: Vec<Unsaved> = view.unsaved();
+            let held = |w: &str| kept.iter().any(|p| p.text.contains(w) || p.seen.contains(w));
+            if gone.iter().any(|w| !held(w)) {
+                lost.push((seed, format!("{gone:?}\n{}\n{:?}", log.join("\n"), sim.pages)));
+            }
+        }
+        lost.sort_by_key(|(_, log)| log.len());
+        assert!(lost.is_empty(), "{} runs lost something; seed {}: {}", lost.len(), lost[0].0, lost[0].1);
     }
 
     fn said(why: &str) -> WireError {

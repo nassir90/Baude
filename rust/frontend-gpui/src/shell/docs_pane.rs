@@ -110,8 +110,8 @@ pub struct DocsPane {
     given: Option<(DocsTarget, String)>,
     /// Its Markdown as the box and the core last had it alike.
     given_text: String,
-    /// It has pages the app before didn't get saved.
-    resumed: bool,
+    /// The number its pages not saved yet are kept on this computer under.
+    keeper: u64,
     pages_open: bool,
     pages_width: f32,
     slide: Option<Slide>,
@@ -131,6 +131,12 @@ pub struct DocsPane {
     scene_waits: bool,
     focus: FocusHandle,
 }
+
+/// Panes whose window's closed, with something in them their host hasn't taken yet.
+#[derive(Default)]
+struct Closed(Vec<gpui::Entity<DocsPane>>);
+
+impl gpui::Global for Closed {}
 
 impl DocsPane {
     /// Its text drawn at body (the chat's size at its zoom): drawn again when that's changed.
@@ -166,8 +172,40 @@ impl DocsPane {
         runtime: Arc<tokio::runtime::Runtime>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut pane = Self {
-            core: DocsView::new(),
+        let mut pane = Self::of(DocsView::new(), client_core::docs::fresh(), network, runtime, cx);
+        // (what an app before quit with unsaved)
+        let pages = client_core::unsaved_pages::take(pane.keeper);
+        if !pages.is_empty() {
+            pane.core.resume(pages, Instant::now());
+            pane.arm(cx);
+        }
+        // (its window closed, the app still running: what isn't saved yet is till it is)
+        cx.on_release(|pane, cx| {
+            let core = std::mem::take(&mut pane.core);
+            if core.unsaved().is_empty() {
+                return;
+            }
+            let (network, runtime, keeper) = (pane.network.clone(), pane.runtime.clone(), pane.keeper);
+            let rest = cx.new(|cx| {
+                let mut rest = Self::of(core, keeper, network, runtime, cx);
+                rest.stop(cx);
+                rest
+            });
+            cx.default_global::<Closed>().0.push(rest);
+        })
+        .detach();
+        pane
+    }
+
+    fn of(
+        core: DocsView,
+        keeper: u64,
+        network: Network,
+        runtime: Arc<tokio::runtime::Runtime>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            core,
             network,
             runtime,
             // (its text at the chat's size, at its zoom: set_body)
@@ -180,7 +218,7 @@ impl DocsPane {
             editor_stale: false,
             given: None,
             given_text: String::new(),
-            resumed: false,
+            keeper,
             pages_open: false,
             pages_width: PAGES_OPEN,
             slide: None,
@@ -196,15 +234,7 @@ impl DocsPane {
             scene: Vec::new(),
             scene_waits: false,
             focus: cx.focus_handle(),
-        };
-        // (what the app before quit with unsaved)
-        let pages = client_core::docs::take_unsaved();
-        if !pages.is_empty() {
-            pane.core.resume(pages, Instant::now());
-            pane.resumed = true;
-            pane.arm(cx);
         }
-        pane
     }
 
     /// The notebook shown (None: none), read from its host.
@@ -223,12 +253,17 @@ impl DocsPane {
 
     /// Read again, its host's reach looked at again (the page opened once more).
     pub fn recheck(&mut self, cx: &mut Context<Self>) {
+        self.look();
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Whether its host's reached now.
+    fn look(&mut self) {
         if let Some(host) = self.core.target().map(|t| t.host.clone()) {
             let alive = self.network.read(|app| client_core::side_panel::memory::alive(app, &host));
             self.core.set_alive(alive);
         }
-        self.refresh(cx);
-        cx.notify();
     }
 
     /// Read again (its agent's turn ended: it may have written in it).
@@ -276,8 +311,9 @@ impl DocsPane {
         self.take_written(cx);
         let asks = self.core.stop();
         // (a save's reply may not come before the app's gone, or say it wasn't taken: the next run looks)
-        client_core::docs::keep_unsaved(self.core.unsaved());
+        client_core::unsaved_pages::keep(self.keeper, self.core.unsaved());
         self.send(asks, cx);
+        self.arm(cx);
     }
 
     fn pages_drawn(&self, now: Instant) -> f32 {
@@ -321,10 +357,12 @@ impl DocsPane {
         if !toasts.is_empty() {
             self.say(toasts.join("\n"), cx);
         }
-        if self.resumed && self.core.unsaved().is_empty() {
-            self.resumed = false;
-            client_core::docs::saved_all();
+        let unsaved = self.core.unsaved();
+        if unsaved.is_empty() && cx.has_global::<Closed>() {
+            let me = cx.entity_id();
+            cx.defer(move |cx| cx.default_global::<Closed>().0.retain(|pane| pane.entity_id() != me));
         }
+        client_core::unsaved_pages::keep(self.keeper, unsaved);
         self.arm(cx);
         if self.core.listed() && (self.core.sensitive || self.core.saving()) && !self.scene.is_empty() && !self.scene_waits {
             let ask = self.scene.remove(0);
@@ -426,6 +464,7 @@ impl DocsPane {
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |pane, cx| {
+                pane.look();
                 let asks = pane.core.tick(Instant::now());
                 pane.send(asks, cx);
                 pane.after(cx);

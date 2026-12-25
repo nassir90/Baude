@@ -145,6 +145,114 @@ class OperatorsTest {
         } finally { known.remove("mesh:m1") }
     }
 
+    @Test fun givenATunnelThatNamesAnotherWhenItsMachineHasLessThanHostWriteThenItsWordIsntTaken() {
+        assertTrue(Operators.learn("m1", laptop.key, card(sam, "m1", laptop)))
+        grant(PhoneAccess.operator(mina.id), Level.HOST_WRITE)
+        grant(PhoneAccess.operator(sam.id), Level.BAUDE_WRITE)
+        val head = From("m1", acting = mina.id)
+        assertEquals(sam.id, PhoneAccess.who(head))
+        assertEquals(PhoneAccess.operator(sam.id), PhoneAccess.person(head))
+        assertEquals(Level.BAUDE_WRITE, PhoneAccess.level(head))
+        grant(PhoneAccess.operator(sam.id), Level.HOST_WRITE)
+        assertEquals(mina.id, PhoneAccess.who(head))
+        assertEquals("the least it may do is a chat's, not its machine's", mina.id, PhoneAccess.who(From("m1", acting = mina.id, most = Level.BAUDE_READ)))
+        assertEquals("unsigned", sam.id, PhoneAccess.who(From("m1", verified = false, acting = mina.id)))
+        assertEquals(mina.id, PhoneAccess.set(head, Msg.AccessSet(who = PhoneAccess.EVERY, level = "baude_read"), null)!!.by)
+    }
+
+    @Test fun givenASandboxedAgentOfSomebodyWithHostWriteWhenAChatHereIsntItsOwnThenItMayOnlyAsk() {
+        assertTrue(Operators.learn("m1", laptop.key, card(sam, "m1", laptop)))
+        grant(PhoneAccess.operator(sam.id), Level.HOST_WRITE)
+        grant(PhoneAccess.operator(mina.id), Level.HOST_WRITE)
+        fun by(acting: String?, most: String?) = JSONObject().put("operator", sam.id)
+            .put("started_by", JSONObject().put("id", "m1").put("verified", true).put("acting", acting).put("most", most))
+        val free = by(null, null)
+        assertEquals(ShareLevel.WRITE, PhoneAccess.chat(From("m1"), free))
+        val held = From("m1", most = Level.BAUDE_WRITE)
+        assertEquals(ShareLevel.ASK, PhoneAccess.chat(held, free))
+        assertEquals("started by a chat like it", ShareLevel.WRITE, PhoneAccess.chat(held, by(null, "baude_write")))
+        assertEquals(ShareLevel.READ, PhoneAccess.chat(From("m1", most = Level.HOST_READ), free))
+        assertNull(PhoneAccess.chat(From("m1", most = Level.NONE), free))
+        val minas = From("m1", acting = mina.id, most = Level.BAUDE_WRITE)
+        assertEquals("another's agent's", ShareLevel.ASK, PhoneAccess.chat(minas, by(null, "baude_write")))
+        assertEquals(ShareLevel.WRITE, PhoneAccess.chat(minas, by(mina.id, "baude_write")))
+        // (somebody with less writes where it's shared with them, as before)
+        grant(PhoneAccess.operator(sam.id), Level.BAUDE_WRITE)
+        val minasChat = JSONObject().put("operator", mina.id)
+        PhoneAccess.set(From(null), Msg.AccessSet(who = PhoneAccess.operator(sam.id), share = "write"), minasChat)
+        assertEquals(ShareLevel.WRITE, PhoneAccess.chat(held, minasChat))
+    }
+
+    @Test fun givenItsHelloAndRecordWhenToldThenTheySayItGoesByWhoATunnelActsForAndAnothersIsPassedOn() {
+        val at = PhoneHost.javaClass.getDeclaredField("root").apply { isAccessible = true }
+        if (at.get(PhoneHost) == null) at.set(PhoneHost, root)
+        assertEquals(true, PhoneLink.hello().json().opt("acts"))
+        assertEquals(true, PhoneLink.record().json().getJSONObject("info").opt("acts"))
+        fun passed(acts: Any?) = PhoneLink.cut(JSONObject().put("id", "m1").put("seq", 1)
+            .put("info", JSONObject().put("id", "m1").put("acts", acts)).put("links", JSONArray()))!!.json().getJSONObject("info")
+        assertEquals(true, passed(true).opt("acts"))
+        assertFalse(passed(null).has("acts") || passed("yes").has("acts"))
+    }
+
+    @Test fun givenAMachineWhenItsKeyIsForgottenThenItsCardAndItsOwnLevelGoToo() {
+        val (m, other) = "forgotten-1" to "kept-1"
+        assertTrue(PhoneLink.met(m, laptop.key, card(sam, m, laptop)))
+        assertTrue(PhoneLink.met(other, den.key, card(mina, other, den)))
+        grant(PhoneAccess.operator(sam.id), Level.BAUDE_READ)
+        grant(PhoneAccess.machine(m), Level.HOST_WRITE)
+        grant(PhoneAccess.machine(other), Level.HOST_READ)
+        assertFalse("another key than its own", PhoneLink.met(m, den.key, null))
+        PhoneLink.forget(m)
+        assertNull(Operators.of(m))
+        assertEquals(Level.NONE, PhoneAccess.level(From(m)))
+        assertEquals(listOf(mina.id to Level.HOST_READ), listOf(Operators.of(other) to PhoneAccess.level(From(other))))
+        assertEquals(listOf(PhoneAccess.machine(m), "host_write", null), PhoneAccess.log().first().let { listOf(it.who, it.was, it.now) })
+        Operators.start(root)
+        PhoneAccess.start(root)
+        assertEquals("kept so", listOf(null, Level.NONE), listOf(Operators.of(m), PhoneAccess.level(From(m))))
+        assertTrue("whoever comes by its id next is met anew", PhoneLink.met(m, den.key, null))
+        assertEquals(Level.NONE, PhoneAccess.level(From(m)))
+        PhoneLink.forget(m)
+        // (at load: a card of a member with no key pinned)
+        assertTrue(Operators.learn("m1", laptop.key, card(sam, "m1", laptop)))
+        Operators.start(root)
+        assertEquals(sam.id, Operators.of("m1"))
+        Operators.keep(PhoneLink.pinned())
+        assertEquals(listOf(null, mina.id), listOf(Operators.of("m1"), Operators.of(other)))
+        PhoneLink.forget(other)
+    }
+
+    @Test fun givenRulesThatCantBeReadWhenLoadedThenNobodyElseIsLetInAndTheyreLeftAsTheyAre() {
+        val m = "pinned-1"
+        assertTrue(PhoneLink.met(m, laptop.key, null))
+        val f = File(root, "access.json")
+        for (broken in listOf("{\"grants\": [{\"who\"", "[]", "null", "")) {
+            f.writeText(broken)
+            PhoneAccess.start(root)
+            assertEquals(broken, Level.NONE, PhoneAccess.level(From(m)))
+            assertEquals(Level.HOST_WRITE, PhoneAccess.level(From(null)))
+            assertEquals(broken, f.readText())
+        }
+        f.delete()
+        PhoneAccess.start(root)
+        assertEquals("none kept yet: what a phone had before", Level.HOST_WRITE, PhoneAccess.level(From(m)))
+        PhoneLink.forget(m)
+    }
+
+    @Test fun givenAPhoneWithNoOperatorWhenSomebodyWithHostWriteReadsThenThePhonesOwnMarksAreTheirs() {
+        assertNull(Operators.id)
+        grant(PhoneAccess.machine("m1"), Level.HOST_WRITE)
+        grant(PhoneAccess.machine("m2"), Level.HOST_READ)
+        assertNull(PhoneAccess.person(From("m1")))
+        assertEquals(PhoneAccess.machine("m2"), PhoneAccess.person(From("m2")))
+        assertEquals("held to less, it isn't its user", PhoneAccess.machine("m1"), PhoneAccess.person(From("m1", most = Level.HOST_READ)))
+        fun by(m: String) = JSONObject().put("started_by", JSONObject().put("id", m).put("verified", true))
+        assertFalse(PhoneAccess.othersChat(null, by("m1")) || PhoneAccess.othersChat(From("m1"), JSONObject()) || PhoneAccess.othersChat(From("m2"), by("m2")))
+        assertTrue(PhoneAccess.othersChat(null, by("m2")) && PhoneAccess.othersChat(From("m2"), JSONObject()))
+        assertTrue(Operators.learn("m2", laptop.key, card(sam, "m2", laptop)))
+        assertEquals(PhoneAccess.operator(sam.id), PhoneAccess.person(From("m2")))
+    }
+
     @Test fun givenAChangeWhenTriedThenItsSaidAndNothingChanges() {
         Operators.learn("m1", laptop.key, card(sam, "m1", laptop))
         val who = PhoneAccess.operator(sam.id)

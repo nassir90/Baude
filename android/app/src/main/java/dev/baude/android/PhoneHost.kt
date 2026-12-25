@@ -109,6 +109,7 @@ object PhoneHost {
             LinkLog.install(ctx)
             TelemetryStore.start(root, id)
             Operators.start(root)
+            Operators.keep(PhoneLink.pinned())
             PhoneAccess.start(root)
             for (d in listOf("sessions", "transcripts", "agents", "pictures", "trash", "senders")) File(root, d).mkdirs()
             File(root, "ephemeral").deleteRecursively() // (side questions from before: gone with the app, as with their heads)
@@ -642,7 +643,7 @@ object PhoneHost {
             if (PhoneAccess.level(head) != Level.HOST_WRITE) return head.send(PhoneAccess.refused(req, Level.HOST_WRITE))
             val theirs = try { JSONObject(r.card.profile.orEmpty()).str("operator") } catch (_: Exception) { null }
             if (Operators.id.let { it != null && it != theirs }) return not(Wording.Operators.taken)
-            if (head.acting != null || theirs == null || Operators.of(head.origin) != theirs) return not(Wording.Operators.notYours)
+            if (theirs == null || PhoneAccess.who(head) != theirs) return not(Wording.Operators.notYours)
         }
         if (!claim(r.card)) return not(Wording.Operators.badCard)
         reply(Op.OPERATOR, arrayOf("operator" to Operators.list().first().json()))
@@ -655,6 +656,13 @@ object PhoneHost {
         expel()
         changed()
         return true
+    }
+
+    /** (a machine removed here: PhoneLink.forget) Its heads taken off what they may no longer read, and everyone told. */
+    fun letGo() {
+        if (!started) return
+        expel()
+        changed()
     }
 
     /** (levels or shares changed) Each head taken off the chats it may no longer read. */
@@ -691,7 +699,7 @@ object PhoneHost {
             if (!sees(h)) continue
             h.send(Msg.PresenceNow(people = here.map { (o, f) ->
                 val readable = f.session?.let { session(it) }?.let { PhoneAccess.chat(h, it.meta) != null } == true
-                val op = if (o.origin == null) Operators.id else Operators.of(o.origin)
+                val op = PhoneAccess.who(o)
                 val member = o.origin ?: id
                 Msg.Presence(operator = op, member = member, client = o.client, session = f.session.takeIf { readable },
                     typing = readable && types(f), since = f.since,
@@ -754,9 +762,10 @@ object PhoneHost {
             .put("fork_from", src?.id ?: JSONObject.NULL).put("ephemeral", ephemeral)
             .put("own_folder", !(ephemeral && src != null))
         if (!tools) meta.put("no_tools", true)
-        head.origin?.let { meta.put("started_by", JSONObject().put("id", it).put("verified", head.verified)) } // (a
+        head.origin?.let { meta.put("started_by", JSONObject().put("id", it).put("verified", head.verified)
+            .put("acting", head.acting).put("most", head.most?.wire)) } // (a
         // member's: who it's from, as its shares' and archiving's rules have it)
-        operatorOf(head)?.let { meta.put("operator", it) }
+        PhoneAccess.who(head)?.let { meta.put("operator", it) }
         if (src != null && !ephemeral) meta.put("title", r.title.orEmpty().trim().ifBlank { null }
             ?: src.meta.opt("title") ?: JSONObject.NULL)
         val s = PhoneSession(meta)
@@ -822,7 +831,7 @@ object PhoneHost {
                 val rid = r.optString("request_id")
                 synchronized(lock) { // (the first answer counts: a later one's told whose it was)
                     if (rid !in s.asks) return s.answered[rid]?.let { Wording.Operators.answeredBy(name = it) }
-                    s.answered[rid] = nameOf(operatorOf(head)) ?: head?.origin?.let { PhoneLink.nameOf(it) }
+                    s.answered[rid] = nameOf(head?.let { PhoneAccess.who(it) }) ?: head?.origin?.let { PhoneLink.nameOf(it) }
                     while (s.answered.size > TAKEN) s.answered.remove(s.answered.keys.first())
                     s.asks.remove(rid)
                     s.waits.remove(rid)
@@ -876,13 +885,6 @@ object PhoneHost {
             }
         }
         return null
-    }
-
-    /** The operator a head acts for here: its machine's, or the one its chat there does (null: none known). */
-    private fun operatorOf(head: Head?): String? = when {
-        head == null -> null
-        head.origin == null -> Operators.id
-        else -> head.acting ?: Operators.of(head.origin)
     }
 
     private fun nameOf(operator: String?): String? = operator?.let { op -> Operators.list().firstOrNull { it.id == op }?.name }
@@ -1423,14 +1425,14 @@ object PhoneHost {
         val asId = asked.orEmpty().takeIf(::isId)
         val origin = head.origin
         if (origin == null) return asId?.let { chatSender(it) } ?: Operators.id?.let { op -> person(op, id, name) }
-        val op = Operators.of(origin)
+        val op = PhoneAccess.who(head)
         val name = PhoneLink.nameOf(origin)
         // (what a request says of who it's from is never taken: a chat's words are, as its machine signed them; a
         // person's are their machine's operator's)
         val said = head.sender?.takeIf { it.optString("kind") != "operator" } ?: asId?.let { JSONObject().put("kind", "chat").put("session", it) }
             ?: return if (op != null) person(op, origin, name) else if (Operators.id == null) null
                 else cleanSender(JSONObject().put("kind", "host").put("name", name).put("host", origin))
-        return cleanSender(JSONObject(said.toString()).put("host", origin).put("operator", head.acting ?: op ?: JSONObject.NULL)
+        return cleanSender(JSONObject(said.toString()).put("host", origin).put("operator", op ?: JSONObject.NULL)
             .put("host_name", if (name == origin.take(8)) said.optString("host_name") else name))
     }
 

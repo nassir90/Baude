@@ -169,13 +169,23 @@ object PhoneLink {
         synchronized(pins) {
             pins[member]?.let { return it == key }
             pins[member] = key!!
-            try {
-                val tmp = File(PhoneHost.folder(), "mesh-pins.json.tmp")
-                tmp.writeText(JSONObject(pins as Map<*, *>).toString())
-                tmp.renameTo(File(PhoneHost.folder(), "mesh-pins.json"))
-            } catch (_: Exception) {}
+            savePins()
         }
         return true
+    }
+
+    private fun savePins() = try {
+        val tmp = File(PhoneHost.folder(), "mesh-pins.json.tmp")
+        tmp.writeText(JSONObject(pins as Map<*, *>).toString())
+        tmp.renameTo(File(PhoneHost.folder(), "mesh-pins.json"))
+    } catch (_: Exception) { false }
+
+    /** A machine removed here: its key forgotten, and with it who it acts for and what its own id was given. */
+    fun forget(member: String) {
+        synchronized(pins) { if (pins.remove(member) != null) savePins() }
+        PhoneAccess.unlinked(member)
+        Operators.keep(pinned())
+        PhoneHost.letGo()
     }
 
     /** The members with a key pinned here, by their ids. */
@@ -183,7 +193,7 @@ object PhoneLink {
 
     /** (a member's record or hello) Its key pinned, then its operator's card learnt with it: false if its key isn't the
      * one pinned (nothing it says is taken). A pinned one that leaves its key out isn't it either. */
-    private fun met(member: String, key: String?, card: Msg.OperatorCard?): Boolean {
+    internal fun met(member: String, key: String?, card: Msg.OperatorCard?): Boolean {
         if (!isKey(key) && synchronized(pins) { member in pins } || !pin(member, key)) return false
         if (Operators.learn(member, synchronized(pins) { pins[member] }, card)) main.post { retell() }
         return true
@@ -212,7 +222,8 @@ object PhoneLink {
     /** This phone acts for another operator (Operators.claim): the mesh told, on the main thread. */
     fun claimed() = main.post { retell() }
 
-    /** An open's signed and sig from here to member to (sender: open's). Who this phone acts for is in it, signed. */
+    /** An open's signed and sig from here to member to (sender: open's). Who this phone acts for is in it, signed. No
+     * acting or most: only a chat of its own operator's, with no sandbox, reaches out from here (PhoneTools.tools). */
     private fun seal(to: String, sender: JSONObject?): Pair<String, String> {
         val nonce = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val signed = JSONObject().put("to", to).put("from", PhoneHost.id).put("time", System.currentTimeMillis() / 1000)
@@ -489,13 +500,14 @@ object PhoneLink {
         if (up.isNotEmpty()) why.value = null
     }
 
-    private fun hello() = Msg.HostHello(id = PhoneHost.id, name = PhoneHost.name, group = PhoneHost.name,
-        host = PhoneHost.name, dial = false, key = key, operator = Operators.card)
+    internal fun hello() = Msg.HostHello(id = PhoneHost.id, name = PhoneHost.name, group = PhoneHost.name,
+        host = PhoneHost.name, dial = false, key = key, operator = Operators.card, acts = true)
 
     /** Its record, as the mesh has a member's: who it is, its providers (none: it serves no models), the code it
      * runs (the app's: no apps connect to it), its links. */
-    private fun record() = Msg.Record(id = PhoneHost.id, seq = seq, info = Msg.MemberInfo(id = PhoneHost.id,
-        name = PhoneHost.name, group = PhoneHost.name, host = PhoneHost.name, dial = false, key = key, operator = Operators.card, providers = emptyList(),
+    internal fun record() = Msg.Record(id = PhoneHost.id, seq = seq, info = Msg.MemberInfo(id = PhoneHost.id,
+        name = PhoneHost.name, group = PhoneHost.name, host = PhoneHost.name, dial = false, key = key, operator = Operators.card,
+        acts = true, providers = emptyList(),
         commit = BuildConfig.COMMIT.ifEmpty { null }, made = BuildConfig.MADE.takeIf { it > 0 }, heads = emptyList()),
         links = links.values.mapNotNull { it.peer }.distinct().sorted())
 
@@ -514,7 +526,7 @@ object PhoneLink {
     /** A member's record as it came, if it's one, cut to size: {id, seq, info, links}, info a host's
      * hello (_hello_of) with its providers as the mesh is told of them (published), and the code it runs and the
      * apps connected to it run (versions_of). */
-    private fun cut(o: JSONObject): Msg.Record? {
+    internal fun cut(o: JSONObject): Msg.Record? {
         val r = Msg.Record.from(o)
         val id = r.id?.takeIf(::isId) ?: return null
         val seq = (o.opt("seq") as? Number).whole() ?: return null
@@ -537,6 +549,7 @@ object PhoneLink {
             key = raw.opt("key")?.takeIf(::isKey) as String?,
             // (its operator's card, passed on word for word: signed, so only one that checks)
             operator = raw.optJSONObject("operator")?.let { Card.of(Msg.OperatorCard.from(it))?.wire },
+            acts = if (raw.opt("acts") == true) true else null,
             // (passed on as given: where other members link to it straight)
             addresses = raw.optJSONArray("addresses")?.let { a -> (0 until minOf(a.length(), 4)).mapNotNull { (a.opt(it) as? String)?.take(64) } },
             providers = providers,

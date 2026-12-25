@@ -85,10 +85,29 @@ object PhoneAccess {
      * acts for). */
     private fun whos(member: String): List<String> = listOfNotNull(Operators.of(member)?.let(::operator), machine(member))
 
-    /** Whose somebody's drafts and read marks are: one operator's on all their machines; null, this phone's own. */
-    fun person(head: Head): String? = head.origin?.let { m ->
-        val op = Operators.of(m)
-        if (op != null && op == Operators.id) null else op?.let(::operator) ?: machine(m)
+    /** Whose doing head's is: the operator a chat there acts for, where its machine could do it all here anyway (one with
+     * less could name anybody), else its machine's own; null: nobody known. */
+    fun who(head: Head): String? {
+        val member = head.origin ?: return Operators.id
+        return head.acting?.takeIf { head.verified && rules().of(member) == Level.HOST_WRITE } ?: Operators.of(member)
+    }
+
+    /** Whose somebody's drafts and read marks are: one operator's on all their machines, or a machine's with none; null,
+     * this phone's own (while it has no operator, whoever has Host Write here). */
+    fun person(head: Head): String? {
+        val member = head.origin ?: return null
+        val who = who(head)
+        val own = if (Operators.id != null) who == Operators.id else level(head) == Level.HOST_WRITE
+        return if (own) null else who?.let(::operator) ?: machine(member)
+    }
+
+    /** The same of whoever started a chat (starter's). */
+    private fun person(by: String): String? {
+        val member = by.takeIf { it.startsWith("machine:") }?.substringAfter(":")
+        val op = if (member != null) Operators.of(member) else by.substringAfter(":")
+        val own = if (Operators.id != null) op == Operators.id
+            else rules().let { r -> member?.let { r.of(it) } ?: r.level(by) } == Level.HOST_WRITE
+        return if (own) null else op?.let(::operator) ?: by
     }
 
     // ---- a host's levels and a chat's shares, as rules (what's kept, or a change tried)
@@ -140,14 +159,21 @@ object PhoneAccess {
             val on = whos.maxOf { r.level(it) }
             return whos.mapNotNull { w -> r.chat(w, on, shares, only, w == starter && theirs(meta, on)) }.maxOrNull()
         }
+        val acting = acting(head)?.let(::operator)
+        val by = meta.optJSONObject("started_by")?.takeIf { it.optBoolean("verified") }
+        val itself = by != null && by.str("id") == member && by.str("acting") == head.acting // (one a chat like it started)
+        val least = if (itself && head.acting != null && level(head, r) >= Level.BAUDE_WRITE) ShareLevel.WRITE
+            else listOfNotNull(whos(member), acting?.let(::listOf)).minOf { of(it) ?: return null }
         val most = when (head.most) {
             Level.NONE -> return null
             Level.BAUDE_READ, Level.HOST_READ -> ShareLevel.READ
-            else -> ShareLevel.WRITE
+            // (a sandboxed agent of somebody's with Host Write: this phone's agents have no sandbox, so writing to one
+            // would be its way out)
+            Level.BAUDE_WRITE -> if (r.of(member) < Level.HOST_WRITE || acting != null && r.level(acting) < Level.HOST_WRITE ||
+                itself && Level.of(by!!.str("most")).let { it != null && it <= Level.BAUDE_WRITE }) ShareLevel.WRITE else ShareLevel.ASK
+            Level.HOST_WRITE, null -> ShareLevel.WRITE
         }
-        val own = minOf(of(whos(member)) ?: return null, most)
-        val acting = acting(head) ?: return own
-        return minOf(own, of(listOf(operator(acting))) ?: return null)
+        return minOf(least, most)
     }
 
     /** What an operator may do here, by their own name. */
@@ -164,13 +190,10 @@ object PhoneAccess {
     fun owns(head: Head, meta: JSONObject): Boolean = level(head).let { it == Level.HOST_WRITE || it >= Level.BAUDE_WRITE && started(head, meta) }
 
     /** Was a chat begun by somebody other than who's at head (null: this phone's own)? */
-    fun othersChat(head: Head?, meta: JSONObject): Boolean = starter(meta).let { by -> when {
-        head == null || person(head) == null -> by != null && !(by.startsWith("machine:") && Operators.of(by.substringAfter(":")).let { it != null && it == Operators.id })
-        else -> by == null || !started(head, meta)
-    } }
+    fun othersChat(head: Head?, meta: JSONObject): Boolean = starter(meta)?.let { person(it) } != head?.let { person(it) }
 
     /** Who started a chat, as rules name them; null: this phone's own. */
-    fun starter(meta: JSONObject): String? = meta.str("operator")?.takeIf { it != Operators.id }?.let(::operator)
+    fun starter(meta: JSONObject): String? = meta.str("operator")?.let { return if (it == Operators.id) null else operator(it) }
         ?: meta.optJSONObject("started_by")?.takeIf { it.optBoolean("verified") }?.str("id")?.let(::machine)
 
     /** May head see anything here at all: a level, or a chat shared with it? */
@@ -189,7 +212,9 @@ object PhoneAccess {
         file = File(root, "access.json")
         logFile = File(root, "access-log.jsonl")
         grants.clear()
-        val kept = try { JSONObject(file!!.readText()) } catch (_: Exception) { null }
+        val kept = if (!file!!.exists()) null else try { JSONObject(file!!.readText()) } catch (_: Exception) {
+            return // (there, and not to be read: nobody but its owner, and it's left to be mended. As no rules, it'd be
+        }          // everybody's)
         if (kept?.has("grants") == true) {
             for (g in kept.optJSONArray("grants").list().map { Msg.Grant.from(it) })
                 if (isWho(g.who) && Level.of(g.level) != null) grants[g.who!!] = g
@@ -270,7 +295,7 @@ object PhoneAccess {
      * host's own); undone: the change it puts back. */
     @Synchronized fun set(by: Head, r: Msg.AccessSet, meta: JSONObject?, undoes: String? = null): Msg.AccessChange? {
         val who = if (r.only != null) "" else r.who
-        val author = by.origin?.let { Operators.of(it) } ?: Operators.id.takeIf { by.origin == null }
+        val author = who(by)
         val was: String?
         val now: String?
         if (r.only != null) {
@@ -297,8 +322,16 @@ object PhoneAccess {
         }
         val change = Msg.AccessChange(id = UUID.randomUUID().toString(), at = now(), by = author, session = meta?.optString("id"),
             title = meta?.str("title"), who = who, was = was, now = now, undoes = undoes, only = true.takeIf { r.only != null })
-        logFile?.appendText(change.json().toString() + "\n")
-        return change
+        return logged(change)
+    }
+
+    private fun logged(change: Msg.AccessChange) = change.also { logFile?.appendText(it.json().toString() + "\n") }
+
+    /** A machine let go of here: what its own id was given goes too, as another could come by the id. */
+    @Synchronized fun unlinked(member: String) {
+        val was = grants.remove(machine(member)) ?: return
+        save()
+        logged(Msg.AccessChange(id = UUID.randomUUID().toString(), at = now(), by = Operators.id, who = machine(member), was = was.level))
     }
 
     /** What put a change back is, as an access_set of its own. */

@@ -360,6 +360,7 @@ object Mesh {
     fun removeHost(host: Host) {
         val machine = conns[host.id]?.info?.id?.takeIf(::isId) ?: HostStore.machine(app, host)
         if (machine != null) HostStore.setRemoved(app, machine, true) // (nor reached again as a member another host lists)
+        if (machine != null) PhoneLink.forget(machine)
         hosts.removeAll { it.id == host.id }
         HostStore.save(app, hosts)
         if (hosts.none { it.address == host.address && it.port == host.port }) HostStore.forget(app, host)
@@ -407,6 +408,7 @@ object Mesh {
         if (h != null) return removeHost(h)
         val member = id.removePrefix("mesh:")
         HostStore.setRemoved(app, member, true)
+        PhoneLink.forget(member)
         conns["mesh:$member"]?.let { drop(it) }
         members.remove(member)
         tick.value++

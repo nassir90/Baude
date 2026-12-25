@@ -70,7 +70,7 @@ class Card private constructor(val wire: Msg.OperatorCard, val id: String, val k
 /** The people who use Baude, as this phone knows them. As a host: the card it acts by (mine: whose phone it is), each
  * operator met, and which member acts for whom, all kept in phone/operators.json. A
  * member that's shown a card is that operator's from then on, whatever its record says later: one that leaves its card
- * out gains nothing. As an app: who's who in every host's own words (Info's mesh's operators), and their pictures. */
+ * out gains nothing, till its key's forgotten (keep). As an app: who's who in every host's own words (Info's mesh's operators), and their pictures. */
 object Operators {
     private class Known(var card: Card, val machines: MutableMap<String, Double> = LinkedHashMap()) // (a member: its certificate's at)
 
@@ -124,6 +124,13 @@ object Operators {
         k.machines[member] = c.certAt
         save()
         return true
+    }
+
+    /** Who the members with no key pinned here any more act for, let go of: whoever comes by an id next isn't who it was. */
+    @Synchronized fun keep(pinned: Set<String>) {
+        var went = false
+        for (k in known.values) if (k.machines.keys.retainAll(pinned)) went = true
+        if (went) save()
     }
 
     /** The operator a member acts for, if it's shown its card. */

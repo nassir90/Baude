@@ -372,12 +372,29 @@ impl Set {
     /// The app quit and started again: only its copies on disk are left of what it had read.
     fn restart(&mut self) {
         std::thread::sleep(Duration::from_millis(500)); // (its copies written)
-        self.network = {
-            let _in = self.rt.enter();
-            Network::start(NetworkOptions { home: Some(self.lab.home("app-net")), ..Default::default() }).unwrap()
-        };
+        self.start();
         self.lists(&self.key(&self.far_id), CHATS);
         self.lists(&self.key(&self.here_id), 20);
+    }
+
+    fn start(&mut self) {
+        let _in = self.rt.enter();
+        self.network = Network::start(NetworkOptions { home: Some(self.lab.home("app-net")), ..Default::default() }).unwrap();
+    }
+
+    /// restart: how long till the first of the far host's chats was listed, a chat of its opened then had its text, and
+    /// every chat was listed (from the app starting).
+    fn restart_opening(&mut self, chat: &str, newest: &str) -> [Duration; 3] {
+        std::thread::sleep(Duration::from_millis(500)); // (its copies written)
+        let began = Instant::now();
+        self.start();
+        let key = self.key(&self.far_id);
+        self.lists(&key, 1);
+        let first = began.elapsed();
+        self.open(&HostItem { host: key.clone(), id: chat.into() }, newest);
+        let text = began.elapsed();
+        self.lists(&key, CHATS);
+        [first, text, began.elapsed()]
     }
 }
 
@@ -450,8 +467,12 @@ fn how_long_what_is_beside_an_opening_takes() {
         all.sort();
         format!("{}/{} ms", all[EACH / 2].as_millis(), all[EACH - 1].as_millis())
     };
-    let lists = (0..EACH).map(|_| { let began = Instant::now(); set.restart(); began.elapsed() - Duration::from_millis(500) }).collect();
-    println!("(40 ms a link, 10 Mbit; median/worst of {EACH})\nthe app started, till another host's {CHATS} chats are listed: {}", took(lists));
+    // (one of its newest, never opened, clicked as soon as there's a list)
+    let starts: Vec<_> = (0..EACH).map(|n| { let n = CHATS - 10 - n; set.restart_opening(&chat_id(n), &words(20, n)) }).collect();
+    println!("(40 ms a link, 10 Mbit; median/worst of {EACH})");
+    for (k, till) in ["the first of another host's chats is listed", "one clicked then has its text", "its chats are all listed"].iter().enumerate() {
+        println!("the app started, till {till}: {}", took(starts.iter().map(|s| s[k]).collect()));
+    }
     let far = set.key(&set.far_id);
     let chat = |n: usize| HostItem { host: far.clone(), id: chat_id(n) };
     (0..EACH).for_each(|n| append(&set, &chat(n), &picture(n, 1_200_000)));

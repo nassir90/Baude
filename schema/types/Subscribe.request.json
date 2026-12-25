@@ -23,6 +23,10 @@
       "type": "boolean",
       "description": "After the answer, only what's changed since what it was last told: Sessions' changed and gone, and server as that changes (default: every session again as any of them does). Sent only to a host whose hello says it takes it (Info's lists_changes)."
     },
+    "parts": {
+      "type": "boolean",
+      "description": "With changes: its sessions in parts, the newest first (Sessions' more), for a head on another machine, where all of them at once take seconds. What's asked for meanwhile is answered before the parts still waiting. A host from before it sends them whole."
+    },
     "shows_chats": {
       "type": "boolean",
       "description": "It opens a chat its host asks it to (ShowChat), as one picked in the host's menu bar item. Default: not, and it isn't asked."

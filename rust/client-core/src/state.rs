@@ -45,6 +45,15 @@ pub struct AppState {
     pub unanswered: std::collections::BTreeSet<String>,
 }
 
+/// A list of a host's chats on its way in parts (Sessions' more).
+#[derive(Default)]
+pub(crate) struct Listing {
+    /// The chats its parts have had.
+    told: BTreeSet<String>,
+    /// Those said to have changed or gone meanwhile: a part that's still to come has them as they were.
+    newer: BTreeSet<String>,
+}
+
 #[derive(Default)]
 pub struct HostState {
     pub info: Option<Info>,
@@ -53,6 +62,8 @@ pub struct HostState {
     pub chats: Vec<Session>,
     /// Its chats have come on the connection there's now: one missing from them isn't there.
     pub chats_listed: bool,
+    /// Its chats coming in parts: what's come so far.
+    pub(crate) listing: Option<Listing>,
     pub inbox: Vec<InboxAsk>,
     /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
     pub inbox_listed: bool,
@@ -365,9 +376,33 @@ impl HostState {
                 if let Some(info) = frame.server {
                     self.info = Some(info);
                 }
-                let changed = (frame.changed, frame.gone);
-                let since = matches!(changed, (Some(_), _) | (_, Some(_))) && frame.sessions.is_none() && self.chats_listed;
+                let mut changed = (frame.changed, frame.gone);
+                let since = matches!(changed, (Some(_), _) | (_, Some(_)))
+                    && frame.sessions.is_none()
+                    && (self.chats_listed || self.listing.is_some() || frame.more.is_some());
+                let mut whole = None;
+                if frame.sessions.is_some() {
+                    self.listing = None;
+                } else if let Some(more) = frame.more {
+                    let mut listing = self.listing.take().unwrap_or_default();
+                    let part = changed.0.get_or_insert_default();
+                    listing.told.extend(part.iter().map(|chat| chat.id.clone()));
+                    part.retain(|chat| !listing.newer.contains(&chat.id));
+                    if more {
+                        self.listing = Some(listing);
+                    } else {
+                        whole = Some(listing);
+                    }
+                } else if let Some(listing) = &mut self.listing {
+                    listing.newer.extend(changed.0.iter().flatten().map(|chat| chat.id.clone()));
+                    listing.newer.extend(changed.1.iter().flatten().cloned());
+                }
                 if let Some(mut chats) = if since { Some(self.listed_since(changed.0, changed.1)) } else { frame.sessions } {
+                    // (all its parts come: one kept from before that's in none of them is gone)
+                    if let Some(Listing { told, newer }) = whole {
+                        chats.retain(|chat| told.contains(&chat.id) || newer.contains(&chat.id));
+                    }
+                    let listed = self.listing.is_none();
                     // (this machine's own host's chats listed only kept too: no head lists them from the disk now, the
                     // host does: plain_chats)
                     let _ = own_daemon;
@@ -404,7 +439,7 @@ impl HostState {
                             self.gone.remove(&chat.id);
                         }
                     }
-                    for id in std::mem::take(&mut self.running_as_lost) {
+                    for id in if listed { std::mem::take(&mut self.running_as_lost) } else { Default::default() } {
                         if chats.iter().any(|c| c.id == id && c.state == Some(SessionState::Stopped)) {
                             self.gone.entry(id).or_insert(Gone::Lost);
                         }
@@ -414,7 +449,7 @@ impl HostState {
                     let was_stopped: BTreeSet<_> = self.chats.iter().filter(|c| stopped(c)).map(|c| c.id.clone()).collect();
                     self.gone.retain(|id, _| chats.iter().any(|c| &c.id == id && (stopped(c) || !was_stopped.contains(id))));
                     self.chats = chats;
-                    self.chats_listed = true;
+                    self.chats_listed = listed;
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
@@ -722,6 +757,27 @@ mod settle_tests {
         // (what the host is, alone: its chats as they were)
         host.apply(listed(serde_json::json!({"op": "sessions", "server": {"id": "h"}})), false).unwrap();
         assert_eq!(host.chats.len(), 3);
+    }
+
+    #[test]
+    fn a_listing_in_parts_adds_to_whats_there_and_ends_with_only_what_it_had() {
+        let listed = |frame: Value| DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()));
+        let chat = |id: &str, said: u32, title: &str| serde_json::json!({"id": id, "said": said, "title": title});
+        let now = |host: &HostState| host.chats.iter().map(|c| format!("{} {}", c.id, c.title.clone().flatten().unwrap())).collect::<Vec<_>>();
+        let mut host = HostState::default();
+        host.apply(listed(serde_json::json!({"op": "sessions", "sessions": [chat("old", 9, "Old"), chat("a", 1, "A")]})), false).unwrap();
+        host.transcripts.entry("a".into()).or_default().seed_bytes(0, 2, b"{\n".to_vec());
+        host.chats_listed = false; // (its connection lost, and back)
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": true, "changed": [chat("d", 8, "D"), chat("c", 7, "C")]})), false).unwrap();
+        assert_eq!(now(&host), ["old Old", "d D", "c C", "a A"], "what was there stays till they've all come");
+        assert!(!host.chats_listed);
+        // (said meanwhile, ahead of the part that has them as they were)
+        host.apply(listed(serde_json::json!({"op": "sessions", "changed": [chat("b", 10, "B2")], "gone": ["e"]})), false).unwrap();
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": true, "changed": [chat("b", 6, "B"), chat("e", 5, "E")]})), false).unwrap();
+        assert!(!host.chats_listed);
+        host.apply(listed(serde_json::json!({"op": "sessions", "more": false, "changed": [chat("a", 1, "A")]})), false).unwrap();
+        assert_eq!(now(&host), ["b B2", "d D", "c C", "a A"]);
+        assert!(host.chats_listed && host.transcripts.contains_key("a"));
     }
 
     #[test]

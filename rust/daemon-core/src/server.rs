@@ -27,7 +27,7 @@ use crate::{
     access::{self, Access},
     agent,
     mesh::Mesh,
-    outbox::{Line, Shown},
+    outbox::{Line, Shown, in_parts},
     sessions,
     state::*,
 };
@@ -1217,6 +1217,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::Subscribe(subscribe) => {
             let archived = subscribe.archived == Some(true);
             let changes = subscribe.changes == Some(true);
+            let parts = changes && subscribe.parts == Some(true);
             let connection = server.connections.get_mut(&conn).unwrap();
             let first = !connection.subscribed;
             let head_changed = first && connection.head.is_some();
@@ -1279,7 +1280,9 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                             chats.iter().map(|s| &s.id).filter(|id| sees(id)).cloned().collect()
                         });
                         let shown = Shown { info: info.clone(), chats: chats.clone(), archived, visible };
-                        (Outgoing::from(wire::Sessions { req: req.clone(), ..shown.whole() }).to_json(), shown)
+                        let whole = wire::Sessions { req: req.clone(), ..shown.whole() };
+                        let lines = if parts { in_parts(whole) } else { vec![whole] };
+                        (lines.into_iter().map(|part| Outgoing::from(part).to_json()).collect::<Vec<_>>(), shown)
                     };
                     let mut listing = Arc::new(listing);
                     let mut answered = answer(&shown_info, &listing, &visible);
@@ -1299,8 +1302,14 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     if !newer {
                         server.last_sessions = listing;
                     }
-                    let (line, shown) = answered;
-                    let _ = if changes { tx.send_whole(line, shown) } else { tx.send(line) };
+                    let (lines, shown) = answered;
+                    let mut lines = lines.into_iter();
+                    if let Some(first) = lines.next() {
+                        let _ = if changes { tx.send_whole(first, shown) } else { tx.send(first) };
+                    }
+                    for part in lines {
+                        let _ = tx.send(part);
+                    }
                 }
             };
             match tokio::runtime::Handle::try_current() {

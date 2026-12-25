@@ -323,6 +323,7 @@ impl Connection {
             sequence: Arc::new(AtomicI64::new(1)),
             trace_from: trace_from(&server, identity),
             lists_changes: server.lists_changes == Some(true),
+            far: !local,
             wait: REQUEST_TIMEOUT,
         };
         Ok(Self {
@@ -797,6 +798,8 @@ pub struct Client {
     trace_from: Option<serde_json::Value>,
     /// Its host can say only what's changed in its list of chats (Info's lists_changes).
     lists_changes: bool,
+    /// Its host's on another machine: its list of chats comes in parts.
+    far: bool,
     /// How long a call's answer is waited for.
     wait: Duration,
 }
@@ -932,6 +935,7 @@ impl Client {
             trace: None,
             archived: Some(true),
             changes: self.lists_changes.then_some(true),
+            parts: (self.lists_changes && self.far).then_some(true),
             shows_chats: Some(true),
         })
         .await?;

@@ -25,7 +25,7 @@ use tokio::{
 };
 
 use crate::{
-    meshlink::{LinkOut, PASSED_MAX, SILENT, read_within},
+    meshlink::{Goes, LinkOut, PASSED_MAX, SILENT, read_within},
     server::{
         Host, Origin, PING, Server, behind, send, serve_channel,
     },
@@ -98,12 +98,18 @@ struct Link {
     straight: bool,
 }
 
-/// Whether a message is a host's listing of its chats, sent as they change: each says all there is. (Not a
-/// subscribe's answer, which has its req, nor the host's Info alone.)
-fn is_listing(msg: &Msg) -> bool {
-    msg.get("op").is_some_and(|op| op == "sessions")
-        && msg.get("sessions").is_some_and(Value::is_array)
-        && msg.get("req").is_none_or(Value::is_null)
+/// How a message goes among its tunnel's: a host's listing of its chats, sent as they change, in place of one before it
+/// (each says all there is), and a part of one after what's been asked for. (Not a subscribe's answer, which has its
+/// req, nor the host's Info alone.)
+fn goes(msg: &Msg) -> Goes {
+    if msg.get("op").is_none_or(|op| op != "sessions") || !msg.get("req").is_none_or(Value::is_null) {
+        return Goes::Next;
+    }
+    match (msg.get("sessions"), msg.get("more")) {
+        (_, Some(Value::Bool(_))) => Goes::Later,
+        (Some(Value::Array(_)), _) => Goes::Listing,
+        _ => Goes::Next,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2113,8 +2119,8 @@ impl Mesh {
         };
         // (written out off the host's lock: a listing of megabytes takes a while)
         drop(server);
-        let listing = is_listing(&msg);
-        if out.push(id.queue(), Frame::data(msg).of(id).line(), listing) > PASSED_MAX {
+        let goes = goes(&msg);
+        if out.push(id.queue(), Frame::data(msg).of(id).line(), goes) > PASSED_MAX {
             let mut server = host.lock().unwrap();
             let mesh = &mut server.mesh;
             let why = "its connection couldn't keep up";
@@ -2225,7 +2231,8 @@ impl Mesh {
             let line = match frame.of(tunnel) {
                 // (after what the tunnel has waiting: its last words)
                 frame @ (Frame::Close(_) | Frame::Data(_)) => {
-                    link.out.push(tunnel.queue(), frame.line(), false);
+                    let goes = if matches!(frame, Frame::Close(_)) { Goes::Last } else { Goes::Next };
+                    link.out.push(tunnel.queue(), frame.line(), goes);
                     return;
                 }
                 frame => frame.line(),
@@ -2669,8 +2676,8 @@ async fn pump<R, W>(
                 let Ok(Some(msg)) = read_within(&mut input, SILENT).await else { break };
                 // (a line to the host at the tunnel's other end: any of its messages, passed on unread)
                 let Ok(msg) = serde_json::from_value::<Msg>(msg) else { continue };
-                let listing = is_listing(&msg);
-                out.push(tunnel.queue(), Frame::data(msg).of(tunnel).line(), listing);
+                let goes = goes(&msg);
+                out.push(tunnel.queue(), Frame::data(msg).of(tunnel).line(), goes);
             }
         };
         tokio::select! {

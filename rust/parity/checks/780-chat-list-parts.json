@@ -1,0 +1,7 @@
+{
+ "id": "780-chat-list-parts",
+ "rows": [],
+ "feature": "Another host's chats are listed as they come, the newest first, and a chat clicked meanwhile isn't held up by the rest",
+ "check": "Given a host on another machine with a thousand chats, reached over a slow way, when the app starts or that host is back, then its newest chats are listed before the rest have come, and one of them clicked then has its text before the whole list has come. Those listed from before stay till all have come, and then one the host has no more goes. A chat that changes meanwhile is shown as it is now, not as an older part of the list had it. A host from before this sends its list whole, and it's listed as it was.",
+ "gpui": "cargo test -p client-core --lib a_listing_in_parts && cargo test -p daemon-core --lib a_listing"
+}

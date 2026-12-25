@@ -3,6 +3,7 @@
   "messages": {
     "title": "Glossary",
     "count": "{$matched} out of {$total}",
-    "only_there": "{$name} is on {$host}, and can't be shown from here"
+    "only_there": "{$name} is on {$host}, and can't be shown from here",
+    "several_there": "{$name} is in several folders on {$host}: open it from Files"
   }
 }

@@ -172,19 +172,28 @@ pub fn dots_row(shown: client_core::dots::Dots, cx: &gpui::App) -> Div {
     }))
 }
 
-/// The working dots moving by themselves, for a list still filling.
-pub fn loading_dots(cx: &gpui::App) -> gpui::AnyElement {
+/// The working dots for a list still filling, their step by the clock: tick_dots_while moves them.
+pub fn loading_dots(cx: &gpui::App) -> Div {
     use client_core::dots::{Dots, STEP};
-    use gpui::AnimationExt as _;
-    let steps = [1, 2, 3].map(Dots::Working);
-    let colour = gpui_kit::ActiveTheme::theme(cx).muted_foreground;
-    // (the row's own shape, each dot see-through till its step)
-    row().w(px(22.)).text_color(colour).children((0..steps.len()).map(|i| {
-        div().child("•").with_animation(("loading-dot", i), gpui::Animation::new(STEP * steps.len() as u32).repeat(), move |dot, at| {
-            let step = ((at * 3.) as usize).min(2);
-            dot.opacity(if i <= step { 1. } else { 0. })
-        })
-    })).into_any_element()
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    dots_row(Dots::Working((since.as_millis() / STEP.as_millis() % 3) as u8 + 1), cx)
+}
+
+/// The window drawn again at each of loading_dots' steps while its lists load.
+pub fn tick_dots_while<V: 'static>(cx: &mut gpui::Context<V>, loading: impl Fn(&V) -> bool + 'static) {
+    cx.spawn(async move |weak, cx| {
+        loop {
+            cx.background_executor().timer(client_core::dots::STEP).await;
+            let on = weak.update(cx, |this, cx| {
+                cx.notify();
+                loading(this)
+            });
+            if !on.unwrap_or(false) {
+                return;
+            }
+        }
+    })
+    .detach();
 }
 
 /// A list of names' foot: the dots at its left while more are coming, how many at its right.

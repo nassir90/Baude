@@ -110,7 +110,8 @@ impl Shell {
         self.network.read(|app| ref_search::chats_space(app, open.as_ref()))
     }
 
-    /// The folder whose names are listed: the open chat's on its host, else this machine's one a new chat starts in.
+    /// The folder whose names are listed: the open chat's on its host, else this machine's one a new chat starts in (its
+    /// host lists that once a chat has been in it; till then there's what's saved of it).
     fn names_folder(&self) -> Option<Folder> {
         let (host, path) = match &self.view.selected_chat {
             Some(open) => (open.host.clone(), self.network.read(|app| ref_search::open_folder(app, open))?),
@@ -142,28 +143,35 @@ impl Shell {
                         let reading = runtime.spawn_blocking(move || {
                             let place = client_core::side_panel::signal::glossary::place(&of.path);
                             let connection = client_core::side_panel::signal::live::Host { client, runtime: handle };
-                            folder_names::live_names(&of.path, place, &of.host, connection, first)
+                            let (names, more) = folder_names::live_names(&of.path, place, &of.host, connection, first);
+                            more.map(|more| (names, more))
                         });
-                        reading.await.ok()
+                        reading.await.ok().flatten()
                     }
-                    client => runtime.spawn(async move { folder_names::ask(client, &of).await }).await.ok().flatten(),
+                    client => runtime.spawn(async move { folder_names::ask(client, &of, first).await }).await.ok().flatten(),
                 };
                 let (names, more) = came.map_or((None, false), |(names, more)| (Some(names), more));
                 if !weak.update(cx, |this, cx| this.names_came(asked, names, more, cx)).unwrap_or(false) {
                     return;
                 }
-                if !(here && first) {
+                if !first {
                     cx.background_executor().timer(folder_names::AGAIN).await;
                 }
                 first = false;
             }
         })
         .detach();
+        frontend_gpui::ui::tick_dots_while(cx, Self::names_loading);
     }
 
     /// Names that came, put in the lists open now. Whether to ask for more.
     fn names_came(&mut self, asked: u64, names: Option<Vec<RefItem>>, more: bool, cx: &mut Context<Self>) -> bool {
-        let on = self.folder_names.found(asked, names, more);
+        let shown = self.palette.is_some() || self.at_list.is_some();
+        let came = self.folder_names.found(asked, names, more, shown);
+        cx.notify();
+        if !came.changed {
+            return came.on;
+        }
         if self.palette.is_some() {
             let (items, host) = self.palette_space();
             if let Some(p) = self.palette.as_mut() {
@@ -174,8 +182,7 @@ impl Shell {
             list.refresh = true;
             self.at_last = None;
         }
-        cx.notify();
-        on
+        came.on
     }
 
     /// The chat picked in ⌘K or the @ list now: lit in the left bar.
@@ -212,17 +219,21 @@ impl Shell {
         use frontend_gpui::resources::{databases::DatabasesOps as _, kube::{KubeOps as _, KubeScene}};
         match destination_there(name, found) {
             Some(Destination::Link(Click::Url(url))) => cx.open_url(&url),
-            Some(Destination::Link(Click::Open { path, .. })) => {
+            Some(Destination::Link(Click::Open { path, line })) => {
                 let session = self.view.selected_chat.as_ref().map(|c| c.id.clone()).unwrap_or_default();
-                self.open_there((host, session), path.into(), Vec::new(), window.window_handle(), cx);
+                self.open_there_at((host, session), path.into(), line, Vec::new(), window.window_handle(), cx);
             }
             Some(Destination::Kubernetes { context, namespace, resource, name }) => {
                 self.open_kube(Some(host), Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
             }
+            Some(Destination::Context(context)) => {
+                self.open_kube(Some(host), Some(KubeScene::target(Some(context), None, None)), window, cx);
+            }
             Some(Destination::Database(target)) => self.open_diagram(Some(host), false, Some(target), window, cx),
-            _ => {
+            other => {
                 let host = self.network.read(|app| app.hosts.remotes.get(&host).and_then(|r| r.label().map(str::to_owned))).unwrap_or(host);
-                let said = say("glossary.only_there", &[("name", name.into()), ("host", host.into())]);
+                let key = if matches!(other, Some(Destination::Several)) { "glossary.several_there" } else { "glossary.only_there" };
+                let said = say(key, &[("name", name.into()), ("host", host.into())]);
                 frontend_gpui::signal_ui::tell(self, said, cx);
             }
         }

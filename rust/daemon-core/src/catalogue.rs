@@ -23,7 +23,8 @@ use crate::{
 };
 
 const CATALOGUE_TTL: f64 = 120.0;
-const CATALOGUE_WAIT_S: f64 = 30.0;
+/// (under a client's own 30 s, so its answer's in before it's given up on)
+const CATALOGUE_WAIT_S: f64 = 25.0;
 const CATALOGUE_LIMIT: usize = 20_000;
 const NON_GIT_FILE_LIMIT: usize = 10_000;
 const BLOB_LIMIT: usize = 4 * 1024 * 1024;
@@ -1477,8 +1478,10 @@ fn folder_for(real: &str) -> Arc<Folder> {
         .unwrap()
         .entry(real.to_owned())
         .or_insert_with(|| {
+            let names = Names::new(real);
             Arc::new(Folder {
-                names: Mutex::new(Names::new(real)),
+                root: names.root.clone(),
+                names: Mutex::new(names),
                 made: Mutex::new(Made::default()),
             })
         })
@@ -1486,10 +1489,6 @@ fn folder_for(real: &str) -> Arc<Folder> {
 }
 
 impl Folder {
-    fn root(&self) -> String {
-        self.names.lock().unwrap().root.clone()
-    }
-
     fn soon(self: &Arc<Self>) {
         let mut made = self.made.lock().unwrap();
         if !made.busy && crate::state::now() - made.at > CATALOGUE_TTL {
@@ -1514,8 +1513,8 @@ impl Folder {
 
     /// What ⌘K (and @) lists of it.
     fn items(&self) -> Vec<Item> {
-        let root = self.root();
-        let github = lookupgit::github().listed(&root).unwrap_or_default();
+        let root = &self.root;
+        let github = lookupgit::github().listed(root).unwrap_or_default();
         let on_github: HashSet<String> = github.iter().map(|it| it.surface.clone()).collect();
         let made = self.made.lock().unwrap();
         let mut out = Vec::new();
@@ -1537,7 +1536,7 @@ impl Folder {
                 what: ref_kind(&r.kind).unwrap_or_else(|| r.kind.clone()),
                 summary: r.line(),
                 kind: r.kind.clone(),
-                path: at.map(|l| join(&root, l.path.as_deref().unwrap_or(""))),
+                path: at.map(|l| join(root, l.path.as_deref().unwrap_or(""))),
                 line: at.and_then(|l| match l.line {
                     Scalar::Int(n) => Some(n),
                     _ => None,
@@ -1588,7 +1587,7 @@ impl Folder {
                 summary,
                 kind: e.kind.clone(),
                 line: None,
-                path: path.then(|| join(&root, where_)),
+                path: path.then(|| join(root, where_)),
                 entry: Some(Catalogue::entry_json(e)),
                 label: None,
             });
@@ -1647,21 +1646,21 @@ pub(crate) fn answer(
     let real = real.display().to_string();
     let folder = folder_for(&real);
     folder.soon();
-    let root = folder.root();
+    let root = folder.root.clone();
     let first = first_asked(&root);
     lookupgit::github().look(std::slice::from_ref(&root));
+    let making = || folder.made.lock().unwrap().busy;
     let busy = || {
         let github = lookupgit::gh_path().is_some()
-            && lookupgit::github().listed(&root).is_none()
-            && first.elapsed().as_secs_f64() < CATALOGUE_WAIT_S;
-        folder.made.lock().unwrap().busy || github
+            && first.elapsed().as_secs_f64() < CATALOGUE_WAIT_S
+            && lookupgit::github().coming(&root);
+        making() || github
     };
+    // (with nothing made yet, its own names waited for, never GitHub: what's known is said, and that more's to come)
     let nothing = folder.made.lock().unwrap().catalogue.order.is_empty();
-    if wait || nothing {
-        let until = Instant::now() + Duration::from_secs_f64(CATALOGUE_WAIT_S);
-        while busy() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    let until = Instant::now() + Duration::from_secs_f64(CATALOGUE_WAIT_S);
+    while ((wait && busy()) || (nothing && making())) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
     }
     let (mut items, mut files) = (Vec::new(), 0);
     for mut it in folder.items() {

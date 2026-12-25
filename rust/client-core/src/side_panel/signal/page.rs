@@ -899,16 +899,28 @@ pub enum Destination {
     ChooseTable(Vec<crate::db_view::Target>),
     Folder(String),
     Link(Click),
+    /// Several files of the name, none of them picked.
+    Several,
 }
 
 /// Where a name of another host's folder opens, by what its host's catalogue says of it (nothing of it is on this
 /// machine): a pull request or issue on GitHub, a file or a definition as that host has it, what runs in a cluster or
 /// a database there in its view. None: nothing here shows it (a branch).
 pub fn destination_there(surface: &str, entry: &super::live::Entry) -> Option<Destination> {
-    if let Some(url) = entry.github.as_ref().and_then(|g| g.url.clone()) {
+    // (what another host says, so a web page's address and no other)
+    let web = |url: &String| url.starts_with("https://") || url.starts_with("http://");
+    if let Some(url) = entry.github.as_ref().and_then(|g| g.url.clone()).filter(web) {
         return Some(Destination::Link(Click::Url(url)));
     }
+    if entry.kind == "k8s" && entry.hint.as_deref() == Some("context") {
+        return Some(Destination::Context(surface.to_owned()));
+    }
     let source = entry.sources.first();
+    if let Some((_, container)) = source.filter(|(what, _)| what == "Database") {
+        return Some(Destination::Database(crate::db_view::Target {
+            container: container.to_owned(), database: surface.to_owned(), ..Default::default()
+        }));
+    }
     if let Some((kind, (cluster, namespace))) = source.and_then(|(what, at)| Some((what.strip_suffix(" running")?, at.split_once(" · ")?))) {
         return Some(Destination::Kubernetes {
             context: Some(cluster.to_owned()), namespace: Some(namespace.to_owned()),
@@ -922,7 +934,9 @@ pub fn destination_there(surface: &str, entry: &super::live::Entry) -> Option<De
             container: container.to_owned(), database: database.to_owned(), table: Some(surface.to_owned()), ..Default::default()
         }));
     }
-    let path = entry.path.clone().filter(|p| !p.is_empty())?;
+    let Some(path) = entry.path.clone().filter(|p| !p.is_empty()) else {
+        return (entry.kind == "file").then_some(Destination::Several);
+    };
     Some(Destination::Link(Click::Open { path, line: entry.line }))
 }
 

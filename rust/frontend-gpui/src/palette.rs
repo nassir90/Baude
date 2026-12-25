@@ -129,7 +129,12 @@ pub trait PaletteOps: PaletteHost {
                 p.refresh = false;
                 p.pick = pick;
                 p.typed = Some(q.clone());
-                p.scroll.scroll_to_item(pick, ScrollStrategy::Top);
+                // (names that came leave the list where it's been scrolled to)
+                if changed {
+                    p.scroll.scroll_to_item(pick, ScrollStrategy::Top);
+                } else if navigated {
+                    p.scroll.scroll_to_item(pick, ScrollStrategy::Nearest);
+                }
             }
         }
         let Some(p) = self.palette_ref() else { return div().into_any_element() };

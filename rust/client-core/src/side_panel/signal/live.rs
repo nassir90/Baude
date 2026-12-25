@@ -335,6 +335,18 @@ impl Signal {
     /// The catalogue of the folder (made by the host: Catalogue): its names and where each is known from,
     /// and the running databases' tables. Asked again after TTL, or while its host is still looking.
     pub fn catalogue(&self) -> BTreeMap<String, Entry> {
+        self.read_catalogue(false)
+    }
+
+    /// The rest of the catalogue after catalogue_soon, its host waited for while it's looking: whether it still is.
+    /// None: it didn't answer.
+    pub fn catalogue_rest(&self) -> Option<bool> {
+        self.read_catalogue(true);
+        let live = self.live.lock().unwrap();
+        live.answered.then_some(live.partial)
+    }
+
+    fn read_catalogue(&self, wait: bool) -> BTreeMap<String, Entry> {
         if let live = self.live.lock().unwrap()
             && !live.partial
             && let Some((at, cat)) = &live.catalogue
@@ -342,7 +354,7 @@ impl Signal {
         {
             return cat.clone();
         }
-        let reply = self.host_catalogue();
+        let reply = self.host_catalogue(wait);
         let answered = reply.is_some();
         let (mut cat, busy) = reply.unwrap_or_else(|| (self.catalogue_now(), false));
         add_tables(&mut cat, &self.databases().0);
@@ -353,33 +365,28 @@ impl Signal {
     }
 
     /// The catalogue as its host has it now, without waiting for the databases (a list's names come sooner): whether
-    /// there's more to come (catalogue then reads the rest).
-    pub fn catalogue_soon(&self) -> bool {
+    /// there's more to come (catalogue_rest reads it). None: its host didn't answer.
+    pub fn catalogue_soon(&self) -> Option<bool> {
         if let live = self.live.lock().unwrap()
             && !live.partial
             && live.answered
             && live.catalogue.as_ref().is_some_and(|(at, _)| at.elapsed() < TTL)
         {
-            return false;
+            return Some(false);
         }
-        let Some((mut cat, _)) = self.host_catalogue() else { return false };
+        let (mut cat, _) = self.host_catalogue(false)?;
         let mut live = self.live.lock().unwrap();
         if let Some((_, tables, _)) = &live.databases {
             add_tables(&mut cat, tables);
         }
         live.catalogue = Some((Instant::now(), cat));
         (live.partial, live.answered) = (true, true);
-        true
-    }
-
-    /// Whether the catalogue kept is still being read.
-    pub fn catalogue_partial(&self) -> bool {
-        self.live.lock().unwrap().partial
+        Some(true)
     }
 
     /// The folder's names from its host, and whether it's still looking. None: no answer.
-    fn host_catalogue(&self) -> Option<(BTreeMap<String, Entry>, bool)> {
-        let reply = self.ask_wire::<Catalogue, CatalogueReply>(&catalogue_request(&self.folder)).filter(|r| r.error.is_none())?;
+    fn host_catalogue(&self, wait: bool) -> Option<(BTreeMap<String, Entry>, bool)> {
+        let reply = self.ask_wire::<Catalogue, CatalogueReply>(&catalogue_request(&self.folder, wait)).filter(|r| r.error.is_none())?;
         let busy = reply.busy == Some(true);
         Some((catalogue_entries(reply), busy))
     }
@@ -516,9 +523,9 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     r
 }
 
-/// What asks a host for a folder's names.
-pub fn catalogue_request(folder: &str) -> Catalogue {
-    Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.to_owned()), wait: None }
+/// What asks a host for a folder's names: those it has now, or (wait) once it has them all, or has waited a while.
+pub fn catalogue_request(folder: &str, wait: bool) -> Catalogue {
+    Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.to_owned()), wait: wait.then_some(true) }
 }
 
 /// The running databases' tables among the names (a name also known as something else keeps that, and gains this).

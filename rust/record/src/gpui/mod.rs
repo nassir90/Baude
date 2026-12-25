@@ -2749,7 +2749,7 @@ impl Record {
     /// The folder of the chat read's GitHub issues and pull requests asked of this machine's host (its catalogue), once
     /// for that folder, off the window's thread; #'s list searched again once they're in.
     fn ask_issues(&mut self, cx: &mut Context<Self>) {
-        use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
+        use client_core::wire::types::{Catalogue, CatalogueReply};
         use frontend_gpui::resources::ResourcesHost;
         let Some(folder) = self.project.folder.clone() else { return };
         if self.issues_asked.as_deref() == Some(folder.as_str()) {
@@ -2759,7 +2759,7 @@ impl Record {
         let selection = self.project.selection;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
-        let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
+        let request = client_core::side_panel::signal::live::catalogue_request(&folder, false);
         let task = bots_runtime().spawn(async move { client_core::host_ask::call::<Catalogue, CatalogueReply>(client, &request).await });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(reply)) = task.await else { return };
@@ -3602,39 +3602,50 @@ impl Record {
         self.refresh_pickers(cx);
         if !self.names_asked() { return; }
         if self.catalogue_loading.is_some() { return; }
-        self.load_catalogue(true, cx);
+        self.load_catalogue(None, cx);
     }
 
-    /// The names the folder's host has of it, asked again while it's still looking (first: what it has at once).
-    fn load_catalogue(&mut self, first: bool, cx: &mut Context<Self>) {
+    /// The names the folder's host has of it: what it has at once, then the rest (since: when the first were asked for).
+    fn load_catalogue(&mut self, since: Option<std::time::Instant>, cx: &mut Context<Self>) {
         use frontend_gpui::resources::ResourcesHost;
         let (Some(folder), Some(place), Some(host)) = (self.project.folder.clone(), self.project.place.clone(), self.res_local()) else { return };
         let Some(client) = self.network.client(&host) else { return };
         let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
         let generation = self.project.generation;
-        self.catalogue_loading = Some(generation);
+        if self.catalogue_loading.replace(generation).is_none() {
+            frontend_gpui::ui::tick_dots_while(cx, |this: &Self| this.catalogue_loading.is_some());
+        }
+        let first = since.is_none();
+        let since = since.unwrap_or_else(std::time::Instant::now);
         let task = self.res_runtime().spawn_blocking(move || client_core::folder_names::live_names(&folder, place, &host, connection, first));
         cx.spawn(async move |weak, cx| {
             let (names, more) = task.await.unwrap_or_default();
-            if more && !first {
-                cx.background_executor().timer(client_core::folder_names::AGAIN).await;
-            }
-            let _ = weak.update(cx, |this, cx| {
-                this.catalogue_loading = None;
+            let on = weak.update(cx, |this, cx| {
                 cx.notify();
                 if this.project.generation != generation {
                     if !this.project.loading && this.names_asked() {
-                        this.load_catalogue(true, cx);
+                        this.load_catalogue(None, cx);
                     }
-                    return;
+                    return false;
                 }
                 if !names.is_empty() && names != this.project.names {
                     this.project.names = names;
                     this.refresh_pickers(cx);
                 }
-                if more && this.names_asked() {
-                    this.load_catalogue(false, cx);
+                more == Some(true) && since.elapsed() < client_core::folder_names::PATIENCE
+            }).unwrap_or(false);
+            if on && !first {
+                cx.background_executor().timer(client_core::folder_names::AGAIN).await;
+            }
+            let _ = weak.update(cx, |this, cx| {
+                // (the folder changed meanwhile: its own ask is on)
+                if this.catalogue_loading != Some(generation) { return; }
+                if on && this.names_asked() {
+                    this.load_catalogue(Some(since), cx);
+                    if this.project.generation == generation { return; }
                 }
+                this.catalogue_loading = None;
+                cx.notify();
             });
         }).detach();
     }

@@ -2336,9 +2336,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .flex()
                         .items_center()
                         .rounded(px(if is_bot { 10. } else { 6. }));
-                    let inner = if lit {
-                        inner.bg(theme.link.opacity(0.16))
-                    } else if css.rest.has_background() {
+                    let inner = if css.rest.has_background() {
                         let hover = css.hover.clone();
                         skin.dress(inner, &css.rest).hover(move |s| super::skin::refine(s, &hover))
                     } else {
@@ -2348,6 +2346,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
                             .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     };
+                    // (over what the row has: the open chat may be the one picked)
+                    let inner = inner.when(lit, |el| {
+                        let tint = div().absolute().inset_0().rounded(px(if is_bot { 10. } else { 6. })).bg(theme.link.opacity(0.16));
+                        el.relative().child(tint)
+                    });
                     // (each row a row's space below the last, its tree's lines drawn over the gap between them)
                     tree::wrap(rowed(inner).child(line).into_any_element(), geometry.segments(height, line_colour))
                 });

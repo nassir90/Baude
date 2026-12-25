@@ -338,8 +338,12 @@ pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place
     let root = place.top.clone().unwrap_or_default();
     let saved = glossary::Glossary::new(place).load_all();
     let mut saved: std::collections::BTreeMap<_, _> = saved.into_iter().filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
+    let listed: Vec<_> = signal.iter().flat_map(|s| s.palette_refs()).collect();
+    // (one looked up that GitHub's list has too is there by the list's: "#12" is acme/garden#12)
+    let on_github: std::collections::HashSet<_> = listed.iter().filter(|(_, e)| e.github.is_some()).map(|(r, _)| r.surface.clone()).collect();
+    saved.retain(|_, r| !on_github.contains(&r.canonical));
     let mut names = Vec::new();
-    for (active, entry) in signal.iter().flat_map(|s| s.palette_refs()) {
+    for (active, entry) in listed {
         let kept = preferred_name(saved.remove(&active.surface), active);
         names.push(if kept.data.catalogue == Some(true) {
             entry_item(&kept.surface, "", entry, host)
@@ -350,7 +354,25 @@ pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place
         });
     }
     names.extend(saved.values().map(|r| saved_item(r, &root, host)));
+    name_repositories(&mut names);
     names
+}
+
+/// With pull requests and issues of more than one repository, each says which it's of: #12 may be in both.
+fn name_repositories(names: &mut [RefItem]) {
+    let repo = |item: &RefItem| {
+        item.label.as_ref()?;
+        Some(item.surface.rsplit_once('#')?.0.to_owned())
+    };
+    let repos: std::collections::HashSet<_> = names.iter().filter_map(repo).collect();
+    if repos.len() < 2 {
+        return;
+    }
+    for item in names {
+        if let Some(repo) = repo(item) {
+            item.summary = format!("{} · {repo}", item.summary);
+        }
+    }
 }
 
 /// A running object takes precedence over its saved manifest, but not an unrelated symbol.
@@ -412,7 +434,9 @@ fn entry_item(surface: &str, canonical: &str, entry: Entry, host: &str) -> RefIt
 
 /// A host's catalogue as @ and ⌘K list it.
 pub fn listed_items(listed: Vec<Listed>, host: &str) -> Vec<RefItem> {
-    listed.into_iter().map(|l| entry_item(&l.surface, &l.canonical, l.entry, host)).collect()
+    let mut names: Vec<_> = listed.into_iter().map(|l| entry_item(&l.surface, &l.canonical, l.entry, host)).collect();
+    name_repositories(&mut names);
+    names
 }
 
 fn at_word_start(name: &str, w: &str, mut i: usize) -> bool {
@@ -453,13 +477,18 @@ fn recency(at: Option<f64>, now: f64) -> usize {
 
 /// An item's rank for what's typed, lower better, or None.
 fn rank(item: &RefItem, words: &[&str], joined: &str, now: f64) -> Option<(u8, u32, u8, u8, usize, i64, usize)> {
-    let name = item.surface.to_lowercase();
+    // (a pull request by its number: its repository's name is in every one's, and found last)
+    let name = match item.label.as_deref() {
+        Some(label) if joined.starts_with('#') => label.to_lowercase(),
+        Some(label) => label.trim_start_matches('#').to_lowercase(),
+        None => item.surface.to_lowercase(),
+    };
     if words.is_empty() {
         let step = recency(item.at, now);
         let newest = if step < RECENT_STEPS.len() { -(item.at.unwrap_or(0.0) as i64) } else { 0 };
         return Some((0, 0, 0, 0, step, newest, name.chars().count()));
     }
-    let canon = item.canonical.to_lowercase();
+    let canon = if item.canonical.is_empty() && item.label.is_some() { &item.surface } else { &item.canonical }.to_lowercase();
     let extra = format!("{} {}", item.place, item.what).to_lowercase();
     let mut ranks = Vec::new();
     for w in words {

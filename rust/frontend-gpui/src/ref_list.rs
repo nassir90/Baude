@@ -246,7 +246,12 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         l.pick = pick;
         l.refresh = false;
         l.typed = Some(q);
-        l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
+        // (names that came leave the list where it's been scrolled to)
+        if !same_query {
+            l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
+        } else if l.moved {
+            l.scroll.scroll_to_item(pick, ScrollStrategy::Nearest);
+        }
     }
 }
 
@@ -328,7 +333,9 @@ pub fn keys<H: AtHost>(el: gpui::Stateful<gpui::Div>, input: &Entity<InputState>
 
 /// The @ list over the box, its left on the @'s.
 pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>) -> Option<AnyElement> {
-    let l = this.at_list_ref().filter(|l| !l.shown.is_empty())?;
+    // (nothing of the name yet, with more to come: the foot and its dots, for a word and not a sentence)
+    let coming = |l: &AtList| l.mark == '@' && this.names_loading() && l.typed.as_deref().is_some_and(|q| !q.trim().contains(' '));
+    let l = this.at_list_ref().filter(|l| !l.shown.is_empty() || coming(l))?;
     let spot = input.read(cx).bounds_for_offset(l.at)?;
     let input = input.clone();
     let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());

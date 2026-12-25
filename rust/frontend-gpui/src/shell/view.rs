@@ -1,5 +1,5 @@
 //! The window drawn: the header bar, the sessions sidebar, the chat (transcript, composer, status line) and the side
-//! panel, in the Python app's layout (baudewindow.py, sessionsidebar.py, chatview.py, composerview.py, sidepanel.py)
+//! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
 #[allow(unused_imports)]
@@ -20,6 +20,7 @@ use gpui::{
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
@@ -42,7 +43,7 @@ pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)>
     })
 }
 
-/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
+/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
@@ -64,7 +65,7 @@ impl gpui::Render for SidebarDragGhost {
 
 impl Shell {
     /// Where the chat's room starts from the window's left: past the left bar, or, the bar shut, its 8 px gutter (as
-    /// the right edge's with the panel shut: BaudeInternal#702); none in the quad.
+    /// the right edge's with the panel shut: BaudeInternal#702); none with panes open.
     pub(super) fn left_edge(&self) -> f32 {
         if self.sidebar {
             self.sidebar_width
@@ -166,13 +167,11 @@ impl Shell {
         if frontend_gpui::signal_ui::dismiss_popover(self) {
             return true;
         }
-        if self.sel_menu.take().is_some() || self.link_menu.take().is_some()
-            || self.row_menu_open.take().is_some() || self.group_menu.take().is_some()
-        {
+        if self.row_menu_open.take_if(|m| m.over(window.window_handle())).is_some() {
             return true;
         }
         if self.lightbox_over(window) {
-            self.lightbox_close(window, cx);
+            self.escape_viewer(window, cx);
             return true;
         }
         if self.menu.take().is_some() || std::mem::take(&mut self.voice.menu)
@@ -191,21 +190,28 @@ impl Shell {
         {
             return true;
         }
+        if self.escape_chat(modifiers, window, cx) {
+            return true;
+        }
+        if modifiers == gpui::Modifiers::default() && self.chat_busy() && !self.read_only().0
+            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+        {
+            self.stop_turn(cx);
+            return true;
+        }
+        false
+    }
+
+    /// Escape in the active chat, whichever window it's in: its selection let go of, its find closed, else what's being
+    /// dictated into its box.
+    pub(super) fn escape_chat(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
         if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
         } else if self.find.is_some() {
             self.find_close(cx);
-        } else if modifiers != gpui::Modifiers::default() {
-            return false;
-        } else if self.escape_dictation(window, cx) {
-            return true;
-        } else if self.chat_busy() && !self.read_only().0
-            && gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
-        {
-            self.stop_turn(cx);
         } else {
-            return false;
+            return modifiers == gpui::Modifiers::default() && self.escape_dictation(window, cx);
         }
         true
     }
@@ -220,6 +226,7 @@ impl Render for Shell {
         }
         // A worker can invalidate several windows between network refreshes.
         super::md_links::set_base(self.link_base());
+        frontend_gpui::link_pills::set_place(self.pull_place());
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
@@ -282,12 +289,19 @@ impl Render for Shell {
             }
             self.area_ready(path, window, cx);
         }
-        // (the lightbox scene: the newest picture opened large, as a click on it would)
-        if self.scene_lightbox
-            && let Some(last) = self.pictures().pop()
-        {
-            self.scene_lightbox = false;
-            self.open_picture(&last, None, window, cx);
+        // (the lightbox scene: the newest picture opened large, as a click on it would; lightbox:ZOOM, the oldest, zoomed
+        // so far once it's open)
+        if self.scene_lightbox.is_some() && !self.shown.is_empty() {
+            let mut all = self.pictures();
+            let zoom = self.scene_lightbox.filter(|z| *z > 0.);
+            if !all.is_empty() {
+                self.scene_lightbox = None;
+                let me = if zoom.is_some() { all.swap_remove(0) } else { all.swap_remove(all.len() - 1) };
+                self.open_picture(&me, None, window, cx);
+                if let Some(zoom) = zoom {
+                    self.lightbox_zoom(zoom, None, window, cx);
+                }
+            }
         }
         #[cfg(feature = "snapshot")]
         self.scene_linked(window, cx);
@@ -481,9 +495,9 @@ impl Render for Shell {
                 eprintln!("Quad: {e}");
             }
         }
-        // (a restart's chat wells split in again, as their chats come)
+        // (a restart's panes opened again, as their chats and hosts come)
         if self.restoring.is_some() {
-            self.restore_wells(window, cx);
+            self.restore_panes(window, cx);
         }
         // (split-main:VIEW:SIDE, a chat pane's chat after: split-main:chat:right:CHAT; waits for the chat to be listed)
         if let Some(spec) = self.split_scene.clone().filter(|_| self.frame.local.is_some()) {
@@ -492,13 +506,17 @@ impl Render for Shell {
             let chat = (view == "chat").then(|| self.chat_named(named).ok()).flatten();
             if view != "chat" || chat.is_some() {
                 self.split_scene = None;
-                if let Err(e) = self.split_pane("chat", view, side, chat, window, cx) {
+                if let Err(e) = self.split_pane("chat", view, side, chat, true, window, cx) {
                     eprintln!("split-main: {e}");
                 }
             }
         }
+        if !self.tool_scenes.is_empty() && self.frame.local.is_some() && self.network.read(|app| app.hosts.remotes.values().any(|r| !r.chats.is_empty())) {
+            let calls = std::mem::take(&mut self.tool_scenes);
+            self.meta_tools_run(calls, cx);
+        }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
-        let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
+        let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
@@ -531,7 +549,7 @@ impl Render for Shell {
         }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width) - self.left_edge() - 8.;
-        let panel = if self.quad.is_some(){None}else{self.side_panel_column(split, &skin, metrics, window, cx)};
+        let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
         // (the databases scene's ask, once its cards are in)
@@ -574,11 +592,11 @@ impl Render for Shell {
         // (a sidebar the window's whole height (the skin's): beside the bar and what's under it, not under the bar)
         let full = self.sidebar_full(&skin);
         let (sidebar, beside) = if full { (None, sidebar) } else { (sidebar, None) };
-        let workspace=if self.quad.is_some(){
-            self.quad_view(chat.into_any_element(),window,cx)
-        }else{
-            div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(chat).children(panel).into_any_element()
+        let main = match self.quad {
+            Some(_) => self.quad_view(chat.into_any_element(), window, cx),
+            None => chat.into_any_element(),
         };
+        let workspace = div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(main).children(panel);
         Self::panel_frame_listeners(div(), cx)
             // (the root tracked: what has the focus is under it, or it's given back (focus_drawn))
             .track_focus(&self.root_focus)
@@ -650,9 +668,7 @@ impl Render for Shell {
             .children(kube)
             .children(databases)
             .children(self.lightbox_view(false, window, cx))
-            .children(self.row_menu_view(cx))
-            .children(self.link_menu_view(cx))
-            .children(self.sel_menu_view(cx))
+            .children(self.row_menu_view(window))
             .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
@@ -709,7 +725,7 @@ impl Render for Shell {
                 super::side_panel::signal::enter(cx.entity_id());
                 this.press_began(window, cx);
             }))
-            .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.press_ended(window, cx)))
+            .child(Self::hears_presses_end(cx.entity().downgrade()))
             .capture_action(cx.listener(|this, _: &gpui_kit::actions::Cancel, _, cx| {
                 if this.escape_spent {
                     cx.stop_propagation();
@@ -774,6 +790,8 @@ impl Render for Shell {
                     && !this.area.overlays.is_empty()
                 {
                     this.press_main(cx);
+                } else if ev.keystroke.key == "enter" && !ev.is_held && !ev.keystroke.modifiers.modified() {
+                    this.press_default(window, cx);
                 }
             }))
             // (gpui-kit's dialogs over it: a Markdown file shown rendered (markdown_file), drawn with the rest)
@@ -858,8 +876,8 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                         anchored()
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
-                            // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
-                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().child(menu)),
+                            // (over the scene: what's under it isn't the scene's to pick)
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -895,8 +913,8 @@ fn tail() -> impl IntoElement {
 }
 
 impl Shell {
-    /// What the window shows, told to the theme's scene (themescene.py's Backdrop.look, BaudeWindow.scene_shot and
-    /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
+    /// What the window shows, told to the theme's
+    /// scene: the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
@@ -997,16 +1015,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
     // Release cancels the timer. Check the pointer against the button itself because GPUI suppresses hover while pressed.
     fn begin_host_press(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.host_held = false;
-        if self.menu == Some(Menu::Host) { return; }
         let key = self.host_for_new();
         self.host_press = Some(cx.spawn_in(window, async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                let inside = window.is_window_active() && this.host_button_bounds.get()
+                let inside = (window.is_window_active() || frontend_gpui::snapshot::hidden(true)) && this.host_button_bounds.get()
                     .is_some_and(|b| b.contains(&window.mouse_position()));
                 if (inside || this.scene_host_hold) && this.sidebar && key == this.host_for_new() {
-                    this.host_held = true;
+                    this.menu = None;
                     this.show_host_actions(at, window, cx);
                 }
             });
@@ -1014,15 +1030,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     fn show_host_actions(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::menu::{PopupMenu, PopupMenuItem};
+        use gpui_kit::menu::PopupMenuItem;
         if self.menu == Some(Menu::Host) { return; }
         self.menu = None;
         self.host_list_closed(window, cx);
         let sample = self.scene_host_hold;
         let (shell, network, key, runtime) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new(), self.runtime.clone());
-        let before = window.focused(cx);
-        let popup = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = match before { Some(f) => menu.action_context(f), None => menu };
+        let on = self.host_button_bounds.get();
+        self.show_popup(at, on, window, cx, move |menu, _, _| {
             let other = if sample { Some((String::new(), false, "Studio".to_owned())) } else { key.clone().and_then(|key| {
                 network.read(|app| app.hosts.remotes.get(&key).filter(|r| !r.is_local()).map(|r| (key.clone(), r.deactivated, r.label().unwrap_or(&r.key).to_owned())))
             }) };
@@ -1050,7 +1065,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let _ = shell.update(cx, |this, cx| this.ask_add_host(window, cx));
             }))
         });
-        self.show_popup(popup, at, window, cx);
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -1075,8 +1089,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The chat's model as the header shows it: its own, the draft's choice, else its host's default.
-    /// A new chat's mode, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
-    /// The health light's list opened: an OOM kill's report shown, so its host lets it go (healthlight.fill).
+    /// A new chat's mode, not the last one's: Codex's manual, else auto.
+    /// The health light's list opened: an OOM kill's report shown, so its host lets it go.
     fn health_seen(&mut self, _cx: &mut Context<Self>) {
         use client_core::wire::types::HealthItemKind;
         let oom = self.frame.local_health.as_ref().is_some_and(|(_, h)| h.items.iter().any(|i| i.kind == HealthItemKind::Oom));
@@ -1112,9 +1126,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
-    /// "sidebar": {"height": "full"}, while the sidebar's shown (not in the quad).
+    /// "sidebar": {"height": "full"}, while the sidebar's shown.
     pub(super) fn sidebar_full(&self, skin: &Skin) -> bool {
-        skin.look.sidebar_full && self.sidebar && self.quad.is_none()
+        skin.look.sidebar_full && self.sidebar
     }
 
     fn header(
@@ -1126,13 +1140,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
-        // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
+        // (over a scene the skin's header ink, else the package's)
         let header_ink = skin.header_ink().filter(|_| skin.scened()).or(header_css.color.map(hsla));
         let ink = header_ink.unwrap_or(theme.foreground);
         let title = if self.aside == Some(super::Aside::Meta) {
             say("meta_settings.title", &[])
         } else {
-            self.current().map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+            self.current().or_else(|| self.chat_was()).map(desktop::chat_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
         };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
@@ -1143,11 +1157,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model_value = &options.model;
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
-        let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
+        let selected = choice
+            .and_then(|c| self.frame.models.with_digest(&c.source, c.digest.as_deref()))
+            .or_else(|| self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref())));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
-            .or_else(|| model_value.clone())
+            .or_else(|| model_value.as_deref().map(|value| self.frame.models.name(value)))
             .unwrap_or_default();
+        // (what it's called where it runs, only on its button's hover)
+        let model_slug = selected.map(|m| m.slug().to_owned()).or_else(|| model_value.as_deref().map(|v| client_core::models::slug(v).to_owned())).filter(|slug| !slug.is_empty());
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
@@ -1361,7 +1379,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (in the bar's ink, as GTK's: the icon says something's wrong, not a colour)
                             ink_of(&health_look),
                         ))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .opens_on_press(self.menu == Some(Menu::Health), cx.listener(|this, _, _, cx| {
                             this.toggle_menu(Menu::Health, cx);
                             if this.menu == Some(Menu::Health) {
                                 this.opened_health = this.frame.local_health.clone();
@@ -1407,7 +1425,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     wear("provider", &provider_look, false,
                         dropdown("provider-button", &provider_look, picker.face(), enabled)
                             .tooltip(say(tip, &[]))
-                            .when(enabled, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                            .when(enabled, |b| b.cursor_pointer().opens_on_press(self.menu == Some(Menu::Provider), cx.listener(|this, _, _, cx| {
                                 this.toggle_menu(Menu::Provider, cx)
                             })))),
                     menu_for(Menu::Provider),
@@ -1423,7 +1441,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         dropdown("account-button", &account_look, label, true)
                             .tooltip(say("subscriptions.account_tip", &[]))
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Account, cx))),
+                            .opens_on_press(self.menu == Some(Menu::Account), cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Account, cx))),
                     ),
                     menu_for(Menu::Account),
                 ))
@@ -1434,7 +1452,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     &model_look,
                     false,
                     label_button("model-button")
-                        .tooltip(say("common.model", &[]))
+                        .tooltip(model_slug.unwrap_or_else(|| say("common.model", &[])))
                         .child(
                             row()
                                 .gap(px(6.))
@@ -1448,7 +1466,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     ink_of(&model_look),
                                 )),
                         )
-                        .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+                        .cursor_pointer().opens_on_press(self.menu == Some(Menu::Model), cx.listener(|this, _, window, cx| {
                             this.toggle_menu(Menu::Model, cx);
                             if this.menu == Some(Menu::Model) {
                                 this.model_search.update(cx, |input, cx| {
@@ -1475,7 +1493,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         has_efforts,
                     )
                     .tooltip(say("chat_header.effort_tip", &[]))
-                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    .cursor_pointer().opens_on_press(self.menu == Some(Menu::Effort), cx.listener(move |this, _, _, cx| {
                         if has_efforts {
                             this.toggle_menu(Menu::Effort, cx)
                         }
@@ -1490,7 +1508,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     false,
                     dropdown("mode-button", &mode_look, mode_label, true)
                         .tooltip(say("chat_header.mode_tip", &[]))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
+                        .opens_on_press(self.menu == Some(Menu::Mode), cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
                 ),
                 menu_for(Menu::Mode),
             ))
@@ -1523,7 +1541,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (GTK's open-menu icon at its 16 px: Lucide's was drawn smaller)
                             tinted("adwaita/open-menu-symbolic.svg", ink_of(&menu_look)),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
+                        .opens_on_press(self.menu == Some(Menu::Main), cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
                 ),
                 menu_for(Menu::Main),
             ));
@@ -1582,7 +1600,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     fn aside_page(&mut self, aside: super::Aside, skin: &Rc<Skin>, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the theme's glass, the full-width
-        // setting): shareddocs.SharedPage)
+        // setting))
         if aside == super::Aside::Shared
             && let Some(pane) = self.shared.clone()
         {
@@ -1616,7 +1634,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         )
     }
 
-    /// A group's heading (markdownview.group_header): its name small, bold and faint (the window's folder's in the
+    /// A group's heading: its name small, bold and faint (the window's folder's in the
     /// accent), an arrow beside it that folds it, shown while the pointer's near or while it's folded; its + at the end
     /// starts a chat in its folder, on its host.
     #[allow(clippy::too_many_arguments)]
@@ -1731,16 +1749,17 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let look = &skin.look;
         let dressed = look.dressed();
         let dim = theme.muted_foreground;
-        // (by its name; one kept that isn't reached, by the name it had (sidebarmenu.new_hosts))
+        // (by its name; one kept that isn't reached, by the name it had)
         let new_key = self.host_for_new();
         let host = if self.scene_host_hold { "Studio".to_owned() } else { new_key
             .as_ref()
             .and_then(|key| self.frame.new_hosts.iter().find(|h| &h.remote == key))
             .map(|h| h.name.clone())
-            .or_else(|| self.kept_host().filter(|(k, _)| Some(k) == new_key.as_ref()).map(|(_, name)| name))
+            // (one not reached now, by its name still)
+            .or_else(|| new_key.as_ref().filter(|k| self.frame.local.as_ref() != Some(k)).map(|k| self.new_host_name(k)))
             .unwrap_or_else(|| say("senders.local", &[])) };
-        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen
-        // (sidebarmenu.show_host_state), quietly)
+        // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
+        // quietly)
         let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
             let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
             self.network.read(|app| desktop::host_state(app, &key, &name))
@@ -1757,7 +1776,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // IceWM's raised buttons, New session, the first box's, its Start button with its picture), else libadwaita's
         // flat rows)
         let nav_path = |first: bool, current: bool| {
-            // (GTK's: flat buttons, as pickers.sidebar_action made them, so a package's selectors match as they did there)
+            // (GTK's: flat buttons, so a package's selectors match)
             let classes: &'static [&'static str] = if current { &["flat", "sidebar-action", "current"] } else { &["flat", "sidebar-action"] };
             [
                 FRAME,
@@ -1814,7 +1833,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
+                    .opens_on_press(self.menu == Some(Menu::Hosts), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Hosts),
             ))
             .child(hang(
@@ -1833,7 +1852,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             })
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
+                    .opens_on_press(self.menu == Some(Menu::Groups), cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.list_opened(&say("sidebar.search_groups", &[]), window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
@@ -1878,15 +1897,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                     this.host_press = None;
                                     this.show_host_actions(ev.position, window, cx);
                                 }))
-                                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                                    this.begin_host_press(ev.position, window, cx);
-                                }))
                                 .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
                                 .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.host_press = None))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if std::mem::take(&mut this.host_held) { return; }
+                                .opens_on_press(self.menu == Some(Menu::Host), cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
                                     this.toggle_menu(Menu::Host, cx);
-                                    if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) }
+                                    if this.menu == Some(Menu::Host) {
+                                        this.host_list_opened(window, cx);
+                                        // (held where it is, its actions in its list's place; dragged off, an item of the list)
+                                        if matches!(ev, gpui::ClickEvent::Mouse(_)) { this.begin_host_press(window.mouse_position(), window, cx); }
+                                    }
                                     else { this.host_list_closed(window, cx) }
                                 })))
                         },
@@ -2007,7 +2026,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.deactivated).map(|(k, _)| k.clone()).collect());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key) && !searching;
-            // (the Bots have no heading of their own, as GTK's and the Python sidebar's: their pictures say it)
+            // (the Bots have no heading of their own: their pictures say it)
             if !group.bots {
                 rows = rows.child(self.group_heading(group, folded, first_header, dressed, folder_ink, metrics, skin, cx));
                 first_header = false;
@@ -2015,7 +2034,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             if folded && !group.bots {
                 continue;
             }
-            // (a skin's cards: each top-level chat and the sub-chats under it one card (themeskin's card-top … card-bottom),
+            // (a skin's cards: each top-level chat and the sub-chats under it one card (card-top … card-bottom),
             // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
             let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
             // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
@@ -2056,7 +2075,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         None => super::prefs_kit::avatar(&title, size),
                     }
                 };
-                // (its line: Title ··· [cloud] [zzz] [dot], pickers.row_line's; a Bot's picture and name in its place)
+                // (its line: Title ··· [cloud] [zzz] [dot]; a Bot's picture and name in its place)
                 let mut line = row()
                     .flex_1()
                     .min_w_0()
@@ -2077,7 +2096,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let line = line
                     .child(
-                        // (cut where it's too long, faded out there, never "…": pickers.FadeLabel)
+                        // (cut where it's too long, faded out there, never "…")
                         div()
                             .flex_1()
                             .min_w_0()
@@ -2100,7 +2119,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
                                 el.when_some(label.color, |el, color| el.text_color(hsla(color)))
                             })
-                            // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
+                            // (what's searched for shaded in its name, found.match's tint)
                             .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
                     .when(chat_row.dead && !off_hosts.contains(&chat.host), |el| {
@@ -2123,7 +2142,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
                         )
                     })
-                    // (answers held for it (P314-1): a small "held" tag, dim, as the Python list's)
+                    // (answers held for it (P314-1): a small "held" tag, dim)
                     .when(client_core::held::has_held(&chat_row.chat) || (!self.scene_held.is_empty() && self.view.selected_chat.as_ref() == Some(chat)), |el| {
                         el.child(
                             div()
@@ -2150,7 +2169,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     .children(dot.map(|(colour, tip)| {
                         let colour = if chat_row.asleep { dim } else { colour };
-                        // (a working chat's pulsing, as Python's StatusDot: a view of its own, so its frames draw it
+                        // (a working chat's pulsing: a view of its own, so its frames draw it
                         // alone, not the window)
                         let pulsing = chat_row.dot == Dot::Working && !chat_row.asleep;
                         let drawn: AnyElement = if pulsing {
@@ -2212,7 +2231,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| {
                             this.drop_chats(drag, &target, &name, &ancestors, cx);
                         })))
-                    // (its menu, Python's whole: client_core::row_menu)
+                    // (its menu: client_core::row_menu)
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -2359,14 +2378,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             row().w_full().h(px(metrics.bar)).flex_shrink_0().items_center().child(start)
         });
         let host_note = host_note.map(|said| {
-            row()
-                .mx(px(14.))
-                .mt(px(4.))
-                .gap(px(6.))
-                .text_size(px(metrics.caption))
-                .text_color(dim)
-                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
-                .child(div().min_w_0().flex_1().child(said))
+            frontend_gpui::host_list::away_note(said, metrics.caption, &theme).mx(px(14.)).mt(px(4.))
         });
         ground
             .children(start)
@@ -2406,7 +2418,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
-                // (healthlight.fill: this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
+                // (this machine's host's health, what's wrong elsewhere (or, nothing, how each host's
                 // link is), the memory line, then Recent: the notices shown lately, each with its button still working)
                 let look = super::prefs_kit::Look::of(cx);
                 let row_of = |icon: &str, title: String, sub: Option<String>| {
@@ -2500,7 +2512,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 };
                 let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
                     match menu {
-                        Menu::Host => this.pick_new_host(key),
+                        Menu::Host => this.pick_new_host(key, cx),
                         Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
                         _ => {
                             desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive);
@@ -2513,11 +2525,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     this.refresh(cx);
                 });
                 entries = if menu == Menu::Groups {
-                    // (a group right-clicked: Rename Group…, Delete Group (sessionsidebar.group_menu))
-                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, _: &mut Window, cx: &mut Context<Shell>| {
-                        this.group_menu_at(key, at, cx);
+                    // (a group right-clicked: Rename Group…, Delete Group)
+                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, on, window: &mut Window, cx: &mut Context<Shell>| {
+                        this.group_menu_at(key, at, on, window, cx);
                     });
-                    entries.child(self.host_list_menu("groups", items, &picked, true, on_pick, on_menu, cx)).children(self.group_menu_view(cx))
+                    entries.child(self.host_list_menu("groups", items, &picked, true, on_pick, on_menu, cx))
                 } else {
                     entries.child(self.host_list(match menu { Menu::Host => "new-host", Menu::Hosts => "hosts", _ => "groups" }, items, &picked, menu != Menu::Host, on_pick, cx))
                 };
@@ -2555,7 +2567,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             )),
                         );
                     }
-                    // (and New Group…, no chat moved to it: sessionsidebar's ask_new_group(None))
+                    // (and New Group…, no chat moved to it)
                     entries = entries.child(
                         menu_button("groups-new", format!("{}…", say("sidebar.new_group_ellipsis", &[])), false)
                             .cursor_pointer()
@@ -2619,6 +2631,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
                         let picked = self.frame.models.find(picked_model.as_deref()).map(|c| {
                             let value = c.value.clone();
+                            // (run on another host: its copy there, not its namesake here)
+                            let there = self.provider_picker().and_then(|p| {
+                                let run = &p.choices[p.picked];
+                                self.frame.models.key_with(&run.source, run.digest.as_deref())
+                            });
+                            if let Some(key) = there { return key; }
                             match &host {
                                 Some(host) => self.network.read(|app| self.frame.models.key_on(app, host, &value)),
                                 None => c.key.clone(),
@@ -2680,9 +2698,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         frontend_gpui::menu_ui::panel("menu", width, cx)
             .when(matches!(menu, Menu::Host | Menu::Hosts | Menu::Groups), |el| el.p(px(6.)))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                // (a group's own menu, over the Groups list it came from: a click there's its alone)
+                if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
+                    return;
+                }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
-                // (a group's own menu shut with the Groups list it came from)
-                this.group_menu = None;
                 // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
                 if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
                     this.area.drop = None;
@@ -2760,14 +2780,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
-        // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
+        // (the transcript's column as Adw.Clamp sizes one: its maximum, narrowing as the inside does)
         let mut metrics = metrics;
         let left = self.left_edge();
         let right = match self.panel_width_now() {
             w if w > 0. => w,
             _ => 8.,
         };
-        let room = self.quad.as_ref().map(|q|q.chat_width(window)).unwrap_or_else(||f32::from(window.viewport_size().width) - left - right - 2.);
+        let room = self.quad.as_ref().map(|q| q.chat_width(self.drawing_well, window)).unwrap_or_else(||f32::from(window.viewport_size().width) - left - right - 2.);
         // (Settings → Full-width text: the chat's column as wide as the window, not at most gap.chat-max)
         metrics.chat_max = if self.area.settings.full_width() {
             room.max(200.)
@@ -2820,11 +2840,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         queued.extend(self.scene_queued.iter().cloned());
         // (and what its host holds for it, over them: held answers, P314-1)
         let held = Rc::new(self.held_shown());
+        let unanswered_at = |id: &str| queued_chat.as_ref().and_then(|c| self.unanswered_by(&c.host, id));
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
-            .chain(said.iter().map(|m| (m.id.clone(), m.text.clone())))
-            .chain(queued.iter().map(|t| (t.id.clone(), t.text.clone())))
+            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_deref().unwrap_or_default()))))
+            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).unwrap_or_default()))))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
         // or go, its height no longer theirs)
@@ -2838,6 +2859,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
             }
         }
+        // (what's said under those queued that their host hasn't confirmed it has)
+        let unanswered: std::collections::BTreeMap<String, String> =
+            queued.iter().filter_map(|t| Some((t.id.clone(), unanswered_at(&t.id)?))).collect();
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
         // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz; the
@@ -2853,11 +2877,18 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let waiting = chat.as_ref().filter(|_| !queued.is_empty() || !held.is_empty());
                 if said.is_empty() && waiting.is_none() { return None; }
                 let mut tail = column().w_full();
-                for (i, block) in said.iter().flat_map(|m| &m.blocks).enumerate() {
-                    tail = tail.child(transcript_item(&skin, block, n.saturating_sub(1), SAID_KEYS + i, &disclosed, &asks, &entity, item_metrics, dark, window, cx));
+                let mut i = 0;
+                for m in said.iter() {
+                    for block in &m.blocks {
+                        tail = tail.child(transcript_item(&skin, block, n.saturating_sub(1), SAID_KEYS + i, &disclosed, &asks, &entity, item_metrics, dark, window, cx));
+                        i += 1;
+                    }
+                    if let Some(why) = &m.unanswered {
+                        tail = tail.child(unanswered_row(why, item_metrics.chat_h, chat_max, cx));
+                    }
                 }
                 if let Some(chat) = waiting {
-                    tail = tail.child(queued_turns(chat, &held, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx));
+                    tail = tail.child(queued_turns(chat, &held, &queued, &unanswered, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx));
                 }
                 Some(tail.into_any_element())
             })
@@ -2917,7 +2948,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 });
             });
         }
-        let link_base = self.link_base();
+        let (link_base, pull_place) = (self.link_base(), self.pull_place());
         // (the reply still being written: the last block, while its agent works)
         let writing = self.current().is_some_and(|c| c.state == Some(SessionState::Working)).then(|| shown.len().saturating_sub(1));
         let place = client_core::linked_media::Place::picked(self.area.settings.rest.get("linked_media").and_then(serde_json::Value::as_str));
@@ -2927,6 +2958,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // Each tiled transcript is laid out after the shell has traded
             // its active well back. Use the folder captured for this list.
             super::md_links::set_base(link_base.clone());
+            frontend_gpui::link_pills::set_place(pull_place.clone());
             super::linked_media::enter(writing, place);
             let last = index + 1 == shown.len();
             let with_tail = |item: AnyElement, window: &mut Window, cx: &mut App| {
@@ -2952,7 +2984,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
-                // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
+                // bubble against the chat's right edge as every other's)
                 // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
                 let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
                 let button = div()
@@ -3015,7 +3047,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
         let border = theme.border;
         let glass = skin.look.glass.filter(|_| skin.scened());
-        // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
+        // (while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.blocks.is_empty();
         // (a skin without gutters: the chat no inset card, no edge or corners)
@@ -3102,6 +3134,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             }
             None => Vec::new(),
         };
+        let chat_line = self.chat_line();
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -3132,7 +3165,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
-                } else if exhausted || self.attach_failed() {
+                } else if exhausted || chat_line.as_ref().is_some_and(|l| l.no_send()) {
                     // Keep the draft editable while sending is unavailable.
                     el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
@@ -3264,8 +3297,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         self.tick_dots(shown, cx);
         let dots = dots_row(shown, cx);
         let mut details = self.mode_notices();
-        if let Some(error) = self.chat_open_error().map(ToString::to_string).or_else(|| self.failure.clone()) {
-            details.insert(0, (error, true));
+        if let Some(error) = self.unread().or_else(|| self.failure.clone()) {
+            // (a start on the host picked that failed: said quietly, as a host's state is)
+            details.insert(0, (error, !self.pick_failed()));
         }
         let status = row()
             .min_h(px(26.))
@@ -3305,22 +3339,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .child(cwd),
                     ),
             )
-            // (the subscription it runs on out (P765, P805): said quietly here, as the status light says it, never a banner
-            // over the chat; what's sent meanwhile waits in its queue on the host; a click opens Subscriptions)
-            .when_some(self.current().and_then(client_core::chat::subscription_out), |el, said| {
-                el.child(
-                    div()
-                        .id("subscription-out")
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
-                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.title", &[])).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(Some("subscriptions"), window, cx)))
-                        .child(said),
-                )
-            })
             // (what runs in the background, the panel a click away: update_tasks_indicator)
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),
@@ -3353,7 +3371,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(client_core::chat::cost_text(cost, model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty() && !saying;
-        let unplaced = self.unplaced_ask_cards(metrics, cx);
+        let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
             .children(self.find_bar(cx))
@@ -3411,8 +3429,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .flex_col()
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             // (a passage selected and right-clicked: its menu, Copy and Bookmark… (BaudeInternal#621))
-                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                if this.chat_sel_menu_at(ev.position, cx) {
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                if this.chat_sel_menu_at(ev.position, window, cx) {
                                     cx.stop_propagation();
                                 }
                             }))
@@ -3422,6 +3440,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
                             .child(transcript)
+                            // (after the messages: what they've selected is known once they're painted)
+                            .children(self.keep_sel_ends(window))
                             // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
                             // picture's own menu where it's on one)
                             .context_menu({
@@ -3462,7 +3482,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .px(px(10.))
                     .pt(px(4.))
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
-                    // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
+                    // resumes; a read-only chat's too)
                     // (at the left edge of the transcript's rows, as wide as their column: centred with Full-width text
                     // off, the window's width with it on; this column's own 10 taken off the rows' inset)
                     .when(!end_lines.is_empty() || login_card.is_some(), |c| {
@@ -3480,10 +3500,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (a call going on in another chat: which, a step back to it, and its end (BaudeInternal#667))
                     .children(self.voice_away(cx))
-                    .when(client_core::main_menu::active_elsewhere(self.current()), |c| {
-                        c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground)
-                            .child(say("chat_banner.active_elsewhere", &[])))
-                    })
+                    // (what's in the chat's way from outside it, one thing at a time: chat_line.rs)
+                    .children(chat_line.map(|line| self.chat_line_row(line, metrics.caption, cx)))
                     // A host may be holding work from another member. Keep the
                     // reason visible across reconnects and alongside other errors.
                     .when_some(self.current().and_then(|chat| chat.delivery_hold.clone()), |c, why| {
@@ -3492,8 +3510,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        // (the conversation more than its model's window holds: said over the box, in plain grey:
-                        // chatparts.Exhausted)
+                        // (the conversation more than its model's window holds: said over the box, in plain grey)
                         c.when(exhausted, |c| {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
@@ -3635,7 +3652,7 @@ fn menu_button(
         .when(selected, |button| button.selected(true))
 }
 
-/// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face, GTK's sender_face), only when that
+/// The picture by a message from or to another chat, only when that
 /// chat's a Bot (owner, 2026-12-14: "ONLY BOTS GET ICONS"): 18 px round, its picture as the left bar has it, its initials
 /// till that's loaded, set into the page with the left bar's inset shade. Any other chat: none.
 pub(super) fn sender_face(
@@ -3772,8 +3789,8 @@ pub(super) fn transcript_item(
     transcript_item_beside(skin, item, index, key, disclosed, asks, shell, metrics, dark, None, window, cx)
 }
 
-/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its ⟳: pre-Sayonara's
-/// UserTurn), the bubble against the chat's right edge as every other's.
+/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its
+/// ⟳), the bubble against the chat's right edge as every other's.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item_beside(
     skin: &Skin,
@@ -3792,6 +3809,15 @@ pub(super) fn transcript_item_beside(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    // (what your messages, another chat's and an answer's are filled with: the bubble their text's in)
+    let bubble = skin.css(&[FRAME, INSIDE, Node::new("box", &["user-bubble"])]);
+    let sent = theme.foreground.opacity(0.08);
+    let mine = theme.primary.opacity(0.15);
+    let over = match item {
+        ChatBlock::User(text) if client_core::sender::said_by(text).is_some() => Some(sent),
+        ChatBlock::User(_) | ChatBlock::InboxReply(_) => Some(bubble.background_color.map_or(mine, frontend_gpui::skin::hsla)),
+        _ => None,
+    };
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
         let mono = theme.mono_font_family.clone();
         let dim = theme.muted_foreground;
@@ -3803,7 +3829,8 @@ pub(super) fn transcript_item_beside(
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
-            .style(TextViewStyle::default().code_block(refinement))
+            .links_from(super::md_links::find_in_chat).picture_lines(true)
+            .style(TextViewStyle::default().code_block(refinement).over(over))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
@@ -3887,8 +3914,7 @@ pub(super) fn transcript_item_beside(
                 bubble, &format!("sender:{key}"), said.trim(), &cards, window, cx,
             ))
         }
-        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours:
-        // composerview.start_prompt_view)
+        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours)
         ChatBlock::StartPrompt(text) => div()
             .flex()
             .flex_col()
@@ -3901,10 +3927,10 @@ pub(super) fn transcript_item_beside(
                 div()
                     .max_w(relative(0.86))
                     .rounded(px(metrics.bubble))
-                    .bg(theme.primary.opacity(0.15))
+                    .bg(mine)
                     .px(px(12.))
                     .py(px(8.)),
-                &skin.css(&[FRAME, INSIDE, Node::new("box", &["user-bubble"])]),
+                &bubble,
             )
             .child(markdown("user", text, window, cx)),
         ),
@@ -3927,7 +3953,7 @@ pub(super) fn transcript_item_beside(
                     let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
                         markdown_as((id, key).into(), md, window, cx).into_any_element()
                     };
-                    super::side_panel::signal::reply(piece, key, shell, metrics, &draw, window, cx)
+                    super::side_panel::signal::reply(piece, key, shell, metrics, None, &draw, window, cx)
                         .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
                 },
                 cx,
@@ -3935,7 +3961,7 @@ pub(super) fn transcript_item_beside(
             if let Some(pieces) = pieces {
                 column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
             } else {
-                match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
+                match super::side_panel::signal::reply(text, key, shell, metrics, None, &draw, window, cx) {
                     Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
                     None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
                 }
@@ -3946,7 +3972,7 @@ pub(super) fn transcript_item_beside(
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
-        // (where Claude Code compacted the conversation, chatparts.CompactMark: a quiet line between two rules saying
+        // (where Claude Code compacted the conversation: a quiet line between two rules saying
         // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
         ChatBlock::Compaction(compaction) => {
             use client_core::history::CompactState;
@@ -3976,7 +4002,7 @@ pub(super) fn transcript_item_beside(
                 )
                 .child(rule());
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
-            let key = format!("compaction:{:x}", frontend_gpui::ui::hash(summary.as_deref().unwrap_or("")));
+            let key = super::copied_text::compaction_key(compaction);
             column().child(column()
                 .id(("compact", index))
                 .w_full()
@@ -4002,7 +4028,7 @@ pub(super) fn transcript_item_beside(
                     ))
                 }))
         }
-        // (a background task's ending: one quiet line, chatparts.task_note_line; red if it failed)
+        // (a background task's ending: one quiet line; red if it failed)
         ChatBlock::TaskNote(note) => div()
             .text_size(px(metrics.body * 0.85))
             .opacity(0.6)
@@ -4020,8 +4046,7 @@ pub(super) fn transcript_item_beside(
         }
         ChatBlock::Note(note) => {
             let git = note.git.clone();
-            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:
-            // windowdrafts' untrusted_note)
+            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead)
             let trust = note.trust.clone();
             let host = cards.asks.chat.as_ref().map(|c| c.host.clone()).unwrap_or_default();
             let trusted = trust.as_ref().and_then(|t| cards.asks.trusted.get(&super::tool_cards::trust_key(&host, &t.folder)).copied());
@@ -4073,7 +4098,7 @@ pub(super) fn transcript_item_beside(
             title.clone(),
             None,
             true,
-            format!("fold:{:x}", frontend_gpui::ui::hash(&format!("{title}\n{text}"))),
+            super::copied_text::fold_key(title, text),
             text,
             disclosed,
             shell,
@@ -4083,9 +4108,9 @@ pub(super) fn transcript_item_beside(
             window,
             cx,
         )),
-        // (a run of calls folded into a line, toolcards.ToolGroup)
+        // (a run of calls folded into a line)
         ChatBlock::Tools(run) => column().child(super::tool_cards::run_view(run, &cards, window, cx)),
-        // (an Inbox answer as its asker's told it, inboxreply: a card at the right as your messages are)
+        // (an Inbox answer as its asker's told it: a card at the right as your messages are)
         ChatBlock::InboxReply(reply) => {
             let dim = theme.muted_foreground;
             // (in the bubble yours are in, dressed as the skin dresses it: .user-bubble.inbox-reply)
@@ -4145,7 +4170,7 @@ pub(super) fn transcript_item_beside(
                             say("inbox_reply.the_ask", &[]),
                             None,
                             false,
-                            format!("the-ask:{:x}", frontend_gpui::ui::hash(&ask)),
+                            super::copied_text::the_ask_key(&ask),
                             &ask,
                             disclosed,
                             shell,
@@ -4180,7 +4205,9 @@ pub(super) fn transcript_item_beside(
         .justify_center()
         .px(px(metrics.chat_h))
         .py(px(metrics.message / 2.))
+        .child(gpui_kit::text::piece_block(Some(index)))
         .child(div().w_full().max_w(px(metrics.chat_max)).text_size(px(metrics.body)).child(item))
+        .child(gpui_kit::text::piece_block(None))
         .into_any_element()
 }
 
@@ -4228,7 +4255,13 @@ fn fold(
 
 
 
-/// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,
+/// What's said under a message its host hasn't confirmed it has, in the chat's column.
+fn unanswered_row(why: &str, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
+    div().w_full().flex().justify_center().px(px(chat_h))
+        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, cx)))
+}
+
+/// The messages queued while the agent works (GTK's chat::queued_turn): under the conversation,
 /// grey, at the right as yours are, their Markdown kept; ✕, ↑ and ⟳ beside one with the pointer on it, round buttons
 /// of one size, level with its last line.
 #[allow(clippy::too_many_arguments)]
@@ -4236,6 +4269,7 @@ fn queued_turns(
     chat: &client_core::state::HostItem,
     held: &[client_core::held::Held],
     turns: &[client_core::wire::types::QueuedMessage],
+    unanswered: &std::collections::BTreeMap<String, String>,
     entity: &gpui::WeakEntity<Shell>,
     m: Metrics,
     chat_max: f32,
@@ -4268,7 +4302,7 @@ fn queued_turns(
     };
     let icon = |path: &'static str| svg().path(path).size(px(12.)).text_color(dim);
     let mut col = column().w_full().pb(px((chat_v - m.message / 2.).max(0.)));
-    // (what its host held for it, over what's queued (chatparts.HeldTurn): grey as a queued one, who it's from at its
+    // (what its host held for it, over what's queued: grey as a queued one, who it's from at its
     // top, ✕ and ↑ beside it with the pointer on it: P314-1, P333-1)
     for h in held {
         let group = SharedString::from(format!("held-{}", h.id));
@@ -4289,7 +4323,7 @@ fn queued_turns(
                         let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
                     }),
             );
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx).links_from(super::md_links::find_in_chat).picture_lines(true);
         let line_row = row()
             .group(group)
             .w_full()
@@ -4352,14 +4386,15 @@ fn queued_turns(
                     this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
                 });
             }));
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx).links_from(super::md_links::find_in_chat).picture_lines(true);
         let line_row = row()
             .group(group)
             .w_full()
             .justify_end()
             .items_end()
             .gap(px(6.))
-            .child(buttons)
+            // (none on one its host hasn't confirmed: they're its host's to do, and it's still being sent)
+            .when(!unanswered.contains_key(&turn.id), |r| r.child(buttons))
             // (held for its subscription, disabled or used up: a muted zzz beside it, as an offline chat's cloud)
             .when(asleep, |el| {
                 el.child(
@@ -4385,6 +4420,9 @@ fn queued_turns(
         col = col.child(
             div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
         );
+        if let Some(why) = unanswered.get(&turn.id) {
+            col = col.child(unanswered_row(why, m.chat_h, chat_max, cx));
+        }
     }
     col.into_any_element()
 }

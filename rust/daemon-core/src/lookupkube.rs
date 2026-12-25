@@ -1,4 +1,4 @@
-//! The Kubernetes and database names in the catalogue, as lookupkube.py reads them: what a folder's manifests and
+//! The Kubernetes and database names in the catalogue: what a folder's manifests and
 //! Helm charts define (`manifest_objects`, `render`), the kubeconfig's contexts and the clusters k3d, kind and
 //! minikube made (`contexts`, `made_as`), the workloads running in local clusters (`running`), and the Postgres and
 //! ArangoDB databases running here, in Docker or a local cluster, with their tables (`db_names`). It reads files and
@@ -907,17 +907,9 @@ fn seconds_since(ts: Option<&str>, now: f64) -> Option<f64> {
     Some((now - when).max(0.0))
 }
 
-/// An age, closer the younger it is: 45s, 3m05s, 42m, 5h07m, 3d.
+/// An age as kubectl writes one; none where there's none.
 pub(crate) fn fmt_age(s: Option<f64>) -> String {
-    let Some(s) = s else { return String::new() };
-    let s = s.max(0.0) as i64;
-    match s {
-        _ if s < 60 => format!("{s}s"),
-        _ if s < 600 => format!("{}m{:02}s", s / 60, s % 60),
-        _ if s < 3600 => format!("{}m", s / 60),
-        _ if s < 86400 => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
-        _ => format!("{}d", s / 86400),
-    }
+    s.map_or_else(String::new, baude_units::age)
 }
 
 /// A workload's state in a few words, whether it's all up, and (a CronJob's) when it last ran.

@@ -165,6 +165,10 @@ pub(crate) struct SessionMeta {
     /// The message uuids taken in from other chats.
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<String>,
+    /// The ids of the queued messages taken out of its queue, the last few: one of them added again late (its head
+    /// never having heard it was queued) stays out. Not `taken`: the phone's Send now takes one out and sends it.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub waits_on: Vec<WaitOn>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
@@ -247,6 +251,12 @@ impl SessionMeta {
 
     pub fn bot_name(&self) -> Option<&str> {
         self.bot.as_ref().map(|b| b.name.as_str())
+    }
+
+    /// Meta (a chat its head runs tools of its own for: start's app_tools) on a local model, which reads and acts
+    /// with its tools, and runs no commands.
+    pub fn local_meta(&self) -> bool {
+        self.app_tools == ["app"] && matches!(crate::sessions::program(self.model.as_deref()), "apple" | "pi")
     }
 }
 
@@ -400,7 +410,7 @@ mod tests {
     }
 
     /// Every chat file this machine's host has kept loads, and saved again says all it said (but fields no host
-    /// reads: Python's "adopted", "follow_ups").
+    /// reads: "adopted", "follow_ups").
     #[test]
     fn kept_chats_load_and_save_all_they_say() {
         let Some(home) = std::env::var_os("HOME") else {

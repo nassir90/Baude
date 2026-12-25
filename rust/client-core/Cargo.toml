@@ -12,6 +12,7 @@ meta-scenes = []
 baude-toolnames.workspace = true
 baude-clears.workspace = true
 baude-plaintext.workspace = true
+baude-units.workspace = true
 # (a paste's HTML: looked at with the parser gpui-kit uses, made Markdown by htmd (owner's pick, 2026-12-13))
 html5ever = "0.27"
 markup5ever_rcdom = "0.3.0"
@@ -73,8 +74,8 @@ ureq = "3"
 # (Oniguruma, built from its bundled source: what it compiles of a grammar takes about a tenth of the memory
 # fancy-regex's does, and it's kept for good once a language has been shown)
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-onig", "parsing"] }
-# (a Python file's code page: the classes and functions around a line, a class's members (codeview.python_context):
-# Python's own grammar, as gpui-kit reads JSON's)
+# (a Python file's code page: the classes and functions around a line, a class's members:
+# tree-sitter's Python grammar, as gpui-kit reads JSON's)
 tree-sitter = "0.25.4"
 tree-sitter-python = "0.23"
 similar = "3"
@@ -87,7 +88,7 @@ objc2 = "0.6"
 security-framework = "3"
 tokio-socks = "0.5"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebsiteDataStore"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSURL", "NSGeometry", "NSArray", "NSUUID", "NSEnumerator", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSURL", "NSGeometry", "NSArray", "NSUUID", "NSEnumerator", "NSProcessInfo", "NSDateFormatter", "NSFormatter", "NSLocale"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder", "NSCursor", "NSWindow", "NSEvent", "NSGraphicsContext", "NSView"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

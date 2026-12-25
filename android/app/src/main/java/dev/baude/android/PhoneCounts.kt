@@ -3,7 +3,7 @@ package dev.baude.android
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** How many times each thing in this app was used or run, and how long it took (baudelib/counters.py, the same): a
+/** How many times each thing in this app was used or run, and how long it took: a
  * row tapped (by the screen it's on and its words' copy key, "Entity.kind|copy:key", which a computer's host names as
  * the entity's part), a screen (opened, and its time in front), a wire op this phone's host answered. Told as a row
  * about once a minute (Telemetry's), kept by this phone's host. */

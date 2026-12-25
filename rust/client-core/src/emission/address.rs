@@ -1,5 +1,5 @@
-//! What's typed in Emission's address bar, as a page to open (emissioncore.address), and a page's PDF's name and
-//! place (emissionlink.pdf_name, pdf_path).
+//! What's typed in Emission's address bar, as a page to open, and a page's PDF's name and
+//! place (pdf_path).
 
 use std::path::{Path, PathBuf};
 

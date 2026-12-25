@@ -1,5 +1,5 @@
 //! The hosts Baude knows: saved, found on this machine or through the mesh, renamed, deactivated or removed.
-//! Mirrors `Network` and `Remote` in baudelib/client.py, and the servers.json they keep.
+//! Kept in servers.json.
 
 use baude_wire::text::{is_id, is_ssh_dest};
 use std::{
@@ -61,6 +61,10 @@ pub struct Remote {
     pub by_mesh: bool,
     /// Which connection this is, of all this app's made: what's attached is attached to one, gone with it.
     pub connection: u64,
+    /// Its connection was lost and hasn't been tried again to an end yet: said as lost, not as out of reach.
+    pub dropped: bool,
+    /// This machine's host process, running but not answering (wedged.rs).
+    pub wedged: Option<Wedged>,
     pub tried: Option<crate::rt::Instant>,
     pub toggled: Option<crate::rt::Instant>,
     /// Other keys it was known by.
@@ -81,11 +85,21 @@ impl DerefMut for Remote {
     }
 }
 
-/// How long a host's last word as it stopped is said, while it isn't back (client.STOPPING_SAID_S).
+/// This machine's host process holding its lock but not answering, and what's being done about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wedged {
+    pub pid: u32,
+    /// Restart It pressed: it's being ended, and another started.
+    pub restarting: bool,
+    /// Why another couldn't be started.
+    pub failed: Option<String>,
+}
+
+/// How long a host's last word as it stopped is said, while it isn't back.
 pub const STOPPING_SAID_S: f64 = 60.;
 
-/// A host stopping (or restarting), how far along, as the menu bar and the heads say it (client.stopping_line,
-/// P253-1): left of total processes still to stop, every one stopped, or just that it's stopping.
+/// A host stopping (or restarting), how far along, as the menu bar and the heads say it
+/// (P253-1): left of total processes still to stop, every one stopped, or just that it's stopping.
 pub fn stopping_line(name: &str, restart: bool, left: Option<i64>, total: Option<i64>) -> String {
     use crate::copy::say;
     let (verb, total) = (if restart { "restarting" } else { "stopping" }, total.unwrap_or(0));
@@ -127,6 +141,8 @@ impl Remote {
             client: None,
             by_mesh: false,
             connection: 0,
+            dropped: false,
+            wedged: None,
             tried: None,
             toggled: None,
             was: BTreeSet::new(),
@@ -242,11 +258,33 @@ impl Remote {
         self.link == LinkState::Connected
     }
 
+    /// What's in the way of it, as every page says it; None while it's there: deactivated, stopping or restarting,
+    /// looked for, or out of reach and why. name: what it's called where it's said.
+    pub fn in_the_way(&self, name: &str) -> Option<String> {
+        use crate::copy::say;
+        let host = [("host", name.into())];
+        if self.deactivated || self.link == LinkState::Deactivated {
+            return Some(say("hosts.deactivated", &host));
+        }
+        if let Some(said) = self.said_stopping(name) {
+            return Some(said);
+        }
+        match &self.link {
+            LinkState::Connected => None,
+            LinkState::Connecting => Some(say("hosts.looking", &host)),
+            LinkState::Disconnected(why) if !why.trim().is_empty() => {
+                Some(say("hosts.down_because", &[("host", name.into()), ("why", why.trim().into())]))
+            }
+            _ => Some(say("hosts.down", &host)),
+        }
+    }
+
     /// Its connection ended: what was attached or streaming is gone, what was listed stays.
     pub fn lost(&mut self, reason: String) {
-        self.client = None;
+        self.dropped = self.client.take().is_some();
         self.by_mesh = false;
         self.state.link = LinkState::Disconnected(reason);
+        self.state.chats_listed = false;
         self.state.attached.clear();
         self.state.mode_requests = Default::default();
         for transcript in self.state.transcripts.values_mut() {
@@ -256,7 +294,7 @@ impl Remote {
 }
 
 /// Another machine's host by where ssh goes (an alias in ~/.ssh/config, a host, or user@host), as Add Host… takes
-/// it (windowremote.host_form); None for what ssh can't be given.
+/// it; None for what ssh can't be given.
 pub fn ssh_where(destination: &str) -> Option<Where> {
     let destination = destination.trim();
     let address = Where {
@@ -919,6 +957,7 @@ impl HostBook {
                     version: None,
                     traces: None,
                     lists_changes: None,
+                    takes_once: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,

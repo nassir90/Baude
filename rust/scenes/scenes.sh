@@ -3,7 +3,7 @@
 # fake claude (rust/testkit's fake-claude), the Rust daemon on a socket of its own, seeded with fixture.json's chats
 # (seed-scenes); each scene drawn by the app (--snapshot: GPUI's own frame, BAUDE_SNAPSHOT_RENDER), in light and
 # dark, under Default and each theme package given. Writes OUT/<scene>-<theme>-<mode>-gpui.png. Only the processes it
-# starts are stopped. No Python.
+# starts are stopped.
 #
 #   rust/scenes/scenes.sh OUT [PACKAGE.baudetheme ...]
 #
@@ -48,6 +48,9 @@ if [ -n "${VIDEO:-}" ]; then
 fi
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
+# (a terminal's prompt: never this machine's name)
+printf '%s\n' "PROMPT='%1~ %% '" >"$HOME/.zshrc"
+printf '%s\n' "PS1='\\W \$ '" >"$HOME/.bashrc"
 FAKE_ANSWERS=$("$seed" --answers "$here/fixture.json")
 export FAKE_ANSWERS
 
@@ -62,7 +65,7 @@ if [ "$(uname)" = Linux ]; then
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
-[ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S=40
+[ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
 "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
@@ -113,6 +116,7 @@ shot() {  # scene theme mode [args for the app]
 }
 
 package=
+drawing=()
 if [ -n "${SHOT:-}" ]; then
     # (one scene, light, for a fix round's before and after: chat, empty, long, or what --open takes; "{login}" the
     # seeded chat's id)
@@ -160,6 +164,61 @@ if [ "${SCENES:-}" = settings ]; then
                 shot "$(echo "$scene" | sed 's/:/-/' | cut -c1-30)" "$name" "$mode" \
                     --session "$(id login)" --open "$scene"
             done
+        done
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = panes ]; then
+    # (the main area in panes, laid out by Meta's own set_layout: chat, browser, chat; rows in columns; one of them
+    # undone; a layout that can't be, refused; the left bar and side panel beside them. Each tool's answer's in the log)
+    row='{"layout": {"row": [{"pane": "chat"}, {"kind": "browser"}, {"kind": "chat", "chat": "Settings file format"}], "sizes": [2, 2, 1]}}'
+    tree='{"layout": {"row": [{"column": [{"kind": "terminal"}, {"pane": "chat"}], "sizes": [1, 2]}, {"column": [{"kind": "chat", "chat": "Settings file format"}, {"kind": "chat"}]}]}}'
+    for mode in ${MODES:-light dark}; do
+        {
+            shot panes-row default "$mode" --session "$(id login)" --scene "meta-tool:set_layout:$row" --scene "meta-tool:layout:{}"
+            shot panes-focus default "$mode" --session "$(id login)" --panel --scene "split-main:chat:right:Settings file format"
+            shot panes-tree default "$mode" --session "$(id login)" --panel --scene "meta-tool:set_layout:$tree"
+        } &
+        drawing+=($!)
+    done
+    kept='{"row": [{"pane": "chat"}, {"column": [{"kind": "chat", "chat": "'"$(id long)"'", "focused": true}, {"kind": "terminal"}]}]}'
+    shot panes-restored default light --session "$(id login)" --scene "restore-layout:$kept"
+    shot panes-undone default light --session "$(id login)" --scene "meta-tool:set_layout:$tree" --scene 'meta-tool:undo:{"action": "last"}' \
+        --scene 'meta-tool:redo:{"action": "last"}' --scene 'meta-tool:set_layout:{"layout": {"row": [{"kind": "terminal"}]}}' \
+        --scene 'meta-tool:undo:{"action": "last"}' --scene "meta-tool:layout:{}"
+    wait "${drawing[@]}"
+    exit 0
+fi
+if [ "${SCENES:-}" = meta ]; then
+    # (Meta's page: a command it asks to run, as one of Claude's models with Run commands on; a form it brought up and
+    # filled in; who may use a host's shell, narrowed by it on one of two hosts (its widening refused, in the log); and
+    # Record's own two forms, on a notebook of this scene's)
+    mkdir -m 700 "$sandbox/den" && mkdir -p "$XDG_DATA_HOME/baude/network" "$sandbox/record"
+    env XDG_STATE_HOME="$sandbox/den/state" BAUDE_RUNTIME_DIR="$sandbox/den" "$daemon" serve --no-menu-bar --name den \
+        --state "$sandbox/den/server" --socket "$sandbox/den/host.sock" --exit-after-hours 0 >"$sandbox/den.log" 2>&1 </dev/null &
+    pids+=($!)
+    for _ in $(seq 100); do [ -S "$sandbox/den/host.sock" ] && break; sleep 0.2; done
+    printf '{"servers": {"den": {"where": {"via": "unix", "path": "%s"}, "by_hand": true}}}' "$sandbox/den/host.sock" >"$XDG_DATA_HOME/baude/network/servers.json"
+    records='{"records": [{"id": "scene0000001", "name": "Kitchen", "pages": {"Home": "Recipes and shopping.", "Recipes": "What we cook.", "Recipes:Bread": "Flour, water, salt."}}], "open": "scene0000001"}'
+    for mode in ${MODES:-light dark}; do
+        shot meta-ask default "$mode" --scene "meta:list the files"
+        shot meta-form default "$mode" --open meta --scene 'meta-tool:open_form:{"form": "spawn_agent", "values": {"group": "Release", "prompt": "Write the release notes"}}'
+        shot meta-access default "$mode" --open meta --scene 'meta-tool:app_index:{"section": "settings", "filter": "access_shell"}' \
+            --scene 'meta-tool:set_setting:{"name": "access_shell", "value": "den: nobody"}' \
+            --scene 'meta-tool:set_setting:{"name": "access_shell", "value": "den: everybody"}'
+        shot meta-access-all default "$mode" --open meta --scene 'meta-tool:show:{"what": "setting:access_docker_read"}'
+        # (NAME[+submit]:ARGS: that form up, and its button pressed)
+        for form in 'new_page:{"form": "new_page", "values": {"name": "Pancakes", "under": "Recipes", "text": "Two eggs, milk and flour."}}' \
+                    'new_notebook:{"form": "new_notebook", "values": {"name": "kitchen"}}' \
+                    'new_page+submit:{"form": "new_page", "values": {"name": "Pancakes", "under": "Recipes", "text": "Two eggs, milk and flour."}}' \
+                    'new_notebook+submit:{"form": "new_notebook", "values": {"name": "Garden"}}'; do
+            name=record-${form%%:*}
+            pressed=(); [[ $name = *+submit ]] && pressed=(--scene meta-tool:submit); name=${name/+submit/-made}
+            printf '%s' "$records" >"$sandbox/record/records.json"
+            look=(--scene light); [ "$mode" = dark ] && look=(--dark)
+            shown=("${look[@]}" --notebook Kitchen --snapshot "$out/$name-default-$mode-gpui.png" --size 1250x760 --scene "meta-tool:open_form:${form#*:}" ${pressed[@]+"${pressed[@]}"})
+            RECORD_DATA="$sandbox/record" ${run[@]+"${run[@]}"} "${BAUDE_RECORD_BIN:-$target/record-gpui}" "${shown[@]}" >"$out/$name-default-$mode-gpui.log" 2>&1 </dev/null \
+                && echo "drew $name $mode" || echo "$name $mode failed"
         done
     done
     exit 0

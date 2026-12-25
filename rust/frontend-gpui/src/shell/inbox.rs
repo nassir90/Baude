@@ -20,6 +20,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{
     ActiveTheme,
     input::{Input, InputEvent, InputState},
@@ -34,7 +35,7 @@ use super::sidebar_tree as tree;
 const FACE_PAD: f32 = (tree::ROW - FACE) / 2.;
 /// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
 const INBOX_MAX: f32 = 860.;
-/// Running's pictures of what a working chat's tools look at (BaudeInternal#492, inboxview's PEEK_*): fetched again
+/// Running's pictures of what a working chat's tools look at (BaudeInternal#492): fetched again
 /// this often while shown; its browser's page this wide, its terminal this tall, its lines this many characters.
 const PEEK_S: u64 = 3;
 const PEEK_W: f32 = 96.;
@@ -48,16 +49,16 @@ pub(super) struct Peeked {
     browser: Option<(std::sync::Arc<gpui::RenderImage>, f32, f32)>,
     terminal: Vec<String>,
 }
-/// A listed ask's body shown this tall at most before Show more (inboxview.CUT), fading over its last FADE.
+/// A listed ask's body shown this tall at most before Show more, fading over its last FADE.
 const CUT: f32 = 160.;
 /// A picture button at least this wide, as many to a row as fit, PICTURE_ROW at most, this far apart; its picture at
-/// most PICTURE_TALL times as tall as it's wide (inboxview's).
+/// most PICTURE_TALL times as tall as it's wide.
 const PICTURE_BUTTON: f32 = 240.;
 const PICTURE_ROW: usize = 3;
 const PICTURE_GAP: f32 = 12.;
 const PICTURE_TALL: f32 = 1.25;
 /// A cut ask's pictures in a row by its Show more: this tall, this many at most (four if they're all portrait), as
-/// wide as their shape cropped to these widths to height (inboxview.PREVIEW_*).
+/// wide as their shape cropped to these widths to height.
 const PREVIEW_TALL: f32 = 88.;
 /// A video that couldn't be made into its looping GIF tried again this long after.
 const VIDEO_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -65,7 +66,7 @@ const PREVIEWS: usize = 3;
 const PREVIEWS_PORTRAIT: usize = 4;
 const PREVIEW_SHAPES: (f32, f32) = (0.6, 1.6);
 /// The Pictures gallery's tiles: each at least this wide, this many to a row at most, this far apart
-/// (inboxview.GALLERY_TILE, GALLERY_ROW, GALLERY_GAP).
+/// (GALLERY_ROW, GALLERY_GAP).
 const GALLERY_TILE: f32 = 240.;
 const GALLERY_ROW: usize = 4;
 const GALLERY_GAP: f32 = 14.;
@@ -95,16 +96,16 @@ pub(super) struct InboxInputs {
     texts: BTreeMap<forms::AnswerKey, Entity<InputState>>,
     pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
     picks: BTreeMap<forms::AnswerKey, FormValue>,
-    /// The ask in front, in its tab (inboxview.AskPage; None: the list's tab), and its place in the list then.
+    /// The ask in front, in its tab (None: the list's tab), and its place in the list then.
     pub(super) open: Option<HostItem>,
     open_at: usize,
-    /// The asks opened in tabs of their own after the list's pinned one, in their order (windowsignal.open_ask: the
+    /// The asks opened in tabs of their own after the list's pinned one, in their order (the
     /// Inbox page's own tab bar, P614-1).
     pub(super) tabs: Vec<HostItem>,
     /// Each tab's ask as last drawn: its tab still titled, and it still shown (said to be no longer waiting), once it's
     /// gone from the list.
     drawn: BTreeMap<HostItem, AskRef>,
-    /// A restart's Inbox (baudewindow.put_inbox), put back once its hosts have said their asks, and since when.
+    /// A restart's Inbox, put back once its hosts have said their asks, and since when.
     pub(super) restoring: Option<(client_core::restart::InboxState, std::time::Instant)>,
     /// An ask opened, a tab picked or closed, or the list gone back to since the app started: a restart's Inbox then
     /// adds its tabs without taking the front from what was picked.
@@ -141,7 +142,7 @@ pub(super) struct InboxInputs {
     /// the large view steps through).
     gallery_width: std::rc::Rc<std::cell::Cell<f32>>,
     gallery_paths: Vec<String>,
-    /// The ask whose Forward… list is open (inboxview.forward_popover), and the message to go with it.
+    /// The ask whose Forward… list is open, and the message to go with it.
     forward_open: Option<HostItem>,
     /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
     forward_closed: Option<(HostItem, std::time::Instant)>,
@@ -303,7 +304,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The Inbox page's own tab bar (windowsignal.open_inbox, open_ask): the list pinned first (✉, never closed), each
+    /// The Inbox page's own tab bar (open_ask): the list pinned first (✉, never closed), each
     /// opened ask a tab after it titled with its subject, as its latest version says it (retitled as it's revised).
     fn inbox_tab_bar(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) -> AnyElement {
         let mut looks = vec![frontend_gpui::tab_strip::TabLook {
@@ -371,7 +372,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// What of the Inbox a restart keeps (baudewindow.inbox_state, BaudeInternal#372): its page shown, its asks' tabs
+    /// What of the Inbox a restart keeps (BaudeInternal#372): its page shown, its asks' tabs
     /// and the one in front; None if it's neither shown nor has a tab open.
     pub(super) fn inbox_state(&self) -> Option<client_core::restart::InboxState> {
         // (restarted again before the last restart's Inbox was put back: that one kept as it is)
@@ -388,7 +389,7 @@ impl Shell {
         })
     }
 
-    /// A restart's Inbox put back (baudewindow.put_inbox; asked each second while restoring, every ask read): once every ask it had open is listed again, or its hosts
+    /// A restart's Inbox put back (asked each second while restoring, every ask read): once every ask it had open is listed again, or its hosts
     /// have had RESTORE_WAIT to say them, the tabs of those that are still there opened in their order, the one in
     /// front shown.
     pub(super) fn put_inbox(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) {
@@ -429,7 +430,7 @@ impl Shell {
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         col = col.child(self.inbox_filters(window, cx));
-        // (Pictures: every picture of the asks shown, by day, in the place of all that's below (inboxview.Gallery))
+        // (Pictures: every picture of the asks shown, by day, in the place of all that's below)
         if self.view.inbox_pictures {
             col = col.child(self.inbox_gallery(inbox, now, window, cx));
             return div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
@@ -455,7 +456,7 @@ impl Shell {
             }
         }
         // (Dismissed, folded till it's opened (kept open or shut): the asks answered or withdrawn these two days, newest
-        // first under a heading for each day, as GTK's and the left bar's days (inboxview.fill_dismissed): C-581)
+        // first under a heading for each day, as GTK's and the left bar's days: C-581)
         if !inbox.dismissed.is_empty() {
             let open = self.view.dismissed_inbox_open;
             col = col.child(
@@ -500,8 +501,7 @@ impl Shell {
         }
         if !inbox.warnings.is_empty() && !self.folded("warnings") {
             for (i, w) in inbox.warnings.iter().enumerate() {
-                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss: inboxview's
-                // alert_row)
+                // (its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss)
                 let line = inbox::warning_line(&w.alert, now);
                 let (host, alert) = (w.host.clone(), w.alert.clone());
                 col = col.child(
@@ -554,7 +554,7 @@ impl Shell {
             col = col.child(block);
         }
         if let Some(empty) = &inbox.empty {
-            col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(empty.clone()));
+            col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty.clone())));
         }
         div().id("inbox-page").flex_1().min_h_0().w_full().overflow_y_scroll()
             .track_focus(&focus)
@@ -639,7 +639,7 @@ impl Shell {
         });
         col = col.child(self.ask_card(&ask, true, false, window, cx));
         // (its thread, folded at its foot: each earlier version, what it changed from the one before (as Record draws a
-        // change) or the whole of it, and what was written back between them, oldest first (inboxview.draw_thread);
+        // change) or the whole of it, and what was written back between them, oldest first;
         // none with no earlier version or reply)
         let versions = &ask.ask.versions;
         let comments: Vec<_> = ask.ask.comments.iter().flatten().collect();
@@ -776,7 +776,7 @@ impl Shell {
             return div().into_any_element();
         };
         let opens = item.clone();
-        // (in the list a card; on its page laid out on the page, no card frame, its title in the bar: inboxview.AskPage)
+        // (in the list a card; on its page laid out on the page, no card frame, its title in the bar)
         let listed = !full && !in_chat;
         let picked = listed && self.inbox_inputs.picked.contains(&item);
         // (only a waiting one: an answered one whose words are yet to be taken has nothing to dismiss)
@@ -862,12 +862,12 @@ impl Shell {
                         ("when", inbox::clock_when(version.at.as_f64().unwrap_or_default(), client_core::rt::now()).into())])))
                     .child(self.history_menu(ask, number, cx)))
             });
-        // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
+        // (its pictures drawn where they stand, fetched from its host by name and kept;
         // their alt text till they're here)
 
         let host = ask.host.clone();
         // (cut in the list, with pictures, Show more not pressed: its text without them, then a taste of them in a row
-        // by its Show more (inboxview.AskView.draw_body's tasting, Previews); its picture buttons plain, numbered)
+        // by its Show more; its picture buttons plain, numbered)
         // (cut in the list, and in its chat as the list has it (AskInChat.cut_card, P662-1), but for its model's own
         // questions, whole there, their form and buttons in sight; in its chat measured and opened apart from the list's)
         let cutting = listed || (in_chat && !ask.ask.question.as_ref().is_some_and(Option::is_some));
@@ -904,7 +904,7 @@ impl Shell {
         }
         let body_view = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{eid}-{number}")), body, window, cx);
         if cutting {
-            // (in the list: a long body cut a few lines down, fading, with Show more (inboxview.Cut, BaudeInternal#682);
+            // (in the list: a long body cut a few lines down, fading, with Show more (BaudeInternal#682);
             // cut only when that hides some of it, as measured laid out)
             let tall = self.inbox_inputs.body_heights.borrow().get(&cut_key).copied().unwrap_or(0.);
             let long = tall > CUT + 1.;
@@ -994,17 +994,17 @@ impl Shell {
             return card.into_any_element();
         }
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
-        // over its words: inboxview.comment_item)
+        // over its words)
         // (Queued and Send now for the latest version's own, as the web's comments_now)
         let now_ids: Vec<String> = inboxask::comments_now(ask).into_iter().map(|c| c.id).collect();
-        // (what you wrote to this version: the rest's in its thread (inboxview.draw_comments))
+        // (what you wrote to this version: the rest's in its thread)
         for (k, comment) in ask.ask.comments.iter().flatten().enumerate().filter(|(_, c)| now_ids.contains(&c.id)) {
             let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx);
             let words = if listed {
                 div().on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::inbox_text_down))
                     .child(words.select_across_scroll(px(1e7))).into_any_element()
             } else { words.into_any_element() };
-            // (yours its asker's not taken in yet: Queued, and Send now to give it to them at once (inboxview._pending_row))
+            // (yours its asker's not taken in yet: Queued, and Send now to give it to them at once)
             let queued = (comment.by.is_none() && comment.pending && now_ids.contains(&comment.id)).then(|| {
                 let (host, ask_id, comment_id) = (ask.host.clone(), id.clone(), comment.id.clone());
                 div().flex().justify_end().items_center().gap(px(8.)).w_full()
@@ -1026,6 +1026,14 @@ impl Shell {
                     .child(div().font_weight(FontWeight::BOLD).child(by.clone()))
                     .child(words),
             });
+        }
+        // (what you wrote that its host hasn't confirmed it has: still to be sent again, not out of sight)
+        for (words, why) in self.unanswered_replies(&HostItem { host: ask.host.clone(), id: id.clone() }) {
+            card = card.child(div().flex().flex_col().gap(px(4.)).w_full()
+                .child(div().flex().justify_end().w_full().child(
+                    div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
+                ))
+                .child(super::outgoing::unanswered_line(&why, cx)));
         }
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             // (done: how, when nothing was said to it (AskCard.done_summary): Withdrawn, Dismissed, or Dismissed without
@@ -1125,7 +1133,7 @@ impl Shell {
         let suggested = inboxask::proposed_button(ask);
         let n = version.n.as_ref().and_then(|n| n.as_i64());
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
-        // (picture buttons, large, a few to a row over the rest (inboxview.PictureGrid, picture_button: P568-1); while
+        // (picture buttons, large, a few to a row over the rest (picture_button: P568-1); while
         // the ask's tasting, each a plain button with its picture's number, as its preview has it)
         let mut units: Vec<AnyElement> = Vec::new();
         let numbers = inboxask::numbered(&version);
@@ -1197,7 +1205,7 @@ impl Shell {
                 let id = id3.clone();
                 this.inbox_act(&host, move |c| async move { c.inbox_dismiss(&id, false).await }, cx);
             })));
-        // (Dismiss's other half: without its asker told (inboxview's split button, Dismiss quietly))
+        // (Dismiss's other half: without its asker told (Dismiss quietly))
         {
             use gpui_kit::{button::{Button, ButtonVariants as _}, menu::{DropdownMenu as _, PopupMenuItem}};
             let (host, id4, me) = (ask.host.clone(), id.clone(), cx.entity().downgrade());
@@ -1216,7 +1224,7 @@ impl Shell {
         }
         buttons = buttons.child(self.forward_button(ask, window, cx));
         }
-        // (stopped (its task or chat gone): Remove takes it off, as inboxview's ⋯ Remove when it's gone)
+        // (stopped (its task or chat gone): Remove takes it off)
         if ask.stopped() {
             let (host, id5) = (ask.host.clone(), id.clone());
             buttons = buttons.child(div().id(gpui::SharedString::from(format!("remove-{id}"))).cursor_pointer()
@@ -1334,7 +1342,7 @@ impl Shell {
         .detach();
     }
 
-    /// Forward… (inboxview.forward_popover, BaudeInternal#436): every Bot in the mesh, by name with its host after
+    /// Forward… (BaudeInternal#436): every Bot in the mesh, by name with its host after
     /// it, narrowed as it's searched; a message to go with it; a Bot clicked (or the first one left, Forward) is sent
     /// the ask.
     fn forward_button(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1360,7 +1368,7 @@ impl Shell {
             .child(say("inbox.forward_menu", &[]))
             .child(gpui::svg().path("adwaita/pan-down-symbolic.svg").size(px(14.)).text_color(theme.foreground))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.forward_tip", &[])).build(window, cx))
-            .on_click({
+            .opens_on_press(open, {
                 let item = item.clone();
                 cx.listener(move |this, _, window, cx| {
                     let just_closed = this.inbox_inputs.forward_closed.take()
@@ -1484,7 +1492,7 @@ impl Shell {
         .detach();
     }
 
-    /// Over the chat's box while what's written there answers one of its asks (inboxview.ReplyBar): the reply sign and
+    /// Over the chat's box while what's written there answers one of its asks: the reply sign and
     /// the ask's subject, quiet, as Discord's and Slack's say what's replied to; × and what's sent goes to the chat again.
     pub(super) fn reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (chat, ask) = self.replying.as_ref()?;
@@ -1524,7 +1532,7 @@ impl Shell {
         )
     }
 
-    /// An ask opened on a page of its own (inboxview.AskPage), what's selected let go of.
+    /// An ask opened on a page of its own, what's selected let go of.
     fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
         self.inbox_inputs.touched = true;
         self.inbox_inputs.picked.clear();
@@ -1615,7 +1623,7 @@ impl Shell {
                 .child(dot(row.dot)),
         );
         // (Running: what it's doing, its turn's latest tool calls in plain words, the newest last and the older
-        // dimmed, a line each (inboxview's doing_row))
+        // dimmed, a line each)
         let doing: Vec<String> = if pending { Vec::new() } else { row.chat.doing.iter().flatten().map(|d| d.text.clone()).collect() };
         let peeked = (!pending).then(|| self.inbox_peeks.get(&item)).flatten();
         if !doing.is_empty() || peeked.is_some_and(|p| p.browser.is_some() || !p.terminal.is_empty()) {
@@ -1699,7 +1707,7 @@ impl Shell {
     }
 
     /// Running's working chats that have pictures (their listing's peeks) asked again what their tools look at, each
-    /// every PEEK_S at most, and the Inbox drawn again that often while it's shown (inboxview's peek_all); those no
+    /// every PEEK_S at most, and the Inbox drawn again that often while it's shown; those no
     /// longer running let go of.
     fn peek_running(&mut self, rows: &[ChatRef], cx: &mut Context<Self>) {
         let wanted: Vec<HostItem> = rows
@@ -1775,7 +1783,7 @@ impl Shell {
         self.area.settings.inbox_folded.as_ref().is_some_and(|f| f.iter().any(|n| n == name))
     }
 
-    /// A section's heading with its arrow: clicked, the section folded or opened, and kept so (inboxview.fold).
+    /// A section's heading with its arrow: clicked, the section folded or opened, and kept so.
     fn fold_heading(&mut self, name: &'static str, title: String, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let folded = self.folded(name);
@@ -1808,7 +1816,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Each usage alert a host has said once in a toast too, as it's first seen (inboxview's ALERTS_SAID, #543): its
+    /// Each usage alert a host has said once in a toast too, as it's first seen (#543): its
     /// words without how many chats are on it; the Inbox's Warnings keep it till it's dismissed.
     pub(super) fn tell_usage_alerts(&mut self, cx: &mut Context<Self>) {
         let now = client_core::rt::now();
@@ -1823,7 +1831,7 @@ impl Shell {
     }
 
     /// An ask's thread on its page: its earlier versions and the comments, oldest first, under Changes | Whole once
-    /// there's more than one earlier version (inboxview.draw_thread, version_item, comment_item).
+    /// there's more than one earlier version (version_item, comment_item).
     fn ask_thread(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let now = client_core::rt::now();
@@ -1857,7 +1865,7 @@ impl Shell {
                         .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(inbox::clock_when(at, now)));
                     let body = if !whole && n > 1 {
                         // (what it changed from the one before, as Record draws a change: the old struck through, the
-                        // new after it (botmemory.review))
+                        // new after it)
                         let mut col = div().flex().flex_col();
                         for piece in client_core::botmemory::review(&versions[i - 1].body, &v.body) {
                             match piece {
@@ -2103,7 +2111,7 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox, proposal: bool) -> client_
     inbox
 }
 
-/// An ask drawn in the chat under the call that made it (inboxview.AskInChat): a view of its own, so the Inbox's card is
+/// An ask drawn in the chat under the call that made it: a view of its own, so the Inbox's card is
 /// drawn as the window lays out, wherever the chat's transcript is drawn from.
 pub(super) struct AskInChat {
     shell: gpui::WeakEntity<Shell>,
@@ -2133,7 +2141,7 @@ impl Shell {
         use super::attachments::Tray;
         let theme = cx.theme().clone();
         let input = write.clone();
-        // (its +: images and PDFs picked, attached to it; pasted or dropped on it, the same (chatinput.AttachTray))
+        // (its +: images and PDFs picked, attached to it; pasted or dropped on it, the same)
         let tray = Tray::Ask(item.clone());
         let attach = {
             let tray = tray.clone();
@@ -2245,7 +2253,7 @@ pub(super) fn install_picture_opener() {
     };
     gpui_kit::text::set_picture_opener(
         // (a picture a reply names on the web, one the app fetches: viewed large too, Open in Browser among its
-        // buttons (imageviews.make_image_interactive's url))
+        // buttons)
         move |url| client_core::links::web_image_ok(url) || picture_path(url).is_some_and(|path| among(None, &path).is_some()),
         move |url, window, cx| {
             if client_core::links::web_image_ok(url) {
@@ -2268,7 +2276,7 @@ pub(super) fn install_picture_opener() {
 }
 
 /// An Inbox item's pictures noted for this window, and the app's picture opener set (once): a picture of an item
-/// clicked opens large among that item's, ← → through them (inboxview's lightbox).
+/// clicked opens large among that item's, ← → through them.
 fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pictures: Vec<String>) {
     install_picture_opener();
     ASK_PICTURES.with_borrow_mut(|all| {
@@ -2283,7 +2291,7 @@ fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pict
 }
 
 impl Shell {
-    /// The Inbox's search and its Bots and Hosts filters (inboxview.InboxPage's SearchEntry, bots_filter, hosts):
+    /// The Inbox's search and its Bots and Hosts filters:
     /// what's typed narrows it to the asks and chats that say it; a filter picks the Bots or hosts shown (none: all;
     /// a click one alone, Shift/Ctrl/⌘ adds or takes out), as the sidebar's.
     fn close_inbox_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2401,7 +2409,7 @@ impl Shell {
             });
             row = row.child(
                 div().relative()
-                    .child(face(which, super::view::filter_label(&label, count)).on_click(cx.listener(move |this, _, window, cx| {
+                    .child(face(which, super::view::filter_label(&label, count)).opens_on_press(open, cx.listener(move |this, _, window, cx| {
                         let just_closed = this.inbox_inputs.filter_closed.take().is_some_and(|(w, at)| w == which && at.elapsed() < std::time::Duration::from_millis(250));
                         if this.inbox_inputs.filter_open == Some(which) {
                             this.close_inbox_filter(window, cx);
@@ -2420,7 +2428,7 @@ impl Shell {
                     .children(list),
             );
         }
-        // (at its right, Asks · Pictures, kept for next time (inboxview.show_pictures, BaudeInternal#491))
+        // (at its right, Asks · Pictures, kept for next time (BaudeInternal#491))
         let pictures = self.view.inbox_pictures;
         let theme = cx.theme().clone();
         let segment = |id: &'static str, label: String, on: bool| {
@@ -2437,7 +2445,7 @@ impl Shell {
         row.into_any_element()
     }
 
-    /// A cut ask's pictures, a taste of them (inboxview.Previews): PREVIEWS at most (PREVIEWS_PORTRAIT if those are all
+    /// A cut ask's pictures, a taste of them: PREVIEWS at most (PREVIEWS_PORTRAIT if those are all
     /// portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where
     /// The listing itself is not a request for every attachment. A missing
     /// preview (including a remote one) is asked for only inside its clip.
@@ -2520,7 +2528,7 @@ impl Shell {
         row
     }
 
-    /// A picture button (inboxview.picture_button): its picture, which a click opens large, over a full-width button
+    /// A picture button: its picture, which a click opens large, over a full-width button
     /// with its label, which presses it; its picture as wide as its unit and as tall as its shape has it, PICTURE_TALL
     /// times its width at most.
     #[allow(clippy::too_many_arguments)]
@@ -2574,13 +2582,13 @@ impl Shell {
     }
 
     /// What the Inbox's search is for and the tint its matches are shaded in (found.match, as the sidebar's), while
-    /// it's searched (chatfind.shade_found, BaudeInternal#471).
+    /// it's searched (BaudeInternal#471).
     fn inbox_found(&self, cx: &gpui::App) -> Option<(String, gpui::Hsla)> {
         let query = self.view.inbox_query.trim();
         (!query.is_empty()).then(|| (query.to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx)))
     }
 
-    /// Asks or Pictures, kept for next time (inboxview.show_pictures).
+    /// Asks or Pictures, kept for next time.
     fn inbox_show_pictures(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.view.inbox_pictures == on {
             return;
@@ -2590,7 +2598,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Inbox's Pictures (inboxview.Gallery, GalleryTile): under each day's heading, as many to a row as fit
+    /// The Inbox's Pictures (GalleryTile): under each day's heading, as many to a row as fit
     /// (each at least GALLERY_TILE wide, GALLERY_ROW at most), each picture cropped to one shape, its ask's title under
     /// it and who asked and when; the picture opens large among the gallery's, the words open the ask.
     fn inbox_gallery(&mut self, inbox: &inbox::Inbox, now: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2599,7 +2607,7 @@ impl Shell {
         if days.is_empty() {
             let filtered = !self.view.inbox_query.trim().is_empty() || !self.view.inbox_bots.is_empty() || !self.view.inbox_hosts.is_empty();
             let empty = say(if filtered { "find.no_matches" } else { "inbox.no_pictures" }, &[]);
-            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(empty).into_any_element();
+            return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty)).into_any_element();
         }
         // (as wide as it's laid out, measured as it's drawn)
         let wide = self.inbox_inputs.gallery_width.get();
@@ -2666,7 +2674,7 @@ impl Shell {
     }
 }
 
-/// A picture button's number, in a circle, as its preview and its plain button have it (inboxview.number_badge).
+/// A picture button's number, in a circle, as its preview and its plain button have it.
 fn number_badge(n: usize, theme: &gpui_kit::Theme) -> gpui::Div {
     div().flex_none().size(px(20.)).rounded_full().flex().items_center().justify_center()
         .bg(theme.foreground.opacity(0.75)).text_color(theme.background).text_size(px(11.)).font_weight(FontWeight::BOLD)

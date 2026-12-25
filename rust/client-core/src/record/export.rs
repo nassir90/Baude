@@ -1,4 +1,4 @@
-//! Notebooks in a zip of Markdown (recordui.export_zip): Export Notebook…, Export All Notebooks…, and the rolling
+//! Notebooks in a zip of Markdown: Export Notebook…, Export All Notebooks…, and the rolling
 //! backup every 10 minutes. notes/<notebook>/<page>.md for every page with something on it, conversations/<notebook>.md;
 //! with the chats, chats/<notebook>/<chat> (<id>).md for each chat its notes cite or name. Written whole or not at all.
 
@@ -167,15 +167,6 @@ pub fn export_zip(path: &Path, notebooks: &[Notebook], extras: bool) -> std::io:
 pub fn zip_sizes(notebooks: &[Notebook]) -> (usize, Option<usize>) {
     let plain = zip_bytes(notebooks, false).map(|b| b.len()).unwrap_or(0);
     (plain, zip_bytes(notebooks, true).ok().map(|b| b.len()))
-}
-
-/// A size as Settings says it: "12 KB".
-pub fn size_text(bytes: usize) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1000.0),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
-    }
 }
 
 #[cfg(test)]

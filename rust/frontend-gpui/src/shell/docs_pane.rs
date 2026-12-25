@@ -1,6 +1,6 @@
-//! A notebook of docs shown and edited as a Bot's Memory page shows a Bot's (botmemory.BotMemory), as its own entity,
+//! A notebook of docs shown and edited as a Bot's Memory page shows a Bot's, as its own entity,
 //! for any notebook client_core::docs::DocsView shows: a Bot's (the side panel's Memory page) or the host's Shared
-//! notebook (#596's Shared page, as shareddocs.SharedPage wraps BotMemory). Make one with
+//! notebook (#596's Shared page). Make one with
 //! `cx.new(|cx| DocsPane::new(network, runtime, cx))`, render the entity where it goes, and call
 //! `pane.update(cx, |p, cx| p.show(Some(DocsTarget { host, session }), cx))` (session: the Bot's id, or
 //! client_core::docs::SHARED); refresh(cx) as its agent's turn ends; show_pages(true, cx) for its list of pages.
@@ -33,6 +33,7 @@ use gpui::{
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     anchored, deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -933,7 +934,7 @@ impl Render for DocsPane {
                     .hover(|el| el.bg(theme.foreground.opacity(0.08)))
                     .when(open, |el| el.bg(theme.foreground.opacity(0.12)))
                     .child(text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .opens_on_press(open, cx.listener(move |this, _, _, cx| {
                         this.menu = if this.menu.as_deref() == Some(key.as_str()) {
                             None
                         } else {
@@ -948,7 +949,8 @@ impl Render for DocsPane {
                         .rounded(px(10.))
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
-                        .shadow_lg();
+                        .shadow_lg()
+                        .picks_on_release();
                     for (name, file) in entries {
                         let pick = name.clone();
                         list = list.child(

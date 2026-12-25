@@ -1,4 +1,4 @@
-//! An ask, as every head draws it (inboxview.py's AskView and AskPage, schema/ui/InboxAsk.page.json): its pictures
+//! An ask, as every head draws it (schema/ui/InboxAsk.page.json): its pictures
 //! (fetched from its host by name, a cut ask's previews, the numbers tying a preview to its picture button), its
 //! body as drawn (a stopped ask's first heading struck through), what was written to its latest version, its
 //! thread (each earlier version and what was written between, oldest first), the Bots Forward… offers, and what it
@@ -25,7 +25,7 @@ use crate::{
     state::AppState,
 };
 
-/// A Markdown picture, ![alt](name), as a task's ask names one of its pictures (inboxview._ANY_IMAGE).
+/// A Markdown picture, ![alt](name), as a task's ask names one of its pictures.
 static IMAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").expect("a regex"));
 
@@ -42,7 +42,7 @@ pub struct Preview {
 }
 
 /// A version's pictures, as a cut ask previews them: each in its body, then its picture buttons', in the order
-/// they come, each once (inboxview.previewed).
+/// they come, each once.
 pub fn previewed(version: &InboxVersion) -> Vec<Preview> {
     let numbers = numbered(version);
     let mut seen = std::collections::BTreeSet::new();
@@ -68,7 +68,7 @@ pub fn previewed(version: &InboxVersion) -> Vec<Preview> {
 }
 
 /// Every picture of an ask's latest version, as the Inbox's Pictures show them: those its body and picture
-/// buttons show, in their order, then the rest it lists (inboxview.gallery_pictures).
+/// buttons show, in their order, then the rest it lists.
 pub fn gallery_pictures(version: &InboxVersion) -> Vec<Preview> {
     let mut out = previewed(version);
     for p in &version.pictures {
@@ -91,7 +91,7 @@ pub fn picture<'a>(version: &'a InboxVersion, name: &str) -> Option<&'a InboxPic
 }
 
 /// Each picture button's picture and its number, 1, 2, 3 as they come: what ties a preview to its plain button
-/// while the ask's cut (inboxview.numbered).
+/// while the ask's cut.
 pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
     version
         .buttons
@@ -129,7 +129,7 @@ pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::p
 }
 
 /// The Markdown with each listed picture pointing at where it's kept, once it is (file://, drawn where it stands,
-/// as inboxview drew it); and the names not kept yet, to fetch (inbox_picture). One not listed is left as written.
+/// as the ask is drawn); and the names not kept yet, to fetch (inbox_picture). One not listed is left as written.
 pub fn with_kept_pictures(
     text: &str,
     version: &InboxVersion,
@@ -467,9 +467,15 @@ impl Client {
     }
 
     /// Words written to whoever asked, with what's attached.
-    pub async fn inbox_say(
+    pub async fn inbox_say(&self, ask: &str, text: &str, attachments: &[Attachment]) -> Result<(), Error> {
+        self.inbox_say_as(ask, None, text, attachments).await
+    }
+
+    /// inbox_say, by the id the message already has (outbox), for a host that takes one (Info's takes_once).
+    pub async fn inbox_say_as(
         &self,
         ask: &str,
+        id: Option<&str>,
         text: &str,
         attachments: &[Attachment],
     ) -> Result<(), Error> {
@@ -480,6 +486,7 @@ impl Client {
                 trace: None,
                 ask: ask.to_owned(),
                 text: text.to_owned(),
+                id: id.map(str::to_owned),
                 attachments: (!attachments.is_empty())
                     .then(|| attachments.iter().map(Attachment::wire_map).collect()),
             })
@@ -489,10 +496,9 @@ impl Client {
 }
 
 /// The tools a chat's model asks the person with: their calls are shown in the chat as the Inbox shows the ask
-/// (toolcards.ASKS_PERSON).
 pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
 
-/// The ask an ask_user or revise_ask call made or put anew: its result's ask id (toolcards.ask_made).
+/// The ask an ask_user or revise_ask call made or put anew: its result's ask id.
 pub fn ask_made(output: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct AskPart {
@@ -541,8 +547,8 @@ pub fn live_ask(app: &AppState, host: &str, id: &str) -> Option<AskRef> {
         .find(|a| a.host == host && a.ask.id == id)
 }
 
-/// A model's (or the asking Bot's) answer, there for the person to confirm (inboxview.draw_proposal): only while
-/// the ask waits (Python's live()).
+/// A model's (or the asking Bot's) answer, there for the person to confirm: only while
+/// the ask waits.
 pub fn proposal(ask: &AskRef) -> Option<&InboxProposal> {
     ask.ask.proposal.as_ref().and_then(Option::as_ref).filter(|_| ask.ask.status == InboxAskStatus::Waiting)
 }

@@ -1,6 +1,6 @@
 //! Baude updated from the site (client_core::app_update, GTK's app_update.rs): looked at as it starts and hourly, a
-//! newer version downloaded and put in place in the background, then Update at the sidebar's foot (pre-Sayonara's
-//! UpdateBar), and with Settings → Auto update on, the app restarted onto it by itself once nobody's used it for a
+//! newer version downloaded and put in place in the background, then Update at the sidebar's
+//! foot, and with Settings → Auto update on, the app restarted onto it by itself once nobody's used it for a
 //! minute and no dialog's open: its window, chat and drafts put back, as ☰ → Restart Baude does.
 
 use std::{
@@ -35,7 +35,7 @@ thread_local! {
 
 /// The running executable is fixed until restart. Resolve it on the update
 /// worker before publishing an offer, never on every sidebar redraw.
-fn running_build() -> &'static app_update::BuildInfo {
+pub(super) fn running_build() -> &'static app_update::BuildInfo {
     static BUILD: std::sync::OnceLock<app_update::BuildInfo> = std::sync::OnceLock::new();
     BUILD.get_or_init(|| app_update::build_info(App::Gpui))
 }
@@ -220,7 +220,7 @@ impl Shell {
             said.push(at.get(..10).unwrap_or(at).to_owned());
         }
         if let Some(size) = ready.size {
-            said.push(format!("{:.1} MB", size as f64 / 1_000_000.));
+            said.push(client_core::size::said(Some(size as f64), client_core::size::Bytes::Decimal));
         }
         if !said.is_empty() {
             new_version.push(kit::dim(said.join(" · "), look).into_any_element());

@@ -84,7 +84,7 @@ impl Wire for Claude {
     }
 
     /// (Claude Code's own stderr: marked as Claude's, which heads say as its stderr; another program's lines, and the
-    /// host's own notes, are said as they are: windowdrafts' h_stderr)
+    /// host's own notes, are said as they are)
     fn err(&mut self, line: &str, io: &mut Io) {
         if !line.trim().is_empty() {
             io.emit.push(json!({"type":"_stderr","text":line.trim(),"claude":true}));
@@ -97,7 +97,7 @@ impl Wire for Claude {
     }
 }
 
-/// A line to the agent as Python's ClaudeProc writes it (json.dumps: its spacing, non-ASCII escaped).
+/// A line to the agent: compact JSON, then a line break.
 /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
 async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(
     writer: &mut W,
@@ -237,7 +237,7 @@ impl Agent {
             .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
             .envs(&session.environment)
             .envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
-        // (its Claude account's sign-in: claude.py's claude_launch)
+        // (its Claude account's sign-in)
         let token = crate::accounts::claude_account(&session.meta, &mut command)?;
         let agent = Self::run(
             command,
@@ -255,7 +255,7 @@ impl Agent {
         Ok(agent)
     }
 
-    /// apple-claude's or pi-claude's run of a chat (models.launch's, then ClaudeProc's argv): claude's stream-json
+    /// apple-claude's or pi-claude's run of a chat (then claude's own arguments): claude's stream-json
     /// flags, Manual (neither has claude's modes), --model, the chat's id to --resume (each takes the id it reports
     /// from it), pi's effort; pi told what a chat's told (a Bot's memory, the Shared docs) and given the host's tools.
     fn spawn_program(
@@ -292,6 +292,17 @@ impl Agent {
         }
         let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or_else(|| session.session_id());
         command.args(["--resume", sid]);
+        // (Meta's: its prompt in place of the program's own, its tools and what it reads files with)
+        let meta = session.meta.local_meta();
+        if meta {
+            if let Some(system) = &session.meta.options.system {
+                command.args(["--system-prompt", system]);
+            }
+            command.args(["--tools", &crate::agenttools::READS.join(",")]);
+        }
+        if meta && program == "apple" && let Some(tools) = &tools {
+            command.args(["--mcp-config", &tools.config()]);
+        }
         if program == "pi" {
             if let Some(effort) = session.meta.effort.as_deref().filter(|s| !s.is_empty()) {
                 command.args(["--effort", effort]);
@@ -392,7 +403,7 @@ impl Agent {
                 if !io.emit.is_empty() {
                     if std::mem::take(&mut io.settle) {
                         // (a turn's end is read from its transcript's size: what claude writes in it as it says
-                        // it's done, written first, as Python's slower reader always sees it)
+                        // it's done, written first)
                         tokio::time::sleep(RESULT_SETTLE).await;
                     }
                     for value in io.emit.drain(..) {
@@ -400,7 +411,7 @@ impl Agent {
                     }
                 }
                 if std::mem::take(&mut io.kill) && exit.is_none() {
-                    // (it can't go on: told to end, and killed if it hasn't 3 s on, as ClaudeProc.kill)
+                    // (it can't go on: told to end, and killed if it hasn't 3 s on)
                     stdin.take();
                     crate::platform::terminate_group(pid);
                     term_next = false;
@@ -558,7 +569,7 @@ pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
     let Ok(file) = fs::File::open(&path) else {
         return false;
     };
-    // (an empty file can't be mapped: Python's mmap says ValueError, so no)
+    // (an empty file can't be mapped, so no)
     let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else {
         return false;
     };

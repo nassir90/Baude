@@ -1,6 +1,6 @@
-//! A page of Markdown as Record's page editor shows it (diaryeditor.DiaryEditor), for every page editor of the Rust
+//! A page of Markdown as Record's page editor shows it, for every page editor of the Rust
 //! apps (a Bot's Memory and docs now, Record's pages later): what's accepted of the page and the changes an agent
-//! made since, each a tracked change to accept or reject (botmemory.changes, merge; recordmeta), and how each line
+//! made since, each a tracked change to accept or reject (merge), and how each line
 //! reads as it's drawn (_highlight: headings, lists, quotes, code, **bold**, links, the markup shown only on the
 //! caret's line).
 
@@ -9,7 +9,7 @@ use std::ops::Range;
 use fancy_regex::Regex;
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
-/// The page Record calls its first, a Bot's memory (recordstore.HOME).
+/// The page Record calls its first, a Bot's memory.
 pub const HOME: &str = "Home";
 
 /// A change an agent made to a page since what's accepted of it (seen), as Record's proposals are: old, whole lines
@@ -97,7 +97,7 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     out
 }
 
-/// The agent's changes to a page, seen -> now, as Record's proposals (botmemory.changes): lines put in go with the line
+/// The agent's changes to a page, seen -> now, as Record's proposals: lines put in go with the line
 /// before them, as it is (the line after, at the top), so they're shown where they go; lines changed one for one are a
 /// change each, each with its own Accept and Reject.
 pub fn changes(seen: &str, now: &str) -> Vec<Proposal> {
@@ -156,7 +156,7 @@ pub fn changes(seen: &str, now: &str) -> Vec<Proposal> {
 }
 
 /// ours and theirs, each base with changes of its own, in one: both's changes made (one both made, once), by base's
-/// lines; or None if they change the same lines, or put lines in at one place, differently (botmemory.merge).
+/// lines; or None if they change the same lines, or put lines in at one place, differently.
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     both(base, ours, theirs, false)
 }
@@ -204,7 +204,7 @@ fn both(base: &str, first: &str, second: &str, over: bool) -> Option<String> {
     Some(out)
 }
 
-/// Where a change goes in a page's text (notebooktools.place_change): its old there once, or the one nearest near;
+/// Where a change goes in a page's text: its old there once, or the one nearest near;
 /// with its spaces either side left out, if it's there so and not as given. An empty old: the page's end. (offset, the
 /// text it replaces there).
 pub fn place_change(text: &str, old: &str, near: Option<usize>) -> Option<(usize, String)> {
@@ -457,7 +457,7 @@ pub struct LineLook {
     pub spans: Vec<(Range<usize>, Look)>,
     /// How much of the line is its own mark (a heading's #s, a bullet item's indent and -, a numbered one's indent,
     /// an item's text going on's indent, a quote's >): drawn as it reads while the line's written in (its size, its
-    /// bullet, its hang), never shown as typed (diaryeditor kept a bullet's - unseen on the caret's line too).
+    /// bullet, its hang), never shown as typed (a bullet's - unseen on the caret's line too).
     pub marker: usize,
 }
 
@@ -733,7 +733,6 @@ pub fn parent(page: &str) -> &str {
 
 /// The pages a docs listing has (bot_docs' entries: (path, directory)): each .md file's, and each folder's (a parent
 /// with nothing written yet, when it has no file of its own), sorted as Record's are; and those with a file
-/// (botmemory.doc_pages).
 pub fn doc_pages(entries: &[(String, bool)]) -> (Vec<String>, std::collections::BTreeSet<String>) {
     use std::collections::BTreeSet;
     let files: BTreeSet<String> = entries
@@ -768,7 +767,7 @@ pub fn under<'a>(pages: &'a [String], page: &str) -> Vec<&'a String> {
         .collect()
 }
 
-/// A page name as its notebook has it (recordstore.resolve_page): any case; / as :; aliases (Memory -> Home); else
+/// A page name as its notebook has it: any case; / as :; aliases (Memory -> Home); else
 /// the name made plain (Home when blank).
 pub fn resolve_page(name: &str, pages: &[String], aliases: &[(&str, &str)]) -> String {
     let raw = name.trim();
@@ -792,7 +791,7 @@ pub fn resolve_page(name: &str, pages: &[String], aliases: &[(&str, &str)]) -> S
         .unwrap_or_else(|| norm.to_owned())
 }
 
-/// The page a [[link]] in page goes to (recordstore.page_target): [[+Ideas]] its own sub-page, [[Name]] the page Name.
+/// The page a [[link]] in page goes to: [[+Ideas]] its own sub-page, [[Name]] the page Name.
 pub fn page_target(page: &str, target: &str, pages: &[String], aliases: &[(&str, &str)]) -> String {
     let target = target.trim();
     if let Some(rest) = target.strip_prefix('+') {
@@ -813,9 +812,9 @@ pub fn page_target(page: &str, target: &str, pages: &[String], aliases: &[(&str,
     resolve_page(target, pages, aliases)
 }
 
-/// The page a [name](Other.md) link names, relative to here (recordstore.md_link_page): None for a web URL, one
-/// leaving docs/, or one that isn't a .md file. (An absolute path is taken from its docs/ folder on, as the Python
-/// does for a path that isn't on this machine.)
+/// The page a [name](Other.md) link names, relative to here: None for a web URL, one
+/// leaving docs/, or one that isn't a .md file. (An absolute path is taken from its docs/ folder
+/// on.)
 pub fn md_link_page(
     here: &str,
     uri: &str,

@@ -33,6 +33,9 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         .env("HOME", home.path())
         .env("XDG_DATA_HOME", home.path().join("data"))
         .env("XDG_STATE_HOME", home.path().join("state-home"))
+        // (set on some Linux desktops: that user's own accounts and settings would be read and written)
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
         .env("BAUDE_RUNTIME_DIR", home.path().join("run"))
         .env("BAUDE_SSH", "false")
         // (run from a Claude Code chat, its folder's: that user's own chats would be listed)
@@ -185,8 +188,11 @@ fn a_host_on_its_own_state_is_in_no_mesh() {
         .env("HOME", home.path())
         .env("XDG_DATA_HOME", home.path().join("data"))
         .env("XDG_STATE_HOME", home.path().join("state-home"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
         .env("BAUDE_RUNTIME_DIR", home.path().join("run"))
         .env("BAUDE_SSH", "false")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("PATH", "/usr/bin:/bin")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -269,6 +275,10 @@ echo '{"type":"control_response","response":{"request_id":"models","subtype":"su
         assert_eq!(request["request"]["subtype"], "initialize");
     }
 }
+
+#[cfg(unix)]
+#[path = "serve/lost_answer.rs"]
+mod lost_answer;
 
 #[cfg(unix)]
 #[path = "serve/permission_mode.rs"]

@@ -10,14 +10,6 @@
     "Settings → Send Feedback…",
     "the + button in Ongoing Feedback's list header"
   ],
-  "code": [
-    "feedback.py:FeedbackDialog",
-    "feedback.py:FeedbackHost",
-    "feedback.py:RegionEditor",
-    "feedback.py:save_feedback",
-    "feedback.py:file_soon",
-    "feedback.py:capture_window"
-  ],
   "copy": [
     "feedback",
     "feedback_regions",
@@ -199,12 +191,6 @@
       "name": "over a dialog or full view",
       "shows": "With something over the window, + captures it straight away without showing the bar (the bar couldn't be pressed). Opening the dialog from the menu with a capture pending hides the bar. The key does nothing while Feedback or Mark regions is open."
     }
-  ],
-  "scenes": [
-    "90-feedback-dialog",
-    "91-feedback-capture-bar",
-    "92-feedback-with-capture",
-    "93-feedback-regions"
   ],
   "decisions": [
     {"said": "(BaudeInternal#520, paraphrased) not bundling the actual images with feedback was a misstep: include the real pictures, not just the UI tree", "rule": "Every app files a note's captures with its issue: each (its marked picture if it has regions) put on the issues repo's feedback-shots branch under the note's mark and shown in the issue's body; never on another repo. One that can't be put says it's kept with the note.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#520"}]}

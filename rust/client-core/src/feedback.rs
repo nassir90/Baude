@@ -1,4 +1,4 @@
-//! Send Feedback (feedback.py, fixes.py's gh helpers) as both desktop frontends use it: a draft (the note,
+//! Send Feedback, as the desktop apps use it: a draft (the note,
 //! captures of the window with the text that was on screen and the regions marked on them, whether to attach the
 //! open chats' transcripts), saved to feedback/<time>/ under the app's data folder (feedback.md, capture-N.png,
 //! capture-N-marked.png, capture-N.txt, captures.json), then filed as a GitHub issue with gh (its captures put on
@@ -444,6 +444,13 @@ pub fn gh(args: &[&str], body: Option<&str>) -> (bool, String) {
         }
         Err(error) => (false, error.to_string()),
     }
+}
+
+/// Whether a link is to an issue where Baude's own feedback is kept (fixview.open_github): Ongoing Feedback shows it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_feedback_issue(url: &str) -> bool {
+    crate::pull_links::issue_url(url)
+        .is_some_and(|(repo, _)| PRIVATE_FEEDBACK.iter().any(|(code, private)| [code, private].iter().any(|r| r.eq_ignore_ascii_case(repo))))
 }
 
 /// owner/name of the GitHub repository the checkout came from.

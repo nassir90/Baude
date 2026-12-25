@@ -7,20 +7,6 @@
     "☰ → Settings…",
     "key Cmd+, (macOS) / Ctrl+, (elsewhere); the key again while it is open leaves it"
   ],
-  "code": [
-    "baudewindow.py:SettingsDialog",
-    "baudewindow.py:BaudeWindow.open_settings",
-    "theming.py:settings_code_font",
-    "theming.py:settings_accent",
-    "themelook.py:settings_row",
-    "themelook.py:apply",
-    "theming.py:follow_accent",
-    "theming.py:settings_switch",
-    "theming.py:settings_size",
-    "theming.py:notifications_row",
-    "update.py:settings_row",
-    "update.py:version_row"
-  ],
   "copy": [
     "window",
     "meta_settings",
@@ -236,7 +222,7 @@
             },
             {
               "said": "In the custom themes, Kubernetes, Database view are broken. [...] propose an \"important scenes\" list",
-              "rule": "Every theme installed is drawn in one fixed list of important scenes (tests/theme_sheet.py's SHEET: Baude's, Record's and the phone's) side by side with Default, light and dark, by one command (tests/screenshots.sh --themes), which marks the scenes changed since its last run; a view a theme leaves see-through or unreadable there is a bug in that view",
+              "rule": "Every theme installed is drawn in one fixed list of important scenes (Baude's, Record's and the phone's) side by side with Default, light and dark, by one command, which marks the scenes changed since its last run; a view a theme leaves see-through or unreadable there is a bug in that view",
               "decided": "2026-12-05",
               "source": [
                 {

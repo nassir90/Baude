@@ -1,4 +1,4 @@
-//! A theme's 3D scene behind the window: baude-scene's Backdrop (its own thread, as themescene.py's), its frames
+//! A theme's 3D scene behind the window: baude-scene's Backdrop (its own thread), its frames
 //! turned into pictures for the window's backdrop and sent to the window's task.
 
 use std::{path::PathBuf, sync::Arc};

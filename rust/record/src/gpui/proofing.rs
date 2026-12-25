@@ -86,6 +86,16 @@ fn masked(text: &str) -> String {
         .join("\n")
 }
 
+/// Is a finding about the words written, and not about the spaces masked put in their place? Harper marks those (nine
+/// spaces where there should be one), and a word said twice with code or a link between. One about a whole sentence (too
+/// long, say) stands, whatever's in it.
+fn about_whats_written(masked: &str, found: Range<usize>, written: &str) -> bool {
+    const SENTENCE: usize = 8;
+    let (Some(said), Some(wrote)) = (masked.get(found.clone()), written.get(found)) else { return false };
+    let words = said.split_whitespace().count();
+    words > 0 && (said == wrote || words >= SENTENCE)
+}
+
 type ResultSet = (Vec<Finding>, Option<&'static str>);
 enum Job {
     Check(String, tokio::sync::oneshot::Sender<ResultSet>),
@@ -127,10 +137,7 @@ fn worker() -> std::sync::mpsc::Sender<Job> {
                         let mut item = hit.clone();
                         item.range.start += offset;
                         item.range.end += offset;
-                        if text
-                            .get(item.range.clone())
-                            .is_some_and(|s| !s.trim().is_empty())
-                        {
+                        if about_whats_written(line, hit.range.clone(), &text[offset..]) {
                             results.push(item);
                         }
                     }
@@ -367,6 +374,19 @@ mod tests {
             assert!(!masked.contains(skip));
         }
     }
+    #[test]
+    fn whats_masked_is_nobodys_mistake() {
+        let source = "Skip the \x60code\x60 the end is is here for all.";
+        let masked = masked(source);
+        let shown = |words: std::ops::Range<usize>| about_whats_written(&masked, words, source);
+        let at = |s: &str| source.find(s).unwrap();
+        // (the spaces in its place, those with the words' own beside them, a word on each side of it)
+        assert!(!shown(at("\x60code")..at("\x60 the") + 1));
+        assert!(!shown(at(" \x60code")..at("the end")));
+        assert!(!shown(at("the")..at(" end")));
+        assert!(shown(at("is is")..at(" here")));
+        assert!(shown(0..source.len()), "the whole sentence");
+    }
 }
 
 #[cfg(feature = "snapshot")]
@@ -413,6 +433,9 @@ impl Record {
                         .iter()
                         .all(|h| h.range.start < p.checked.find("Skip").unwrap())
                 );
+                // (nor the heading, in sentence case)
+                #[cfg(target_os = "linux")]
+                assert!(p.hits.iter().all(|h| h.range.start >= typo), "{:?}", p.hits);
                 typo + 2
             };
             if mode == "off" {

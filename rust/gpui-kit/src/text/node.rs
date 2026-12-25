@@ -201,17 +201,11 @@ impl Paragraph {
 
         for c in self.children.iter() {
             let state = c.state.lock().unwrap();
-            if let Some(selection) = &state.selection {
-                let part_text = state.text.clone();
-                text.push_str(&part_text[selection.start..selection.end]);
-            }
+            text.push_str(&state.selected().unwrap_or_default());
         }
 
         let state = self.state.lock().unwrap();
-        if let Some(selection) = &state.selection {
-            let all_text = state.text.clone();
-            text.push_str(&all_text[selection.start..selection.end]);
-        }
+        text.push_str(&state.selected().unwrap_or_default());
 
         text
     }
@@ -309,6 +303,34 @@ impl Paragraph {
             .iter()
             .map(|node| node.text.len())
             .sum::<usize>()
+    }
+
+    /// About how many letters wide it's drawn: text_len, its links that are pills as short as they read.
+    fn drawn_len(&self, node_cx: &NodeContext, cx: &App) -> usize {
+        // (a logo and the room round it, in letters)
+        const LOGO: usize = 4;
+        let shorter = |node: &InlineNode| {
+            let written = node.marks.iter().filter_map(|(range, style)| {
+                let link = style.link.as_ref()?;
+                let link = link.identifier.as_ref().and_then(|id| node_cx.link_refs.get(id)).unwrap_or(link);
+                Some((range.clone(), link.url.to_string(), false))
+            });
+            let mut links: Vec<_> = written.collect();
+            for (range, url) in node_cx.find_links(&node.text) {
+                let over = |taken: &Range<usize>| taken.start < range.end && range.start < taken.end;
+                if !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
+                    links.push((range, url, true));
+                }
+            }
+            links.into_iter().fold(node.text.len(), |len, (range, url, found)| {
+                let pill = node.text.get(range).and_then(|said| super::hooks::link_pill(&url, said, found, cx));
+                pill.map_or(len, |pill| {
+                    let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
+                    len.saturating_sub(cut) + LOGO
+                })
+            })
+        };
+        self.children.iter().map(shorter).sum()
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -450,19 +472,18 @@ impl CodeBlock {
                                         self.state.clone(),
                                         vec![],
                                         self.styles.clone(),
-                                    )),
+                                    ).measure_first_line()),
                             ),
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(
-                            div()
-                                .absolute()
-                                .top_2()
-                                .right_2()
-                                .bg(cx.theme().muted)
-                                .rounded(cx.theme().radius)
-                                .child(actions(&self, window, cx)),
+                            super::corner::CodeCorner::new(
+                                style.over.map_or(cx.theme().list, |fill| cx.theme().list.blend(fill)),
+                                cx.theme().radius,
+                                div().pt_2().pr_2().pl(px(4.)).pb(px(3.)).child(actions(&self, window, cx)),
+                            )
+                            .over(self.state.clone()),
                         )
                     }),
             )
@@ -476,9 +497,29 @@ pub(crate) struct NodeContext {
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: TextViewStyle,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    /// (Baude) TextView::red_words of the view drawing it now: not part of what was parsed.
+    pub(crate) red_words: Option<super::hooks::WordFinder>,
+    /// (Baude) TextView::links_from of the view drawing it now.
+    pub(crate) links_from: Option<LinksFrom>,
+    /// (Baude) TextView::picture_lines of the view drawing it now.
+    pub(crate) picture_lines: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct LinksFrom(pub super::hooks::LinkFinder);
+
+impl std::fmt::Debug for LinksFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LinksFrom")
+    }
 }
 
 impl NodeContext {
+    /// The links in plain text, as the view drawing it finds them, else as the app does.
+    fn find_links(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        self.links_from.as_ref().map_or_else(|| super::hooks::find_links(text), |find| find.0(text))
+    }
+
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
         self.link_refs.insert(identifier, link);
     }
@@ -657,6 +698,8 @@ impl Paragraph {
     ) -> impl IntoElement {
         let span = self.span;
         let children = &self.children;
+        // (Baude) a picture on its own line, or with others: where it's from over it (TextView::picture_lines)
+        let lines = node_cx.picture_lines && !in_table && children.iter().all(|c| c.image.is_some() || c.text.trim().is_empty());
 
         let mut child_nodes: Vec<AnyElement> = vec![];
         let mut probes = Vec::new();
@@ -666,6 +709,8 @@ impl Paragraph {
         let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
         // (Baude) the ranges of inline code, drawn in the code font
         let mut monos: Vec<Range<usize>> = vec![];
+        // (and the links the app found in plain text)
+        let mut found: Vec<Range<usize>> = vec![];
         let mut offset = 0;
 
         let mut ix = 0;
@@ -735,6 +780,7 @@ impl Paragraph {
                     continue;
                 };
                 if text.len() > 0 {
+                    highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
                     inline_node
                         .state
                         .lock()
@@ -748,16 +794,25 @@ impl Paragraph {
                             highlights.clone(),
                         )
                         .probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos.clone())
+                        .pills(pills_in(&text, &links, &found, cx))
                         .into_any_element(),
                     );
                 }
                 flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
-                child_nodes.push(
-                    div()
+                let line = (lines && image.link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
+                let menu = node_cx.picture_lines && image.link.is_none();
+                let corner = if node_cx.picture_lines { 6. } else { 0. };
+                // (such a view's pictures are at most this on their longer side)
+                const LONGEST: f32 = 480.;
+                let shrink = |size: gpui::Size<gpui::Pixels>| {
+                    let long = f32::from(size.width.max(size.height));
+                    if node_cx.picture_lines && long > LONGEST { LONGEST / long } else { 1. }
+                };
+                let picture = div()
                         .id(ix)
-                        .when_some(known, |d, size| d.w(size.width).aspect_ratio(size.width / size.height))
+                        .when_some(known, |d, size| d.w(size.width * shrink(size)).aspect_ratio(size.width / size.height))
                         .when(known.is_none(), |d| d.w_full().h(px(20.)))
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
@@ -779,7 +834,7 @@ impl Paragraph {
                                             let view = window.current_view();
                                             cx.defer(move |cx| cx.notify(view));
                                         }
-                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).into_any_element()
+                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).rounded(px(corner)).into_any_element()
                                     }
                                 }
                             }).size_full(),
@@ -804,13 +859,25 @@ impl Paragraph {
                                     cx.open_url(&link.url);
                                 })
                         })
-                        .into_any_element(),
-                );
+                        .when(menu, |this| {
+                            let url = url.clone();
+                            this.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                                if super::hooks::picture_menu(&url, event.position, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            })
+                        });
+                child_nodes.push(match line {
+                    // (an id of its own: with two in a paragraph, each line is told from the other)
+                    Some(line) => div().id(("picture-with-line", ix as usize)).child(div().flex().w_full().pb(px(4.)).child(line)).child(picture).into_any_element(),
+                    None => picture.into_any_element(),
+                });
 
                 text.clear();
                 links.clear();
                 highlights.clear();
                 monos.clear();
+                found.clear();
                 offset = 0;
             } else {
                 let mut node_highlights = vec![];
@@ -862,7 +929,7 @@ impl Paragraph {
                     .filter(|(_, style)| style.code || style.link.is_some())
                     .map(|(range, _)| range.clone())
                     .collect();
-                for (range, url) in super::hooks::find_links(&inline_node.text) {
+                for (range, url) in node_cx.find_links(&inline_node.text) {
                     if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
                         continue;
                     }
@@ -875,6 +942,7 @@ impl Paragraph {
                             ..Default::default()
                         },
                     ));
+                    found.push(inner.clone());
                     links.push((inner, LinkMark { url: url.into(), identifier: None, title: None }));
                 }
                 node_highlights.sort_by_key(|(r, _)| r.start);
@@ -886,14 +954,79 @@ impl Paragraph {
 
         // Add the last text node
         if text.len() > 0 {
+            highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
+            // (not in a table edited in place: a click there is found in its source by what's shown)
+            let pills = if cell.is_none() { pills_in(&text, &links, &found, cx) } else { Vec::new() };
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
         flush_empty_probes(&mut child_nodes, &mut probes);
         div().id(span.unwrap_or_default()).when(empty, |d| d.min_h(px(1.)).min_w(px(1.))).children(child_nodes)
+    }
+}
+
+/// (Baude) Which of a paragraph's links are drawn as pills (hooks::set_link_pills), in order: one written in several
+/// styles (its words part bold) is one link.
+fn pills_in(text: &str, links: &[(Range<usize>, LinkMark)], found: &[Range<usize>], cx: &App) -> Vec<(Range<usize>, super::Pill)> {
+    let mut whole: Vec<(Range<usize>, &LinkMark)> = Vec::new();
+    for (range, link) in links {
+        match whole.last_mut() {
+            Some((last, was)) if last.end == range.start && was.url == link.url => last.end = range.end,
+            _ => whole.push((range.clone(), link)),
+        }
+    }
+    whole.sort_by_key(|(r, _)| r.start);
+    whole
+        .into_iter()
+        .filter_map(|(range, link)| {
+            let pill = super::hooks::link_pill(&link.url, text.get(range.clone())?, found.contains(&range), cx)?;
+            Some((range, pill))
+        })
+        .collect()
+}
+
+/// (Baude) A paragraph's highlights with the view's red words in them (TextView::red_words): not over code or a link.
+fn red_words(
+    text: &str,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    code: &[Range<usize>],
+    links: &[(Range<usize>, LinkMark)],
+    node_cx: &NodeContext,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(find) = &node_cx.red_words else { return highlights };
+    let over = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+    let red = HighlightStyle { color: Some(cx.theme().danger), ..Default::default() };
+    let found: Vec<_> = find(text)
+        .into_iter()
+        .filter(|r| !code.iter().chain(links.iter().map(|(l, _)| l)).any(|taken| over(taken, r)))
+        .map(|r| (r, red))
+        .collect();
+    if found.is_empty() { highlights } else { gpui::combine_highlights(highlights, found).collect() }
+}
+
+#[cfg(test)]
+mod red_word_tests {
+    use super::*;
+
+    /// Red across a word that's bold, which stays bold; none over code or a link.
+    #[gpui::test]
+    fn prose_alone_is_red(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            let text = "the job the job the job";
+            let find: super::super::hooks::WordFinder = Arc::new(|text| text.match_indices("the job").map(|(at, s)| at..at + s.len()).collect());
+            let node_cx = NodeContext { red_words: Some(find), ..Default::default() };
+            let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+            let link = (16..23, LinkMark { url: "https://example.org".into(), identifier: None, title: None });
+            let got = red_words(text, vec![(4..7, bold)], &[8..15], &[link], &node_cx, cx);
+            let red = Some(cx.theme().danger);
+            assert_eq!(got.iter().map(|(r, h)| (r.clone(), h.color, h.font_weight)).collect::<Vec<_>>(), [(0..4, red, None), (4..7, red, Some(FontWeight::BOLD))]);
+            assert_eq!(red_words(text, vec![(4..7, bold)], &[], &[], &NodeContext::default(), cx), [(4..7, bold)]);
+        });
     }
 }
 
@@ -1257,7 +1390,8 @@ impl Node {
                     cols.push(LEAST);
                     longest.push(LEAST);
                 }
-                let len = cell.children.text_len();
+                // (one edited in place keeps its text)
+                let len = if click.is_some() { cell.children.text_len() } else { cell.children.drawn_len(node_cx, cx) };
                 cols[ix] = cols[ix].max(len.min(most));
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }
@@ -1287,7 +1421,7 @@ impl Node {
         let mut rows = Vec::with_capacity(table.children.len());
         for (row_ix, row) in table.children.iter().enumerate() {
             // (the header row bold on a raised fill with a rule under it, faint rules between the rest, as the chat's
-            // tables are in Baude: markdownview's table)
+            // tables are in Baude)
             let header = row_ix == 0;
             let mut cells = Vec::with_capacity(widths.len());
             for (ix, width) in widths.iter().enumerate() {
@@ -1823,6 +1957,60 @@ mod picture_tests {
         });
         cx.run_until_parked();
         assert!(calls.take().contains(&0));
+    }
+
+    #[gpui::test]
+    fn a_picture_on_its_own_says_where_its_from_and_has_the_apps_menu(cx: &mut TestAppContext) {
+        struct Page { text: String, lines: bool }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let id = window.window_handle().window_id();
+                crate::thumbnail::frame(id, &[id], cx);
+                div().w(px(700.)).child(crate::text::TextView::markdown(SharedString::from(self.text.clone()), self.text.clone(), window, cx).picture_lines(self.lines))
+            }
+        }
+        cx.update(crate::init);
+        crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        crate::text::set_picture_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.ppm");
+        std::fs::write(&path, [b"P6 960 480 255\n".as_slice(), &[90; 960 * 480 * 3]].concat()).unwrap();
+        let url = path.to_str().unwrap();
+        let (page, cx) = cx.add_window_view(|_, _| Page { text: String::new(), lines: true });
+        let show = |text: String, lines: bool, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| { (page.text, page.lines) = (text, lines); cx.notify(); });
+            cx.run_until_parked();
+        };
+        show(format!("![wide]({url})"), true, cx);
+        let line = cx.debug_bounds("from").expect("a line over it");
+        // (under its line, 480 wide and half as tall: a right-click just inside its far corner is on it, one past it isn't)
+        let at = |x: f32, y: f32| gpui::point(line.left() + px(x), line.bottom() + px(4. + y));
+        for (x, y) in [(470., 230.), (490., 230.), (470., 250.)] {
+            cx.simulate_mouse_down(at(x, y), gpui::MouseButton::Right, gpui::Modifiers::default());
+        }
+        assert_eq!(asked.take(), [url]);
+        // (two in one paragraph: each line's click its own)
+        thread_local!(static CLICKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        crate::text::set_picture_line(|url, _| {
+            let (url, name) = (url.to_owned(), if url.ends_with("wide.ppm") { "first" } else { "second" });
+            Some(div().id("line").debug_selector(move || name.into()).w(px(50.)).h(px(10.)).on_click(move |_, _, _| CLICKS.with_borrow_mut(|c| c.push(url.clone()))).into_any_element())
+        });
+        let other = dir.path().join("other.ppm");
+        std::fs::copy(&path, &other).unwrap();
+        show(format!("![wide]({url})\n![other]({})", other.display()), true, cx);
+        for line in ["first", "second"] {
+            let at = cx.debug_bounds(line).expect("its line").center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+        }
+        assert_eq!(CLICKS.take(), [url, other.to_str().unwrap()]);
+        crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
+        // (among words, or in a view that isn't a chat: none)
+        for (text, lines) in [(format!("See ![wide]({url}) there"), true), (format!("![wide]({url})"), false)] {
+            show(text, lines, cx);
+            assert!(cx.debug_bounds("from").is_none());
+        }
     }
 
     #[gpui::test]

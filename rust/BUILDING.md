@@ -1,6 +1,6 @@
 # Building Baude in Rust
 
-Run Cargo from `rust/` in a Baude checkout. The build needs Rust 1.99 or
+Run Cargo from `rust/` in a Baude checkout. The build needs Rust 1.100 or
 newer, a native C toolchain, and the checkout's `schema/` directory.
 
 ```sh

@@ -1,5 +1,5 @@
 //! A chat's transcript kept by the host where its program keeps none (Codex's, agy's, pi's, Apple's), as Claude Code
-//! keeps one (serversessions.py's keep, took_queued and tell_said for them): what's listed, mirrored and reverted
+//! keeps one (took_queued and tell_said for them): what's listed, mirrored and reverted
 //! comes from it. A message sent at a turn is told those attached at once (`_said`: heads drop the copy kept later by
 //! its uuid), and held till its agent takes it in (its next message: a program that steers), else till the turn's
 //! over, to be kept where it was taken in (BaudeInternal#694: told only then, it went from every other window till

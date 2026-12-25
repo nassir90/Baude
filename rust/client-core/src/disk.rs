@@ -1,6 +1,6 @@
-//! This machine's Claude Code chats as their transcripts on disk have them (transcripts.py's scan_session and
-//! sessionlist.list_sessions): the terminal's, Claude Desktop's and the SDK's, which the host process doesn't list
-//! until one is taken up. Both frontends list them under this machine, as the Python app does.
+//! This machine's Claude Code chats as their transcripts on disk have them:
+//! the terminal's, Claude Desktop's and the SDK's, which the host process doesn't list
+//! until one is taken up. The desktop lists them under this machine.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -218,6 +218,7 @@ pub fn scan(path: &Path) -> Option<Session> {
         desktop: None,
         taken_up: None,
         elsewhere: None,
+        copies: None,
         start_key: None,
         account: None,
         account_gone: None,

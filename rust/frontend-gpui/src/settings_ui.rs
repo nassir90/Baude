@@ -1,4 +1,4 @@
-//! Settings' rows as Baude draws them (baudewindow.SettingsDialog's General page), for Baude's window and Record's:
+//! Settings' rows as Baude draws them (the General page), for Baude's window and Record's:
 //! a switch, a drop-down and a spin row over settings.json (client_core::prefs' Flag, Pick, Scale), and the rows both
 //! apps' General pages share (Code wrap, Code Font, Accent Colour, Theme, Show in Applications, Auto restart,
 //! Notifications). What each row shows and writes is client-core's; the window applies what's picked.
@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 
 use crate::{model_palette, prefs_kit::{self as kit, Look}};
 
@@ -131,7 +132,7 @@ pub fn drop_row_by<H: SettingsHost>(
         choice,
         look,
     )
-    .cursor_pointer().on_click(cx.listener({
+    .opens_on_press(open, cx.listener({
         let id = id.clone();
         move |this, _, _, cx| {
         let open = this.settings_drop().as_deref() == Some(id.as_ref());
@@ -232,15 +233,14 @@ fn spin_row<H: SettingsHost>(
     .into_any_element()
 }
 
-/// Settings → Meta (meta.settings_group, Baude's and Record's): Model (the model palette), Provider, Effort, Run
+/// Settings → Meta (Baude's and Record's): Model (the model palette), Provider, Effort, Run
 /// commands.
 pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>) -> AnyElement {
     let s = host.settings_now();
     let offered = host.meta_offered();
     let listed = meta_settings::listed(&s, &offered);
-    let value = meta_settings::model(&s);
-    let picked = meta_settings::entry(&value, &offered).cloned();
-    let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
+    let picked = meta_settings::entry(&meta_settings::model(&s), &offered).cloned();
+    let name = meta_settings::model_name(&s, &offered);
     let mut rows = vec![];
     let face_icon = picked
         .as_ref()
@@ -257,7 +257,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
         face_icon,
         look,
     )
-    .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+    .opens_on_press(open, cx.listener(|this, _, window, cx| {
         *this.settings_drop() = if this.settings_drop().as_deref() == Some("meta-model") {
             None
         } else {
@@ -273,7 +273,12 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let list = open.then(|| {
         let entries: Vec<model_palette::Entry> = listed
             .iter()
-            .map(|m| model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
+            .map(|m| model_palette::Entry {
+                value: m.value.clone(),
+                label: m.label.clone(),
+                slug: client_core::models::slug(&m.value).to_owned(),
+                not_here: None,
+            })
             .collect();
         let ink = model_palette::Ink { fg: look.fg, dim: look.dim };
         let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, _, cx| {
@@ -363,7 +368,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
         look,
         cx,
     ));
-    let takes = meta_settings::takes_commands(&s, &offered);
+    let takes = meta_settings::takes_commands(&s);
     rows.push(switch_row(host,
         "meta-commands",
         say("meta_settings.run_commands", &[]),

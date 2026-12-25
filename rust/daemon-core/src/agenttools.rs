@@ -1,5 +1,5 @@
-//! The MCP servers a chat's agent has of this host, and the rules that let their tools run without asking
-//! (serversessions.agent_tools): the chat's own tools, every chat's; its browser, every chat's; the mesh's, a Bot's and
+//! The MCP servers a chat's agent has of this host, and the rules that let their tools run without asking:
+//! the chat's own tools, every chat's; its browser, every chat's; the mesh's, a Bot's and
 //! its chats', and Meta's; a Bot's terminals. Each is this binary, run as that tool server (tools/), on this host's socket.
 
 use std::{
@@ -96,7 +96,47 @@ impl Tools {
 }
 
 pub(crate) fn supports_tools(session: &Session) -> bool {
-    !session.meta.ephemeral && TOOLED.contains(&crate::sessions::program(session.meta.model.as_deref()))
+    !session.meta.ephemeral
+        && (TOOLED.contains(&crate::sessions::program(session.meta.model.as_deref())) || session.meta.local_meta())
+}
+
+/// The built-in tools Meta on a local model has beside its own: it only reads.
+pub(crate) const READS: [&str; 3] = ["Read", "Glob", "Grep"];
+
+/// Whether Meta on a local model runs a tool without asking: its head's and the mesh's (as their rules say), and a
+/// look in its own folder, where it has one (not the user's home, which holds everything). The programs these
+/// models run in ask about every call.
+/// (input: the tool's own, any JSON)
+pub(crate) fn runs_unasked(meta: &crate::meta::SessionMeta, tool: &str, input: &Value) -> bool {
+    if !meta.local_meta() {
+        return false;
+    }
+    if let Some((server, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
+        return meta.app_tools.iter().any(|own| own == server)
+            || server == "mesh" && !ASKED.contains(&name) && names(crate::tools::lists::MESH).iter().any(|t| t == name);
+    }
+    let said = |key: &str| input[key].as_str().filter(|s| !s.is_empty());
+    let within = |path: &str| {
+        let (folder, path) = (Path::new(&meta.cwd), crate::state::expand(path));
+        match (folder.canonicalize(), folder.join(path).canonicalize()) {
+            (Ok(folder), Ok(path)) => path.starts_with(folder),
+            _ => false,
+        }
+    };
+    let home = crate::state::home();
+    if home.canonicalize().unwrap_or(home).starts_with(Path::new(&meta.cwd).canonicalize().unwrap_or_default()) {
+        return false;
+    }
+    match tool {
+        "Read" => said("file_path").or_else(|| said("path")).is_some_and(within),
+        "Grep" => said("path").is_none_or(within),
+        // (its pattern may name another folder itself)
+        "Glob" => {
+            said("path").is_none_or(within)
+                && said("pattern").is_some_and(|p| !p.starts_with(['/', '~']) && !p.split('/').any(|part| part == ".."))
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
@@ -113,14 +153,19 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         env: Some(env),
         url: None,
     };
-    servers.insert(
+    // (Meta on a local model: its head's tools and the mesh's alone, for its small window. Apple's, the smallest,
+    // which the mesh's would fill, its head's)
+    let local_meta = session.meta.local_meta();
+    if !local_meta {
+        servers.insert(
         "chat".to_owned(),
         spec(
             vec!["chat-tools".into(), "--socket".into(), socket.clone()],
             BTreeMap::from([("BAUDE_SESSION".to_owned(), sid.to_owned())]),
         ),
-    );
-    let mut rules: Vec<String> = names(crate::tools::lists::CHAT)
+        );
+    }
+    let mut rules: Vec<String> = if local_meta { Vec::new() } else { names(crate::tools::lists::CHAT) }
         .iter()
         .map(|t| format!("mcp__chat__{t}"))
         .collect();
@@ -135,7 +180,9 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         }
         spec(vec![cmd.to_owned(), "--socket".into(), socket.clone()], env)
     };
-    servers.insert("emission".into(), server_of("emission-tools"));
+    if !local_meta {
+        servers.insert("emission".into(), server_of("emission-tools"));
+    }
     // (the tools its head runs itself, start's app_tools: a relay each, to this host; all of each server's allowed)
     let mut head_tools = false;
     for (name, args) in crate::apptools::servers(server, sid, &socket) {
@@ -145,7 +192,8 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
     }
     // (the mesh's tools: a Bot's and its chats'; and Meta's (a chat a head relays its own tools to: start's app_tools),
     // which operates the app for its user and talks to their agents on any host, as a Bot does: owner, 2026-12-13)
-    let mesh_tools = session.meta.bot.is_some() || bot.is_some() || head_tools;
+    let small = local_meta && crate::sessions::program(session.meta.model.as_deref()) == "apple";
+    let mesh_tools = (session.meta.bot.is_some() || bot.is_some() || head_tools) && !small;
     if mesh_tools {
         servers.insert("mesh".into(), server_of("mesh-tools"));
         if session.meta.bot.is_some() {
@@ -171,6 +219,53 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         }
     }
     // (its tools as commands in its shell, where its agent runs here: not a model of another host's, proxied)
-    let shell = crate::shellmcp::here(session).then(|| crate::shellmcp::prepare(session, &servers, &rules)).flatten();
+    let shell = (!local_meta && crate::shellmcp::here(session)).then(|| crate::shellmcp::prepare(session, &servers, &rules)).flatten();
     Some(Tools { servers, rules, shell })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn meta_on_a_local_model_asks_only_past_its_own_tools_and_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for f in [&folder, &other] {
+            std::fs::write(f.path().join("a.md"), "a").unwrap();
+        }
+        let meta = |model: &str, app_tools: &[&str]| crate::meta::SessionMeta {
+            model: Some(model.into()),
+            cwd: folder.path().to_string_lossy().into_owned(),
+            app_tools: app_tools.iter().map(|t| (*t).to_owned()).collect(),
+            ..Default::default()
+        };
+        let its = meta("ollama/qwen3:4b", &["app"]);
+        let runs = |tool: &str, input: Value| runs_unasked(&its, tool, &input);
+        assert!(runs("mcp__app__set_setting", json!({})));
+        assert!(runs("mcp__mesh__hosts", json!({})));
+        for asked in ASKED {
+            assert!(!runs(&format!("mcp__mesh__{asked}"), json!({})), "{asked}");
+        }
+        assert!(!runs("mcp__mesh__no_such", json!({})) && !runs("mcp__application__x", json!({})));
+        assert!(!runs("Bash", json!({"command": "ls"})) && !runs("Write", json!({"file_path": "a.md"})));
+        let outside = other.path().join("a.md");
+        assert!(runs("Read", json!({"file_path": "a.md"})) && runs("Read", json!({"file_path": folder.path().join("a.md")})));
+        assert!(!runs("Read", json!({"file_path": outside})) && !runs("Read", json!({"file_path": "../"})) && !runs("Read", json!({})));
+        assert!(runs("Grep", json!({"pattern": "a"})) && !runs("Grep", json!({"pattern": "a", "path": other.path()})));
+        assert!(runs("Glob", json!({"pattern": "**/*.md"})));
+        for pattern in ["/etc/*", "~/*", "../*", "x/../../*"] {
+            assert!(!runs("Glob", json!({"pattern": pattern})), "{pattern}");
+        }
+        // (begun in the user's home, or above it: nothing there is its own)
+        for at in [crate::state::home(), "/".into()] {
+            let there = crate::meta::SessionMeta { cwd: at.to_string_lossy().into_owned(), ..its.clone() };
+            assert!(runs_unasked(&there, "mcp__app__x", &json!({})));
+            assert!(!runs_unasked(&there, "Grep", &json!({"pattern": "a"})) && !runs_unasked(&there, "Read", &json!({"file_path": ".ssh/id"})));
+        }
+        // (a chat that isn't Meta, and Meta on a program that asks by its own rules: as they were)
+        assert!(!runs_unasked(&meta("ollama/qwen3:4b", &[]), "mcp__app__x", &json!({})));
+        assert!(!runs_unasked(&meta("opus", &["app"]), "mcp__app__x", &json!({})));
+    }
 }

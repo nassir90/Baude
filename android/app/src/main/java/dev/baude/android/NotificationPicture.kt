@@ -11,7 +11,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import androidx.core.content.ContextCompat
 
-/** A Bot's picture as its notifications show it (ChatNotification, as the desktop's widgets.notification_picture):
+/** A Bot's picture as its notifications show it (ChatNotification):
  * round, Baude's logo in its bottom-right corner, cut out of it. */
 fun notificationPicture(context: Context, picture: Bitmap): Bitmap {
     val size = Tokens.Notification.picture.value.toInt()

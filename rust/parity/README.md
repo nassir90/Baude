@@ -1,9 +1,8 @@
 # Parity ledger
 
-The checklist for the Rust rewrite. `ledger.jsonl` holds what every merged PR on this repo added or changed, one row per
+The checklist of what the Rust suite does. `ledger.jsonl` holds what every merged PR on this repo added or changed, one row per
 user-visible feature or behaviour. A row that a later PR replaced, removed or reversed names that PR in `overridden_by`.
-Every row with `overridden_by: null` (a **live** row) must be in the final Rust build. The last Python goes only once
-every live row outside `process` is ticked.
+Every row with `overridden_by: null` (a **live** row) must be in the final Rust build.
 
 ## Rows
 
@@ -16,6 +15,7 @@ One JSON object per line:
 | `area` | `daemon`, `desktop`, `Record`, `Emission`, `Multiplex`, `phone-only`, `theme`, `build` or `process` |
 | `feature` | the feature or behaviour, in one line |
 | `overridden_by` | the later PR that replaced, removed or reversed it, or `null` |
+| `why` | only on some overridden rows: what made it obsolete, where the PR's number alone doesn't say (GTK-only rows, gone with #1720) |
 | `schema_ui` | the `schema/ui` entry that covers it (`Inbox.page`, `Sidebar.region`…), or `null` |
 
 - **Areas.** `daemon` is the host process, the wire, the mesh, providers, tasks and the MCP tools: what every head
@@ -48,9 +48,6 @@ but only at the start of a line or a bullet, never mid-sentence. You can use mor
 counts as ticked once a **merged** PR names it. Tick a row only when the Rust code does everything the row says: for a
 `desktop` row, in both Rust frontends. Don't tick overridden rows. Follow the later PR's row instead.
 
-When a new Python PR lands while the rewrite is going on, add its rows to the end of `ledger.jsonl` with the next
-free ids, and set `overridden_by` on any row it replaces.
-
 ## Checking coverage
 
 ```
@@ -61,8 +58,7 @@ python3 rust/parity/coverage.py --area daemon --json
 
 It reads the merged PRs' bodies with `gh` (or `--prs-json FILE`, gh's JSON with `number` and `body`). It warns about
 ids that aren't in the ledger, about ticks on overridden rows, and when it read no PR bodies at all. An unknown
-`--area` is an error (exit 2). It exits 0 once every counted row is ticked, so CI can gate the last Python removal
-on it.
+`--area` is an error (exit 2). It exits 0 once every counted row is ticked.
 
 ## The Web column
 
@@ -78,9 +74,11 @@ python3 rust/parity/coverage.py --web --summary
 
 ## Checks
 
-`checks.jsonl` says, for each feature or fix, how to tell it works, written for any head (GPUI, web, iOS):
-one JSON object per line with `id` (`C-<n>`, never reused), `rows` (the ledger rows it covers, may be empty for a fix
-no row names), `feature` (one line), `check` (given / when / then, in what a person sees and does, never in a head's
-widget names), and `gpui` (the scene, test or command that shows it in frontend-gpui, or `""`). Older lines also have a `gtk`
-field, from when Baude had a GTK desktop; it's kept as history. Every PR that fixes
-or adds something adds or updates its check in the same PR.
+A check says, for one feature or fix, how to tell it works, written for any head (GPUI, web, iOS). Each new one is a file
+of its own, `checks/<id>.json`, so two PRs that each add one never conflict. It holds one JSON object: `id` (`C-` and the
+issue or PR number with a word or two, `C-756-copy-while-scrolled`: never reused, and the file's name), `rows` (the ledger
+rows it covers, may be empty for a fix no row names), `feature` (one line), `check` (given / when / then, in what a person
+sees and does, never in a head's widget names), and `gpui` (the scene, test or command that shows it in frontend-gpui, or
+`""`). The checks from before 25 December 2026 are in `checks.jsonl`, one to a line: change one there, and add none. Some
+have a `gtk` field, from when Baude had a GTK desktop; it's kept as history. Every PR that fixes or adds something adds or
+updates its check in the same PR.

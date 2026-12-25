@@ -15,7 +15,11 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::{Integer, Message, constants, types as wire};
+use baude_wire::{
+    Integer, Message, constants,
+    starting::{self, Came, Next, Starting},
+    types as wire,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -278,7 +282,7 @@ fn said_of(rec: &AgentMsg) -> Option<(String, String, bool)> {
     Some((who.to_owned(), text, tool))
 }
 
-/// A message's text without the sender tag said_by put at its head (wire.unsaid).
+/// A message's text without the sender tag said_by put at its head.
 fn unsaid(text: &str) -> &str {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -422,7 +426,7 @@ pub(crate) struct Followed {
 }
 
 impl Mesh {
-    /// A wait (waits_on's) followed to its end, as the call that made it would have (meshtools' follow): till the
+    /// A wait (waits_on's) followed to its end, as the call that made it would have: till the
     /// chat's turn is over, or (asks) a permission or question it waits on its user for.
     pub(crate) fn follow(
         &self, w: &crate::meta::WaitOn, asks: bool, resumed: bool, replaced: bool,
@@ -498,7 +502,7 @@ impl Mesh {
 
 impl Answered {
     /// What a chat's told of it: the answer (an error's said so), the permission or question it waits on, or what
-    /// became of it in a line (meshtools' shown, hostreports' answer_of).
+    /// became of it in a line.
     pub(crate) fn shown(&self) -> String {
         use crate::wording::say;
         if let Some(tool) = &self.asking {
@@ -550,7 +554,7 @@ impl Answered {
             && !matches!(self.error, Some(Failed::Ended(true)))
     }
 
-    /// How the turn it says ended (hostreports' over), or None if it hasn't.
+    /// How the turn it says ended, or None if it hasn't.
     pub(crate) fn over(&self) -> Option<wire::StoredSenderOver> {
         use wire::StoredSenderOver as Over;
         if matches!(self.answer, Some(Some(_))) {
@@ -1468,7 +1472,6 @@ impl Mesh {
             mode: a.mode.clone().map(Some),
             attach: Some(true),
             answers: Some(false),
-            start_key: Some(uuid::Uuid::new_v4().to_string()),
             req: Some(Some(ASKED.into())),
             model: a.model.clone().map(Some),
             cwd: a.cwd.clone(),
@@ -1504,8 +1507,10 @@ impl Mesh {
             }
         }
         let named = self.named(&place);
-        let end = Instant::now() + secs(BACK_S);
-        let mut dropped = false;
+        // (as the app starts one: baude_wire::starting)
+        let mut starting = Starting::new(start, uuid::Uuid::new_v4().to_string(), secs(BACK_S));
+        let began = Instant::now();
+        let end = began + secs(BACK_S);
         let first = || Answer {
             text: Some(prompt.clone()),
             title: Some(title.clone()),
@@ -1523,16 +1528,18 @@ impl Mesh {
                     )));
                 }
             };
-            if dropped
-                && let Some(sid) =
-                    self.started(&place, start.start_key.as_deref().unwrap_or_default())
+            if starting.lost()
+                && let Some(sid) = self
+                    .sessions(&place)
+                    .ok()
+                    .and_then(|listed| starting.started(&listed).map(|s| s.id.clone()))
             {
                 ch.close();
                 let got = self.answer(None, &place, &sid, wait, timeout_s, first())?;
                 return Ok(got.on(&named));
             }
             ch.set_timeout(Some(secs(60.0)));
-            ch.send_msg(start.clone());
+            ch.send_msg(starting.request().clone());
             let mut r = None;
             while let Some(got) = ch.reply() {
                 if got.head.req == Some(ASKED) {
@@ -1549,33 +1556,30 @@ impl Mesh {
                 return Ok(got.on(&named));
             }
             ch.close();
-            if let Some(e) = r.as_ref().and_then(Line::error)
-                && !e.error.contains("host process is stopping")
-            {
-                let s = client::said_of(&e);
-                return Err(Error::value(if s.is_empty() {
-                    "the host didn't take it".into()
-                } else {
-                    s
-                }));
+            let refused = r.as_ref().and_then(Line::error);
+            let came = match &refused {
+                Some(e) => Came::Refused { error: e.error.clone(), code: e.code },
+                None => Came::Lost(String::new()),
+            };
+            match starting.after(came, began.elapsed()) {
+                Next::Now => {}
+                Next::Again => std::thread::sleep(starting::AGAIN),
+                Next::Failed(Came::Refused { error, .. }) if !error.contains("host process is stopping") => {
+                    let s = refused.as_ref().map(client::said_of).unwrap_or_default();
+                    return Err(Error::value(if s.is_empty() {
+                        "the host didn't take it".into()
+                    } else {
+                        s
+                    }));
+                }
+                Next::Failed(_) => {
+                    return Err(Error::os(format!(
+                        "lost the connection to its host while the subagent was starting, and it didn't come back within {} s",
+                        BACK_S as i64
+                    )));
+                }
             }
-            dropped |= r.is_none();
-            if Instant::now() + secs(AGAIN_S) > end {
-                return Err(Error::os(format!(
-                    "lost the connection to its host while the subagent was starting, and it didn't come back within {} s",
-                    BACK_S as i64
-                )));
-            }
-            std::thread::sleep(secs(AGAIN_S));
         }
-    }
-
-    fn started(&self, place: &Where, key: &str) -> Option<String> {
-        self.sessions(place)
-            .ok()?
-            .into_iter()
-            .find(|s| s.start_key.clone().flatten().as_deref() == Some(key))
-            .map(|s| s.id)
     }
 
     /// (where, session id) of the Bot a tool's for.

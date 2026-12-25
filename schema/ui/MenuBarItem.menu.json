@@ -1,8 +1,7 @@
 {
-  "description": "The host process's item in macOS's menu bar (baude_headless.py serve): a few words of what it is doing, the sessions at a turn or asking, and Quit.",
+  "description": "The host process's item in macOS's menu bar (baude-daemon serve): a few words of what it is doing, its running sessions, and Quit. Only this user's own host has one, at the Mac's screen: not one ssh started, nor one on a state folder of its own (a test's). BAUDE_MENU_BAR=0 keeps it out.",
   "apps": ["baude"],
   "opens": ["click the item in the menu bar"],
-  "code": ["baudelib/menubar.py:say"],
   "copy": ["host_menu"],
   "parts": [
     {
@@ -18,11 +17,14 @@
     {
       "name": "Session lines",
       "shows": "Up to twelve running sessions, asking first, then working, then the most recently active: each the chat's name (a Bot's name, never its chat's title; the title for any other chat; \"(untitled)\" if none), cut at 48 characters, then \"asking\", \"working\" or \"waiting for you\".",
-      "copy": ["host_menu.asking", "host_menu.working", "host_menu.waiting_for_you", "common.untitled"]
+      "copy": ["host_menu.asking", "host_menu.working", "host_menu.waiting_for_you", "common.untitled"],
+      "actions": [
+        {"by": "click", "does": "Brings a window of Baude on this Mac to the front with that chat open; starts Baude on it if it isn't running."}
+      ]
     },
     {
       "name": "Quit",
-      "shows": "\"Quit Baude's Host Process\". Quitting (or a restart, an update's too) gives each agent 10 s to go, as docker stop and systemd do: its stdin closed first, told to end (SIGTERM, its commands with it) 5 s on, killed (SIGKILL) at 10 s, before the host process goes, so none's left running after it.",
+      "shows": "\"Quit Baude's Host Process\", greyed once it's stopping (the count line then says how many processes are left, in place of the sessions). Quitting (or a restart, an update's too) gives each agent 10 s to go, as docker stop and systemd do: its stdin closed first, told to end (SIGTERM, its commands with it) 5 s on, killed (SIGKILL) at 10 s, before the host process goes, so none's left running after it.",
       "copy": ["host_menu.quit"]
     }
   ],

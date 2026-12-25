@@ -4,14 +4,6 @@
     "baude",
     "record"
   ],
-  "code": [
-    "markdownview.py:CodeBlock",
-    "markdownview.py:diff_block",
-    "codespans.py:code_spans",
-    "codespans.py:numbered_spans",
-    "panels.py:markdown_scroller",
-    "markdownview.py:CodeBlock.set_max_height"
-  ],
   "copy": [
     "common"
   ],
@@ -72,13 +64,5 @@
         "decided": "2026-11-21"
       }
     }
-  ],
-  "scenes": [
-    "30-markdown-gallery",
-    "21-output-text",
-    "21b-output-long",
-    "21c-write-long",
-    "21d-command-no-description",
-    "11-permission-edit"
   ]
 }

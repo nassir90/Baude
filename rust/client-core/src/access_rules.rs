@@ -1,4 +1,4 @@
-//! Settings → Access and a chat's Access… (accessview.py, baudelib/access.py's names): who in the mesh may use each
+//! Settings → Access and a chat's Access…: who in the mesh may use each
 //! of a host's capabilities, read and write apart where a capability has both, as email-To fields (members as
 //! pills, Everybody an accent pill, none Nobody), each change sent at once (access_set); the host's Host Groups,
 //! usable in rules as group:<name>. A chat's own Agent Management rules go before its host's (Same as Host first).
@@ -384,6 +384,11 @@ pub fn state_from_set(reply: &AccessSetReply) -> State {
 }
 
 impl State {
+    /// The host's rule by name.
+    pub fn rule(&self, name: &str) -> Option<&AccessRule> {
+        rule_in_rules(&self.rules, name)
+    }
+
     /// Whether the host has all of a capability's rules.
     pub fn has(&self, cap: &str) -> bool {
         rules_of(cap)

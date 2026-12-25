@@ -1,9 +1,13 @@
-//! A selection across the chat's text (chatfind.ChatSelection, GTK's chat_select.rs): a drag from one paragraph into
+//! A selection across the chat's text (GTK's chat_select.rs): a drag from one paragraph into
 //! another shades all it passes, in reading order (the first from where it began, those between whole, the last up to
 //! the pointer); ⌘C / Ctrl+C copies it, a blank line between paragraphs; ⌘A / Ctrl+A takes the whole chat; a click or
 //! Esc lets it go; Shift+click carries it on to there. Its ends are kept as (block, place in it), the block itself
 //! (older pages coming in move every block's place in the list), so it stays on the text as the chat scrolls; each frame they're given to gpui-kit's shared selection as window points, and every
 //! Markdown view of the chat shades its part of it (text::set_shared_selection).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use client_core::history::ChatBlock;
 use gpui::{
@@ -32,6 +36,11 @@ const FAR: f32 = 1.0e7;
 /// coming in move every one's place: it's looked for by what it says, nearest where it was).
 type Block = (usize, u64);
 
+/// Whether any of a block is in the chat's view (one below it keeps the bounds it was last measured at).
+fn in_sight(block: &gpui::Bounds<Pixels>, view: &gpui::Bounds<Pixels>) -> bool {
+    block.bottom() > view.top() && block.top() < view.bottom()
+}
+
 /// What a block says, as a number.
 fn key(block: &ChatBlock) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -58,6 +67,30 @@ fn key(block: &ChatBlock) -> u64 {
     h.finish()
 }
 
+/// What an end of the selection took of the block it's in, as last drawn, for the copy once that's out of sight.
+struct KeptEnd {
+    block: Arc<ChatBlock>,
+    part: Part,
+    pieces: Vec<(String, bool)>,
+}
+
+/// Which of its block an end takes: from its place down (after), or up to it; between the two, if both are in it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    After(Point<Pixels>),
+    Before(Point<Pixels>),
+    Between(Point<Pixels>, Point<Pixels>),
+}
+
+/// The parts the ends of a selection take, the anchor's and the head's.
+fn parts_taken(a: (usize, Point<Pixels>), b: (usize, Point<Pixels>)) -> [Part; 2] {
+    match a.0.cmp(&b.0) {
+        std::cmp::Ordering::Less => [Part::After(a.1), Part::Before(b.1)],
+        std::cmp::Ordering::Greater => [Part::Before(a.1), Part::After(b.1)],
+        std::cmp::Ordering::Equal => [Part::Between(a.1, b.1); 2],
+    }
+}
+
 /// The selection: where it began and where it's carried to, each (block, its place in it); pressed and moved; or
 /// the whole chat (⌘A), as long as it grows.
 #[derive(Clone)]
@@ -73,6 +106,8 @@ pub(super) struct ChatSel {
     down_at: Point<Pixels>,
     /// Scrolling the chat while it's dragged near or past its edge (edge_scroll's tick).
     ticking: bool,
+    /// What its two ends took of their blocks, the anchor's and the head's (keep_sel_ends).
+    kept: Rc<RefCell<[Option<KeptEnd>; 2]>>,
 }
 
 impl ChatSel {
@@ -118,19 +153,47 @@ impl Shell {
             return;
         }
         let id = window.window_handle().window_id();
-        let frame = (id != self.window.window_id()).then(|| id.as_u64());
-        // (the active well's window: the Baude window, or the frame it's in)
-        let here = match self.pane() {
-            SelPane::Meta => frame.is_none(),
-            SelPane::Chat => self.active_frame == frame,
-        };
-        let points = self.chat_sel_points().filter(|_| here);
+        let points = self.chat_sel_points().filter(|_| self.sel_window() == id);
         let view = self.pane_list().viewport_bounds();
         gpui_kit::text::set_shared_lane(id, points.is_some().then(|| (view.left(), view.right())));
+        gpui_kit::text::set_shared_view(id, points.is_some().then(|| (view.top(), view.bottom())));
         match self.pane() {
             SelPane::Chat => gpui_kit::text::set_chat_selection(id, points),
             SelPane::Meta => gpui_kit::text::set_shared_selection(id, points),
         }
+    }
+
+    /// The window the selection's drawn in: the Baude window (Meta's page is always its), or the one the active chat's in.
+    fn sel_window(&self) -> gpui::WindowId {
+        let frame = self.active_frame.filter(|_| self.pane() == SelPane::Chat);
+        frame.map_or(self.window.window_id(), gpui::WindowId::from)
+    }
+
+    /// Painted over the conversation: what each end of the selection took of its block kept while the block's in sight.
+    /// Once it's scrolled away its views aren't drawn, and where the end was in its text isn't known.
+    pub(super) fn keep_sel_ends(&self, window: &Window) -> Option<impl gpui::IntoElement + use<>> {
+        let id = window.window_handle().window_id();
+        let sel = self.chat_sel.as_ref().filter(|s| !s.all && !self.drawing_inactive && self.sel_window() == id)?;
+        let (a, b) = self.sel_span()?;
+        let [at_a, at_b] = parts_taken(a, b);
+        let ends = [(a.0, at_a), (b.0, at_b)].map(|(ix, part)| Some((ix, part, self.pane_blocks().get(ix)?.clone())));
+        let (list, kept) = (self.pane_list().clone(), sel.kept.clone());
+        let paint = move |_, (), _: &mut Window, _: &mut gpui::App| {
+            let (view, drawn) = (list.viewport_bounds(), gpui_kit::text::shared_block_pieces(id));
+            for (kept, end) in kept.borrow_mut().iter_mut().zip(ends) {
+                let Some((ix, part, block)) = end else { continue };
+                if !list.bounds_for_item(ix).is_some_and(|b| in_sight(&b, &view)) {
+                    continue;
+                }
+                let pieces: Vec<_> = drawn.iter().filter(|p| p.0 == ix).map(|(_, text, line)| (text.clone(), *line)).collect();
+                // (only its edge in the view: not drawn yet, or no longer)
+                if pieces.is_empty() && kept.as_ref().is_some_and(|k| k.part == part && k.block == block) {
+                    continue;
+                }
+                *kept = Some(KeptEnd { block, part, pieces });
+            }
+        };
+        Some(gpui::Styled::absolute(gpui::canvas(|_, _, _| (), paint)))
     }
 
     /// The block under pos and where in it, among those drawn; above them the first's start, below the last's end.
@@ -167,17 +230,15 @@ impl Shell {
         (ix, self.pane_blocks().get(ix).map_or(0, |b| key(b)))
     }
 
-    /// An end as a window point now: on its block if it's drawn, else above or below what is.
+    /// An end as a window point now: on its block if any of that's in sight, else far above or below what is.
     fn sel_point(&self, (ix, at): (usize, Point<Pixels>)) -> Point<Pixels> {
-        if let Some(b) = self.pane_list().bounds_for_item(ix) {
-            return b.origin + at;
-        }
         let view = self.pane_list().viewport_bounds();
-        if ix < self.pane_list().logical_scroll_top().item_ix {
-            point(view.left(), view.top() - px(2.))
-        } else {
-            point(view.right(), view.bottom() + px(2.))
-        }
+        let above = match self.pane_list().bounds_for_item(ix) {
+            Some(b) if in_sight(&b, &view) => return b.origin + at,
+            Some(b) => b.top() < view.top(),
+            None => ix < self.pane_list().logical_scroll_top().item_ix,
+        };
+        if above { point(view.left(), px(-FAR)) } else { point(view.right(), px(FAR)) }
     }
 
     /// The selection's ends as window points, for the views to shade, while there's one.
@@ -188,7 +249,7 @@ impl Shell {
 
     /// The selection's ends now, as (index in the list, place in that block): None if there's none, or a block it
     /// ended on is gone.
-    fn sel_span(&self) -> Option<((usize, Point<Pixels>), (usize, Point<Pixels>))> {
+    pub(super) fn sel_span(&self) -> Option<((usize, Point<Pixels>), (usize, Point<Pixels>))> {
         let sel = self.chat_sel.as_ref().filter(|s| s.moved && s.chat == self.pane_chat() && s.pane == self.pane())?;
         if sel.all {
             let last = self.pane_blocks().len().checked_sub(1)?;
@@ -227,6 +288,7 @@ impl Shell {
                     all: false,
                     down_at: ev.position,
                     ticking: false,
+                    kept: Rc::default(),
                 });
             }
         }
@@ -234,7 +296,6 @@ impl Shell {
     }
 
     pub(super) fn chat_sel_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
         // (the button let go where this didn't hear it (over a link, outside the chat): the drag over)
         if ev.pressed_button != Some(MouseButton::Left)
             && let Some(sel) = self.chat_sel.as_mut()
@@ -261,7 +322,7 @@ impl Shell {
             }
             cx.notify();
         }
-        self.edge_scroll(ev.position, cx);
+        self.edge_scroll(ev.position, window, cx);
     }
 
     /// How far past the chat's edge (EDGE in from it) a point is: up negative, down positive, 0 inside.
@@ -280,7 +341,7 @@ impl Shell {
     /// A selection dragged near or past the chat's top or bottom: the chat scrolled that way while it's held there,
     /// the selection's head what's at the edge (GTK's edge_scroll). The pointer read from the window each tick: out
     /// of the chat, no move of it is heard.
-    fn edge_scroll(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn edge_scroll(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let moving = self.chat_sel.as_ref().is_some_and(|s| s.pressed && s.moved && !s.ticking);
         if !moving || self.past_edge(at) == 0. {
             return;
@@ -288,7 +349,8 @@ impl Shell {
         if let Some(sel) = self.chat_sel.as_mut() {
             sel.ticking = true;
         }
-        let handle = self.window;
+        // (the window dragged in: a detached chat's own)
+        let handle = window.window_handle();
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
@@ -300,7 +362,8 @@ impl Shell {
                             let held = this.chat_sel.as_ref().is_some_and(|s| s.pressed);
                             // (the window left mid-drag (another app in front): its release may never come here, so
                             // the drag's over, not scrolled on by a pointer it no longer hears)
-                            let away = !window.is_window_active();
+                            // (a scene's hidden window is never the active one)
+                            let away = !window.is_window_active() && !frontend_gpui::snapshot::hidden(true);
                             if !held || by == 0. || away {
                                 if let Some(sel) = this.chat_sel.as_mut() {
                                     sel.ticking = false;
@@ -357,6 +420,7 @@ impl Shell {
             all: false,
             down_at: from,
             ticking: false,
+            kept: Rc::default(),
         });
         cx.notify();
         true
@@ -369,7 +433,7 @@ impl Shell {
         }
         let none = ((0, 0), point(px(0.), px(0.)));
         self.chat_sel =
-            Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)), ticking: false });
+            Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)), ticking: false, kept: Rc::default() });
         cx.notify();
     }
 
@@ -382,31 +446,29 @@ impl Shell {
     }
 
     /// What's selected, in reading order, a blank line between paragraphs: as the views drawn shaded it, and, of the
-    /// blocks wholly inside it scrolled out of sight, their text.
+    /// blocks scrolled out of sight, their text (copied_text.rs), at its ends what was last seen selected.
     pub(super) fn chat_sel_text(&self) -> Option<String> {
         let (a, b) = self.sel_span()?;
+        let sel = self.chat_sel.as_ref()?;
         let (from, to) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
-        // (each piece drawn put with the block it's in)
-        let drawn: Vec<(usize, gpui::Bounds<Pixels>)> =
-            (from..=to).filter_map(|ix| Some((ix, self.pane_list().bounds_for_item(ix)?))).collect();
-        let mut parts: Vec<(usize, String, bool)> = gpui_kit::text::shared_pieces(self.window.window_id())
-            .into_iter()
-            .filter_map(|(top, text, line)| {
-                let ix = drawn.iter().find(|(_, b)| top >= b.top() && top < b.bottom())?.0;
-                Some((ix, text, line))
-            })
-            .collect();
+        let mut parts = gpui_kit::text::shared_block_pieces(self.sel_window());
+        parts.retain(|(ix, ..)| (from..=to).contains(ix));
+        let asks = std::cell::LazyCell::new(|| match self.pane() {
+            SelPane::Chat => self.chat_asks(),
+            SelPane::Meta => super::tool_cards::Asks::default(),
+        });
+        // (nothing drawn of it that's selected: out of sight, or an end that takes none of its text)
+        let (kept, taken) = (sel.kept.borrow(), parts_taken(a, b));
         for ix in from..=to {
-            if drawn.iter().any(|(i, _)| *i == ix) {
+            if parts.iter().any(|(i, ..)| *i == ix) {
                 continue;
             }
-            let text = match self.pane_blocks().get(ix).map(|b| b.as_ref()) {
-                Some(ChatBlock::User(t) | ChatBlock::Reply(t)) => t.trim().to_owned(),
-                _ => continue,
-            };
-            if !text.is_empty() {
-                parts.push((ix, text, false));
-            }
+            let Some(block) = self.pane_blocks().get(ix) else { continue };
+            // (an end's block: the part of it that was selected, while it says what it did then)
+            let end = [a.0, b.0].iter().position(|end| *end == ix).filter(|_| !sel.all);
+            let part = end.and_then(|n| kept[n].as_ref().filter(|k| k.part == taken[n] && k.block == *block));
+            let pieces = part.map_or_else(|| super::copied_text::of(block, &self.disclosed, &asks), |k| k.pieces.clone());
+            parts.extend(pieces.into_iter().map(|(text, line)| (ix, text, line)));
         }
         // (stable: pieces of one block kept in the order they were drawn)
         parts.sort_by_key(|(ix, _, _)| *ix);

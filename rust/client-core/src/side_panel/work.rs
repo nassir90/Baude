@@ -1,5 +1,5 @@
-//! A chat's background work: the subagents and background processes its agent runs (chatview.tasks, windowdrafts'
-//! task events, windowsignal.task_from_result / task_from_note), what both the Subagents and the Processes pages list,
+//! A chat's background work: the subagents and background processes its agent runs, from its
+//! task events: what both the Subagents and the Processes pages list,
 //! and the artifacts named on the way (artifacts.rs). Read from what the host relays of the chat: its transcript's
 //! pages (a task told of there, from_file, which no live event ends) and its agent's live stream (system task_*
 //! messages), and settled against its listing (running_tasks): one its agent no longer runs is interrupted, not
@@ -332,7 +332,7 @@ pub struct TaskNotification {
     pub usage: String,
 }
 
-/// What a <task-notification> says (baudelib.transcripts.task_notification): its tags, or None for other text.
+/// What a <task-notification> says: its tags, or None for other text.
 pub fn task_notification(text: &str) -> Option<TaskNotification> {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -545,7 +545,7 @@ impl Work {
         self.tasks.len() - 1
     }
 
-    /// A task event (windowdrafts.on_task_event).
+    /// A task event.
     fn event(&mut self, kind: &str, mut fields: TaskFields, patch: Option<TaskFields>) {
         let Some(tid) = fields.task_id.clone().filter(|t| !t.is_empty()) else {
             return;
@@ -883,13 +883,7 @@ pub fn describe(task: &Task, status: &str) -> String {
         ));
     }
     if usage.duration_ms > 0 {
-        bits.push(say(
-            "time.seconds",
-            &[(
-                "seconds",
-                format!("{:.1}", usage.duration_ms as f64 / 1000.).into(),
-            )],
-        ));
+        bits.push(crate::when::span((usage.duration_ms as f64 / 1000.).max(1.)));
     }
     if status == "running"
         && let Some(activity) = task.activity.as_ref().filter(|a| !a.is_empty())

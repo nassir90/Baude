@@ -1,4 +1,4 @@
-//! Signal's reader (signalreader.SignalReader): a model session (Claude Code, Sonnet by default) that reads the chat
+//! Signal's reader: a model session (Claude Code, Sonnet by default) that reads the chat
 //! in order, part by part, like a person following along, and decides what each name in each reply points at, with
 //! Signal's lookups as its tools (known, lookup, kube, schema, decide) served over MCP: the frontend's own binary,
 //! run with --signal-mcp SOCKET, relays them (mcp_relay) to the socket this listens on (serve). Its decisions are
@@ -985,7 +985,7 @@ impl Signal {
         };
         self.say_activity(Some(format!(
             "{}: reading part {k} (replies {a} to {b})…",
-            super::refs::capitalise(&model)
+            crate::models::unlisted_name(&model)
         )));
         let mut session = self.session.lock().unwrap();
         if session.is_none() {
@@ -1184,7 +1184,7 @@ impl Signal {
                 self.update(|st| {
                     if let Some(call) = call {
                         let (model, k) = (
-                            super::refs::capitalise(&st.reader.model),
+                            crate::models::unlisted_name(&st.reader.model),
                             st.reader.part.map_or(0, |p| p.0),
                         );
                         st.activity = Some(format!("{model}, part {k}: {call}"));
@@ -2110,7 +2110,7 @@ pub fn row(signal: &Signal, running: bool) -> (bool, &'static str, String, Strin
         let title = if r.model.is_empty() {
             "Reader".to_owned()
         } else {
-            super::refs::capitalise(&r.model)
+            crate::models::unlisted_name(&r.model)
         };
         (!r.chat.is_empty(), r.mark(running), title, r.line())
     })

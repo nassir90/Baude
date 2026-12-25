@@ -1,4 +1,4 @@
-//! Signal (signalnames.Signal, windowsignal.WindowSignal): the names Claude's replies mention (files, code, commits,
+//! Signal: the names Claude's replies mention (files, code, commits,
 //! branches, env vars, routes, Kubernetes objects, tools…) looked up in the chat's repository on a worker thread, kept
 //! in its glossary (glossary.rs), drawn as links in replies (links.rs), listed on the side panel's Signal page and
 //! opened by a click (page.rs). Each chat has its own two switches: Show links (on for a new chat) and Activate
@@ -35,7 +35,7 @@ pub use crate::when::{now, time_ago as ago};
 pub const SIGNAL_CHATS: usize = 500;
 
 /// A chat's two switches, (on, links): its own if it has some, else a new chat's (not activated, links shown)
-/// (WindowSignal.chat_signal, settings' signal_chats, shared with the Python app).
+/// (settings' signal_chats).
 pub fn chat_switches(chat: Option<&str>) -> (bool, bool) {
     let kept = chat.and_then(|id| {
         files::settings()
@@ -379,7 +379,7 @@ impl Signal {
             if let Some((_, a, b)) = reading {
                 stopped.push(format!(
                     "{}'s reading (replies {a} to {b})",
-                    refs::capitalise(&st.reader.model)
+                    crate::models::unlisted_name(&st.reader.model)
                 ));
             }
             st.reader.stopped = true;
@@ -514,7 +514,7 @@ fn static_kind(kind: &str) -> &'static str {
     }
 }
 
-/// The lines around a location's, as read when it was looked up (signaltools._anchor's snippet: three each side).
+/// The lines around a location's, as read when it was looked up (three each side).
 fn anchor(root: &str, loc: &mut Loc) {
     loc.resolved_at = Some(now());
     loc.state = Some("committed".into());
@@ -806,7 +806,7 @@ pub fn options() -> Options {
     let settings = files::settings();
     let model = settings.signal_model.unwrap_or_else(|| "sonnet".into());
     Options {
-        model: refs::capitalise(&model),
+        model: crate::models::unlisted_name(&model),
         reader: settings.signal_reader.unwrap_or(true),
         lsp: settings.signal_lsp.unwrap_or_else(lsp_installed),
         tools: settings.signal_tool_schemas.unwrap_or(false),

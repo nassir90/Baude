@@ -97,7 +97,7 @@ class LinkTelemetryTest {
         assertEquals("let_go", letGo.getString("reason"))
         assertFalse(letGo.has("cause")) // (let go of here: nothing the device did)
 
-        // (each kept as the phone's host keeps it, as telemetry.link_of does)
+        // (each kept as the phone's host keeps it)
         for (r in listOf(down, failed, letGo)) {
             val kept = TelemetryStore.link(JSONObject(r.toString()), "phone")!!
             for (k in r.keys()) assertEquals(k, r.get(k).toString(), kept.get(k).toString())

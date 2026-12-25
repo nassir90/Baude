@@ -357,7 +357,7 @@ fun SideBySide(modifier: Modifier, close: () -> Unit, chat: @Composable () -> Un
 
 private const val PANEL_LEAST = 200f  // (dp: the pages beside the chat at their narrowest)
 private const val CHAT_LEAST = 160f   // (the chat at its narrowest beside them)
-private const val CLOSE_WITHIN = 24f  // (panels.PaneSlide.CLOSE_WITHIN)
+private const val CLOSE_WITHIN = 24f
 private const val GRIP = 16f          // (the rule's width to a finger)
 
 /** A row that scrolls sideways (scroll: its horizontalScroll), each item placed with item(i): the current one
@@ -520,7 +520,7 @@ fun StatusPage(icon: ImageVector, title: String, description: String? = null) {
 }
 
 
-/** The browser a chat has (browserpane.whose_for): a Bot's own; else the profile its host says its tools drive (its
+/** The browser a chat has: a Bot's own; else the profile its host says its tools drive (its
  * listing's browser); else the chats' shared one. */
 fun browserOf(hostId: String, sid: String, botName: String?): Msg.BotRef =
     if (botName != null) Msg.BotRef(id = sid, name = botName)

@@ -1,4 +1,4 @@
-//! Terminals the host runs (the wire's terminal op, baudelib/hostterminal.py): a program in a pty here (portable-pty),
+//! Terminals the host runs (the wire's terminal op): a program in a pty here (portable-pty),
 //! its bytes carried to whoever's attached (a connection each), what they type carried back. One is kept running a
 //! while (TERMINAL_KEEP_S) once no one's attached, so a page that's been away attaches to it again (the last
 //! TERMINAL_KEPT_BYTES of what it wrote shown first, its program's questions to the terminal left out).
@@ -340,7 +340,7 @@ fn open(
     let pair = native_pty_system()
         .openpty(size(columns, rows))
         .map_err(|e| e.to_string())?;
-    // (one that can't be run: its child says why, as Python's forked child does, and ends with 127)
+    // (one that can't be run: its child says why and ends with 127)
     let missing = match which(&argv[0]) {
         Some(_) => None,
         None if argv[0].contains('/') && Path::new(&argv[0]).exists() => Some("Permission denied"),
@@ -364,7 +364,7 @@ fn open(
     let child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
         Err(e) => {
-            // (as Python's child says it can't run it, and ends: 127)
+            // (it says it can't run it, and ends: 127)
             let said = format!(
                 "{}: {}\r\n",
                 argv[0],

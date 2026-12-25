@@ -1,4 +1,4 @@
-//! Git and GitHub for the catalogue, as lookupgit.py has them: running git (`git`), and the pull requests and issues
+//! Git and GitHub for the catalogue: running git (`git`), and the pull requests and issues
 //! of the GitHub repositories a folder's checkout came from (`GITHUB`), read with the gh CLI, only ever with GET, kept
 //! on disk for the next start and asked again with the ETag of the last answer.
 
@@ -430,7 +430,7 @@ struct State {
     publishes: usize,
 }
 
-/// The pull requests and issues of the GitHub repositories in the folders in use (lookupgit.GitHub).
+/// The pull requests and issues of the GitHub repositories in the folders in use.
 pub(crate) struct GitHub {
     state: Mutex<State>,
     /// (one round at a time)

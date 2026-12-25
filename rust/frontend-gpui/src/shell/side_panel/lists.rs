@@ -1,5 +1,5 @@
 //! What the Subagents, Processes, Side questions and Artifacts pages share: each chat's background work read from what
-//! its host relays (client_core::side_panel::work), kept per chat while another's shown (sidepanel's "state kept per
+//! its host relays (client_core::side_panel::work), kept per chat while another's shown ("state kept per
 //! page"), its subagents' files fetched as they change, its processes' output read each second while they run, and
 //! the rows' pieces (status mark, tree lines, Finished, a row opening into its page).
 
@@ -66,7 +66,7 @@ impl ChatWork {
     }
 }
 
-/// A row opening into its page, or its page closing back into it (panels.ExpandStack): which page, from which row
+/// A row opening into its page, or its page closing back into it: which page, from which row
 /// (its place in the list), when it started, and which way.
 #[derive(Clone, Copy)]
 pub struct Move {
@@ -429,7 +429,7 @@ pub fn list_row(
         })
 }
 
-/// Finished's header (markdownview.group_header, as the sidebar's groups and the Inbox's Dismissed): its name, and an
+/// Finished's header (as the sidebar's groups and the Inbox's Dismissed): its name, and an
 /// arrow just right of it that folds it, shown while the pointer's on it or while it's folded.
 pub fn finished_header(id: &'static str, open: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let group: gpui::SharedString = format!("{id}-group").into();
@@ -461,14 +461,14 @@ pub fn finished_header(id: &'static str, open: bool, theme: &Theme) -> gpui::Sta
         )
 }
 
-/// A page's blank line, inside its list (sidepanel._empty).
+/// A page's blank line, inside its list.
 pub fn empty(text: String, theme: &Theme) -> AnyElement {
     div()
         .py(px(24.))
-        .flex()
-        .justify_center()
+        .w_full()
+        .text_center()
         .text_color(theme.muted_foreground)
-        .child(text)
+        .child(frontend_gpui::words::words(gpui::SharedString::from(format!("empty-{text}")), text))
         .into_any_element()
 }
 

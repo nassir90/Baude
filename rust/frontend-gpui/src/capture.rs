@@ -17,30 +17,35 @@ pub fn window_png(bounds: (i32, i32, i32, i32)) -> Option<(Vec<u8>, i32, i32)> {
 
 #[cfg(target_os = "linux")]
 fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<image::RgbaImage> {
-    use x11rb::{
-        connection::Connection,
-        protocol::xproto::{ConnectionExt, ImageFormat},
-    };
+    use x11rb::connection::Connection;
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
-    let reply = conn
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            root,
-            x as i16,
-            y as i16,
-            w as u16,
-            h as u16,
-            !0,
-        )
-        .ok()?
-        .reply()
-        .ok()?;
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    x11_image(&conn, root, (x as i16, y as i16), (w as u16, h as u16))
+}
+
+/// An X11 window as it's on screen.
+#[cfg(all(feature = "snapshot", target_os = "linux"))]
+pub(crate) fn x11_window(id: u32) -> Option<image::RgbaImage> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    let (conn, _) = x11rb::connect(None).ok()?;
+    let size = conn.get_geometry(id).ok()?.reply().ok()?;
+    x11_image(&conn, id, (0, 0), (size.width, size.height))
+}
+
+#[cfg(target_os = "linux")]
+fn x11_image(
+    conn: &impl x11rb::connection::Connection,
+    of: u32,
+    (x, y): (i16, i16),
+    (w, h): (u16, u16),
+) -> Option<image::RgbaImage> {
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+    let reply = conn.get_image(ImageFormat::Z_PIXMAP, of, x, y, w, h, !0).ok()?.reply().ok()?;
+    let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
     for px in reply.data.chunks_exact(4) {
         rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
     }
-    image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+    image::RgbaImage::from_raw(w.into(), h.into(), rgba)
 }
 
 #[cfg(target_os = "macos")]

@@ -13,11 +13,14 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     inbox::AskRef,
     outbox::{Message, To},
+    resend::Sent,
+    restart::{SentTo, Unanswered},
     state::{HostItem, Transcript},
     wells::WellId,
     wire::types::{QueuedMessage, SessionState},
 };
-use gpui::{Context, Window};
+use gpui::{App, Context, ParentElement, Styled, Window, div, px};
+use gpui_kit::ActiveTheme;
 
 use super::{QueueChange, Shell, attachments, side_panel};
 
@@ -40,6 +43,10 @@ pub(super) struct Parts {
     blocks: Vec<Arc<ChatBlock>>,
     /// The well it was sent from: a new chat's opens there.
     well: WellId,
+    /// A reply's from before the app restarted: the chat whose box takes its words if its ask has no box here.
+    home: Option<HostItem>,
+    /// Its being sent to its host's queue, to stop if it's deleted or edited first (stop_sending).
+    sending: Option<tokio::task::AbortHandle>,
 }
 
 /// A message taken back (refused, its chat not started) before its last words were in: put back once they are.
@@ -63,6 +70,8 @@ pub(super) struct Said {
     pub id: String,
     pub text: String,
     pub blocks: Vec<Arc<ChatBlock>>,
+    /// Its host hasn't said whether it has it: what's said under it (Shell::unanswered).
+    pub unanswered: Option<String>,
 }
 
 /// Words to put back in a chat's box (None: a new chat's) as the window's next drawn.
@@ -85,6 +94,13 @@ fn blocks(id: &str, text: &str, attached: &[attachments::Held]) -> Vec<Arc<ChatB
     ChatHistory::read(&transcript).blocks.iter().cloned().map(Arc::new).collect()
 }
 
+/// The quiet line under a message its host hasn't confirmed it has, on your side.
+pub(super) fn unanswered_line(why: &str, cx: &App) -> gpui::Div {
+    div().flex().justify_end().w_full().child(
+        div().max_w(gpui::relative(0.86)).text_right().text_size(px(12.)).text_color(cx.theme().muted_foreground).child(why.to_owned()),
+    )
+}
+
 impl Shell {
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -93,7 +109,7 @@ impl Shell {
 
     /// send, `how`. Nothing's taken from the box unless it goes: a chat that takes nothing now leaves it as it is.
     pub(super) fn send_box(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
-        if self.attach_failed() || self.read_only().0 { return; }
+        if self.no_send() || self.read_only().0 { return; }
         let owner = self.box_key();
         let raw = self.composer.read(cx).value().to_string();
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
@@ -112,6 +128,8 @@ impl Shell {
         let reply = reply.filter(|(_, ask)| !attached || !ask.ask.question.as_ref().is_some_and(Option::is_some));
         if reply.is_none() {
             if !speaking && self.command(&text, Some(window), cx) { return; }
+            // (another host's picked for this New session: it goes there first)
+            if self.send_moves(cx) { return; }
             // (a chat being started or moved: what's typed waits for it in the box, unless it's what starts it)
             if self.pending && owner.is_some() { return; }
             // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
@@ -282,6 +300,7 @@ impl Shell {
     fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(m) = self.outbox.get(id) else { return };
         let (to, now, behind, spoken, attached) = (m.to.clone(), m.now, m.behind, m.with.spoken, !m.with.attachments.is_empty());
+        let again = m.again.then_some(m.queued);
         let text = client_core::markdown_box::to_markdown(&m.text);
         // (nothing was said after all: Shift+Space over an empty box sends the last queued message now)
         if text.trim().is_empty() && !attached {
@@ -326,7 +345,8 @@ impl Shell {
                     self.new_not_started(well, cx);
                 }
             }
-            To::Chat(chat) if !attached && self.would_wait(&chat, behind, cx) => {
+            // (one sent again, the way it went the first time)
+            To::Chat(chat) if !attached && again.unwrap_or_else(|| self.would_wait(&chat, behind, cx)) => {
                 let queued = client_core::queue::message_as(id.to_owned(), text.trim());
                 self.queue_then(chat, QueueChange::Add(queued), now.then(|| QueueChange::SendNow(id.to_owned())), cx);
             }
@@ -337,6 +357,11 @@ impl Shell {
     /// The new chat well's page was starting couldn't be: what was written for it given back.
     pub(super) fn new_not_started(&mut self, well: WellId, cx: &mut Context<Self>) {
         for m in self.outbox.not_started(|p| p.well == well) { self.give_back(m, None, cx); }
+    }
+
+    /// Whether something typed is waiting for the new chat well's page is starting.
+    pub(super) fn new_written(&self, well: WellId) -> bool {
+        self.outbox.iter().any(|m| m.to == To::New && m.with.well == well && !m.with.spoken)
     }
 
     /// The new chat well's page was starting is there: what was written for it goes to it.
@@ -394,10 +419,33 @@ impl Shell {
                 let text = if m.text.trim().is_empty() { "…" } else { m.text.trim() };
                 waiting.push(client_core::queue::message_as(m.id.clone(), &client_core::markdown_box::to_markdown(text)));
             } else {
-                said.push(Said { id: m.id.clone(), text: m.text.clone(), blocks: m.with.blocks.clone() });
+                said.push(Said { id: m.id.clone(), text: m.text.clone(), blocks: m.with.blocks.clone(), unanswered: self.unanswered(m) });
             }
         }
         (said, waiting)
+    }
+
+    /// What's said under a message whose host hasn't confirmed it has it, once an answer's been lost or late; it's sent
+    /// again by itself (client_core::resend).
+    pub(super) fn unanswered(&self, m: &Message<Parts>) -> Option<String> {
+        let (To::Chat(HostItem { host, .. }) | To::Ask(HostItem { host, .. })) = &m.to else { return None };
+        self.unanswered_by(host, &m.id)
+    }
+
+    /// unanswered, of the message with this id, whichever window sent it.
+    pub(super) fn unanswered_by(&self, host: &str, id: &str) -> Option<String> {
+        self.network.read(|app| {
+            if !app.unanswered.contains(id) { return None; }
+            let (name, there) = app.hosts.remotes.get(host).map_or((host.to_owned(), false), |r| (r.label().unwrap_or(&r.key).to_owned(), r.client.is_some()));
+            Some(say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]))
+        })
+    }
+
+    /// What's written to an ask from its own box that its host hasn't confirmed it has: its words, and what's said
+    /// under them.
+    pub(super) fn unanswered_replies(&self, ask: &HostItem) -> Vec<(String, String)> {
+        self.outbox.iter().filter(|m| m.with.reply.is_none() && matches!(&m.to, To::Ask(a) if a == ask))
+            .filter_map(|m| Some((m.text.clone(), self.unanswered(m)?))).collect()
     }
 
     /// Those their chat's own history shows let go of: called as it's read.
@@ -425,6 +473,27 @@ impl Shell {
         }
         cx.notify();
         true
+    }
+
+    /// A queued message deleted or edited while its host's still being given it: no longer sent. true: one was, and its
+    /// host may have it, so it's to be told till it answers.
+    pub(super) fn stop_sending(&mut self, change: &QueueChange, chat: &HostItem, cx: &mut Context<Self>) -> bool {
+        let QueueChange::Drop(id) = change else { return false };
+        if !self.outbox.get(id).is_some_and(|m| m.going() && m.with.sending.is_some()) { return false; }
+        let Some(m) = self.outbox.take(id) else { return false };
+        if let Some(sending) = m.with.sending { sending.abort(); }
+        self.network.queue_added(&chat.host, &chat.id, id);
+        self.pump(&m.to, cx);
+        cx.notify();
+        true
+    }
+
+    /// Being sent to its host's queue by `task`.
+    pub(super) fn sending(&mut self, id: &str, task: tokio::task::AbortHandle) {
+        if let Some(m) = self.outbox.get_mut(id) {
+            m.queued = true;
+            m.with.sending = Some(task);
+        }
     }
 
     /// A queued message's ⟳, on one not given to its host yet: back in its box, its last words with it. false: its
@@ -477,7 +546,7 @@ impl Shell {
                     return true;
                 }
                 done(self, cx);
-                // (on the chat's own host, in its folder: windowproc's new_session_on)
+                // (on the chat's own host, in its folder)
                 let cwd = self.current().and_then(|c| c.cwd.clone().flatten()).or_else(|| self.cwd.clone());
                 if let Some(item) = self.view.selected_chat.clone() {
                     self.new_host = Some(item.host);
@@ -505,9 +574,10 @@ impl Shell {
     /// Text sent to chat with what's attached, shown said from the moment it was sent till its transcript has it.
     fn deliver(&mut self, chat: HostItem, id: String, text: String, cx: &mut Context<Self>) {
         if self.view.selected_chat.as_ref() == Some(&chat) { self.telemetry_turn_sent(cx); }
-        let Some(client) = self.network.client(&chat.host) else {
+        let again = self.outbox.get(&id).is_some_and(|m| m.again);
+        if !again && self.network.client(&chat.host).is_none() {
             return self.refused(&id, say("sidebar.no_connection", &[]), cx);
-        };
+        }
         self.with_chat_well(&chat, |this| this.failure = None);
         let attachments: Vec<_> = self.outbox.get(&id)
             .map(|m| m.with.attachments.iter().map(attachments::Held::attachment).collect())
@@ -517,7 +587,12 @@ impl Shell {
         let network = self.network.clone();
         let (item, uuid, said) = (chat.clone(), id.clone(), text.clone());
         let task = self.runtime.spawn(async move {
-            client.send_chat_as(&item.id, &uuid, &said, &attachments).await.map_err(|e| e.to_string())?;
+            let sent = Sent { host: &item.host, id: &uuid, again, needs_once: false };
+            let given = Arc::new((item.id.clone(), uuid.clone(), said.clone(), attachments.clone()));
+            network.answered(sent, |client, _| {
+                let given = given.clone();
+                async move { client.send_chat_as(&given.0, &given.1, &given.2, &given.3).await }
+            }).await.map_err(|e| e.to_string())?;
             if !held {
                 // (its pictures with it: the transcript's copy, the same message, is left out as it comes)
                 network.said_with(&item.host, &item.id, &uuid, &said, &attachments);
@@ -550,12 +625,18 @@ impl Shell {
     fn deliver_reply(&mut self, id: &str, ask: HostItem, text: String, cx: &mut Context<Self>) {
         let Some(m) = self.outbox.get(id) else { return };
         let (attached, own_box) = (m.with.attachments.iter().map(attachments::Held::attachment).collect::<Vec<_>>(), m.with.reply.is_none());
-        let Some(client) = self.network.client(&ask.host) else {
+        let again = m.again;
+        if !again && self.network.client(&ask.host).is_none() {
             return self.refused(id, say("sidebar.no_connection", &[]), cx);
-        };
-        let item = ask.clone();
-        let task = self.runtime.spawn(async move { client.inbox_say(&item.id, &text, &attached).await.map_err(|e| e.to_string()) });
-        let id = id.to_owned();
+        }
+        let (network, host, id) = (self.network.clone(), ask.host.clone(), id.to_owned());
+        let given = Arc::new((ask.id.clone(), id.clone(), text, attached));
+        let task = self.runtime.spawn(async move {
+            network.answered(Sent { host: &host, id: &given.1, again, needs_once: true }, |client, once| {
+                let given = given.clone();
+                async move { client.inbox_say_as(&given.0, once.then_some(&given.1), &given.2, &given.3).await }
+            }).await.map_err(|e| e.to_string())
+        });
         cx.spawn(async move |weak, cx| {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
@@ -589,7 +670,7 @@ impl Shell {
         if m.hearing() {
             return self.coming_back.push(ComingBack { message: m, why, since: Instant::now() });
         }
-        let Message { to, text, with: Parts { attachments, reply, .. }, .. } = m;
+        let Message { to, text, with: Parts { attachments, reply, home, .. }, .. } = m;
         cx.notify();
         let nothing = text.trim().is_empty();
         let owner = match (to, reply) {
@@ -603,6 +684,8 @@ impl Shell {
                 }
                 Some(chat)
             }
+            // (its ask not opened since the app restarted, and maybe closed by now)
+            (To::Ask(ask), None) if home.is_some() && !self.inbox_inputs.writes.contains_key(&ask) => home,
             (To::Ask(ask), None) => {
                 if !attachments.is_empty() {
                     self.ask_attachments.entry(ask.clone()).or_default().splice(0..0, attachments);
@@ -669,11 +752,28 @@ impl Shell {
         }
     }
 
-    /// What's not been taken by its host yet as the app restarts, for its boxes to hold after it: nothing's left here to
-    /// send it, or to hear whether it was taken. (Meta's box and an ask's own aren't kept over a restart.)
+    /// What's not been taken by its host yet as the app restarts: one given to it, for the next process to send again
+    /// as itself (it may have it: resume_unanswered); one that isn't, for its box to hold, as nothing's left here to
+    /// send it. (Meta's box and an ask's own aren't kept over a restart.)
     pub(super) fn keep_unsent(&self, drafts: &mut client_core::restart::RestartDrafts) {
         let back = self.coming_back.iter().map(|b| &b.message);
         for m in back.chain(self.outbox.iter().filter(|m| !m.arrived())) {
+            if m.going() && let Some(to) = self.asked_again(m) {
+                let chat = match (&m.to, &m.with.reply) {
+                    (To::Ask(_), Some((chat, _))) => Some(chat.clone()),
+                    (To::Ask(ask), None) => m.with.home.clone().or_else(|| self.asking(ask)),
+                    _ => None,
+                };
+                drafts.unanswered.push(Unanswered {
+                    id: m.id.clone(),
+                    to,
+                    text: m.text.clone(),
+                    queued: m.queued,
+                    chat,
+                    files: m.with.attachments.iter().map(|h| h.attachment().into()).collect(),
+                });
+                continue;
+            }
             let chat = match (&m.to, &m.with.reply) {
                 (To::Chat(chat), _) | (To::Ask(_), Some((chat, _))) => Some(chat.clone()),
                 (To::New, _) => None,
@@ -681,6 +781,40 @@ impl Shell {
             };
             let seen = chat.as_ref().map(|c| self.draft_seen(c)).unwrap_or_default();
             drafts.unsent(chat, &m.text, seen);
+        }
+    }
+
+    /// Where a message given to its host goes when it's sent again after a restart. None: it isn't (a new chat's, still
+    /// to be sent once that's there; Meta's; a queued one or a reply, of a host that would take it twice).
+    fn asked_again(&self, m: &Message<Parts>) -> Option<SentTo> {
+        let once = |host: &str| self.network.read(|app| app.hosts.remotes.get(host)?.info.as_ref()?.takes_once).unwrap_or(false);
+        match &m.to {
+            To::Chat(chat) => (!m.queued || once(&chat.host)).then(|| SentTo::Chat(chat.clone())),
+            To::Ask(ask) => once(&ask.host).then(|| SentTo::Ask(ask.clone())),
+            To::New | To::Meta => None,
+        }
+    }
+
+    /// The chat an ask's from.
+    fn asking(&self, ask: &HostItem) -> Option<HostItem> {
+        self.network.read(|app| {
+            let from = app.hosts.remotes.get(&ask.host)?.inbox.iter().find(|a| a.id == ask.id)?;
+            Some(HostItem { host: ask.host.clone(), id: from.session.clone() })
+        })
+    }
+
+    /// The messages the app restarted on, their hosts never having said whether they have them, sent again.
+    pub(super) fn resume_unanswered(&mut self, sent: Vec<Unanswered>, cx: &mut Context<Self>) {
+        for Unanswered { id, to, text, queued, chat, files } in sent {
+            let to = match to {
+                SentTo::Chat(chat) => To::Chat(chat),
+                SentTo::Ask(ask) => To::Ask(ask),
+            };
+            let attachments = files.into_iter().filter_map(client_core::restart::KeptFile::attachment).map(attachments::Held::of).collect();
+            // (spoken: as it is; one of Baude's commands was never given to a host)
+            self.outbox.again(id.clone(), to.clone(), text, queued, Parts { attachments, spoken: true, well: self.active_well(), home: chat, ..Default::default() });
+            self.outgoing_changed(&id, cx);
+            self.pump(&to, cx);
         }
     }
 
@@ -705,7 +839,8 @@ impl Shell {
                 To::Meta => None,
             };
             let Some(client) = host.as_ref().and_then(|h| self.network.client(h)) else { continue };
-            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options()));
+            let network = self.network.clone();
+            let new = host.filter(|_| to == To::New).map(|host| (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options(), self.new_host_name(&host), host));
             self.runtime.spawn(async move {
                 let mut chat = match &to {
                     To::Chat(item) => Some(item.id.clone()),
@@ -718,10 +853,11 @@ impl Shell {
                         let _ = client.inbox_say(&ask.id, &text, &attached).await;
                         continue;
                     }
-                    if chat.is_none() && let Some((cwd, options)) = &new {
+                    if chat.is_none() && let Some((cwd, options, named, host)) = &new {
                         // (its words with the request that starts it: one trip to its host, not two)
                         let prompt = if attached.is_empty() { text.as_str() } else { "" };
-                        let Ok(started) = client.start_chat_of(cwd.as_deref(), options, prompt, None, None).await else { return };
+                        let request = client_core::chat::start_request(cwd.as_deref(), options, prompt, None, None);
+                        let Ok(started) = network.start_session(host, named, request).await else { return };
                         chat = Some(started.id);
                         if !prompt.is_empty() { continue; }
                     }

@@ -206,7 +206,7 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
         return server.mesh.view(server).members.iter().flatten().any(|m| m.id == member);
     }
     match program(model) {
-        // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
+        // (Claude's: always: one with no claude here starts, and its turn says what's missing)
         "claude" => true,
         "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
@@ -217,7 +217,7 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
                     listed.is_empty() || listed.iter().any(|m| model == Some(m.value.as_str()))
                 })
         }
-        // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
+        // (one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
         // one the host lists, as found now)
         _ => model.is_some_and(|m| crate::agentproxy::can_run_here(m) || listed(server, m)),
     }
@@ -227,7 +227,7 @@ fn listed(server: &Server, model: &str) -> bool {
     server.claude_models().iter().any(|m| m.value == model)
 }
 
-/// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
+/// Whether a model's program takes a message mid-turn.
 pub(crate) fn steers(model: Option<&str>) -> bool {
     program(model) != "apple"
 }
@@ -241,7 +241,7 @@ fn failure_said(issue: Failure) -> String {
     }
 }
 
-/// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
+/// What the host itself gives a chat: value, from sender.
 pub(crate) fn take_input(
     server: &mut Server,
     sid: &str,
@@ -264,7 +264,7 @@ pub(crate) fn take_input(
     result.map_err(failure_said)
 }
 
-/// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
+/// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
 pub(crate) fn start_from_host(server: &mut Server, s: &wire::Start) -> Result<(), String> {
     let msg = serde_json::to_value(s).unwrap_or_default();
     start(server, 0, s, &msg).map(drop).map_err(failure_said)
@@ -523,6 +523,18 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         }));
     }
 
+    // (sent again by whoever sent it, never told it was started: the chat it started. BaudeInternal#743)
+    if let Some(key) = s.start_key.as_deref().filter(|k| crate::state::is_id(k)) {
+        let asks = server.connections[&conn].origin.as_ref().map(|o| o.member.as_str());
+        let started = server.sessions.values().find(|c| {
+            c.meta.start_key.as_deref() == Some(key) && c.deleting.is_none()
+                && c.meta.started_by.as_ref().map(|by| by.id.as_str()) == asks
+        });
+        if let Some(chat) = started {
+            return Ok(Outgoing::from(wire::Started { req, session: Some(crate::bot::listing(server, chat)), ..Default::default() }));
+        }
+    }
+
     let fork = s.fork_from.as_deref().filter(|f| !f.is_empty());
     let origin = fork.and_then(|sid| server.sessions.get(sid));
     if let Some(origin) = origin
@@ -572,11 +584,11 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         allowed_tools: words("allowed_tools", &s.allowed_tools)?,
         disallowed_tools: words("disallowed_tools", &s.disallowed_tools)?,
     };
-    // Codex exposes the same app MCP relay and receives Meta's prompt as
-    // developer instructions. Keep Claude-only launch flags restricted.
-    let codex_meta = program == "codex" && s.app_tools.as_deref().is_some_and(|tools| tools == ["app"]);
+    // Codex, pi and Apple's model expose the same app MCP relay and take
+    // Meta's prompt. Keep Claude-only launch flags restricted.
+    let relayed_meta = matches!(program, "codex" | "pi" | "apple") && s.app_tools.as_deref().is_some_and(|tools| tools == ["app"]);
     let mut fields: Vec<&str> = [
-        ("system", options.system.is_some() && !codex_meta),
+        ("system", options.system.is_some() && !relayed_meta),
         ("add_dirs", !options.add_dirs.is_empty()),
         ("allowed_tools", !options.allowed_tools.is_empty()),
         ("disallowed_tools", !options.disallowed_tools.is_empty()),
@@ -592,8 +604,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         if tools.len() > 4 || tools.iter().any(|t| !crate::state::is_id(t)) {
             return Err(invalid("app_tools is a list of up to 4 names"));
         }
-        if !tools.is_empty() && program != "claude" && !codex_meta {
-            return Err(invalid("app_tools require Claude or the Codex Meta relay"));
+        if !tools.is_empty() && program != "claude" && !relayed_meta {
+            return Err(invalid("app_tools are a head's own, Meta's (app), on every program but Antigravity"));
         }
         // (an ephemeral chat has no tool servers; and the host's own servers' names are theirs)
         if !tools.is_empty() && s.ephemeral == Some(true) {
@@ -1050,11 +1062,17 @@ fn session_request(
                 bot_dir(&server.dir, &session.meta),
                 senders_path(&server.dir, &sid),
             ]);
-            let mut trashed = Vec::new();
+            // (its conversation's earlier copies too: left, they'd be listed as chats of their own)
+            paths.extend(crate::plain_chats::copies(session.meta.agent_id()));
+            let mut trashed: Vec<(PathBuf, Trashed)> = Vec::new();
             for path in paths.into_iter().filter(|p| p.exists()) {
                 match trash(&path) {
-                    Ok(to) => trashed.push(to),
+                    Ok(there) => trashed.push((path, there)),
                     Err(issue) => {
+                        // (all of it or none: the chat stays, so what went before this does too)
+                        for (path, there) in trashed.iter().rev() {
+                            put_back(there, path);
+                        }
                         return Ok(Some(fail_out(
                             req_of(msg),
                             format!("{} couldn't be moved to the trash: {issue}", path.display()),
@@ -1066,8 +1084,15 @@ fn session_request(
             server.session_event(session, wire::Deleted { session: sid.clone(), ..Default::default() }, false, None);
             *deleted = true;
             server.dirty = true;
-            let trashed = trashed.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            Outgoing::from(wire::Deleted { req, session: sid, trashed: Some(trashed), ..Default::default() })
+            let kept_in = trashed.iter().find_map(|(_, there)| there.kept_in.clone());
+            let trashed = trashed.iter().map(|(_, there)| there.to.to_string_lossy().into_owned()).collect();
+            Outgoing::from(wire::Deleted {
+                req,
+                session: sid,
+                trashed: Some(trashed),
+                kept_in: kept_in.map(|folder| crate::lookup::tilde(&folder.to_string_lossy())),
+                ..Default::default()
+            })
         }
         Request::AlwaysAllow(allow) => {
             if !server.allowed(conn, "shell", Some(session)) {
@@ -1232,10 +1257,10 @@ fn session_request(
             ) else {
                 return Ok(None);
             };
-            let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+            let checkout = server.checkout.clone();
             let request = msg.clone();
             tokio::task::spawn_blocking(move || {
-                let got = peek_cached(&host, &sid, &shown, &browser, &checkout, &python);
+                let got = peek_cached(&host, &sid, &shown, &browser, &checkout);
                 crate::server::send_on(&tx, Outgoing::from(wire::PeekReply {
                     req: crate::server::req_of(&request),
                     session: sid,
@@ -1381,7 +1406,8 @@ fn session_request(
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),
         Request::QueueOp(asked) => {
-            let sending = asked.add.clone().flatten().is_some_and(|q| !q.is_empty())
+            // (one it has already, sent again, asks nothing new of it: answered as it was the first time)
+            let sending = asked.add.iter().flatten().flatten().any(|t| !known(session, &t.id))
                 || asked.upto.clone().flatten().is_some();
             if sending {
                 Writer::from_connection(server, conn).check(server, session, false)
@@ -1536,12 +1562,12 @@ fn save_draft(
     }
 }
 
-/// What a transcript links or names, read as far as its last whole line (Python's Session.linked_files), kept per chat
+/// What a transcript links or names, read as far as its last whole line, kept per chat
 /// and read on from where it was.
 static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// What linked_files kept for chats that are gone, let go of (Python's went with its Session).
+/// What linked_files kept for chats that are gone, let go of.
 pub(crate) fn forget_linked(sessions: &BTreeMap<String, Session>) {
     LINKED
         .lock()
@@ -1568,7 +1594,7 @@ fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> 
     entry.2.clone()
 }
 
-/// Whether path (absolute, ~ expanded) is a file a chat's transcript links or names (Python's has_linked_file).
+/// Whether path (absolute, ~ expanded) is a file a chat's transcript links or names.
 fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
     let (norm, resolved) = (crate::fileuri::normpath(path), real(path));
     if linked.contains(&norm) || linked.contains(&resolved) {
@@ -1697,9 +1723,93 @@ fn refused_read(server: &Server, conn: u64, req: crate::server::Req, path: &Path
     })
 }
 
-fn trash(path: &Path) -> io::Result<PathBuf> {
+fn trash(path: &Path) -> io::Result<Trashed> {
     let freedesktop = !cfg!(target_os = "macos") || std::env::var_os("XDG_DATA_HOME").is_some();
-    trash_in(path, &xdg("XDG_DATA_HOME", ".local/share").join("Trash"), freedesktop.then_some(()).map_or_else(|| home().join(".Trash"), |_| PathBuf::new()))
+    let data = xdg("XDG_DATA_HOME", ".local/share");
+    let mac = if freedesktop { PathBuf::new() } else { home().join(".Trash") };
+    trash_in(path, &data.join("Trash"), mac)
+        .map(|to| Trashed { to, kept_in: None })
+        .or_else(|_| keep_in(path, &data.join("baude").join("trash")))
+}
+
+/// Where something moved to the trash is now, and (no trash to take it: on another disk than the trash's, or one it
+/// can't write to) the folder of Baude's own it was moved to instead.
+#[derive(Debug)]
+struct Trashed {
+    to: PathBuf,
+    kept_in: Option<PathBuf>,
+}
+
+/// What was trashed moved back to where it was.
+fn put_back(there: &Trashed, path: &Path) {
+    if let Err(issue) = move_to(&there.to, path) {
+        eprintln!("{} couldn't be put back from {}: {issue}", path.display(), there.to.display());
+        return;
+    }
+    // (freedesktop's note of where it came from, beside files/)
+    if let (Some(name), Some(base)) = (there.to.file_name(), there.to.parent().and_then(Path::parent))
+        && there.kept_in.is_none()
+    {
+        let _ = fs::remove_file(base.join("info").join(format!("{}.trashinfo", name.to_string_lossy())));
+    }
+}
+
+/// path moved into folder, whatever disk it's on, under a name nothing there has.
+fn keep_in(path: &Path, folder: &Path) -> io::Result<Trashed> {
+    mkdir(folder)?;
+    let to = (1..)
+        .map(|n| folder.join(numbered(path, n)))
+        .find(|to| to.symlink_metadata().is_err())
+        .expect("a name no file has");
+    move_to(path, &to)?;
+    Ok(Trashed { to, kept_in: Some(folder.to_path_buf()) })
+}
+
+/// A file or a folder moved to a path nothing has. On another disk it's copied whole, and only then removed.
+fn move_to(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let folder = from.symlink_metadata()?.is_dir();
+    if let Err(issue) = copy_all(from, to) {
+        let _ = if folder { fs::remove_dir_all(to) } else { fs::remove_file(to) };
+        return Err(issue);
+    }
+    if folder {
+        // (some of it may be gone by the time one can't be removed: the copy stays)
+        return fs::remove_dir_all(from);
+    }
+    fs::remove_file(from).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
+}
+
+/// A file or a folder and all in it copied, a link in it as a link.
+fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    let kind = from.symlink_metadata()?.file_type();
+    #[cfg(unix)]
+    if kind.is_symlink() {
+        return std::os::unix::fs::symlink(fs::read_link(from)?, to);
+    }
+    if !kind.is_dir() {
+        return fs::copy(from, to).map(drop);
+    }
+    mkdir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        copy_all(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+/// A file's name, the nth of it in a folder: a b.jsonl, a b 2.jsonl.
+fn numbered(path: &Path, n: usize) -> std::ffi::OsString {
+    if n == 1 {
+        return path.file_name().unwrap_or_default().to_os_string();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default();
+    format!("{stem} {n}{extension}").into()
 }
 
 /// trash, its trash given: freedesktop's base (files/ and info/), or (mac's empty) the folder it's moved into.
@@ -1707,18 +1817,8 @@ fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
     let freedesktop = mac.as_os_str().is_empty();
     let dir = if freedesktop { base.join("files") } else { mac };
     mkdir(&dir)?;
-    let name = path.file_name().unwrap_or_default();
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let extension = path
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()))
-        .unwrap_or_default();
     for index in 1.. {
-        let file = if index == 1 {
-            name.to_os_string()
-        } else {
-            format!("{stem} {index}{extension}").into()
-        };
+        let file = numbered(path, index);
         let target = dir.join(&file);
         let info = base
             .join("info")
@@ -1969,6 +2069,12 @@ fn input(
             }
         }
         Some("user") => {
+            let given = said.uuid.clone().filter(|u| is_id(u));
+            // (a message sent again, its head unsure it arrived: taken once, whether it's gone to the agent or still
+            // waits in the queue it was put in the first time; the phone resends by its uuid, P336)
+            if given.as_ref().is_some_and(|g| known(session, g)) {
+                return Ok(());
+            }
             if !start && conn != 0 && queue_paused(&server.dir, session) {
                 // Both ordinary and held sends wait for the subscription.
                 desktop_ready(server, session)?;
@@ -1976,10 +2082,6 @@ fn input(
                 return Ok(());
             }
             let at_turn = session.busy;
-            let given = said.uuid.clone().filter(|u| is_id(u));
-            if given.as_ref().is_some_and(|g| session.meta.taken.contains(g)) {
-                return Ok(());
-            }
             desktop_ready(server, session)?;
             ensure(server, session)?;
             if let Some(given) = &given {
@@ -2362,7 +2464,10 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 if request.subtype.as_deref() != Some("can_use_tool") {
                     proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
                         "error":format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]))}}));
-                } else if request.tool_name.as_deref().is_some_and(|tool| session.allowed.contains(tool)) {
+                } else if request.tool_name.as_deref().is_some_and(|tool| {
+                    let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
+                    session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session.meta, tool, input)
+                }) {
                     proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
                         None => json!({}),
                         Some(given) => given.clone().unwrap_or(Value::Null),
@@ -2627,7 +2732,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 server.session_event(&session, exited, true, None);
             }
             if at_turn && !server.stopped && session.deleting.is_none() {
-                // (its turn over, stopped outright: what was queued at it sent now, hostqueue.exited)
+                // (its turn over, stopped outright: what was queued at it sent now)
                 let held = std::mem::take(&mut session.queue_held);
                 session.queue_left = held && queued(&session);
                 if !held && queued(&session) {
@@ -2988,11 +3093,6 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
     };
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
     let ChatQueue { mut turns, upto, .. } = queue(session);
-    // (a message sent again, its head unsure it arrived: taken once, whether it's gone to the agent or still waits
-    // here; the phone resends by its uuid, P336)
-    if given.is_some_and(|g| session.meta.taken.iter().any(|t| t == g) || turns.iter().any(|t| t.id == g)) {
-        return Ok(());
-    }
     let id = given.map_or_else(new_id, str::to_owned);
     let sender = sent_by(server, conn, msg);
     turns.push(wire::QueuedMessage {
@@ -3047,8 +3147,19 @@ fn queue_change(
         .cloned()
         .collect();
     let remaining = turns.len();
+    let dropped = asked.drop.iter().flatten().flatten().filter(|id| is_id(id));
+    let left = session.meta.dropped.len();
+    for id in dropped {
+        if !session.meta.dropped.contains(id) { session.meta.dropped.push(id.clone()); }
+    }
+    let noted = session.meta.dropped.len() != left;
+    let over = session.meta.dropped.len().saturating_sub(64);
+    session.meta.dropped.drain(..over);
     for turn in asked.add.clone().flatten().unwrap_or_default() {
-        if is_id(&turn.id) && ids.insert(turn.id.clone()) {
+        // (one its agent's been given already, sent again by a head that never heard so: not queued behind it, where
+        // it'd go again joined with what's there; nor one deleted or edited since, from another. BaudeInternal#743)
+        let gone = session.meta.taken.contains(&turn.id) || session.meta.dropped.contains(&turn.id);
+        if is_id(&turn.id) && !gone && ids.insert(turn.id.clone()) {
             turns.push(wire::QueuedMessage {
                 at: Some(Some(crate::state::number(now()))),
                 sender: Some(sent.clone()),
@@ -3081,6 +3192,8 @@ fn queue_change(
     if was.turns != turns || was_upto.as_deref() != upto {
         write_queue(server, session, &turns, upto, None, Writer::from_connection(server, conn))?;
         server.dirty = true;
+    } else if noted {
+        session.save(&server.dir)?;
     }
     let paused = !turns.is_empty() && queue_paused(&server.dir, session);
     if paused {
@@ -3163,7 +3276,7 @@ fn write_queue(
 }
 
 /// peek's browser frame at most this big, waited for this long; given every head that asks this soon after; its
-/// terminal's last lines, cut to this wide (serverrun's PEEK_*).
+/// terminal's last lines, cut to this wide.
 const PEEK_W: u32 = 240;
 const PEEK_H: u32 = 150;
 const PEEK_WAIT: Duration = Duration::from_secs(3);
@@ -3193,7 +3306,6 @@ fn peek_cached(
     peeks: &BTreeMap<String, crate::state::Peek>,
     browser: &baude_wire::types::BotRef,
     checkout: &Path,
-    python: &str,
 ) -> PeekData {
     let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
     {
@@ -3217,9 +3329,9 @@ fn peek_cached(
             },
         );
     }
-    // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
+    // (the entry let go of even if peek panics, then the panic goes on)
     let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        peek(peeks, browser, checkout, python)
+        peek(peeks, browser, checkout)
     }));
     let out = peeked.as_ref().map_or_else(|_| PeekData::default(), Clone::clone);
     let mut server = host.lock().unwrap();
@@ -3244,7 +3356,7 @@ fn peek_cached(
 
 /// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
 /// never started for this) and the last lines of the terminal it's at.
-fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> PeekData {
+fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path) -> PeekData {
     let mut out = PeekData::default();
     if peeks.contains_key("browser")
         && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(&browser.id))
@@ -3256,7 +3368,6 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
             &crate::phones::Free::from([("op".to_owned(), "read".into()), ("terminal".to_owned(), terminal.into())]),
             None,
             checkout,
-            python,
         )
     {
         let text = screen.get("screen").and_then(Value::as_str).unwrap_or_default();
@@ -3324,7 +3435,7 @@ const DOING_KEEP: usize = 2;
 /// Whether one of a turn's agents is at its browser's tools once msg has come, was being whether it was before: a
 /// call of Emission's begun (its block started, as it's streamed; or come whole), and it is; another tool's call, or
 /// text, begun, and it isn't. streamed: text come whole is what was streamed already, not looked at. Thinking, and the
-/// rest, leave it as it was (serverstate.turn_acting).
+/// rest, leave it as it was.
 fn turn_acting(said: &crate::agentmsg::Said, was: bool, streamed: bool) -> bool {
     let stream = said.is("stream_event");
     let blocks: Vec<&crate::agentmsg::Block> = if stream {
@@ -3347,7 +3458,7 @@ fn turn_acting(said: &crate::agentmsg::Said, was: bool, streamed: bool) -> bool 
 }
 
 /// Whether any of a turn's agents (its own, and its subagents: said's parent_tool_use_id) is at Emission's tools,
-/// once said has come; by (whose call's begun) kept for it (serverstate.note_acting).
+/// once said has come; by (whose call's begun) kept for it.
 fn note_acting(by: &mut BTreeMap<Option<String>, bool>, said: &crate::agentmsg::Said, streamed: bool) -> bool {
     let who = said.parent().map(str::to_owned);
     if turn_acting(said, by.get(&who).copied().unwrap_or(false), streamed) {
@@ -3402,7 +3513,7 @@ pub(crate) fn subscription_off(meta: &crate::meta::SessionMeta) -> bool {
 }
 
 /// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
-/// (send_ready), every head's banner saying so (hostqueue.paused).
+/// (send_ready), every head's banner saying so.
 fn queue_paused(dir: &Path, session: &Session) -> bool {
     crate::accounts::subscription(&session.meta).is_some_and(|key| {
         baude_accounts::disabled(&key)
@@ -3410,7 +3521,7 @@ fn queue_paused(dir: &Path, session: &Session) -> bool {
     })
 }
 
-/// Its queue sent now, or kept for its subscription to be back (hostqueue.wait_or_send).
+/// Its queue sent now, or kept for its subscription to be back.
 fn wait_or_send(server: &mut Server, session: &mut Session) {
     if queue_paused(&server.dir, session) {
         session.meta.queue_paused = true;
@@ -3472,7 +3583,7 @@ pub(crate) fn ready_back(
 }
 
 /// Each chat's queue that waited for its subscription sent, now it's back (back: ready_back's): as at a turn's end,
-/// where no turn's going (hostqueue.send_ready, each look).
+/// where no turn's going (each look).
 pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
     for id in back {
         let Some(mut s) = server.sessions.remove(&id) else {
@@ -3485,7 +3596,7 @@ pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
     }
 }
 
-/// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going (hostqueue.send_left).
+/// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going.
 pub(crate) fn send_left(server: &mut Server) {
     let ids: Vec<String> = server
         .sessions
@@ -3595,6 +3706,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
         // passed on again under the run's new id)
         if run.len() > 1 {
             ids.iter().for_each(|id| took(&mut session.meta, id));
+            session.save(&server.dir)?;
         }
         crate::tasks::unqueued(server, session.session_id(), &ids);
         offset += run.len();
@@ -3616,6 +3728,11 @@ fn unsigned(given: &Option<baude_wire::Integer>) -> Option<u64> {
 fn took(meta: &mut crate::meta::SessionMeta, id: &str) {
     meta.taken.push(id.to_owned());
     meta.taken.drain(..meta.taken.len().saturating_sub(64));
+}
+
+/// Whether a message is one this chat has: taken already, or waiting in its queue.
+fn known(session: &Session, id: &str) -> bool {
+    session.meta.taken.iter().any(|t| t == id) || session.meta.queue.iter().flat_map(|q| &q.turns).any(|t| t.id == id)
 }
 
 fn shell_tool(tool: &Value) -> bool {
@@ -3673,7 +3790,7 @@ fn ask_timeout(session: &Session) -> Option<Duration> {
 }
 
 /// What a session's agent asked and wasn't answered, gone with its turn or itself: its questions' asks in the Inbox
-/// stopped too (Python's asks_gone).
+/// stopped too.
 fn asks_gone(server: &mut Server, session: &mut Session) {
     let sid = session.session_id().to_owned();
     for (rid, held) in std::mem::take(&mut session.asks) {
@@ -3685,7 +3802,7 @@ fn asks_gone(server: &mut Server, session: &mut Session) {
 }
 
 /// How long one who answers a chat's asks, their connection dropped, is waited for still (a head reconnecting as its
-/// host restarts): no ask of the chat is answered for them meanwhile (P612; serversessions' ANSWERER_BACK_S).
+/// host restarts): no ask of the chat is answered for them meanwhile (P612).
 const ANSWERER_BACK: Duration = Duration::from_secs(120);
 
 /// Whether someone's there to answer a chat's asks: attached to answer them, or gone less than ANSWERER_BACK ago.
@@ -4029,6 +4146,40 @@ mod deleted_to_trash {
         let mac = dir.path().join(".Trash");
         fs::create_dir(&mac).unwrap();
         assert_eq!(trash_in(&make("c.json"), &base, mac.clone()).unwrap(), mac.join("c.json"));
+    }
+
+    #[test]
+    fn whats_trashed_can_be_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, base) = (dir.path().join("a.jsonl"), dir.path().join("Trash"));
+        fs::write(&chat, "a").unwrap();
+        let to = trash_in(&chat, &base, PathBuf::new()).unwrap();
+        assert!(!chat.exists() && base.join("info/a.jsonl.trashinfo").exists());
+        put_back(&Trashed { to, kept_in: None }, &chat);
+        assert_eq!(fs::read_to_string(&chat).unwrap(), "a");
+        assert!(!base.join("info/a.jsonl.trashinfo").exists());
+    }
+
+    #[test]
+    fn with_no_trash_to_take_it_its_kept_in_baudes_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("baude/trash");
+        let chat = dir.path().join("a.jsonl");
+        for (n, name) in [(1, "a.jsonl"), (2, "a 2.jsonl")] {
+            fs::write(&chat, n.to_string()).unwrap();
+            let Trashed { to, kept_in } = keep_in(&chat, &keep).unwrap();
+            assert_eq!((to, kept_in), (keep.join(name), Some(keep.clone())));
+            assert!(!chat.exists() && fs::read_to_string(keep.join(name)).unwrap() == n.to_string());
+        }
+        // (another disk: a folder copied whole)
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::write(dir.path().join("a/b/c"), "c").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("gone", dir.path().join("a/b/link")).unwrap();
+        copy_all(&dir.path().join("a"), &keep.join("a")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(fs::read_link(keep.join("a/b/link")).unwrap(), Path::new("gone"));
+        assert_eq!(fs::read_to_string(keep.join("a/b/c")).unwrap(), "c");
     }
 }
 

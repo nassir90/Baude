@@ -319,7 +319,7 @@ impl Fake {
         let allowed = answer["behavior"] == "allow";
         self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": tid, "is_error": !allowed,
-             "content": if allowed { "total 8\nbaude.py" } else { "Permission denied by user" }}]}}));
+             "content": if allowed { "total 8\nREADME.md" } else { "Permission denied by user" }}]}}));
         let done = if allowed {
             "Done, one file."
         } else {
@@ -690,6 +690,8 @@ fn main() {
         turns += 1;
         fake.messages += 1;
         let text = text_of(&msg["message"]["content"], true);
+        // (what was asked, not what the app told it with it: Meta's index names every chat)
+        let text = text.split("\n\n<app_index>").next().unwrap_or_default().to_owned();
         if has("--no-session-persistence") {
             // (a side question: a short answer, no tools)
             let question = text.rsplit("\n\n").next().unwrap_or_default().to_owned();

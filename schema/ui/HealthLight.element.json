@@ -6,10 +6,6 @@
     "phone"
   ],
   "code": [
-    "healthlight.py:HealthLight",
-    "baudelib/hosthealth.py:Health",
-    "widgets.py:toast_log",
-    "widgets.py:log_toast",
     "android/app/src/main/java/dev/baude/android/HealthLight.kt:HealthLight",
     "android/app/src/main/java/dev/baude/android/HealthLight.kt:HealthNotices",
     "android/app/src/main/java/dev/baude/android/HealthLight.kt:toast"
@@ -47,10 +43,6 @@
     }
   ],
   "removed": [],
-  "scenes": [
-    "58-health-light",
-    "58b-health-light-open"
-  ],
   "decisions": [
     {
       "said": "(BaudeInternal#521, paraphrased) the daemon should be aware of being killed for memory pressure; shown as something muted, a warning light or engine light at the top left you can click, not orange; its items Memory pressure (as telemetry says it), OOM Killed with its time, Disk pressure; and most toasts should have an event log, to go back to (where an issue was filed, say)",

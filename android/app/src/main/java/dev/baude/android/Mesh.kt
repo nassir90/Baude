@@ -35,7 +35,7 @@ data class Contact(val hostId: String, val session: Msg.Session) {
 }
 
 /** Whether "always allow" is offered for what a chat asks, as Baude offers it: for Claude Code's models (another
- * program's asks each call: models.model_program); or, whatever its program, where its host lists the ops it takes
+ * program's asks each call); or, whatever its program, where its host lists the ops it takes
  * and always_allow's one of them (a phone's agents, which keep it as claude's). */
 fun alwaysOffered(m: String?, hostId: String? = null): Boolean = m == null ||
     !(m.startsWith("codex/") || m == "apple" || m.startsWith("ollama/") || m.startsWith("openai/") ||
@@ -436,7 +436,7 @@ object Mesh {
     }
 
     /** (a host's info changed, or whether it's up) Each member of its mesh reached through it, as Baude reaches each
-     * member through its own machine's host process (client.Network.meshed): one that's a host of yours already
+     * member through its own machine's host process: one that's a host of yours already
      * reached so, not through another; each through the host that's up and lists it in fewest hops; one that's no
      * longer listed by any kept, as it was last seen, till one lists it again, and let go of once no host of yours
      * has listed it. A machine whose key is waiting on you (not trusted yet, or changed) isn't reached through
@@ -1082,7 +1082,7 @@ object Mesh {
     /** Another head's write of chat's draft (draft_changed), or its host's as it's attached again (HostDraft.came). */
     fun draftIn(chat: Chat, d: Msg.ChatDraft?) = chat.sync.came(d)
 
-    // ---- a chat's queue: kept by its host (hostqueue), the same on every head that opens it, on any machine. What's
+    // ---- a chat's queue: kept by its host, the same on every head that opens it, on any machine. What's
     // queued here is added there, and what's sent, edited or deleted here dropped there; its host leads it, sending it
     // as the turn ends, so every head shows it and it's sent once. One its host won't take stays this phone's
 
@@ -1330,7 +1330,7 @@ object Mesh {
 
     /** The part of the chat's transcript before what's read (up to window of it), read (from what LinkCache kept, if it
      * has it, else from its host) and put before its lines, as the desktop's history reads further back as it's scrolled
-     * up (transcripts.HistoryIndex). */
+     * up. */
     fun readEarlier(chat: Chat, window: Long = TAIL, tries: Int = 0) {
         if (chat.readingEarlier || chat.start <= 0) return
         val c = conns[chat.hostId] ?: return
@@ -1970,7 +1970,7 @@ fun fileBlocks(files: List<Picked>): JSONArray = JSONArray().also { blocks ->
 
 fun JSONArray?.list(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
-/** A transcript's lines (claude's JSONL) as a chat shows them, by Baude's rules (transcripts.history_item): what you
+/** A transcript's lines (claude's JSONL) as a chat shows them, by Baude's rules: what you
  * wrote (reminders a client put before it left out), what the agent said and did, notes (the conversation
  * compacted, a background task ended, a turn stopped), and reverts' marks; and those the side pages note, not shown
  * (use: an Artifact or Agent call, result: a call's result, task: a background task's end, link: artifacts' links
@@ -1990,7 +1990,7 @@ fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = fals
             return@whole
         }
         val uuid = if (o.isNull("uuid")) null else o.optString("uuid").ifBlank { null }
-        if (!sidechain) queued(o, type)?.let { out.add(it) } // (a message sent while a turn ran: transcripts.queued_item)
+        if (!sidechain) queued(o, type)?.let { out.add(it) } // (a message sent while a turn ran)
         record(o, type, uuid, out, sidechain)
         if (uuid != null) ends(uuid)
     }, headOnly = { if (it.uuid.isNotBlank()) ends(it.uuid) })

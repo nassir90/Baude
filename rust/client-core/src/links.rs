@@ -1,4 +1,4 @@
-//! What in a reply's plain text is a link (markdownview.link_paths, _BARE_URL): a web address, and a path that names
+//! What in a reply's plain text is a link: a web address, and a path that names
 //! a file or folder that exists (src/app.py:42, ./x, ~/notes, /etc/hosts), relative to the chat's folder; and where a
 //! [link](target) to a file points. Any head draws the links; this says where they are and what they open.
 
@@ -28,7 +28,7 @@ pub enum Target {
 
 impl Target {
     /// As a link's href: a web address as it is; a file as its path, :line after it (what a terminal or an editor
-    /// takes, as Python's file_href).
+    /// takes).
     pub fn href(&self) -> String {
         match self {
             Target::Web(url) => url.clone(),
@@ -51,7 +51,7 @@ pub const FILE: &str = "baude-file:";
 static URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:https?|file)://[^\s<>()\[\]`*\x00]+[^\s<>()\[\]`*.,;:!?'"\x00]"#).unwrap()
 });
-// (markdownview._PATH without its lookarounds, which this regex has none of: checked by hand, `bounded`)
+// (no lookarounds in this regex: what's round a match is checked by hand, `bounded`)
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"((?:~|\.{1,2})?/(?:[\w.@+-]+/)*[\w.@+-]*",
@@ -113,6 +113,35 @@ pub fn absolute_on(raw: &str, base: Option<&Path>, home: Option<&Path>) -> Optio
         }
     }
     Some(out)
+}
+
+/// What a link's right-click menu copies (markdownview.link_copied): where it goes, whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Copied {
+    Link(String),
+    /// A file's path, with :line after it.
+    Path(String),
+    Name(String),
+}
+
+impl Copied {
+    /// The menu's words for it: Copy Link, Copy Path or Copy Name.
+    pub fn label(&self) -> String {
+        crate::copy::say(
+            match self {
+                Self::Link(_) => "tabs.copy_link",
+                Self::Path(_) => "code_view.copy_path",
+                Self::Name(_) => "references.copy_name",
+            },
+            &[],
+        )
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Link(text) | Self::Path(text) | Self::Name(text) => text,
+        }
+    }
 }
 
 /// The web addresses in text, in order.
@@ -194,7 +223,7 @@ fn find_where(text: &str, at: impl Fn(&str) -> Option<PathBuf>) -> Vec<Found> {
     found
 }
 
-/// Where a [link](target) points, if at a file or folder that exists (markdownview.resolve_link): relative to base,
+/// Where a [link](target) points, if at a file or folder that exists: relative to base,
 /// a :12 or #L12 after it its line; None for a web address.
 pub fn resolve_link(target: &str, base: &Path) -> Option<(PathBuf, Option<u32>)> {
     if target.trim().is_empty() || target == "." || (target.contains("://") && !target.starts_with("file://")) {
@@ -248,7 +277,7 @@ pub fn parse_href(href: &str) -> Option<(PathBuf, Option<u32>)> {
     }
 }
 
-/// How to open path at line in the person's editor (markdownview.editor_command): template (settings.json's
+/// How to open path at line in the person's editor: template (settings.json's
 /// "editor", with {path} and {line}), else $VISUAL or $EDITOR if it's a graphical editor, else VS Code if it's
 /// installed (it can go to a line); None: the desktop's own app for the file.
 pub fn editor_command(template: Option<&str>, path: &str, line: Option<u32>) -> Option<Vec<String>> {

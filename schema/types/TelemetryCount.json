@@ -27,7 +27,7 @@
     },
     "name": {
       "type": "string",
-      "description": "Which, by the index every app shares: a part or menu item as Entity.kind/part name (schema/ui's: \"Composer.region/send button\"; Entity.kind/(what tells it apart) where it isn't one of its entity's parts), a screen as its entity (\"Telemetry.dialog\"), an op by its name, a callback by its function's (module.Class.method), a function as module:function (\"baudelib.telemetry:Telemetry.flush_counts\"), a program by its file's name."
+      "description": "Which, by the index every app shares: a part or menu item as Entity.kind/part name (schema/ui's: \"Composer.region/send button\"; Entity.kind/(what tells it apart) where it isn't one of its entity's parts), a screen as its entity (\"Telemetry.dialog\"), an op by its name, a callback by its function's (module.Class.method), a function as module:function (\"daemon_core::telemetry:flush_counts\"), a program by its file's name."
     },
     "count": {
       "type": "integer",

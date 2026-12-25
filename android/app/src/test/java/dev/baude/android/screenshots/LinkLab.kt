@@ -88,7 +88,7 @@ class Way {
 
 /** A host process as the lab has it: one session ("a"), its transcript (its size listed LAG_MS late, as a host's
  * listing lags its file), what it's been sent (each input once by its
- * uuid, as serversessions.take_input has it), a ping every second; reached only while refuse is null (refuse: why
+ * uuid), a ping every second; reached only while refuse is null (refuse: why
  * ssh can't, as the phone's network is cut off in Doze); kill() drops its channel as the OS drops a phone's socket. */
 class LabHost {
     @Volatile var refuse: String? = null
@@ -168,7 +168,7 @@ class LabHost {
                         "transcript" -> {
                             val all = synchronized(this) { transcript.toByteArray() }
                             val from = m.optLong("offset").let { if (it > all.size) 0 else it.toInt() } // (past its end:
-                            // from its start, as serversessions.read_lines has it)
+                            // from its start)
                             if (!m.has("limit")) { // (not an earlier part: read on, or read again from before)
                                 if (from < read) log.add("transcript read again from $from, $read of it read already")
                                 read = maxOf(read, all.size.toLong())

@@ -1,4 +1,4 @@
-//! ☰ → Ongoing Feedback (fixview.py, the phone's FixesScreen): all the feedback and where each stands. The issues on
+//! ☰ → Ongoing Feedback (the phone's FixesScreen): all the feedback and where each stands. The issues on
 //! Baude's repository come from this machine's host (its `fixes` op runs gh: daemon-core fixes.rs), and the notes saved
 //! on this machine (feedback/<time>/: feedback_items) that aren't one of those are listed with them: never filed, filed
 //! where GitHub can't say more now, or resolved. What can be done goes by where an issue stands: open, Fix here; ready
@@ -301,7 +301,7 @@ fn notes_follow_new_folders_and_replacements() {
     }
 }
 
-/// The notes saved on this machine, newest first (feedback.feedback_items).
+/// The notes saved on this machine, newest first.
 pub fn local_notes() -> Vec<LocalNote> {
     let Some(root) = crate::feedback::feedback_dir() else { return Vec::new() };
     local_notes_in(&root)
@@ -351,7 +351,7 @@ pub fn local_notes_in(root: &Path) -> Vec<LocalNote> {
         .collect()
 }
 
-/// A note with no issue read for it, as an item of the list (fixview.note_item); its key its folder.
+/// A note with no issue read for it, as an item of the list; its key its folder.
 pub fn note_item(note: &LocalNote) -> FixItem {
     let text = if note.text == "(no text)" { "" } else { note.text.as_str() };
     let when = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", &note.when)
@@ -380,7 +380,7 @@ pub fn note_item(note: &LocalNote) -> FixItem {
     }
 }
 
-/// All the feedback, in the order it's listed (fixview.with_notes): the issues, each with the notes here filed as it,
+/// All the feedback, in the order it's listed: the issues, each with the notes here filed as it,
 /// and the other notes as items of their own.
 pub fn with_notes(issues: &[FixItem], notes: &[LocalNote], repo: Option<&str>) -> Vec<FixItem> {
     let mut items: Vec<FixItem> = issues
@@ -418,7 +418,7 @@ pub fn listed<'a>(items: &'a [FixItem], show_all: bool, selected: Option<&str>) 
     items.iter().filter(|i| show_all || i.ongoing() || Some(i.key.as_str()) == selected).collect()
 }
 
-/// What the bar says of it (fixview.hint_for): filed where it can't be read, a round running where, writing not allowed,
+/// What the bar says of it: filed where it can't be read, a round running where, writing not allowed,
 /// a round that failed.
 pub fn hint_for(item: &FixItem, can_write: bool, repo: Option<&str>) -> String {
     let status = item.status.as_str();
@@ -467,7 +467,7 @@ pub fn unpictured(text: &str) -> String {
 
 /// The clock now, as the foot says when it was read (14:05).
 pub fn clock_now() -> String {
-    jiff::Zoned::now().strftime("%H:%M").to_string()
+    crate::when::clock_time(crate::when::now())
 }
 
 /// A time (seconds) as a resolution says it was written (2026-12-13 09:30).

@@ -18,7 +18,7 @@ use baude_wire::{
     Message,
     types::{
         AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
-        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
+        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
         TranscriptReply, TurnEnded,
     },
 };
@@ -41,6 +41,8 @@ use crate::{
 pub struct AppState {
     pub hosts: HostBook,
     pub settings: Settings,
+    /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
+    pub unanswered: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -49,6 +51,8 @@ pub struct HostState {
     pub link: LinkState,
     /// The order supplied by the host is newest first.
     pub chats: Vec<Session>,
+    /// Its chats have come on the connection there's now: one missing from them isn't there.
+    pub chats_listed: bool,
     pub inbox: Vec<InboxAsk>,
     /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
     pub inbox_listed: bool,
@@ -97,6 +101,8 @@ pub enum DesktopUpdate {
     TaskRun(Box<TaskRunReply>),
     Stopping(Box<Stopping>),
     AppsUpdate(Box<AppsUpdate>),
+    /// A chat picked in the host's menu bar item: for a window, not the state.
+    ShowChat(Box<ShowChat>),
     TurnEnded(Box<TurnEnded>),
     /// A chat's sign-in changed on its host: kept with its attach's answer, whose login it updates.
     LoginState(Box<LoginState>),
@@ -174,6 +180,7 @@ impl DesktopUpdate {
                 | TaskRunReply::OP
                 | Stopping::OP
                 | AppsUpdate::OP
+                | ShowChat::OP
                 | TurnEnded::OP
                 | LoginState::OP
         )
@@ -193,6 +200,7 @@ impl DesktopUpdate {
             Self::TaskRun(_) => TaskRunReply::OP,
             Self::Stopping(_) => Stopping::OP,
             Self::AppsUpdate(_) => AppsUpdate::OP,
+            Self::ShowChat(_) => ShowChat::OP,
             Self::TurnEnded(_) => TurnEnded::OP,
             Self::LoginState(_) => LoginState::OP,
             Self::AppTool(_) => "mcp",
@@ -242,6 +250,7 @@ impl DesktopUpdate {
             TaskRunReply::OP => Some(Self::TaskRun(Box::new(frame.decode()?))),
             Stopping::OP => Some(Self::Stopping(Box::new(frame.decode()?))),
             AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
+            ShowChat::OP => Some(Self::ShowChat(Box::new(frame.decode()?))),
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
             LoginState::OP => Some(Self::LoginState(Box::new(frame.decode()?))),
             "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
@@ -323,6 +332,7 @@ impl HostState {
                         }
                     }
                     self.chats = chats;
+                    self.chats_listed = true;
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
@@ -431,7 +441,7 @@ impl HostState {
                 }
             }
             // (the app's, handed to it by the network: nothing of the host's state)
-            DesktopUpdate::AppTool(_) => {}
+            DesktopUpdate::AppTool(_) | DesktopUpdate::ShowChat(_) => {}
         }
         Ok(())
     }
@@ -807,7 +817,7 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
 /// One `settings.json` key: its field, typed, and its name in the file (the field's own).
 macro_rules! settings {
     ($( $(#[doc = $doc:literal])* $field:ident: $ty:ty, )*) => {
-        /// settings.json, which Baude, Record and the Python apps share: the keys these apps read, each typed and
+        /// settings.json, which Baude and Record share: the keys these apps read, each typed and
         /// None while unset; every other key kept as it is.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Settings {
@@ -842,7 +852,7 @@ macro_rules! settings {
     };
 }
 
-/// Keys the Python app had under older names (its Signal page was the Referencer), taken up under the new.
+/// Keys older versions had under other names (the Signal page was the Referencer), taken up under the new.
 const RENAMED: [(&str, &str); 10] = [
     ("referencer", "signal"),
     ("referencer_agent", "signal_reader"),
@@ -863,7 +873,7 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
     Some(typed)
 }
 
-/// A chat taken off the list while its host was away (sidebarmenu.hide_remote): when it was last updated, that it
+/// A chat taken off the list while its host was away: when it was last updated, that it
 /// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HiddenChat {
@@ -901,20 +911,20 @@ settings! {
     zoom_default: f64,
     /// The chat's text zoom now (Ctrl/⌘ + − 0), kept across restarts; unset: the Global Scale.
     zoom: f64,
-    /// The group each chat's been put in (Move to Group), by its id: "" for none (sessionlist.chat_groups).
+    /// The group each chat's been put in (Move to Group), by its id: "" for none.
     chat_groups: std::collections::BTreeMap<String, String>,
-    /// The groups made (New Group…), empty or not (sessionlist.made_groups).
+    /// The groups made (New Group…), empty or not.
     group_names: Vec<String>,
-    /// Chats of hosts not there, taken off the list (Delete), by id: as Python keeps them (sidebarmenu.hide_remote).
+    /// Chats of hosts not there, taken off the list (Delete), by id.
     hidden_remote: std::collections::BTreeMap<String, HiddenChat>,
-    /// How a file's link opens in the person's editor: a command with {path} and {line} (markdownview.editor_command).
+    /// How a file's link opens in the person's editor: a command with {path} and {line}.
     editor: String,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
     /// Explicit filter picks, including groups on hosts still connecting.
     sidebar_groups: BTreeSet<String>,
-    /// The host New session starts a chat on, by its key ("" or Python's "here": this machine), kept across restarts
-    /// and while it's gone or deactivated (sidebarmenu.pick_host).
+    /// The host New session starts a chat on, by its key ("" or "here": this machine), kept across restarts
+    /// and while it's gone or deactivated.
     new_session_host: String,
     /// Its name as it was picked, said while it isn't known.
     new_session_host_name: String,
@@ -922,11 +932,11 @@ settings! {
     panel_width: f64,
     /// How much each part of the Git page has of the room it shares, as its dividers were last dragged (0 to 1).
     git_shares: BTreeMap<String, f64>,
-    /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them (inboxview.fold).
+    /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them.
     inbox_folded: Vec<String>,
     /// The Inbox's Dismissed section opened, and kept so.
     inbox_dismissed_open: bool,
-    /// The Inbox's Asks · Pictures switch: "pictures" or "asks" (inboxview.show_pictures).
+    /// The Inbox's Asks · Pictures switch: "pictures" or "asks".
     inbox_view: String,
     /// The Files page's gallery on.
     files_gallery: bool,
@@ -950,6 +960,8 @@ settings! {
     /// Meta's conversations, on this machine's host, oldest first: the last is the one its page goes on with; none of
     /// them listed in the left bar (they're Meta's page's).
     meta_chats: Vec<String>,
+    /// Whether each of those was started to run commands; one not here (an older version's) isn't gone on with.
+    meta_started: BTreeMap<String, bool>,
     /// Each chat's Signal switches (on, links), the most recently changed last.
     signal_chats: SignalChats,
     /// Signal's reader: its model and budget (dollars).
@@ -1022,7 +1034,7 @@ impl<'de> Deserialize<'de> for SignalChats {
 }
 
 impl Settings {
-    /// Claude models saved by General settings or the legacy Python app.
+    /// Claude models saved by General settings or an older version.
     pub fn claude_models(&self) -> Option<Vec<crate::models::RawModel>> {
         Vec::deserialize(self.rest.get("claude_models")?).ok()
     }
@@ -1032,7 +1044,7 @@ impl Settings {
         self.full_width.unwrap_or(false)
     }
 
-    /// Where the Python desktop keeps settings.json, which Baude and Record share.
+    /// Where settings.json is, which Baude and Record share.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn default_path() -> io::Result<PathBuf> {
         use etcetera::BaseStrategy;
@@ -1063,7 +1075,7 @@ impl Settings {
     #[cfg(not(target_arch = "wasm32"))]
     /// Writes the settings whole beside the file and moves them into place, so another app reading them as
     /// they are written never sees half of them.
-    /// A settings file made new (the first save, Baude's or Record's) has full-width text on (widgets.save_settings).
+    /// A settings file made new (the first save, Baude's or Record's) has full-width text on.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let mut fresh = self.clone();
         if !path.exists() {

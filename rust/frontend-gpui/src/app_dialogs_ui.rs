@@ -159,6 +159,23 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                 if !rows.is_empty() {
                     g = g.child(kit::boxed(rows, look));
                 }
+                // (behind, with the newer version there already: what it waits for, and Details for what that is)
+                if let (Some(said), Some(state), Some(key)) = (m.waiting_said(), m.waiting.clone(), m.ask.clone()) {
+                    g = g.child(
+                        kit::row()
+                            .gap(px(8.))
+                            .child(kit::dim(said, look).flex_1())
+                            .child(
+                                kit::text_button(
+                                    SharedString::from(format!("waiting-{}", m.id)),
+                                    say("hosts.restart_details", &[]),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ad_waiting_for(key.clone(), state.clone(), cx)
+                                })),
+                            ),
+                    );
+                }
                 groups.push(g.into_any_element());
             }
         }
@@ -224,7 +241,11 @@ fn version_row<H: AppDialogsHost>(
 /// Mesh's Update on a machine: its host asked to update, what it said in a toast, what its restart waits for shown.
 pub fn mesh_update<H: AppDialogsHost>(this: &mut H, m: &mesh_versions::Machine, cx: &mut Context<H>) {
     let Some(key) = m.ask.clone() else { return };
-    let name = m.name.clone();
+    update_host(this, key, m.name.clone(), cx);
+}
+
+/// The host at key, called name, asked to update.
+pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, cx: &mut Context<H>) {
     let k = key.clone();
     this.res_call_host::<_, client_core::wire::types::Updating>(&key, mesh_versions::update_msg(), cx, move |this, reply, cx| {
         let (said, state) = mesh_versions::update_said(&reply, &name);

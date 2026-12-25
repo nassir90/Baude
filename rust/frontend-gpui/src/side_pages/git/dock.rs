@@ -152,7 +152,7 @@ fn pull_title(page: &mut GitPage, view: &PullView, look: &Look, cx: &mut Context
 
 fn commit_top(page: &mut GitPage, card: &Card, look: &Look, cx: &mut Context<GitPage>) -> AnyElement {
     let sha = &card.sha[..card.sha.len().min(7)];
-    let people = people(page, GitView::card_people(card), text::time_ago(card.at, text::now()), look, cx);
+    let people = people(page, GitView::card_people(card), client_core::when::time_ago(card.at as f64), look, cx);
     let sha = look.wide.then(|| div().flex_none().font_family(look.theme.mono_font_family.clone()).child(sha.to_owned()));
     let under = row().flex_1().min_w_0().child(people.flex_1()).children(sha);
     top(None, GitView::card_title(card).0, card.url.as_deref(), under, look, cx)

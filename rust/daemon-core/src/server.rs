@@ -65,7 +65,7 @@ fn resolve_head_made(checkout: &Path, commits: Vec<String>) -> bool {
     changed
 }
 
-/// The host's look each WATCH (Python's _look): Bots' docs, records.json, paused queues' subscriptions, transcripts,
+/// The host's look each WATCH: Bots' docs, records.json, paused queues' subscriptions, transcripts,
 /// head git timestamps, and per-session listings are all computed off the host lock, so the lock is only held briefly
 /// to apply state updates and broadcast changes.
 fn look(host: &Host) {
@@ -120,11 +120,16 @@ fn look(host: &Host) {
             let snap = server.tick_prepare(notes, ready, scanned);
             (snap, server.last_sessions.clone())
         };
-        if let Some((dir, entries)) = snap {
+        if let Some((dir, entries, publish)) = snap {
             let mut listing: Vec<wire::Session> = entries
                 .into_iter()
                 .map(|e| e.into_session(&dir))
                 .collect();
+            // (the host's own chats only: the item's a count of what runs here)
+            crate::menubar::sessions(&listing);
+            if !publish {
+                return;
+            }
             // (and Claude Code's chats here the host hasn't taken up, listed only: not one it's taken up since)
             let have: std::collections::HashSet<String> = listing.iter().map(|s| s.id.clone()).collect();
             listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
@@ -209,6 +214,8 @@ pub(crate) fn off_lock(
     });
 }
 
+/// How often the menu bar's item is looked at with no app connected.
+const MENU_LOOK: Duration = Duration::from_secs(2);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
 
 pub struct Options {
@@ -265,9 +272,11 @@ pub(crate) struct Connection {
     pub archived: bool,
     /// It's told what's changed, not every chat again (its subscribe's changes).
     pub changes: bool,
+    /// It opens a chat it's asked to (Subscribe.shows_chats).
+    pub shows_chats: bool,
     pub origin: Option<Origin>,
     pub head: Option<(String, Option<String>)>,
-    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as`.
     pub acting: Option<String>,
     /// A task's script's connection: its run, and the Bot it acts as.
     pub task: Option<crate::tasks::ScriptConn>,
@@ -289,8 +298,8 @@ pub(crate) struct Server {
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
-    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
-    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints,
+    /// written the first time the mesh changes and again only if what it says does.
     pub endpoints: PathBuf,
     pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
     pub stopped: bool,
@@ -319,6 +328,8 @@ pub(crate) struct Server {
     exit: Duration,
     last_connection: Instant,
     last_ping: Instant,
+    /// When the menu bar's item last had its sessions looked at.
+    menu_looked: Instant,
     /// The listing last published (shared: the look compares the next with it off the lock).
     last_sessions: Arc<Vec<wire::Session>>,
     last_info: Option<Arc<wire::Info>>,
@@ -511,6 +522,7 @@ impl Server {
             version: Some(i64::from(constants::VERSION).into()),
             traces: Some(true),
             lists_changes: Some(true),
+            takes_once: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
             models: Some(self.listed_models()),
             host: Some(self.host.clone()),
@@ -545,7 +557,7 @@ impl Server {
         self.identity.claude_models.as_deref().unwrap_or_default()
     }
 
-    /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
+    /// Every model it can run, as a chat's initialize lists them: Claude's, as claude last said
     /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
     pub fn all_models(&self) -> Vec<ModelOffer> {
         self.claude_models()
@@ -640,7 +652,7 @@ impl Server {
         notes: Option<((String, String), String)>,
         ready: Vec<String>,
         scanned: Vec<(String, crate::state::Scanned)>,
-    ) -> Option<(PathBuf, Vec<crate::state::ListingSnapshot>)> {
+    ) -> Option<(PathBuf, Vec<crate::state::ListingSnapshot>, bool)> {
         if self.stopped {
             return None;
         }
@@ -662,7 +674,11 @@ impl Server {
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
         }
-        if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
+        if self.restart_requested
+            && self.restart_holds.is_empty()
+            && !crate::release::replacing()
+            && (self.blockers().is_empty() || crate::selfupdate::overdue(self))
+        {
             self.halt(true);
             return None;
         }
@@ -674,15 +690,18 @@ impl Server {
                     let _ = session.scanned(&self.dir, scanned);
                 }
             }
-            if self.connections.values().any(|c| c.subscribed) {
-                let entries: Vec<crate::state::ListingSnapshot> = self
-                    .sessions
-                    .values()
-                    .filter(|s| !s.meta.ephemeral)
-                    .map(|s| crate::bot::listing_snapshot(self, s))
-                    .collect();
-                snap = Some((self.dir.clone(), entries));
-            }
+        }
+        // (with no app to tell, what runs here is still looked at for the menu bar's item, less often)
+        let told = self.connections.values().any(|c| c.subscribed);
+        if told || crate::menubar::shown() && self.menu_looked.elapsed() >= MENU_LOOK {
+            self.menu_looked = Instant::now();
+            let entries: Vec<crate::state::ListingSnapshot> = self
+                .sessions
+                .values()
+                .filter(|s| !s.meta.ephemeral)
+                .map(|s| crate::bot::listing_snapshot(self, s))
+                .collect();
+            snap = Some((self.dir.clone(), entries, told));
         }
         // (a chat idle this long, no one watching, its claude stopped: not one at work, its background shells,
         // monitors and subagents too, which would die with it, the notice it waits for never coming: BaudeInternal#607)
@@ -857,6 +876,7 @@ impl Server {
     }
 
     pub fn quitting(&self, left: usize, total: usize) {
+        crate::menubar::stopping(crate::menubar::Stopping { restart: self.restart, left: Some((left, total)) });
         let msg = wire::Stopping {
             left: Some((left as i64).into()),
             procs: Some((total as i64).into()),
@@ -974,7 +994,7 @@ enum Dispatch {
     Restore(Value, Restoring),
 }
 
-/// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
+/// The removed worktree a message to a chat makes again first: one that runs its
 /// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
 /// A chat's folder to make again before its message is taken: the chat, the folder, its transcript.
 pub(crate) struct Restoring {
@@ -1188,12 +1208,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             connection.subscribed = true;
             connection.archived = archived;
             connection.changes = changes;
+            connection.shows_chats = subscribe.shows_chats == Some(true);
             if head_changed {
                 Mesh::publish(&mut server);
             }
             if first {
                 server.setup.claude_lookup.notify_one();
-                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                // (this machine's providers looked at again for a head that's come, and the mesh told)
                 Mesh::changed(&mut server);
             }
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock. Their snapshots
@@ -1406,7 +1427,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         server.send(conn, result);
     }
     if server.inbox.woken {
-        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        // (an Inbox answer to tell its chat: at once)
         crate::inbox::deliver(&mut server);
     }
     Dispatch::Continue
@@ -1419,10 +1440,10 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
         return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
     let host = crate::tasks::host_of(server)?;
-    let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+    let checkout = server.checkout.clone();
     tokio::spawn(async move {
         let got =
-            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout, &python))
+            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
         let answer: baude_wire::Outgoing = match got {
@@ -1438,8 +1459,8 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
 const FETCH_S: Duration = Duration::from_secs(300);
 
 /// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
-/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
-/// Mesh.counted, retry, counting).
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last
+/// told.
 #[derive(Default)]
 struct Counts {
     counted: HashMap<(String, String), Option<u64>>,
@@ -1505,7 +1526,7 @@ async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<Strin
 
 /// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
 /// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
-/// checkout itself isn't moved (Python's Mesh._count).
+/// checkout itself isn't moved.
 async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
     let mut fetched: Option<Instant> = None;
     while let Some((checkout, commit, newest)) = asked.recv().await {
@@ -1559,6 +1580,7 @@ where
                 subscribed: false,
                 archived: false,
                 changes: false,
+                shows_chats: false,
                 origin,
                 head: None,
                 acting: None,
@@ -1616,7 +1638,7 @@ where
                         Dispatch::Continue
                     };
                 }
-                // (counted with how long its handling took here, as Python's serverrun counts them)
+                // (counted with how long its handling took here)
                 crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                 match next {
                     Dispatch::Continue => {}
@@ -1643,7 +1665,7 @@ where
 
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
-    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    // (fields given as null that the schema doesn't let be null left out)
     let mut line = baude_wire::unnull::unnulled(message.clone()).to_string().into_bytes();
     line.push(b'\n');
     crate::meshlink::write_moving(output, &line).await
@@ -1828,14 +1850,14 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         exit: options.exit,
         last_connection: Instant::now(),
         last_ping: Instant::now(),
+        menu_looked: Instant::now(),
         last_sessions: Arc::default(),
         last_info: None,
     }));
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
-        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
-        // Server does as it's made)
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up)
         crate::bot::settle(&mut local.lock().unwrap());
     }
     {
@@ -1846,12 +1868,13 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         );
         io::stdout().flush()?;
     }
+    crate::menubar::start(&local);
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
     crate::shared::start(&local);
     crate::autofix::start(&local);
-    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    // (queues a restart cut short: sent as at a turn's end)
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
@@ -1923,7 +1946,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     listener.cleanup(&options.socket);
     crate::health::stop(&options.state);
     crate::hostsetup::stop(&local);
-    // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
+    // (.stopping stays: the next host to start takes it away as it takes the lock.)
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
     }
@@ -1978,7 +2001,6 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
             let mut command = std::process::Command::new(env::current_exe()?);
             command
                 .arg("serve")
-                .arg("--no-menu-bar")
                 .args(auto_update.then_some("--auto-update"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -2043,7 +2065,7 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     }
 }
 
-/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+/// `quit`: this machine's host process stopped (its sessions kept).
 pub async fn quit_local(socket: &Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Ok(stream) = crate::platform::connect_local(socket).await else {

@@ -1,7 +1,7 @@
 //! The Processes page (schema/ui/Processes.panel.json): the open chat's background processes, newest first, as tall
 //! and wide as Subagents' rows; each its status, what it is (Claude's words, else its command's first line as code,
 //! coloured), stop while it runs, and its command and output's tail opening under its line (⌄) or filling the page
-//! (⤢) (sidepanel's process parts, toolcards.ProcessRow). A finished one greys, then folds into Finished.
+//! (⤢). A finished one greys, then folds into Finished.
 
 use std::rc::Rc;
 
@@ -64,8 +64,8 @@ fn title_text(text: &str, is_code: bool, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The command of the process id over its output's tail, in the chat's code boxes (tool_cards::code_box).
-fn body(id: &str, command: &str, output: &str, metrics: Metrics, window: &mut Window, cx: &mut App) -> gpui::Div {
+/// The command of the process id over its output's tail, in the chat's code boxes (tool_cards::code_box) on `on`.
+fn body(id: &str, command: &str, output: &str, metrics: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> gpui::Div {
     let output = if output.is_empty() {
         say("side_panel.no_output_yet", &[])
     } else {
@@ -75,9 +75,9 @@ fn body(id: &str, command: &str, output: &str, metrics: Metrics, window: &mut Wi
         .gap(px(8.))
         .p(px(12.))
         .when(!command.is_empty(), |el| {
-            el.child(code_box(&format!("proc:{id}:in"), command, "bash", metrics, window, cx))
+            el.child(code_box(&format!("proc:{id}:in"), command, "bash", metrics, on, window, cx))
         })
-        .child(code_box(&format!("proc:{id}:out"), &output, "", metrics, window, cx))
+        .child(code_box(&format!("proc:{id}:out"), &output, "", metrics, on, window, cx))
 }
 
 fn stop(shell: &Shell, task_id: String) {
@@ -191,11 +191,12 @@ fn rows_of(
                 .when(s.row.finished(), |el| el.opacity(0.55))
                 .child(line)
                 .when(s.open, |el| {
+                    let tint = theme.foreground.opacity(0.025);
                     el.child(
-                        body(&s.row.id, &s.command, &s.output, metrics, window, cx)
+                        body(&s.row.id, &s.command, &s.output, metrics, theme.list.blend(tint), window, cx)
                             .border_t_1()
                             .border_color(theme.border)
-                            .bg(theme.foreground.opacity(0.025)),
+                            .bg(tint),
                     )
                 })
                 .into_any_element()
@@ -413,7 +414,7 @@ pub fn render(
                 .mt(px(6.))
                 .mr(px(6.))
                 .overflow_y_scroll()
-                .child(body(&s.row.id, &s.command, &s.output, Metrics { code_max: 1e6, ..metrics }, window, cx)),
+                .child(body(&s.row.id, &s.command, &s.output, Metrics { code_max: 1e6, ..metrics }, cx.theme().background, window, cx)),
         )
         .into_any_element()
 }

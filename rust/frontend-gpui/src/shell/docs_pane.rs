@@ -1255,3 +1255,55 @@ fn diff_bg(kind: &str, alpha: f32) -> Hsla {
     c.a = alpha;
     c
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pane whose window's closed with something in it its host doesn't have: tried till it has, and in the file for
+    /// the next run meanwhile; one with nothing is just gone.
+    #[gpui::test]
+    fn whats_unsaved_outlasts_its_window(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        // (the file the unsaved are kept in: here, never the person's)
+        unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let _inside = runtime.enter();
+        let options = client_core::network::NetworkOptions { home: Some(home.path().to_owned()), ..Default::default() };
+        let network = Network::start(options).unwrap();
+        let kept = || {
+            let files = std::fs::read_dir(home.path().join("baude")).into_iter().flatten().flatten().map(|f| f.path());
+            files.filter(|f| f.extension().is_some_and(|e| e == "json")).map(|f| std::fs::read_to_string(f).unwrap()).collect::<String>()
+        };
+        let unsaved = serde_json::json!([{
+            "host": "h", "session": "s", "page": "Notes", "text": "a typed\n", "seen": "a typed\n",
+            "base_text": "a\n", "base_seen": "a\n", "mtime": null, "revision": "1",
+        }]);
+        for (pages, stays) in [(unsaved, 1), (serde_json::json!([]), 0)] {
+            cx.update(|cx| cx.default_global::<Closed>().0.clear());
+            let pane = cx.new(|cx| {
+                let mut pane = DocsPane::new(network.clone(), runtime.clone(), cx);
+                pane.core.resume(serde_json::from_value(pages).unwrap(), Instant::now());
+                pane
+            });
+            cx.update(|_| drop(pane));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let closed = cx.default_global::<Closed>().0.clone();
+                assert_eq!(closed.len(), stays);
+                assert!(closed.iter().all(|pane| pane.read(cx).save_task.is_some()), "tried again");
+            });
+            assert_eq!(kept().contains("a typed"), stays == 1);
+            // (saved: let go of, and out of the file)
+            if let Some(pane) = cx.update(|cx| cx.default_global::<Closed>().0.first().cloned()) {
+                pane.update(cx, |pane, cx| {
+                    pane.core = DocsView::new();
+                    pane.after(cx);
+                });
+                drop(pane);
+                cx.run_until_parked();
+                assert!(cx.update(|cx| cx.default_global::<Closed>().0.is_empty()) && kept().is_empty());
+            }
+        }
+    }
+}

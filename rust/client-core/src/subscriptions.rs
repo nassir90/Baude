@@ -8,7 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicI64, Ordering}},
 };
 
 use baude_wire::types::{
@@ -17,7 +17,7 @@ use baude_wire::types::{
     ChatLogin, ChatLoginMethod, ChatLoginState, Dep, Error as WireError, UsageLimit,
 };
 
-use crate::{copy::say, host_filter::HostChoice, prefs, state::Settings, when};
+use crate::{codex_relay::{self, Relay}, copy::say, host_filter::HostChoice, prefs, state::Settings, when};
 
 /// (provider, its title's copy key, its logo's model-family key), in the page's order.
 pub const PROVIDERS: [(&str, &str, &str); 3] = [
@@ -292,6 +292,8 @@ pub fn switch_msg(what: AccountsWhat, provider: &str, key: &str, on: bool) -> Ac
 }
 
 /// The whole subscription's windows and Antigravity's model families.
+/// How long a sign-in's end waits for the browser's last page.
+const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const WHOLE_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 const ANTIGRAVITY_FAMILIES: [&str; 2] = ["gemini", "claude_gpt"];
 
@@ -1329,8 +1331,6 @@ pub struct SignInCard {
     pub checking: bool,
     /// The page to open in this machine's browser, once (Codex on this machine's host).
     pub open: Option<String>,
-    /// Codex's browser sign-in on another machine: the port to relay this machine's 127.0.0.1 from.
-    pub relay_port: Option<u16>,
     pub here: bool,
     opened: Option<String>,
     method_device: bool,
@@ -1453,7 +1453,6 @@ impl SignInCard {
                 login.state,
                 ChatLoginState::SigningIn | ChatLoginState::Failed
             );
-        self.relay_port = None;
         match (login.state, url) {
             (ChatLoginState::SigningIn, None) => {
                 self.title = say("subscriptions.codex_signing_in", &[]);
@@ -1485,13 +1484,6 @@ impl SignInCard {
                         url,
                     )
                 });
-                if !self.here && browser {
-                    self.relay_port = login
-                        .port
-                        .as_ref()
-                        .and_then(baude_wire::Integer::as_i64)
-                        .and_then(|p| u16::try_from(p).ok());
-                }
                 self.title = say("subscriptions.codex_signing_in", &[]);
                 self.dim = false;
                 self.device_code = (!browser)
@@ -1614,6 +1606,13 @@ impl SignInCard {
         }
     }
 
+    /// Its page's way back can't be listened for here: the box is the way, and that's said.
+    pub fn port_taken(&mut self) {
+        if self.address_box && !self.checking {
+            self.note = Some(say("subscriptions.relay_busy", &[]));
+        }
+    }
+
     pub fn address_sent(&mut self) {
         self.checking = true;
         self.note = Some(say("subscriptions.checking_address", &[]));
@@ -1627,7 +1626,9 @@ pub enum SignInEvent {
     Line(String),
     /// Codex's state.
     Login(ChatLogin),
-    /// A callback's page (Codex's browser sign-in passed back), by its cb.
+    /// The port Codex's page sends the browser back to is taken on this machine.
+    PortTaken,
+    /// The answer to a pasted address (Codex's browser sign-in's).
     Page(AccountsReply),
     /// Its end (the accounts answer, or an error string).
     End(Result<AccountsReply, String>),
@@ -1641,14 +1642,17 @@ pub struct SignIn {
     _connection: crate::connection::Connection,
     /// (stopped as it's dropped)
     _task: crate::rt::Task,
-    seq: i64,
+    seq: Arc<AtomicI64>,
 }
 
 impl SignIn {
-    /// msg sent on a new connection to the host at address; what it hears given to events.
+    /// msg sent on a new connection to the host at address; what it hears given to events. here: it's this machine's.
+    /// Another's Codex has its page send the browser back to that machine's 127.0.0.1, which is this one's here: that
+    /// port's listened on while it waits (codex_relay), and what the browser asks of it passed on.
     pub async fn start(
         address: baude_wire::types::Where,
         msg: Accounts,
+        here: bool,
         events: tokio::sync::mpsc::UnboundedSender<SignInEvent>,
     ) -> Result<Self, String> {
         let endpoint = crate::connection::Endpoint::try_from(address).map_err(|e| e.to_string())?;
@@ -1661,11 +1665,37 @@ impl SignIn {
         let client = connection.client.clone();
         let mut replies = client.stream(&msg).await.map_err(|e| e.to_string())?;
         let req = replies.id();
+        let seq = Arc::new(AtomicI64::new(0));
+        let (asks, asked) = (client.clone(), seq.clone());
         let task = crate::rt::spawn(async move {
             let mut ended = false;
+            let (mut relay, mut port) = (None::<Relay>, None);
+            // (how it ended, told once the browser has its page too: the host says the two in either order, and the
+            // sign-in's let go of as its end is told)
+            let mut end = None;
             loop {
-                let Ok(frame) = replies.recv().await else {
-                    if !ended {
+                if end.is_some() && !relay.as_ref().is_some_and(Relay::owes) {
+                    let _ = events.send(SignInEvent::End(Ok(end.take().unwrap())));
+                }
+                let frame = tokio::select! {
+                    frame = replies.recv() => frame,
+                    () = crate::rt::sleep(PAGE_WAIT), if end.is_some() => {
+                        let _ = events.send(SignInEvent::End(Ok(end.take().unwrap())));
+                        continue;
+                    }
+                    (url, page) = Relay::next(&mut relay) => {
+                        if let Some(relay) = relay.as_mut()
+                            && let Some(cb) = call_back(&asks, req, &asked, &url).await
+                        {
+                            relay.wait(cb, page);
+                        }
+                        continue;
+                    }
+                };
+                let Ok(frame) = frame else {
+                    if let Some(reply) = end {
+                        let _ = events.send(SignInEvent::End(Ok(reply)));
+                    } else if !ended {
                         let _ = events.send(SignInEvent::End(Err(say(
                             "host_status.connection_dropped",
                             &[],
@@ -1690,6 +1720,9 @@ impl SignIn {
                     return;
                 };
                 if reply.what.as_deref() == Some("callback") {
+                    if relay.as_mut().is_some_and(|r| r.answer(&reply)) {
+                        continue;
+                    }
                     let _ = events.send(SignInEvent::Page(reply));
                 } else if reply.line.is_some() && reply.accounts.is_none() {
                     let _ = events.send(SignInEvent::Line(reply.line.unwrap_or_default()));
@@ -1697,9 +1730,19 @@ impl SignIn {
                     && reply.accounts.is_none()
                 {
                     let _ = events.send(SignInEvent::Login(login.clone()));
+                    let wanted = codex_relay::port(login).filter(|_| !here);
+                    if wanted != port {
+                        port = wanted;
+                        // (the last one's let go of first)
+                        drop(relay.take());
+                        relay = port.and_then(Relay::start);
+                        if port.is_some() && relay.is_none() && cfg!(not(target_arch = "wasm32")) {
+                            let _ = events.send(SignInEvent::PortTaken);
+                        }
+                    }
                 } else {
                     ended = true;
-                    let _ = events.send(SignInEvent::End(Ok(reply)));
+                    end = Some(reply);
                 }
             }
         });
@@ -1708,7 +1751,7 @@ impl SignIn {
             req,
             _connection: connection,
             _task: task,
-            seq: 0,
+            seq,
         })
     }
 
@@ -1726,14 +1769,19 @@ impl SignIn {
     }
 
     /// An address the browser ended on, passed to Codex's sign-in: its cb, to match the page that comes back.
-    pub async fn callback(&mut self, url: &str) -> Option<i64> {
-        self.seq += 1;
-        let cb = self.seq;
-        let mut msg = accounts_req(AccountsWhat::Callback);
-        msg.url = Some(url.to_owned());
-        msg.cb = Some(cb.into());
-        self.send(msg).await.then_some(cb)
+    pub async fn callback(&self, url: &str) -> Option<i64> {
+        call_back(&self.client, self.req, &self.seq, url).await
     }
+}
+
+/// An address the browser ended on sent on a sign-in's request: its cb.
+async fn call_back(client: &crate::connection::Client, req: i64, seq: &AtomicI64, url: &str) -> Option<i64> {
+    let cb = seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut msg = accounts_req(AccountsWhat::Callback);
+    msg.url = Some(url.to_owned());
+    msg.cb = Some(cb.into());
+    msg.req = Some(Some(req.into()));
+    client.send(&msg).await.is_ok().then_some(cb)
 }
 
 /// Set Codex sign-in method to device code on an existing sign-in request.
@@ -1990,18 +2038,124 @@ mod tests {
         assert_eq!(set_view(&settings, View::Provider), View::None);
     }
 
+    /// A sign-in of Codex's at a host that says its page sends the browser back to port, then answers each callback
+    /// with a page naming its address, in the order they came; as a browser elsewhere sees it. A code of "last" ends the
+    /// sign-in, its end told before its page.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codexs_way_back_reaches_another_machines_sign_in() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
+        use tokio_util::codec::{Framed, LinesCodec};
+        let host = |port: u16| {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("host.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let task = tokio::spawn(async move {
+                let _dir = dir;
+                let mut channel = Framed::new(listener.accept().await.unwrap().0, LinesCodec::new());
+                while let Some(Ok(line)) = channel.next().await {
+                    let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    // (read as the host reads it: a whole address, or it isn't one)
+                    let url = asked["url"].as_str().and_then(|u| url::Url::parse(u).ok())
+                        .filter(|u| u.path().ends_with("/auth/callback")).and_then(|u| u.query().map(str::to_owned));
+                    if url.as_deref().is_some_and(|q| q.contains("code=last")) {
+                        let end = serde_json::json!({"op": "accounts", "req": asked["req"], "accounts": []});
+                        channel.send(end.to_string()).await.unwrap();
+                    }
+                    let answer = match (asked["op"].as_str(), asked["what"].as_str()) {
+                        (Some("hello"), _) => serde_json::json!({"op": "hello", "server": {"id": "studio"}}),
+                        (Some("accounts"), Some("callback")) => match url {
+                            Some(query) => serde_json::json!({"op": "accounts", "what": "callback", "req": asked["req"], "cb": asked["cb"],
+                                "page": {"status": 200, "type": "text/html", "body": format!("Signed in by {query}")}}),
+                            None => serde_json::json!({"op": "accounts", "what": "callback", "req": asked["req"], "cb": asked["cb"],
+                                "error": "not an address"}),
+                        },
+                        (Some("accounts"), _) => serde_json::json!({"op": "accounts", "req": asked["req"], "login":
+                            {"state": "signing_in", "method": "browser", "url": "https://example.invalid/login", "port": port}}),
+                        _ => continue,
+                    };
+                    channel.send(answer.to_string()).await.unwrap();
+                }
+            });
+            (socket, task)
+        };
+        let to = |socket: &std::path::Path| baude_wire::types::Where { via: baude_wire::types::WhereVia::Unix, path: Some(socket.to_str().unwrap().into()), ..Default::default() };
+        let get = async |port: u16, path: &str, host: String| {
+            let mut browser = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+            browser.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).await.unwrap();
+            let mut page = String::new();
+            browser.read_to_string(&mut page).await.unwrap();
+            Some(page)
+        };
+        let ask = || accounts_req(AccountsWhat::SignIn);
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        let (socket, _host) = host(port);
+
+        // taken here: said, and the pasted address answered as it was
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let sign_in = SignIn::start(to(&socket), ask(), false, tx).await.unwrap();
+        assert!(matches!(heard.recv().await, Some(SignInEvent::Login(_))));
+        assert!(matches!(heard.recv().await, Some(SignInEvent::PortTaken)));
+        assert_eq!(sign_in.callback("http://localhost/auth/callback?code=typed").await, Some(1));
+        assert!(matches!(heard.recv().await, Some(SignInEvent::Page(_))));
+        drop(sign_in);
+        drop(free);
+
+        // this machine's own: Codex listens there itself
+        let (socket, _host) = host(port);
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let own = SignIn::start(to(&socket), ask(), true, tx).await.unwrap();
+        assert!(matches!(heard.recv().await, Some(SignInEvent::Login(_))));
+        assert_eq!(get(port, "/auth/callback?code=x", format!("localhost:{port}")).await, None);
+        drop(own);
+
+        let (socket, _host) = host(port);
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let sign_in = SignIn::start(to(&socket), ask(), false, tx).await.unwrap();
+        assert!(matches!(heard.recv().await, Some(SignInEvent::Login(_))));
+        // (listened on just after it's told)
+        let mut page = None;
+        for _ in 0..100 {
+            page = get(port, "/auth/callback?code=x&state=y", format!("localhost:{port}")).await;
+            if page.is_some() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let page = page.unwrap();
+        assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with("Signed in by code=x&state=y"), "{page}");
+        // nothing else is passed on, nor what another site's page asks of it by a name of its own
+        assert!(get(port, "/other", format!("localhost:{port}")).await.unwrap().starts_with("HTTP/1.1 404"));
+        assert!(get(port, "/auth/callback?code=z", "evil.example".into()).await.unwrap().starts_with("HTTP/1.1 400"));
+        assert!(heard.try_recv().is_err(), "none of it's the box's");
+        // the last page reaches the browser though the host said the end first, and the end's told once it has
+        let page = get(port, "/auth/callback?code=last", format!("localhost:{port}")).await.unwrap();
+        assert!(page.ends_with("Signed in by code=last"), "{page}");
+        assert!(matches!(heard.recv().await, Some(SignInEvent::End(Ok(_)))));
+        // cancelled: let go of
+        drop(sign_in);
+        for _ in 0..100 {
+            if TcpStream::connect(("127.0.0.1", port)).await.is_err() { return }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("still listening");
+    }
+
     #[test]
     fn signin_retries_isolate_browser_device_and_pasted_code_events() {
         let mut card = SignInCard::codex(false, false);
         let first = card.attempt();
         assert!(card.clone().belongs_to(&first));
         card.login(&serde_json::from_str(r#"{"state":"signing_in","method":"browser","url":"https://example.invalid/login","port":1455}"#).unwrap());
-        assert_eq!(card.relay_port, Some(1455));
+        card.port_taken();
+        assert!(card.note.is_some());
         assert!(card.address_box && card.cancel && !card.again);
         assert!(card.body.as_ref().unwrap().1.is_some());
         card.ended(Err("cancelled"));
         assert!(card.again && !card.cancel && !card.address_box);
-        assert_eq!(card.relay_port, None);
+        assert!(card.note.is_none());
+        card.port_taken();
+        assert!(card.note.is_none(), "nothing to paste it in");
         drop(card);
         let mut retry = SignInCard::codex(false, true);
         assert!(!retry.belongs_to(&first));

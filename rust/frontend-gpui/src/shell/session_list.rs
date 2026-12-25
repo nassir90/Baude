@@ -675,7 +675,7 @@ impl Shell {
                     )
                     .child(line),
                 )
-                .children(geometry.segments(height, ink.opacity(0.35)).into_iter().map(|seg| {
+                .children(tree::drawn(&geometry, height, ink.opacity(0.35)).into_iter().map(|seg| {
                     seg.ml(px(-(tree::MARGIN + tree::PAD_H))).when(first, |s| s.mt(px(-tree::SPACE)))
                 }))
                 .into_any_element();
@@ -706,7 +706,7 @@ impl Shell {
             el.relative().child(tint)
         });
         // (each row a row's space below the last, its tree's lines drawn over the gap between them)
-        tree::wrap(rowed(inner).child(line).into_any_element(), geometry.segments(height, line_colour))
+        tree::wrap(rowed(inner).child(line).into_any_element(), tree::drawn(&geometry, height, line_colour))
     }
 
     /// A group's heading: its name small, bold and faint (the window's folder's in the

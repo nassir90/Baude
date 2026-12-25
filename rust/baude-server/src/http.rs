@@ -12,14 +12,18 @@ use axum::{
     extract::{Path, State, WebSocketUpgrade, ws::Message},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
-use baude_wire::types::{ServerAccount, ServerPair, ServerPaired, ServerPairing, ServerSignIn};
+use baude_wire::types::{ServerAccount, ServerPair, ServerPaired, ServerPairing, ServerSettings, ServerSignIn};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::{copy, relay::Relay, store::SIGN_IN_LASTS};
+use crate::{
+    copy,
+    relay::Relay,
+    store::{Refused, SIGN_IN_LASTS},
+};
 
 const COOKIE: &str = "baude_session";
 
@@ -45,6 +49,7 @@ pub fn router(relay: Arc<Relay>, options: Options) -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
+        .route("/api/settings", patch(change_settings))
         .route("/api/hosts", get(hosts))
         .route("/api/hosts/{id}", delete(unpair))
         .route("/api/hosts/{id}/connect", get(connect))
@@ -190,7 +195,27 @@ async fn me(State(app): State<App>, headers: HeaderMap) -> Response {
     }
 }
 
-/// The account's hosts, sent at once and again on every change, until the sign-in ends.
+/// Some of the account's settings changed: every page it has open is told.
+async fn change_settings(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(changed): Json<Map<String, Value>>,
+) -> Response {
+    let account = match account(&app, &headers) {
+        Ok(account) => account,
+        Err(refused) => return refused,
+    };
+    match app.relay.store.change_settings(&account, changed) {
+        Ok(()) => {
+            app.relay.changed();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(refused @ Refused::LongSettings) => refuse(StatusCode::PAYLOAD_TOO_LARGE, &refused.to_string()),
+        Err(refused) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &refused.to_string()),
+    }
+}
+
+/// The account's settings and its hosts, sent at once and again on every change, until the sign-in ends.
 async fn hosts(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let account = match account(&app, &headers) {
         Ok(account) => account,
@@ -201,12 +226,22 @@ async fn hosts(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpg
         let (mut tx, mut rx) = socket.split();
         let mut changes = app.relay.changes();
         let mut send = true;
+        let mut told = None;
         loop {
             if app.relay.store.signed_in(&token).is_none() {
                 let _ = tx.send(crate::relay::close(&copy::say("server.signed_out"))).await;
                 return;
             }
             if send {
+                let settings = app.relay.store.settings(&account);
+                if told.as_ref() != Some(&settings) {
+                    let said = ServerSettings { op: Default::default(), settings: settings.clone().into_iter().collect() };
+                    let said = serde_json::to_string(&said).unwrap_or_default();
+                    if tx.send(Message::Text(said.into())).await.is_err() {
+                        return;
+                    }
+                    told = Some(settings);
+                }
                 let listing = serde_json::to_string(&app.relay.listing(&account)).unwrap_or_default();
                 if tx.send(Message::Text(listing.into())).await.is_err() {
                     return;

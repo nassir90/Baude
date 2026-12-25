@@ -18,7 +18,8 @@ use crate::{
     app::shell,
     imageviews::{AskPicture, PictureSource},
     markdownview::Markdown,
-    widgets::{Icon, IconButton},
+    overlay::{Item, MenuButton, Popover, Section},
+    widgets::Icon,
 };
 
 /// How much of an ask's body the list shows before More, in px.
@@ -291,19 +292,18 @@ pub fn AskView(
         .collect_view();
     let dismiss = (!stopped).then(|| {
         let (a, b) = (act.clone(), act.clone());
-        let menu = RwSignal::new(false);
         // (a split button, as the desktop's: Dismiss, and beside it Dismiss Without Telling)
         view! {
-            <div class="split-button menu-anchor" on:keydown=move |e| if e.key() == "Escape" { menu.set(false) }>
+            <div class="split-button">
                 <button type="button" class="flat" title=say("inbox.dismiss_tip", &[]) on:click=move |_| a(Action::Dismiss(false))>
                     {say("code_apart.dismiss", &[])}
                 </button>
-                <IconButton icon="pan-down-symbolic" tip=say("inbox.dismiss_quietly", &[]) on_click=move || menu.update(|m| *m = !*m)/>
-                <div class="popover menu" role="menu" hidden=move || !menu.get()>
-                    <button type="button" role="menuitem" class="flat" on:click=move |_| { menu.set(false); b(Action::Dismiss(true)) }>
-                        {say("inbox.dismiss_quietly", &[])}
-                    </button>
-                </div>
+                <MenuButton tip=say("inbox.dismiss_quietly", &[]) class="image-button" end=true bare=true sections=move || {
+                    let b = b.clone();
+                    vec![Section::of([Item::new(say("inbox.dismiss_quietly", &[]), move || b(Action::Dismiss(true)))])]
+                }>
+                    <Icon name="pan-down-symbolic"/>
+                </MenuButton>
             </div>
         }
     });
@@ -642,7 +642,6 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
                     forward(bot);
                 }
             }
-            "Escape" => open.set(false),
             _ => {}
         }
     };
@@ -658,7 +657,7 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
                 {say("inbox.forward_menu", &[])}
                 <Icon name="pan-down-symbolic"/>
             </button>
-            <div class="popover forward-menu" hidden=move || !open.get() on:keydown=on_key>
+            <Popover open=open class="forward-menu"><div on:keydown=on_key>
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
                     <input type="search" node_ref=search placeholder=say("inbox.search_bots", &[]) aria-label=say("inbox.search_bots", &[])
@@ -697,7 +696,7 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
                     }>
                     {say("browser.forward", &[])}
                 </button>
-            </div>
+            </div></Popover>
         </div>
     }
 }
@@ -816,39 +815,24 @@ pub fn ask_face(ask: &AskRef) -> impl IntoView + use<> {
 /// its buttons work only on the latest), and Remove on a stopped ask.
 #[component]
 pub fn AskMenu(ask: AskRef, version: RwSignal<Option<usize>>) -> impl IntoView {
-    let menu = RwSignal::new(false);
-    let count = ask.ask.versions.len();
-    let history = ask
-        .ask
-        .versions
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let label = say(
-                "inbox.version_at",
-                &[("n", (i + 1).to_string().into()), ("when", inbox::clock_when(v.at.as_f64().unwrap_or(0.0), rt::now()).into())],
-            );
-            let ticked = move || version.get().unwrap_or(count.saturating_sub(1)) == i;
-            view! {
-                <button type="button" role="menuitemradio" class="flat" aria-checked=move || ticked().to_string()
-                    on:click=move |_| { version.set(Some(i)); menu.set(false); }>
-                    {label}
-                </button>
-            }
-        })
-        .collect_view();
-    let remove = ask.stopped().then(|| {
-        let act = act(&ask, RwSignal::new(None), RwSignal::new(Map::new()), None);
-        view! { <button type="button" role="menuitem" class="flat" on:click=move |_| act(Action::Remove)>{say("common.remove", &[])}</button> }
-    });
+    let sections = move || {
+        let count = ask.ask.versions.len();
+        let shown = version.get_untracked().unwrap_or(count.saturating_sub(1));
+        let history = ask.ask.versions.iter().enumerate().map(|(i, v)| {
+            let when = inbox::clock_when(v.at.as_f64().unwrap_or(0.0), rt::now());
+            let label = say("inbox.version_at", &[("n", (i + 1).to_string().into()), ("when", when.into())]);
+            Item::new(label, move || version.set(Some(i))).ticked(i == shown)
+        });
+        let mut sections = vec![Section::headed(say("inbox.history", &[]), history)];
+        if ask.stopped() {
+            let act = act(&ask, RwSignal::new(None), RwSignal::new(Map::new()), None);
+            sections.push(Section::of([Item::new(say("common.remove", &[]), move || act(Action::Remove))]));
+        }
+        sections
+    };
     view! {
-        <div class="menu-anchor ask-menu" on:keydown=move |e| if e.key() == "Escape" { menu.set(false) }>
-            <IconButton icon="view-more-symbolic" tip=say("inbox.more", &[]) on_click=move || menu.update(|m| *m = !*m)/>
-            <div class="popover menu" role="menu" hidden=move || !menu.get()>
-                <span class="menu-heading">{say("inbox.history", &[])}</span>
-                {history}
-                {remove}
-            </div>
-        </div>
+        <MenuButton tip=say("inbox.more", &[]) sections=sections class="image-button ask-menu" end=true bare=true>
+            <Icon name="view-more-symbolic"/>
+        </MenuButton>
     }
 }

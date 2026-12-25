@@ -6,6 +6,10 @@
 
 mod app;
 mod askcards;
+mod bar;
+mod bardialogs;
+mod barfilters;
+mod bartop;
 mod boxdraft;
 mod chatview;
 mod codebox;
@@ -17,8 +21,11 @@ mod inboxview;
 mod mainmenu;
 mod markdownview;
 mod outgoing;
+mod overlay;
 mod picked;
+mod rowmenu;
 mod server;
+mod settings;
 mod sidebar;
 mod signin;
 mod style;

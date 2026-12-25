@@ -1256,7 +1256,7 @@ mod save_tests {
             |v| v.selected_chat = Some(crate::state::HostItem { host: "h".into(), id: "c1".into() }),
             |v| { v.sidebar_groups.insert("Work".into()); },
             |v| { v.chat_groups.insert("c1".into(), "Work".into()); },
-            |v| { v.hidden_chats.insert("c1".into()); },
+            |v| { v.hidden_remote.insert("c1".into(), crate::state::HiddenChat { updated: None, dead: Some(true), at: None }); },
             |v| { v.sidebar_hosts.insert("h".into()); },
             |v| v.sidebar_grouping = crate::state::SidebarGrouping::Created,
             |v| v.sidebar_query = "one".into(),

@@ -1044,14 +1044,15 @@ fn resolve_at(folder: &str, surface: &str, host: Option<super::live::Host>, plac
                 let matches = |t: &&super::live::Table| target.matches_parts(&t.schema, &t.name, t.columns.iter().map(String::as_str));
                 // (its own database is all it waits for)
                 let found = reader.databases_with(|found| {
-                    let mut these = found.databases.iter().filter(|(db, _)| present(db)).peekable();
-                    these.peek().is_some() && these.all(|(_, read)| read.is_some())
+                    let mut these = found.databases.iter().filter(|known| present(&known.db)).peekable();
+                    these.peek().is_some() && these.all(|known| known.read.is_some())
                 });
                 let tables: Vec<_> = found.tables_of(present).filter(matches).cloned().collect();
-                let here = found.databases.iter().find(|(db, _)| present(db));
+                let unlisted = |db: &super::databases::Database| db.name.is_empty() && db.container == target.container;
+                let here = found.databases.iter().find(|known| present(&known.db) || unlisted(&known.db));
                 // (one that couldn't be read is opened all the same: it says why)
                 if tables.is_empty() && !found.databases.is_empty()
-                    && here.is_none_or(|(_, read)| target.table.is_some() && matches!(read, Some(Ok(_)))) {
+                    && here.is_none_or(|known| target.table.is_some() && matches!(known.read, Some(Ok(_)))) {
                     return Destination::Link(Click::Explain(r));
                 }
                 return table_choice(target, &tables);

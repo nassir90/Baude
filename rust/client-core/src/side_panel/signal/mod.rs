@@ -648,10 +648,11 @@ fn work(
                 }
                 signal.update(|st| {
                     for name in found {
-                        if !st.refs.contains_key(&name)
+                        let table = databases.tables().find(|t| t.name == name);
+                        // (one said to be missing before its database answered isn't)
+                        if st.refs.get(&name).is_none_or(|r| r.status == "not_found" && table.is_some())
                             && let Some(entry) = cat.get(&name)
                         {
-                            let table = databases.tables().find(|t| t.name == name);
                             st.refs.insert(name.clone(), live::catalogue_ref(&name, entry, table));
                             st.strong.insert(name);
                         }

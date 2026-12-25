@@ -459,10 +459,12 @@ fn databases_cached(server: &Server) -> R<Vec<String>> {
     Ok(dbs)
 }
 
-/// How long a server's asked: for its databases' names (three times at most, and within what Signal waits for the
-/// whole list), and for anything else.
-const LISTING_S: u64 = 8;
-const ARANGO_LISTING_S: u64 = 20;
+/// How long a server's asked: for its databases (within what Signal waits for the whole list), a database for its
+/// tables' names, and for anything else.
+const LISTING_S: u64 = 20;
+const TABLES_S: u64 = 8;
+/// How long the list of every server's databases waits for the others once one has said its own.
+const LISTED_S: u64 = 5;
 const POSTGRES_S: u64 = 30;
 const ARANGO_S: u64 = 90;
 
@@ -573,11 +575,15 @@ fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str, wait: u64) -> R<T
 /// A server's databases (pg_databases): each of postgres, template1 and its user's tried in turn.
 fn databases(server: &Server) -> R<Vec<String>> {
     if server.arango() {
-        return arango_eval(server, "print(JSON.stringify(db._databases()));", ARANGO_LISTING_S);
+        return arango_eval(server, "print(JSON.stringify(db._databases()));", LISTING_S);
     }
     let sql = "select datname from pg_database where not datistemplate and datallowconn order by 1";
-    let mut why = String::new();
+    let (began, mut why) = (Instant::now(), String::new());
     for db in ["postgres", "template1", server.user()] {
+        // (one that doesn't answer won't for another of its databases)
+        if began.elapsed().as_secs() >= LISTING_S {
+            break;
+        }
         match pg_query(server, db, sql, LISTING_S) {
             Ok(out) => return Ok(crate::text::words(&out).into_iter().map(str::to_owned).collect()),
             Err(e) => why = e,
@@ -591,6 +597,39 @@ fn server_of(container: &Option<String>) -> R<Server> {
         .into_iter()
         .find(|s| Some(&s.container) == container.as_ref())
         .ok_or_else(|| say("databases.no_postgres"))
+}
+
+/// Each server's databases, all asked at once, and why one had none to say. One that hasn't answered a while after
+/// another has goes by its last list, or is left out: its answer's kept for the next to ask.
+fn each_list(servers: &[Server], most: Duration, read: impl Fn(&Server) -> R<Vec<String>> + Clone + Send + 'static) -> (BTreeMap<String, Vec<String>>, Option<String>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for server in servers.iter().cloned() {
+        let (tx, read) = (tx.clone(), read.clone());
+        std::thread::spawn(move || {
+            let list = read(&server);
+            let _ = tx.send((server.container, list));
+        });
+    }
+    drop(tx);
+    let (until, mut dbs, mut why) = (Instant::now() + most, BTreeMap::new(), None);
+    loop {
+        let said = match dbs.is_empty() {
+            true => rx.recv().ok(),
+            false => rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok(),
+        };
+        match said {
+            Some((container, Ok(list))) => drop(dbs.insert(container, list)),
+            Some((_, Err(e))) => why = why.or(Some(e)),
+            None => break,
+        }
+    }
+    let kept = lists().lock().unwrap();
+    for server in servers {
+        if !dbs.contains_key(&server.container) && let Some((_, list)) = kept.databases.get(&server.container) {
+            dbs.insert(server.container.clone(), list.clone());
+        }
+    }
+    (dbs, why)
 }
 
 fn servers_answer(reply: wire::DatabasesReply) -> wire::DatabasesReply {
@@ -616,17 +655,11 @@ fn servers_answer(reply: wire::DatabasesReply) -> wire::DatabasesReply {
                 version: Some(s.version.clone()),
             })
             .collect();
-        // (all asked at once; one that can't say has no list, and is no reason for the others to have none)
-        let asked: Vec<_> = std::thread::scope(|scope| {
-            let each: Vec<_> = servers.iter().map(|s| scope.spawn(|| databases_cached(s))).collect();
-            each.into_iter().zip(&servers).map(|(list, s)| (s.container.clone(), list.join().unwrap_or_else(|_| Ok(vec![])))).collect()
-        });
-        let dbs: BTreeMap<_, _> = asked.iter().filter_map(|(name, list)| Some((name.clone(), list.clone().ok()?))).collect();
-        if dbs.is_empty() && let Some((_, Err(why))) = asked.into_iter().next() {
-            return Err(why);
-        }
+        let (dbs, why) = each_list(&servers, Duration::from_secs(LISTED_S), databases_cached);
         Ok(wire::DatabasesReply {
             servers: Some(listed),
+            // (none could say: why, with the servers there are)
+            error: why.filter(|_| dbs.is_empty()).map(|why| wording::say("databases.docker_unreachable", &[("why", json!(why))])),
             databases: Some(dbs),
             ..reply.clone()
         })
@@ -715,12 +748,12 @@ fn read_names(tell: &(dyn Fn(Vec<Place>) + Sync)) -> bool {
                     tell(found.concat());
                 };
                 if server.arango() {
-                    let all = arango_eval::<BTreeMap<String, Vec<String>>>(server, ARANGO_NAMES_JS, ARANGO_LISTING_S);
+                    let all = arango_eval::<BTreeMap<String, Vec<String>>>(server, ARANGO_NAMES_JS, LISTING_S);
                     return all.map(|all| all.into_iter().for_each(|(db, tables)| add(&db, tables))).is_ok();
                 }
                 let Ok(databases) = databases_cached(server) else { return false };
                 databases.iter().filter(|db| *db != "postgres").fold(true, |all, db| {
-                    let tables = pg_query(server, db, PG_NAMES_SQL, LISTING_S);
+                    let tables = pg_query(server, db, PG_NAMES_SQL, TABLES_S);
                     all & tables.map(|said| add(db, crate::text::words(&said).into_iter().map(str::to_owned).collect())).is_ok()
                 })
             })
@@ -1307,6 +1340,33 @@ pub(crate) fn answer(_host: &Host, msg: &wire::Databases) -> wire::DatabasesRepl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_doesnt_answer_holds_up_no_others_list() {
+        let server = |container: &str| Server { container: container.into(), engine: Engine::Arango, version: String::new(), exec: None };
+        let (servers, (tx, rx)) = ([server("t724-quick"), server("t724-hung"), server("t724-known")], std::sync::mpsc::channel::<()>());
+        let rx = Arc::new(Mutex::new(rx));
+        lists().lock().unwrap().databases.insert("t724-known".into(), (Instant::now(), vec!["shop".into()]));
+        let hung = rx.clone();
+        let read = move |server: &Server| match server.container.as_str() {
+            "t724-quick" => Ok(vec!["books".to_owned()]),
+            _ => {
+                let _ = hung.lock().unwrap().recv();
+                Err("no answer".to_owned())
+            }
+        };
+        let (dbs, why) = each_list(&servers, Duration::from_millis(50), read);
+        assert_eq!(dbs, BTreeMap::from([("t724-quick".into(), vec!["books".into()]), ("t724-known".into(), vec!["shop".into()])]), "one known goes by its last");
+        assert_eq!(why, None);
+        drop(tx);
+        // (none has said: the first is waited for, and why there's none is said)
+        let (dbs, why) = each_list(&servers[1..2], Duration::ZERO, |_: &Server| {
+            std::thread::sleep(Duration::from_millis(50));
+            Err("no answer".to_owned())
+        });
+        assert!(dbs.is_empty());
+        assert_eq!(why.as_deref(), Some("no answer"));
+    }
 
     #[test]
     fn a_database_that_doesnt_answer_holds_up_no_names() {

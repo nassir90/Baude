@@ -28,9 +28,10 @@ pub const TTL: Duration = Duration::from_secs(120);
 pub const PICK: Duration = Duration::from_secs(10);
 const LISTED: Duration = Duration::from_secs(3);
 
-/// The host a Signal asks: its connection, and the runtime that drives it.
+/// The host a Signal asks: which it is, its connection, and the runtime that drives it.
 #[derive(Clone)]
 pub struct Host {
+    pub key: String,
     pub client: Client,
     pub runtime: tokio::runtime::Handle,
 }
@@ -107,6 +108,8 @@ struct RawCatalogueEntry {
 
 #[derive(Default)]
 pub struct Live {
+    /// The host all this is of.
+    host: Option<String>,
     pub databases: Arc<Scan>,
     /// The names its host listed (their databases' tables aren't among them: Live::names).
     pub catalogue: Option<(Instant, BTreeMap<String, Entry>)>,
@@ -151,13 +154,31 @@ impl Signal {
     /// The host this Signal's chats run on: what it asks about databases and the catalogue (the frontend sets it as a
     /// chat opens). What another host said isn't this one's.
     pub fn set_host(&self, host: Option<Host>) {
-        let old = std::mem::replace(&mut *self.host.lock().unwrap(), host.clone());
-        if old.zip(host).is_none_or(|(old, new)| old.client.same(&new.client)) {
-            return;
-        }
-        let left = std::mem::take(&mut *self.live.lock().unwrap());
-        self.update(|st| st.refs.retain(|_, r| r.data.catalogue != Some(true)));
+        let key = host.as_ref().map(|host| host.key.clone());
+        *self.host.lock().unwrap() = host;
+        let left = {
+            let mut live = self.live.lock().unwrap();
+            // (connected to again, or let go of for now, it's the same one)
+            if key.is_none() || live.host == key {
+                return;
+            }
+            if live.host.is_none() {
+                live.host = key;
+                return;
+            }
+            std::mem::replace(&mut *live, Live { host: key, ..Live::default() })
+        };
+        self.update(|st| {
+            let theirs: Vec<_> = st.refs.iter().filter(|(_, r)| r.data.catalogue == Some(true) || r.data.db.is_some()).map(|(name, _)| name.clone()).collect();
+            for name in theirs {
+                st.refs.remove(&name);
+                st.looked.remove(&name);
+            }
+        });
         left.databases.leave();
+        if left.catalogue.is_some() {
+            self.post(Job::Catalogue);
+        }
     }
 
     fn ask_wire<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(
@@ -330,7 +351,7 @@ fn db_name(found: &Found, surface: &str) -> Option<(Ref, bool)> {
             tables = named(format!("{prefix}{surface}"));
         }
     }
-    let databases = || found.databases.iter().map(|(db, _)| db).filter(|db| db.name == surface);
+    let databases = || found.databases.iter().map(|known| &known.db).filter(|db| db.name == surface);
     let (Database { container, engine, name: database }, n) = match tables.first() {
         Some(t) => (Database { container: t.container.clone(), engine: t.engine.clone(), name: t.database.clone() }, tables.len()),
         None => (databases().next()?.clone(), databases().count()),
@@ -597,6 +618,29 @@ mod tests {
     }
 
     #[test]
+    fn a_name_missing_till_a_slow_database_answered_is_a_link_once_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = Signal::for_folder(dir.path().to_str().unwrap(), false);
+        let host = Arc::new(Slow::default());
+        let scan = signal.live.lock().unwrap().databases.clone();
+        let me = signal.me.clone();
+        scan.start(host.ask(), Instant::now(), move |changed| {
+            if let Some(me) = me.upgrade().filter(|_| changed) {
+                me.post(Job::Tables);
+            }
+        });
+        signal.update(|st| st.shown_texts.push("The totals are in `ledger_rows`.".into()));
+        host.list(&["yard"]);
+        host.say("yard", Err(Error::Timeout));
+        look_up(&signal, "ledger_rows");
+        until(&signal, |st| st.refs.get("ledger_rows").is_some_and(|r| r.status == "not_found"));
+        host.list(&["yard"]);
+        host.tables("yard", &["ledger_rows"]);
+        until(&signal, |st| st.refs["ledger_rows"].found());
+        signal.with(|st| assert_eq!(st.refs["ledger_rows"].data.db.as_ref().unwrap().database, "yard"));
+    }
+
+    #[test]
     fn what_a_database_before_it_might_change_isnt_kept() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_str().unwrap();
@@ -615,9 +659,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let signal = Signal::for_folder(dir.path().to_str().unwrap(), true);
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = || Host { client: Client::to_nobody(), runtime: runtime.handle().clone() };
-        let (first, second) = (host(), host());
-        signal.set_host(Some(first.clone()));
+        let host = |key: &str| Some(Host { key: key.into(), client: Client::to_nobody(), runtime: runtime.handle().clone() });
+        signal.set_host(host("shed"));
         let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(), schema: "public".into(), name: "orders".into(), columns: Vec::new() };
         {
             let mut live = signal.live.lock().unwrap();
@@ -627,10 +670,25 @@ mod tests {
         signal.update(|st| {
             st.refs.insert("orders".into(), catalogue_ref("orders", &Entry { kind: "symbol".into(), ..Entry::default() }, Some(&table)));
         });
-        signal.set_host(Some(first));
+        let db = |surface: &str| {
+            let mut r = catalogue_ref("orders", &Entry { kind: "symbol".into(), ..Entry::default() }, Some(&table));
+            (r.surface, r.data.catalogue) = (surface.to_owned(), None);
+            r
+        };
+        signal.update(|st| {
+            st.refs.insert("old_orders".into(), db("old_orders"));
+            st.refs.insert("beds.rs".into(), Ref::new("beds.rs", "file", "resolved"));
+            st.looked.extend(["old_orders".to_owned(), "beds.rs".to_owned()]);
+        });
+        // (connected to again: another connection, the same host)
+        signal.set_host(None);
+        signal.set_host(host("shed"));
         assert_eq!(signal.catalogue_now().keys().collect::<Vec<_>>(), ["main", "orders"]);
-        signal.set_host(Some(second));
+        signal.set_host(host("attic"));
         assert!(signal.catalogue_now().is_empty());
-        signal.with(|st| assert!(st.refs.is_empty()));
+        signal.with(|st| {
+            assert_eq!(st.refs.keys().collect::<Vec<_>>(), ["beds.rs"], "looked up here, not there");
+            assert_eq!(st.looked.iter().collect::<Vec<_>>(), ["beds.rs"], "looked up again when it's next named");
+        });
     }
 }

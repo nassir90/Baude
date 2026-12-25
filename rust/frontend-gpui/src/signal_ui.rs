@@ -400,6 +400,7 @@ pub fn set_signal<H: SignalHost>(
         && let Some(client) = shell.signal_client(&chat.host)
     {
         s.set_host(Some(core::live::Host {
+            key: chat.host.clone(),
             client,
             runtime: shell.signal_runtime(),
         }));
@@ -907,8 +908,8 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     let (chat, selection) = (shell.signal_chat(), shell.signal_selection());
     let surface = item.surface.clone();
     let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
-    let connection = host.as_deref().and_then(|h| shell.signal_client(h))
-        .map(|client| core::live::Host { client, runtime: shell.signal_runtime() });
+    let connection = host.as_deref().and_then(|h| Some((h, shell.signal_client(h)?)))
+        .map(|(h, client)| core::live::Host { key: h.to_owned(), client, runtime: shell.signal_runtime() });
     let id = begin_lookup(shell, &surface, cx);
     let lookup = cx.background_executor().spawn(async move {
         let pick = page::destination_on(&folder, &surface, connection);

@@ -16,9 +16,11 @@ use crate::connection::Error;
 
 /// One that couldn't be read (or the list of them), asked again no sooner.
 const AGAIN: Duration = Duration::from_secs(30);
-/// How long the list's waited for (a host with many servers, or an older one, asks each in turn), and one's tables.
+/// How long the list's waited for (an older host asks its servers in turn), one's tables, and theirs where they didn't
+/// come in that time.
 const LIST: Duration = Duration::from_secs(30);
 const EACH: Duration = Duration::from_secs(10);
+const LATE: Duration = Duration::from_secs(30);
 /// Databases asked at once.
 const AT_ONCE: usize = 4;
 
@@ -34,13 +36,35 @@ pub struct Database {
 }
 
 /// A database's tables, or why they couldn't be read.
-type Read = Result<Arc<Vec<Table>>, String>;
+pub type Read = Result<Arc<Vec<Table>>, String>;
+
+/// A database, and what's known of it.
+#[derive(Clone, Debug)]
+pub struct Known {
+    pub db: Database,
+    /// What came of asking for its tables (None: nothing yet). Those read stay when they can't be read again.
+    pub read: Option<Read>,
+    /// Known before the read that's on: what it has counts, whichever before it is still to answer.
+    before: bool,
+    /// When it's asked again (None: at once).
+    due: Option<Instant>,
+}
+
+impl Known {
+    fn new(db: Database) -> Self {
+        Self { db, read: None, before: false, due: None }
+    }
+
+    fn is_due(&self, now: Instant) -> bool {
+        self.due.is_none_or(|due| now >= due)
+    }
+}
 
 /// The databases as they're known now.
 #[derive(Clone, Debug, Default)]
 pub struct Found {
-    /// In order, each with what came of asking for its tables (None: nothing yet).
-    pub databases: Vec<(Database, Option<Read>)>,
+    /// In order.
+    pub databases: Vec<Known>,
     /// Still being read: a name not here may yet be.
     pub coming: bool,
     /// Why there's no list of them, when their host didn't answer.
@@ -48,37 +72,42 @@ pub struct Found {
 }
 
 impl Found {
-    /// The tables, in order, as far as every database before has answered: more only ever come after these.
+    /// The tables, in order: those known before, and of those read since, as far as every database before has answered.
     pub fn tables(&self) -> impl Iterator<Item = &Table> {
-        self.databases.iter().map_while(|(_, read)| read.as_ref()).flatten().flat_map(|tables| tables.iter())
+        let mut waits = false;
+        self.databases.iter().filter(move |known| {
+            waits |= known.read.is_none();
+            !waits || known.before
+        }).flat_map(Known::tables)
     }
 
     /// Those of the databases asked about, whatever's become of the others.
     pub fn tables_of(&self, wanted: impl Fn(&Database) -> bool) -> impl Iterator<Item = &Table> {
-        self.databases.iter().filter(move |(db, _)| wanted(db)).filter_map(|(_, read)| read.as_ref()?.as_ref().ok()).flat_map(|tables| tables.iter())
+        self.databases.iter().filter(move |known| wanted(&known.db)).flat_map(Known::tables)
     }
 
     /// The databases that couldn't be read, and why.
     pub fn unread(&self) -> impl Iterator<Item = (&Database, &str)> {
-        self.databases.iter().filter_map(|(db, read)| Some((db, read.as_ref()?.as_ref().err()?.as_str())))
+        self.databases.iter().filter_map(|known| Some((&known.db, known.read.as_ref()?.as_ref().err()?.as_str())))
     }
 
     /// Nothing before this database went unread: what's found in it first is, for good.
     pub fn sure_of(&self, container: &str, name: &str) -> bool {
-        self.databases.iter().take_while(|(db, _)| db.container != container || db.name != name).all(|(_, read)| matches!(read, Some(Ok(_))))
+        self.databases.iter().take_while(|k| k.db.container != container || k.db.name != name).all(|k| matches!(k.read, Some(Ok(_))))
     }
 }
 
-struct Answer {
-    at: Instant,
-    read: Read,
+impl Known {
+    fn tables(&self) -> impl Iterator<Item = &Table> {
+        self.read.iter().flatten().flat_map(|tables| tables.iter())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Run {
-    /// The list's too old, or there was none.
+    /// All of it: there was no list, or it's too old.
     Whole,
-    /// Only what couldn't be read is asked for again (them, or a list there wasn't): a name's no less missing meanwhile.
+    /// Only what couldn't be read is asked for again: a name's no less missing meanwhile.
     Unread,
 }
 
@@ -86,31 +115,25 @@ type Then = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct State {
-    databases: Vec<(Database, Option<Answer>)>,
-    /// When the list last came and whether the host had one, or why it didn't come.
-    listed: Option<(Instant, Result<bool, String>)>,
+    databases: Vec<Known>,
+    /// Why the list didn't come, if it didn't, and when it's asked for again (None: it hasn't been).
+    unlisted: Option<String>,
+    due: Option<Instant>,
     run: Option<Run>,
     then: Vec<Then>,
 }
 
 impl State {
     fn due(&self, now: Instant) -> Option<Run> {
-        let older = |at: Instant, than| now.saturating_duration_since(at) >= than;
-        match &self.listed {
+        match self.due {
             _ if self.run.is_some() => None,
-            None => Some(Run::Whole),
-            Some((at, Ok(true))) if older(*at, TTL) => Some(Run::Whole),
-            Some((at, listed)) if *listed != Ok(true) && older(*at, AGAIN) => Some(Run::Unread),
-            _ => self.databases.iter().flat_map(|(_, a)| a).any(|a| a.read.is_err() && older(a.at, AGAIN)).then_some(Run::Unread),
+            Some(due) if now < due => self.databases.iter().any(|known| known.is_due(now)).then_some(Run::Unread),
+            _ => Some(Run::Whole),
         }
     }
 
     fn found(&self) -> Found {
-        Found {
-            databases: self.databases.iter().map(|(db, a)| (db.clone(), a.as_ref().map(|a| a.read.clone()))).collect(),
-            coming: self.run == Some(Run::Whole),
-            unlisted: self.listed.as_ref().and_then(|(_, listed)| listed.as_ref().err().cloned()),
-        }
+        Found { databases: self.databases.clone(), coming: self.run == Some(Run::Whole), unlisted: self.unlisted.clone() }
     }
 }
 
@@ -122,14 +145,27 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// Reads them if it's time to, on threads of its own (then: done, told whether any table's another).
-    pub fn start(self: &Arc<Self>, ask: Ask, now: Instant, then: impl FnOnce(bool) + Send + 'static) {
+    /// Reads them if it's time to, on threads of its own (read: done, told whether any table's another; and again once
+    /// those that didn't answer in time have been given longer).
+    pub fn start(self: &Arc<Self>, ask: Ask, now: Instant, read: impl Fn(bool) + Send + 'static) {
         let mut state = self.state.lock().unwrap();
-        let Some(run) = state.due(now) else { return };
+        let Some(mut run) = state.due(now) else { return };
         state.run = Some(run);
         drop(state);
         let me = self.clone();
-        std::thread::spawn(move || then(me.read(&ask, now)));
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            // (what came when: the time it's asked again goes by that)
+            let clock = || now + began.elapsed();
+            loop {
+                let (changed, more) = me.read(&ask, run, &clock);
+                read(changed);
+                if !more {
+                    return;
+                }
+                run = Run::Unread;
+            }
+        });
     }
 
     /// What's known now.
@@ -161,31 +197,45 @@ impl Scan {
         then.into_iter().for_each(|what| what());
     }
 
-    fn read(&self, ask: &Ask, now: Instant) -> bool {
+    /// The list, then each one's tables that are due: whether any table's another, and whether to go on to those that
+    /// didn't answer in time.
+    fn read(&self, ask: &Ask, run: Run, clock: &(impl Fn() -> Instant + Sync)) -> (bool, bool) {
         let before = self.found();
+        // (nothing waits for a second read: it's given longer, and the next is a while on)
+        let (each, late) = match run {
+            Run::Whole => (EACH, None),
+            Run::Unread => (LATE, Some(AGAIN)),
+        };
         let listed = ask(&question(DatabasesWhat::Servers, None), LIST);
         let mut ask_for: VecDeque<Database> = VecDeque::new();
         {
-            let mut state = self.state.lock().unwrap();
+            let (mut state, now) = (self.state.lock().unwrap(), clock());
+            let mut keep = AGAIN;
+            state.unlisted = None;
             // (with no server running, or no Docker, the host says so as an error: there are none, and it's asked again
             // soon. Not answering is another thing: those known stay)
-            let listed = match listed {
-                Ok(reply) if reply.error.is_none() => Ok((reply, true)),
-                Ok(_) | Err(Error::Refused { .. }) => Ok((DatabasesReply::default(), false)),
-                Err(why) => Err(why.to_string()),
+            let reply = match listed {
+                Ok(reply) if reply.error.is_none() || reply.servers.is_some() => {
+                    keep = TTL;
+                    Some(reply)
+                }
+                Ok(_) | Err(Error::Refused { .. }) => Some(DatabasesReply::default()),
+                Err(why) => {
+                    state.unlisted = Some(why.to_string());
+                    None
+                }
             };
-            state.listed = Some((now, listed.as_ref().map(|(_, any)| *any).map_err(Clone::clone)));
-            if let Ok((reply, _)) = listed {
+            state.due = Some(now + keep);
+            if let Some(reply) = reply {
+                let why = reply.error.clone().unwrap_or_else(|| crate::copy::say("lookup.database_no_list", &[]));
                 let mut had = std::mem::take(&mut state.databases);
-                state.databases = list(reply).into_iter().map(|db| {
-                    let kept = had.iter().position(|(d, _)| *d == db).and_then(|at| had.swap_remove(at).1);
+                state.databases = list(reply, &had).into_iter().map(|db| match had.iter().position(|known| known.db == db) {
                     // (a server with no list: it's that which couldn't be read)
-                    let unlisted = || db.name.is_empty().then(|| Answer { at: now, read: Err(crate::copy::say("lookup.database_no_list", &[])) });
-                    let answer = unlisted().or(kept);
-                    (db, answer)
+                    _ if db.name.is_empty() => Known { read: Some(Err(why.clone())), due: late.map(|late| now + late), ..Known::new(db) },
+                    Some(at) => had.swap_remove(at),
+                    None => Known::new(db),
                 }).collect();
-                let old = |a: &Answer| now.saturating_duration_since(a.at) >= if a.read.is_ok() { TTL } else { AGAIN };
-                ask_for = state.databases.iter().filter(|(db, answer)| !db.name.is_empty() && answer.as_ref().is_none_or(old)).map(|(db, _)| db.clone()).collect();
+                ask_for = state.databases.iter().filter(|known| !known.db.name.is_empty() && known.is_due(now)).map(|known| known.db.clone()).collect();
             }
         }
         self.came.notify_all();
@@ -195,15 +245,17 @@ impl Scan {
                 threads.spawn(|| {
                     loop {
                         let Some(db) = ask_for.lock().unwrap().pop_front() else { return };
-                        let reply = ask(&question(DatabasesWhat::Schema, Some(&db)), EACH);
-                        let read = match reply {
-                            Ok(DatabasesReply { error: Some(why), .. }) => Err(why),
-                            Ok(reply) => Ok(Arc::new(tables(&db, reply))),
-                            Err(why) => Err(why.to_string()),
+                        let (read, again) = match ask(&question(DatabasesWhat::Schema, Some(&db)), each) {
+                            Ok(DatabasesReply { error: Some(why), .. }) => (Err(why), Some(AGAIN)),
+                            Ok(reply) => (Ok(Arc::new(tables(&db, reply))), Some(TTL)),
+                            Err(why) => (Err(why.to_string()), if matches!(why, Error::Timeout) { late } else { Some(AGAIN) }),
                         };
                         let mut state = self.state.lock().unwrap();
-                        if let Some((_, answer)) = state.databases.iter_mut().find(|(d, _)| *d == db) {
-                            *answer = Some(Answer { at: now, read });
+                        if let Some(known) = state.databases.iter_mut().find(|known| known.db == db) {
+                            known.due = again.map(|again| clock() + again);
+                            if read.is_ok() || !matches!(known.read, Some(Ok(_))) {
+                                known.read = Some(read);
+                            }
                         }
                         drop(state);
                         self.came.notify_all();
@@ -212,13 +264,16 @@ impl Scan {
             }
         });
         let mut state = self.state.lock().unwrap();
+        state.databases.iter_mut().for_each(|known| known.before = known.read.is_some());
         state.run = None;
+        state.run = state.due(clock()).filter(|next| run == Run::Whole && *next == Run::Unread && state.unlisted.is_none());
+        let more = state.run.is_some();
         let then = std::mem::take(&mut state.then);
         let changed = !state.found().tables().eq(before.tables());
         drop(state);
         self.came.notify_all();
         then.into_iter().for_each(|what| what());
-        changed
+        (changed, more)
     }
 }
 
@@ -236,13 +291,17 @@ fn question(what: DatabasesWhat, of: Option<&Database>) -> Databases {
     }
 }
 
-/// The databases of a list, by server and then name.
-fn list(reply: DatabasesReply) -> Vec<Database> {
+/// The databases of a list, by server and then name: one with no name for a server that couldn't list its own, before
+/// those it had.
+fn list(reply: DatabasesReply, had: &[Known]) -> Vec<Database> {
     let mut names = reply.databases.unwrap_or_default();
     let mut servers: BTreeMap<String, String> = names.keys().map(|c| (c.clone(), "postgres".into())).collect();
     servers.extend(reply.servers.unwrap_or_default().into_iter().map(|s| (s.container, s.engine.unwrap_or_else(|| "postgres".into()))));
     servers.into_iter().flat_map(|(container, engine)| {
-        let mut names = names.remove(&container).unwrap_or_else(|| vec![String::new()]);
+        let mut names = names.remove(&container).unwrap_or_else(|| {
+            let known = had.iter().filter(|known| known.db.container == container && !known.db.name.is_empty());
+            std::iter::once(String::new()).chain(known.map(|known| known.db.name.clone())).collect()
+        });
         names.sort();
         names.into_iter().map(move |name| Database { container: container.clone(), engine: engine.clone(), name })
     }).collect()
@@ -266,9 +325,9 @@ impl Scan {
         let at = Instant::now();
         let databases = databases.into_iter().map(|(container, name, read)| {
             let db = Database { container: container.into(), engine: "postgres".into(), name: name.into() };
-            (db, read.map(|read| Answer { at, read: read.map(Arc::new).map_err(str::to_owned) }))
+            Known { read: read.map(|read| read.map(Arc::new).map_err(str::to_owned)), due: Some(at + TTL), ..Known::new(db) }
         }).collect();
-        Arc::new(Self { state: Mutex::new(State { databases, listed: Some((at, Ok(true))), ..State::default() }), ..Self::default() })
+        Arc::new(Self { state: Mutex::new(State { databases, due: Some(at + TTL), ..State::default() }), ..Self::default() })
     }
 }
 
@@ -281,15 +340,16 @@ pub(super) mod tests {
     pub struct Slow {
         answers: Mutex<Vec<(String, Result<DatabasesReply, Error>)>>,
         given: Condvar,
-        pub asked: Mutex<Vec<String>>,
+        /// What it was asked, and how long it was given.
+        pub asked: Mutex<Vec<(String, Duration)>>,
     }
 
     impl Slow {
         pub fn ask(self: &Arc<Self>) -> Ask {
             let me = self.clone();
-            Arc::new(move |request, _| {
+            Arc::new(move |request, most| {
                 let what = request.database.clone().unwrap_or_default();
-                me.asked.lock().unwrap().push(what.clone());
+                me.asked.lock().unwrap().push((what.clone(), most));
                 let mut answers = me.given.wait_while(me.answers.lock().unwrap(), |a| !a.iter().any(|(of, _)| *of == what)).unwrap();
                 let at = answers.iter().position(|(of, _)| *of == what).unwrap();
                 answers.remove(at).1
@@ -317,13 +377,15 @@ pub(super) mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(3600);
+    /// More than a read in a test takes.
+    const SOON: Duration = Duration::from_secs(5);
 
     fn names(found: &Found) -> Vec<String> {
         found.tables().map(|t| format!("{}.{}", t.database, t.name)).collect()
     }
 
     fn read(found: &Found, name: &str) -> bool {
-        found.databases.iter().any(|(db, read)| db.name == name && read.is_some())
+        found.databases.iter().any(|known| known.db.name == name && known.read.is_some())
     }
 
     #[test]
@@ -358,20 +420,26 @@ pub(super) mod tests {
         scan.start(host.ask(), start + TTL / 2, |_| ());
         assert!(!scan.found().coming, "read a moment ago");
         // (read again: neither the list nor attic has answered)
-        scan.start(host.ask(), start + TTL, |_| ());
+        scan.start(host.ask(), start + TTL + SOON, |_| ());
         assert!(scan.found().coming);
         assert_eq!(names(&scan.wait(LONG, |f| f.tables().any(|t| t.name == "orders"))), ["attic.boxes", "shop.orders"]);
-        host.list(&["attic", "shop"]);
+        // (nor has barn, new since: what's in shed, new too, may yet be its)
+        host.list(&["attic", "barn", "shed", "shop"]);
+        host.tables("shed", &["rakes"]);
         host.tables("shop", &["orders", "returns"]);
-        let found = scan.wait(LONG, |f| f.tables().any(|t| t.name == "returns"));
+        let found = scan.wait(LONG, |f| f.tables().any(|t| t.name == "returns") && read(f, "shed"));
         assert!(found.coming);
         assert_eq!(names(&found), ["attic.boxes", "shop.orders", "shop.returns"]);
+        host.tables("barn", &["hay"]);
+        assert_eq!(names(&scan.wait(LONG, |f| read(f, "barn"))), ["attic.boxes", "barn.hay", "shed.rakes", "shop.orders", "shop.returns"]);
     }
 
     #[test]
     fn one_that_couldnt_be_read_is_said_so_and_asked_again_later_not_on_every_use() {
         let (host, scan, start) = (Arc::new(Slow::default()), Arc::new(Scan::default()), Instant::now());
-        scan.start(host.ask(), start, |_| ());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let told = tx.clone();
+        scan.start(host.ask(), start, move |changed| told.send(changed).unwrap());
         host.list(&["attic", "shop"]);
         host.say("attic", Err(Error::Timeout));
         host.tables("shop", &["orders"]);
@@ -381,16 +449,53 @@ pub(super) mod tests {
         let unread: Vec<_> = found.unread().map(|(db, why)| (db.name.as_str(), why)).collect();
         assert_eq!(unread, [("attic", "the host did not answer in time")]);
         assert!(!found.sure_of("pg", "shop") && found.sure_of("pg", "attic"));
+        assert!(rx.recv().unwrap());
+        // (it's given longer, once, with nothing waiting for it)
+        host.list(&["attic", "shop"]);
+        host.say("attic", Err(Error::Timeout));
+        assert!(!rx.recv().unwrap());
+        let asked = |of: &str| host.asked.lock().unwrap().iter().filter(|(what, _)| what == of).map(|(_, most)| *most).collect::<Vec<_>>();
         scan.start(host.ask(), start + AGAIN / 2, |_| ());
-        assert_eq!(host.asked.lock().unwrap().iter().filter(|of| *of == "attic").count(), 1);
-        let (tx, rx) = std::sync::mpsc::channel();
-        scan.start(host.ask(), start + AGAIN, move |changed| tx.send(changed).unwrap());
+        assert_eq!(asked("attic"), [EACH, LATE]);
+        scan.start(host.ask(), start + AGAIN + SOON, move |changed| tx.send(changed).unwrap());
         assert!(!scan.found().coming, "a name neither has is no less missing while it's tried again");
         host.list(&["attic", "shop"]);
         host.tables("attic", &["boxes"]);
         assert!(rx.recv().unwrap());
         assert_eq!(names(&scan.found()), ["attic.boxes", "shop.orders"]);
-        assert_eq!(host.asked.lock().unwrap().iter().filter(|of| *of == "shop").count(), 1, "only the one that couldn't be");
+        assert_eq!(asked("shop").len(), 1, "only the one that couldn't be");
+    }
+
+    #[test]
+    fn tables_that_cant_be_read_again_stay() {
+        let (host, scan, start) = (Arc::new(Slow::default()), Arc::new(Scan::default()), Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let read = |at: Instant| {
+            let tx = tx.clone();
+            scan.start(host.ask(), at, move |changed| tx.send(changed).unwrap());
+        };
+        read(start);
+        host.list(&["shop"]);
+        host.tables("shop", &["orders"]);
+        assert!(rx.recv().unwrap());
+        read(start + TTL + SOON);
+        host.list(&["shop"]);
+        host.say("shop", Ok(serde_json::json!({ "error": "too many clients" })));
+        assert!(!rx.recv().unwrap());
+        assert_eq!(names(&scan.found()), ["shop.orders"]);
+        read(start + TTL + AGAIN + SOON * 2);
+        host.list(&["shop"]);
+        host.tables("shop", &["orders", "returns"]);
+        assert!(rx.recv().unwrap(), "asked again half a minute on");
+        // (nor when its server can't say which it has)
+        read(start + TTL * 2 + AGAIN + SOON * 3);
+        for _ in 0..2 {
+            host.say("", Ok(serde_json::json!({ "servers": [{ "container": "pg" }], "databases": {}, "error": "docker: no answer" })));
+            host.tables("shop", &["orders", "returns"]);
+        }
+        assert!(!rx.recv().unwrap());
+        assert_eq!(names(&scan.found()), ["shop.orders", "shop.returns"]);
+        assert_eq!(scan.found().unread().collect::<Vec<_>>().iter().map(|(db, why)| (db.name.as_str(), *why)).collect::<Vec<_>>(), [("", "docker: no answer")]);
     }
 
     #[test]
@@ -398,7 +503,10 @@ pub(super) mod tests {
         let (host, scan, start) = (Arc::new(Slow::default()), Arc::new(Scan::default()), Instant::now());
         let read = |at: Instant| {
             let (tx, rx) = std::sync::mpsc::channel();
-            scan.start(host.ask(), at, move |changed| tx.send(changed).unwrap());
+            scan.start(host.ask(), at, move |changed| {
+                let _ = tx.send(changed);
+            });
+            assert!(scan.found().coming, "a name may be in what's not listed yet");
             rx.recv().unwrap()
         };
         host.say("", Ok(serde_json::json!({ "error": "No Postgres is running" })));
@@ -407,16 +515,16 @@ pub(super) mod tests {
         assert!(found.databases.is_empty() && !found.coming && found.unlisted.is_none());
         host.list(&["shop"]);
         host.tables("shop", &["orders"]);
-        assert!(read(start + AGAIN), "one started since");
+        assert!(read(start + AGAIN + SOON), "one started since");
         host.say("", Err(Error::Timeout));
-        assert!(!read(start + AGAIN + TTL));
+        assert!(!read(start + AGAIN + TTL + SOON * 2));
         let found = scan.found();
         assert_eq!(names(&found), ["shop.orders"]);
         assert!(found.unlisted.is_some());
         // (a server whose databases couldn't be listed is one that couldn't be read)
         host.say("", Ok(serde_json::json!({ "servers": [{ "container": "pg" }, { "container": "qg" }], "databases": { "pg": ["shop"] } })));
         host.tables("shop", &["orders"]);
-        read(start + AGAIN * 2 + TTL);
+        read(start + AGAIN * 2 + TTL + SOON * 3);
         assert_eq!(scan.found().unread().map(|(db, _)| db.container.as_str()).collect::<Vec<_>>(), ["qg"]);
     }
 }

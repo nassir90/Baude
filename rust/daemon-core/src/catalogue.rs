@@ -1655,8 +1655,15 @@ pub(crate) fn answer(
     };
     // (with nothing made yet, its own names waited for, never GitHub: what's known is said, and that more's to come)
     let nothing = folder.made.lock().unwrap().catalogue.order.is_empty();
-    let until = Instant::now() + Duration::from_secs_f64(CATALOGUE_WAIT_S);
-    while ((wait && busy()) || (nothing && making())) && Instant::now() < until {
+    let (began, had) = (Instant::now(), hostdb::names().0);
+    let until = began + Duration::from_secs_f64(CATALOGUE_WAIT_S);
+    // (the databases' for a moment: it's asked again for the rest, which one that doesn't answer has no end to)
+    let naming = || {
+        let (names, coming) = hostdb::names();
+        let most = if Arc::ptr_eq(&names, &had) { 3.0 } else { 1.0 };
+        dbs_ok && coming && began.elapsed().as_secs_f64() < most
+    };
+    while ((wait && (busy() || naming())) || (nothing && making())) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }
     let (mut items, mut files) = (Vec::new(), 0);
@@ -1683,7 +1690,7 @@ pub(crate) fn answer(
     wire::CatalogueReply {
         cwd: Some(cwd_opt),
         items: Some(items),
-        busy: Some(busy() || hostdb::names().1),
+        busy: Some(busy() || (dbs_ok && hostdb::names().1)),
         ..Default::default()
     }
 }

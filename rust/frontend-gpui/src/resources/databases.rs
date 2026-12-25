@@ -257,11 +257,17 @@ pub trait DatabasesOps: ResCore {
     fn db_pick_server(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(server) = d.servers.get(i) else { return };
-        let names = d.dbs.get(&server.container).cloned().unwrap_or_default();
+        let container = server.container.clone();
+        let listed = d.dbs.get(&container).cloned();
+        let names = listed.clone().unwrap_or_default();
         d.server = Some(i);
-        let db = d.database.clone().filter(|n| names.contains(n)).or_else(|| db_view::first_database(&names));
-        if let Some(db) = db {
+        // (one with no list: the database a link names is tried all the same)
+        let named = d.database.clone().filter(|n| names.contains(n) || (listed.is_none() && d.target.as_ref().is_some_and(|t| t.database == *n)));
+        if let Some(db) = named.or_else(|| db_view::first_database(&names)) {
             self.db_load(&db, cx);
+        } else if listed.is_none() {
+            let why = say("lookup.database_no_list", &[]);
+            self.db_say(format!("{container}: {why}"), cx);
         }
     }
 

@@ -105,6 +105,8 @@ pub mod linked_media;
 /// Another host's files looked for, and brought here to be shown.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host_files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host_stream;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
@@ -163,6 +165,8 @@ pub mod tool_view;
 pub mod transcript_report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_search;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod unsaved_pages;
 pub mod when;
 
 pub use baude_wire as wire;

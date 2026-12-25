@@ -31,6 +31,8 @@ pub struct Launch {
     pub snapshot: Option<PathBuf>,
     /// --scene NAME (again for more): terminal[:TEXT], ☰ → Terminal opened, TEXT typed with Enter.
     pub scene: Vec<String>,
+    /// The window a restart kept, to come back as it was.
+    pub kept: Option<client_core::record::kept_window::KeptWindow>,
 }
 
 impl Launch {
@@ -96,6 +98,11 @@ fn main() -> ExitCode {
         }
     };
     launch.previous_build = previous_build;
+    // (where it was, whatever it was first started for)
+    if let Some(kept) = client_core::restart::take_named::<client_core::record::kept_window::KeptWindow>() {
+        (launch.host, launch.notebook, launch.chat) = (Some(kept.host.clone()), kept.notebook.clone(), None);
+        launch.kept = Some(kept);
+    }
     baude_children::inherited();
     if let Some(command) = launch.launcher {
         return command.exit_code("record");

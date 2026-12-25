@@ -1121,12 +1121,12 @@ impl Shell {
 
     /// ⌘↩ (Ctrl+↩ elsewhere): the dialog on top's main button pressed, as GTK's (#1064): an account form's
     /// submit, Send Feedback's Save, an alert's suggested answer.
-    pub(super) fn press_main(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.area.overlays.len().checked_sub(1) else {
             return;
         };
         match &self.area.overlays[i] {
-            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, cx),
+            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, window, cx),
             Overlay::Feedback => self.save_feedback(cx),
             Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::RenameGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();
@@ -1551,11 +1551,35 @@ impl Shell {
                 });
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, other.unwrap_or(host), cx);
             }
-            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)
+            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given;
+            // codex-elsewhere: Codex's, its sign-in going on on another machine, at its page)
             "add-account" => {
+                // (over Settings, as it's opened: an answer once Settings is closed is dropped)
+                self.open_settings(Some("subscriptions"), window, cx);
                 let picked = self.picked_host();
                 let provider = arg.unwrap_or_else(|| "claude".into());
+                let elsewhere = provider.strip_suffix("-elsewhere").map(str::to_owned);
+                let provider = elsewhere.clone().unwrap_or(provider);
                 frontend_gpui::host_pages::HostPagesOps::account_form(self, &picked, frontend_gpui::host_pages::FormKind::Add, &provider, None, window, cx);
+                if elsewhere.is_some()
+                    && let Some(frontend_gpui::host_pages::SubDialog::Account(f)) = self.area.pages.sub_dialog.as_mut()
+                {
+                    use client_core::wire::types::{ChatLogin, ChatLoginMethod, ChatLoginState};
+                    let mut card = client_core::subscriptions::SignInCard::codex(false, false);
+                    card.login(&ChatLogin {
+                        state: ChatLoginState::SigningIn,
+                        method: Some(ChatLoginMethod::Browser),
+                        url: Some("https://example.org/sign-in".into()),
+                        code: None,
+                        port: None,
+                        opened: None,
+                        expired: None,
+                        reason: None,
+                        who: None,
+                        turn: None,
+                    });
+                    f.card = Some(card);
+                }
                 cx.notify();
             }
             "quit" => self.quit_all(false, cx),

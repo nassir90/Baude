@@ -2,6 +2,8 @@
   "description": "The glossary (⌘K / Ctrl+K): every name it knows, searched as you type.",
   "messages": {
     "title": "Glossary",
-    "count": "{$matched} out of {$total}"
+    "count": "{$matched} out of {$total}",
+    "only_there": "{$name} is on {$host}, and can't be shown from here",
+    "several_there": "{$name} is in several folders on {$host}: open it from Files"
   }
 }

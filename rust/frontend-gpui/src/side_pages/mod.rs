@@ -248,6 +248,7 @@ impl Frame {
 
 /// The panel slid open (at the width it opens at) or shut (SideSlide.set_shown), from wherever it's got to.
 pub fn set_open<T: PanelHost>(this: &mut T, show: bool, cx: &mut Context<T>) {
+    let still = cx.reduce_motion();
     let (frame, open) = this.panel();
     if show == *open {
         return;

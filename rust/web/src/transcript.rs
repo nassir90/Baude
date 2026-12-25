@@ -1,20 +1,22 @@
 //! A transcript drawn: client-core's blocks (what you said in a bubble, the agent's replies and thinking as Markdown,
 //! its tool calls as cards, runs of them folded), kept at the end while you're there. The open chat's (chatview), or
-//! any other's (Blocks): a subagent's on its page.
+//! any other's (Blocks): a subagent's on its page, Meta's.
 
 use std::{borrow::Borrow, collections::HashMap, sync::Arc};
 
 use client_core::{
     copy::say,
     history::{ChatBlock, Note, ToolCall, grouped},
+    state::HostItem,
+    tool_view,
 };
-use leptos::prelude::*;
+use leptos::{context::Provider, prelude::*};
 
 use crate::{
-    app::shell,
+    app::{Shell, shell},
     imageviews::Pictures,
     markdownview::{Markdown, safe_link},
-    toolcards::{RunCard, ToolCard, cards},
+    toolcards::{Cards, RunCard, ToolCard, UnderCall, cards},
 };
 
 /// A block drawn, under a key that changes only when the block does; equal by its key alone, so telling what
@@ -126,7 +128,7 @@ impl Column {
                 continue;
             };
             let now: Vec<Drawn> = drawn.by_ref().take(run.0.len()).collect();
-            let id = client_core::tool_view::run_key(run);
+            let id = tool_view::run_key(run);
             let item = match runs.remove(&id) {
                 Some(item) => {
                     if let Item::Run { calls, .. } = &item
@@ -161,13 +163,33 @@ pub fn Transcript(#[prop(into)] items: Signal<Vec<Item>>, #[prop(optional)] chil
     }
 }
 
-/// A transcript that isn't the open chat's own, by its blocks as client-core has them (folded or not): a subagent's
-/// (side_panel::work::Subagents::blocks). What's open in its cards is the window's, as the desktop's is; nothing's
-/// asked in them.
+/// Whether a chat's transcript is here to its end: till it is, the call an ask is about may be in what's still to come.
+pub fn read_to_end(shell: &Shell, chat: Memo<Option<HostItem>>) -> Memo<bool> {
+    let shell = shell.clone();
+    Memo::new(move |_| {
+        let Some(chat) = chat.get() else { return false };
+        shell.read(|app| {
+            let Some(t) = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)) else { return false };
+            t.held().map_or(t.size == 0 && !t.live.is_empty(), |(_, end)| end >= t.size)
+        })
+    })
+}
+
+/// A transcript that isn't the open chat's own, by its blocks as client-core has them (folded or not). With no chat
+/// given it's another of the open chat's, a subagent's (side_panel::work::Subagents::blocks): what's open in its cards
+/// is the window's, as the desktop's is, and nothing's asked in them. With one, it's that chat's own (Meta's), and its
+/// cards read and answer that chat, whichever is open.
 #[component]
-pub fn Blocks(#[prop(into)] blocks: Signal<Vec<Arc<ChatBlock>>>) -> impl IntoView {
-    provide_context(cards().unasked());
+pub fn Blocks(
+    #[prop(into)] blocks: Signal<Vec<Arc<ChatBlock>>>,
+    #[prop(optional, into)] chat: Option<Signal<Option<HostItem>>>,
+    /// What goes under a call's card.
+    #[prop(optional)] under: Option<UnderCall>,
+) -> impl IntoView {
+    let shell = shell();
+    let own = chat.map(|chat| Cards::of(&shell, Memo::new(move |_| chat.get())));
     let column = StoredValue::new(Column::default());
+    let of = StoredValue::new(None::<HostItem>);
     let items = Memo::new(move |_| {
         let mut flat = Vec::new();
         blocks.with(|blocks| {
@@ -178,12 +200,43 @@ pub fn Blocks(#[prop(into)] blocks: Signal<Vec<Arc<ChatBlock>>>) -> impl IntoVie
                 }
             }
         });
+        // (another chat's: none of the last one's cards are its)
+        let now = own.and_then(|cards| cards.chat.get());
+        let another = of.with_value(|of| *of != now);
+        of.set_value(now);
         column.try_update_value(|column| {
+            if another {
+                *column = std::mem::take(column).emptied();
+            }
             column.take(0, &flat, Arc::clone);
             column.items().to_vec()
         }).unwrap_or_default()
     });
-    view! { <Transcript items=items/> }
+    let unplaced = own.map(|cards| {
+        Effect::new(move |_| {
+            items.track();
+            cards.asks.with(|asks| column.with_value(|column| cards.take_asks(column.shown(), asks)));
+        });
+        let read = read_to_end(&shell, cards.chat);
+        Memo::new(move |_| {
+            items.track();
+            if !read.get() { return Vec::new(); }
+            cards.asks.with(|asks| column.with_value(|column| tool_view::unplaced_asks(column.shown(), asks).into_iter().cloned().collect::<Vec<_>>()))
+        })
+    });
+    // (given to what's drawn here and not to what's beside it)
+    let drawn = move || view! {
+        <Transcript items=items/>
+        {unplaced.map(|asks| view! { <crate::askcards::Unplaced asks=asks/> })}
+    };
+    view! {
+        <Provider value=own.unwrap_or_else(|| cards().unasked())>
+            {match under {
+                Some(under) => view! { <Provider value=under>{drawn()}</Provider> }.into_any(),
+                None => drawn().into_any(),
+            }}
+        </Provider>
+    }
 }
 
 /// One run of RUN items, redrawn only when an item in it changes.

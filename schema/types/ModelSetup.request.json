@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What runs models on this host, looked at and set up (Meta's tools for it): what's there, Ollama's models checked and removed, an MLX model or an OpenAI-compatible server added, a model's files found or copied from another host in the mesh, Apple's adapter built. What can't be undone, or sends a key, is answered with what the user's to be asked first (ModelSetupReply's ask) and nothing is done, till it's sent again with go. Needs the shell rule.",
+  "properties": {
+    "op": {
+      "const": "model_setup",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "what": {
+      "enum": [
+        "report",
+        "list",
+        "check",
+        "remove",
+        "add_mlx",
+        "add_server",
+        "take_out",
+        "where",
+        "copy",
+        "build_apple",
+        "job"
+      ],
+      "description": "report: what runs models here, in words. list: Ollama's models (or those named, as it has them). check: one of Ollama's models loaded for a one-token reply (slow). remove: Ollama's models removed. add_mlx: a downloaded MLX model named among MLX's. add_server: an OpenAI-compatible server added, once it answers. take_out: one that add_mlx or add_server added, taken out again. where: a model's files. copy: a model of another host's copied here, in the background. build_apple: Apple's adapter built, in the background. job: how a copy or a build is going."
+    },
+    "models": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "list, check, remove, where, copy: the models (check, where and copy: one)."
+    },
+    "repo": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "add_mlx: its Hugging Face repo, or its folder's path."
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "add_mlx, add_server: the name it's listed by."
+    },
+    "thinking": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "add_mlx: whether it thinks."
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "add_server: its URL, to /v1 (tried with /v1 added too)."
+    },
+    "key_env": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "add_server: the host's environment variable that holds its key."
+    },
+    "window": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "add_server: its models' context window, in tokens."
+    },
+    "host": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "where, copy: the other host in the mesh, by name or id (where: none for this one)."
+    },
+    "kind": {
+      "enum": [
+        "ollama",
+        "mlx",
+        null
+      ],
+      "description": "where, copy: whose model it is (none: whichever has it, Ollama first)."
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "take_out, job: what's meant (ModelSetupReply's id)."
+    },
+    "go": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "The user said yes to what was asked: do it."
+    }
+  },
+  "required": [
+    "op",
+    "what"
+  ],
+  "additionalProperties": false
+}

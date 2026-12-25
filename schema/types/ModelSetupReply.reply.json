@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "model_setup's answer: what came of it, or what the user's to be asked before it's done.",
+  "properties": {
+    "op": {
+      "const": "model_setup_reply",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "said": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What came of it, in words."
+    },
+    "ask": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What the user's to be asked: nothing's done till it's sent again with go."
+    },
+    "button": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What the button that says yes to it reads."
+    },
+    "names": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "list: the models, by Ollama's names."
+    },
+    "verdict": {
+      "enum": [
+        "works",
+        "unhealthy",
+        "unsure",
+        null
+      ],
+      "description": "check: whether it loads and answers (unsure: not the model's fault, or not known)."
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What was added (for take_out), or the work going on in the background (for job)."
+    },
+    "added": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "add_mlx, add_server: the name it was added by."
+    },
+    "running": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "job: whether it's still going."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

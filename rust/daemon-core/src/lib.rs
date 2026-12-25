@@ -69,6 +69,7 @@ mod meta;
 mod meshproxy;
 mod mlxserver;
 mod modelfiles;
+mod modelsetup;
 mod models;
 mod multiplex;
 mod notes;

@@ -10,20 +10,23 @@
 //! Nothing else.
 
 use std::{
+    collections::BTreeMap,
     env, fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::OnceLock,
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{Outgoing, types as wire};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
     atomic::dumps,
+    models::{hf_hub, hub_snapshot},
     server::Sender,
     state::{expand, os_text, read_json, xdg},
 };
@@ -77,7 +80,7 @@ enum Body {
     File(PathBuf, u64, u64),
 }
 
-type Heads = std::collections::BTreeMap<String, String>;
+type Heads = BTreeMap<String, String>;
 
 type Served = (u16, Heads, Body);
 
@@ -86,36 +89,36 @@ fn heads(pairs: &[(&str, String)]) -> Heads {
 }
 
 /// Where an Ollama model's files are here (/where/ollama/...).
-#[derive(Serialize)]
-struct OllamaWhere {
-    name: String,
-    dir: PathBuf,
-    manifest: PathBuf,
-    blobs: Vec<Blob>,
-    size: u64,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct OllamaWhere {
+    pub name: String,
+    pub dir: PathBuf,
+    pub manifest: PathBuf,
+    pub blobs: Vec<Blob>,
+    pub size: u64,
 }
 
-#[derive(Serialize)]
-struct Blob {
-    digest: String,
-    path: PathBuf,
-    size: Option<u64>,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Blob {
+    pub digest: String,
+    pub path: PathBuf,
+    pub size: Option<u64>,
 }
 
 /// Where an MLX model's files are here (/where/mlx/...).
-#[derive(Serialize)]
-struct MlxWhere {
-    repo: String,
-    dir: PathBuf,
-    revision: String,
-    files: Vec<MlxFile>,
-    size: u64,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MlxWhere {
+    pub repo: String,
+    pub dir: PathBuf,
+    pub revision: String,
+    pub files: Vec<MlxFile>,
+    pub size: u64,
 }
 
-#[derive(Serialize)]
-struct MlxFile {
-    name: String,
-    size: u64,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MlxFile {
+    pub name: String,
+    pub size: u64,
 }
 
 /// Where Ollama may keep its models here: OLLAMA_MODELS, settings.json's ollama_models, then the usual places.
@@ -226,39 +229,6 @@ fn ollama_where(name: &str) -> Result<OllamaWhere, Fault> {
         blobs,
         size: total,
     })
-}
-
-fn hf_hub() -> PathBuf {
-    if let Ok(dir) = env::var("HF_HUB_CACHE")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir);
-    }
-    match env::var("HF_HOME") {
-        Ok(home) if !home.is_empty() => PathBuf::from(home),
-        _ => xdg("XDG_CACHE_HOME", ".cache").join("huggingface"),
-    }
-    .join("hub")
-}
-
-/// The snapshot refs/main names, else the newest; None if none.
-fn hub_snapshot(path: &Path) -> Option<PathBuf> {
-    let snap = match fs::read_to_string(path.join("refs/main")) {
-        Ok(rev) => Some(path.join("snapshots").join(rev.trim())),
-        Err(_) => fs::read_dir(path.join("snapshots"))
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                !p.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .starts_with('.')
-                    && p.is_dir()
-            })
-            .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok()),
-    };
-    snap.filter(|s| s.is_dir())
 }
 
 fn mlx_where(repo: &str) -> Result<MlxWhere, Fault> {
@@ -546,3 +516,298 @@ pub(crate) fn serve(name: &str, asked: wire::Files, tx: Sender) {
         send(wire::InferEnd { req, ..Default::default() }.into());
     });
 }
+// ---- here and on another host, and copied from one
+
+/// What a model's files are kept by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Ollama,
+    Mlx,
+}
+
+/// Where a model's files are, on this host or another.
+pub(crate) enum Where {
+    Ollama(OllamaWhere),
+    Mlx(MlxWhere),
+}
+
+/// Another host in the mesh that has models.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Member {
+    pub id: String,
+    pub name: String,
+}
+
+/// The other hosts in the mesh that have models, as this host's process keeps them.
+pub(crate) fn hosts() -> Vec<Member> {
+    let kept = crate::providers::mesh_kept();
+    let endpoints = kept.endpoints.into_iter().filter_map(|e| Some((e.host?, e.host_name)));
+    let mut out: Vec<Member> = Vec::new();
+    for (id, name) in endpoints.chain(kept.agents.into_iter().map(|a| (a.host, a.host_name))) {
+        if !id.is_empty() && out.iter().all(|m| m.id != id) {
+            let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| id.chars().take(8).collect());
+            out.push(Member { id, name });
+        }
+    }
+    out
+}
+
+/// Whether a host's name is this one's: none, "here", or its name or id in the mesh.
+pub(crate) fn is_here(host: &str) -> bool {
+    let me = crate::providers::mesh_kept().me.unwrap_or_default();
+    ["", "here", "this machine"].iter().any(|n| host.eq_ignore_ascii_case(n))
+        || [me.name, me.id].iter().any(|n| !n.is_empty() && host.eq_ignore_ascii_case(n))
+}
+
+/// A host by its id or its name; an error naming those there are, if it isn't one or two have the name.
+pub(crate) fn member_of(host: &str) -> Result<Member, String> {
+    pick(hosts(), host)
+}
+
+fn pick(all: Vec<Member>, host: &str) -> Result<Member, String> {
+    if let Some(m) = all.iter().find(|m| m.id == host) {
+        return Ok(m.clone());
+    }
+    let mut named = all.iter().filter(|m| m.name.eq_ignore_ascii_case(host));
+    match (named.next(), named.next()) {
+        (Some(m), None) => Ok(m.clone()),
+        (Some(a), Some(b)) => Err(format!("two hosts are called {host}: name one by its id, {} or {}", a.id, b.id)),
+        _ if all.is_empty() => Err(format!("no host {host:?} with models in the mesh (none is linked)")),
+        _ => {
+            let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
+            Err(format!("no host {host:?} with models in the mesh: there's {}", names.join(", ")))
+        }
+    }
+}
+
+/// The kinds a model may be looked for as.
+fn kinds(kind: Option<Kind>) -> Vec<Kind> {
+    kind.map_or_else(|| vec![Kind::Ollama, Kind::Mlx], |k| vec![k])
+}
+
+/// Where a model's files are on this host.
+pub(crate) fn here(model: &str, kind: Option<Kind>) -> Result<Where, String> {
+    first(kind, |k| {
+        match k {
+            Kind::Ollama => ollama_where(model).map(Where::Ollama),
+            Kind::Mlx => mlx_where(model).map(Where::Mlx),
+        }
+        .map_err(|(Fault::Value(e) | Fault::Os(e))| e)
+    })
+}
+
+/// Where a model's files are on another host.
+pub(crate) fn there(member: &str, model: &str, kind: Option<Kind>) -> Result<Where, String> {
+    first(kind, |k| match k {
+        Kind::Ollama if parse_name(model).is_some() => ask(member, &format!("/where/ollama/{model}")).map(Where::Ollama),
+        Kind::Mlx if repo_re().is_match(model) => ask(member, &format!("/where/mlx/{model}")).map(Where::Mlx),
+        Kind::Ollama => Err(format!("{model} isn't an Ollama model's name")),
+        Kind::Mlx => Err(format!("{model} isn't a Hugging Face repo (org/name)")),
+    })
+}
+
+fn first(kind: Option<Kind>, look: impl Fn(Kind) -> Result<Where, String>) -> Result<Where, String> {
+    let mut errors = Vec::new();
+    for k in kinds(kind) {
+        match look(k) {
+            Ok(found) => return Ok(found),
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors.join("; "))
+}
+
+/// The most a host is waited for to say where a model is, and to go quiet for as it sends one.
+const ASK_WAIT: Duration = Duration::from_secs(60);
+const QUIET: Duration = Duration::from_secs(600);
+
+/// This host's way to the others: its proxy's address (up to /mesh) and key.
+fn proxy() -> Result<(String, String), String> {
+    let proxy = crate::providers::mesh_kept().proxy.unwrap_or_default();
+    match (proxy.url, proxy.key) {
+        (Some(url), Some(key)) => Ok((url.trim_end_matches("/mesh").to_owned(), key)),
+        _ => Err("this host has no way to the others in the mesh now (none with models is linked)".into()),
+    }
+}
+
+fn client(global: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(global)
+        .timeout_recv_response(Some(QUIET))
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .new_agent()
+}
+
+/// A member's answer to a path of its model files, from byte start on.
+fn get(member: &str, path: &str, start: u64, wait: Option<Duration>) -> Result<ureq::http::Response<ureq::Body>, String> {
+    #[derive(Deserialize)]
+    struct Said {
+        error: String,
+    }
+    let (url, key) = proxy()?;
+    let path = path.replace(' ', "%20");
+    let mut req = client(wait).get(format!("{url}/files/{member}{path}")).header("Authorization", format!("Bearer {key}"));
+    if start > 0 {
+        req = req.header("Range", format!("bytes={start}-"));
+    }
+    let mut res = req.call().map_err(|e| crate::providers::reason(&e))?;
+    if res.status().as_u16() < 400 {
+        return Ok(res);
+    }
+    let status = res.status().as_u16();
+    let body = res.body_mut().read_to_vec().unwrap_or_default();
+    #[derive(Deserialize)]
+    struct Refused {
+        error: Message,
+    }
+    #[derive(Deserialize)]
+    struct Message {
+        message: String,
+    }
+    Err(serde_json::from_slice::<Said>(&body)
+        .map(|s| s.error)
+        .or_else(|_| serde_json::from_slice::<Refused>(&body).map(|r| r.error.message))
+        .unwrap_or_else(|_| format!("HTTP {status}")))
+}
+
+fn ask<T: DeserializeOwned>(member: &str, path: &str) -> Result<T, String> {
+    let mut res = get(member, path, 0, Some(ASK_WAIT))?;
+    let body = res.body_mut().read_to_vec().map_err(|e| crate::providers::reason(&e))?;
+    serde_json::from_slice(&body).map_err(|e| e.to_string())
+}
+
+/// Another host's Ollama model pulled into this one's Ollama, by that Ollama (from the proxy, as a registry: each
+/// blob checked as in any pull), then named as it's named there. Its name here. progress: its bytes so far.
+pub(crate) fn ollama_fetch(member: &str, name: &str, progress: &dyn Fn(u64)) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Pull<'a> {
+        model: &'a str,
+        insecure: bool,
+        stream: bool,
+    }
+    #[derive(Serialize)]
+    struct Copy<'a> {
+        source: &'a str,
+        destination: &'a str,
+    }
+    let (ns, model, tag) = parse_name(name).ok_or_else(|| format!("{name:?} isn't an Ollama model's name"))?;
+    if ns != "library" {
+        return Err(format!(
+            "{name} isn't one of Ollama's library models: only those come through the mesh as yet (model_files says where its files are, to copy by hand)"
+        ));
+    }
+    let (proxy, key) = proxy()?;
+    let url = crate::providers::ollama_url(&crate::models::settings());
+    let here = format!("{model}:{tag}");
+    let at = proxy.trim_start_matches("http://");
+    let pulled = format!("{at}/{}/{model}:{tag}", crate::meshproxy::namespace(&key, member));
+    let mut res = client(None)
+        .post(format!("{url}/api/pull"))
+        .send_json(Pull { model: &pulled, insecure: true, stream: true })
+        .map_err(|e| format!("Ollama {}", crate::providers::unreachable(&url, &crate::providers::Fetch::Os(crate::providers::reason(&e)))))?;
+    let ended = follow_pull(io::BufReader::new(res.body_mut().as_reader()), progress);
+    let named = ended.and_then(|()| {
+        let copy = Copy { source: &pulled, destination: &here };
+        crate::providers::fetch::<crate::providers::Nothing>(&format!("{url}/api/copy"), Some(&copy), ASK_WAIT, None, None)
+            .map_err(crate::modelsetup::why)
+    });
+    // (the name it was pulled by only: the copy keeps its blobs, and a pull cut short keeps what it had for the next)
+    let _ = crate::modelsetup::delete(&url, &pulled);
+    named.map(|_| here)
+}
+
+/// Ollama's pull followed to its end, its blobs' bytes so far said as they come.
+fn follow_pull(lines: impl io::BufRead, progress: &dyn Fn(u64)) -> Result<(), String> {
+    let mut blobs: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut last = String::new();
+    for line in lines.lines() {
+        let line = line.map_err(|e| format!("Ollama's pull was cut short: {e}"))?;
+        let Ok(said) = serde_json::from_str::<crate::modelsetup::Pulled>(&line) else { continue };
+        if let Some(error) = said.error {
+            return Err(format!("Ollama: {error}"));
+        }
+        if let (Some(digest), Some(total)) = (said.digest, said.total) {
+            // (one blob after another, and not always how far a quick one got: one it's gone past is all there)
+            for (other, (done, whole)) in &mut blobs {
+                if *other != digest {
+                    *done = *whole;
+                }
+            }
+            let kept = blobs.entry(digest).or_default();
+            *kept = (kept.0.max(said.completed.unwrap_or(0)), total);
+            progress(blobs.values().map(|(done, _)| done).sum());
+        }
+        last = said.status.unwrap_or(last);
+    }
+    if last == "success" { Ok(()) } else { Err(format!("Ollama's pull ended at {last:?}")) }
+}
+
+/// Another host's MLX model copied into this one's Hugging Face cache, file by file: each written aside
+/// (<file>.part) and put in place once it's all there; one there already is kept, a part carried on from where it
+/// stopped. Its folder here.
+pub(crate) fn mlx_fetch(member: &str, found: &MlxWhere, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+    let from = |name: &str, start: u64| {
+        let res = get(member, &format!("/mlx/{}/{name}", found.repo), start, None)?;
+        let whole = res.status().as_u16() != 206;
+        Ok((whole, Box::new(res.into_body().into_reader()) as Box<dyn Read>))
+    };
+    mlx_put(&hf_hub(), found, &from, progress)
+}
+
+/// A file's bytes from one on, and whether it's the whole file all the same.
+type From<'a> = &'a dyn Fn(&str, u64) -> Result<(bool, Box<dyn Read>), String>;
+
+fn mlx_put(hub: &Path, found: &MlxWhere, from: From, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+    let said = |path: &Path| { let path = path.to_owned(); move |e: io::Error| os_text(&e, Some(&path)) };
+    if !repo_re().is_match(&found.repo) || !part().is_match(&found.revision) {
+        return Err(format!("{:?} at {:?} isn't a model to write here", found.repo, found.revision));
+    }
+    let root = hub.join(format!("models--{}", found.repo.replace('/', "--")));
+    let snap = root.join("snapshots").join(&found.revision);
+    let mut done = 0;
+    for file in &found.files {
+        if !file_re().is_match(&file.name) || file.name.split('/').any(|p| p == ".." || p == ".") {
+            return Err(format!("{:?} isn't a file to write here", file.name));
+        }
+        let to = snap.join(&file.name);
+        if fs::metadata(&to).is_ok_and(|m| m.is_file() && m.len() == file.size) {
+            done += file.size;
+            progress(done);
+            continue;
+        }
+        let folder = to.parent().unwrap_or(&snap);
+        fs::create_dir_all(folder).map_err(said(folder))?;
+        let aside = PathBuf::from(format!("{}.part", to.display()));
+        let had = fs::metadata(&aside).map_or(0, |m| m.len());
+        let had = if had < file.size { had } else { 0 };
+        let (whole, mut bytes) = from(&file.name, had)?;
+        let mut at = if whole { 0 } else { had };
+        let mut out = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&aside).map_err(said(&aside))?;
+        out.set_len(at).and_then(|()| out.seek(SeekFrom::Start(at))).map_err(said(&aside))?;
+        let mut buf = vec![0; CHUNK];
+        loop {
+            let n = bytes.read(&mut buf).map_err(|e| format!("{} was cut short: {e}", file.name))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(said(&aside))?;
+            at += n as u64;
+            progress(done + at);
+        }
+        out.sync_all().map_err(said(&aside))?;
+        if at != file.size {
+            return Err(format!("{} came short ({at} of {} bytes)", file.name, file.size));
+        }
+        fs::rename(&aside, &to).map_err(said(&to))?;
+        done += file.size;
+    }
+    // (refs/main names it, unless it names another that's here)
+    let main = root.join("refs/main");
+    if !main.is_file() || hub_snapshot(&root).is_none_or(|s| s == snap) {
+        fs::create_dir_all(root.join("refs")).and_then(|()| fs::write(&main, &found.revision)).map_err(said(&main))?;
+    }
+    Ok(snap)
+}
+

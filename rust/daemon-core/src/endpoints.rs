@@ -1,4 +1,5 @@
-//! A host's OpenAI-compatible endpoints added and taken out (endpoint_add, endpoint_remove): settings.json's endpoints,
+//! A host's OpenAI-compatible endpoints added and taken out (endpoint_add, endpoint_remove; and an MLX model named,
+//! model_setup's): settings.json's endpoints,
 //! the one list the providers read (providers::endpoints), and the providers looked for again at once, so their models
 //! (pi's) come into the apps' pickers. For a one-click "Add OpenRouter" in the apps (BaudeInternal#655).
 
@@ -56,17 +57,90 @@ fn listed(settings: &Map<String, Value>) -> Vec<wire::EndpointListed> {
         .collect()
 }
 
-/// The endpoints changed by how (on settings.json's endpoints list), and written.
-fn change(path: &std::path::Path, how: impl FnOnce(&mut Vec<Value>)) -> Result<wire::EndpointsReply, Failure> {
+/// One of settings.json's lists changed by how, and written: the settings as they are now.
+fn change(path: &std::path::Path, key: &str, how: impl FnOnce(&mut Vec<Value>)) -> Result<Map<String, Value>, Failure> {
     let mut settings = read_settings(path)?;
-    let mut list = match settings.remove("endpoints") {
+    let mut list = match settings.remove(key) {
         Some(Value::Array(list)) => list,
         _ => Vec::new(),
     };
     how(&mut list);
-    settings.insert("endpoints".into(), Value::Array(list));
+    settings.insert(key.into(), Value::Array(list));
     write_settings(path, &settings)?;
-    Ok(wire::EndpointsReply { endpoints: listed(&settings), ..Default::default() })
+    Ok(settings)
+}
+
+fn now(settings: &Map<String, Value>) -> wire::EndpointsReply {
+    wire::EndpointsReply { endpoints: listed(settings), ..Default::default() }
+}
+
+/// What model_setup adds to settings.json: an endpoint, or an MLX model named among pi-claude's.
+pub(crate) enum Entry {
+    Server(crate::providers::EndpointConfig),
+    Mlx { value: String, repo: String, name: String, vision: bool, thinking: bool },
+}
+
+/// An entry added, or the one of its id or value replaced.
+pub(crate) fn put(entry: Entry) -> Result<(), Failure> {
+    put_at(&crate::models::settings_path(), entry)?;
+    look_again();
+    Ok(())
+}
+
+fn put_at(path: &std::path::Path, entry: Entry) -> Result<(), Failure> {
+    let mut out = Map::new();
+    let (key, by) = match entry {
+        Entry::Server(ep) => {
+            out.insert("id".into(), ep.id.into());
+            out.insert("url".into(), ep.url.into());
+            out.insert("name".into(), ep.name.into());
+            if let Some(key) = ep.key {
+                out.insert("key".into(), key.into());
+            }
+            if let Some(window) = ep.window {
+                out.insert("window".into(), window.into());
+            }
+            ("endpoints", "id")
+        }
+        Entry::Mlx { value, repo, name, vision, thinking } => {
+            out.insert("value".into(), value.into());
+            out.insert("repo".into(), repo.into());
+            out.insert("displayName".into(), name.into());
+            out.insert("input".into(), if vision { vec!["text", "image"] } else { vec!["text"] }.into());
+            if thinking {
+                out.insert("thinking".into(), true.into());
+            }
+            ("mlx_models", "value")
+        }
+    };
+    change(path, key, |list| replace(list, by, out)).map(|_| ())
+}
+
+fn replace(list: &mut Vec<Value>, by: &str, entry: Map<String, Value>) {
+    let entry = Value::Object(entry);
+    match list.iter_mut().find(|e| e[by] == entry[by]) {
+        Some(kept) => *kept = entry,
+        None => list.push(entry),
+    }
+}
+
+/// An entry put adds taken out again: an endpoint by openai/<id>, an MLX model by its value.
+pub(crate) fn take_out(id: &str) -> Result<(), Failure> {
+    take_out_at(&crate::models::settings_path(), id)?;
+    look_again();
+    Ok(())
+}
+
+fn take_out_at(path: &std::path::Path, id: &str) -> Result<Map<String, Value>, Failure> {
+    let (key, by, of) = match id.strip_prefix("openai/") {
+        Some(id) => ("endpoints", "id", id),
+        None => ("mlx_models", "value", id),
+    };
+    let there = read_settings(path)?.get(key).and_then(Value::as_array).is_some_and(|l| l.iter().any(|e| e[by] == of));
+    if !there {
+        return Err(Failure::value(format!("no {} called {of} here", if by == "id" { "endpoint" } else { "MLX model" })));
+    }
+    change(path, key, |list| list.retain(|e| e[by] != of))
 }
 
 /// endpoint_add: one added, or the one of its id replaced.
@@ -102,14 +176,7 @@ fn add_at(path: &std::path::Path, asked: &wire::EndpointAdd) -> Result<wire::End
     if let Some(window) = asked.window.clone().flatten().and_then(|w| w.as_i64()).filter(|w| *w > 0) {
         entry.insert("window".into(), window.into());
     }
-    let id = id.to_owned();
-    change(path, move |list| {
-        let entry = Value::Object(entry);
-        match list.iter_mut().find(|e| e["id"] == id.as_str()) {
-            Some(kept) => *kept = entry,
-            None => list.push(entry),
-        }
-    })
+    change(path, "endpoints", |list| replace(list, "id", entry)).map(|s| now(&s))
 }
 
 /// endpoint_remove: the one of its id taken out (none of that id: an error).
@@ -118,13 +185,7 @@ pub(crate) fn remove(asked: &wire::EndpointRemove) -> Result<wire::EndpointsRepl
 }
 
 fn remove_at(path: &std::path::Path, asked: &wire::EndpointRemove) -> Result<wire::EndpointsReply, Failure> {
-    let id = asked.id.trim().to_owned();
-    let settings = read_settings(path)?;
-    let there = settings.get("endpoints").and_then(Value::as_array).is_some_and(|l| l.iter().any(|e| e["id"] == id.as_str()));
-    if !there {
-        return Err(Failure::value(format!("no endpoint called {id} here")));
-    }
-    change(path, move |list| list.retain(|e| e["id"] != id.as_str()))
+    take_out_at(path, &format!("openai/{}", asked.id.trim())).map(|s| now(&s))
 }
 
 #[cfg(test)]
@@ -160,5 +221,24 @@ mod tests {
         assert_eq!(got.endpoints.len(), 1);
         assert!(super::remove_at(&path, &wire::EndpointRemove { id: "openrouter".into(), ..Default::default() }).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_mlx_model_is_named_and_taken_out_beside_the_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"theme": "dark", "endpoints": [{"id": "lab", "url": "http://lab/v1"}]}"#).unwrap();
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        let entry = |name: &str| super::Entry::Mlx {
+            value: "mlx-tiny".into(), repo: "org/Tiny".into(), name: name.into(), vision: false, thinking: true,
+        };
+        super::put_at(&path, entry("Tiny")).unwrap();
+        super::put_at(&path, entry("Tiny 1")).unwrap();
+        let named = serde_json::json!([{"value": "mlx-tiny", "repo": "org/Tiny", "displayName": "Tiny 1", "input": ["text"], "thinking": true}]);
+        assert_eq!((&read()["mlx_models"], &read()["theme"]), (&named, &"dark".into()));
+        super::take_out_at(&path, "mlx-tiny").unwrap();
+        assert!(super::take_out_at(&path, "mlx-tiny").is_err());
+        super::take_out_at(&path, "openai/lab").unwrap();
+        assert_eq!((&read()["mlx_models"], &read()["endpoints"]), (&serde_json::json!([]), &serde_json::json!([])));
     }
 }

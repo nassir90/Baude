@@ -17,12 +17,13 @@ use std::{
 };
 
 use base64::Engine;
-use baude_wire::{Outgoing, types as wire};
-use serde_json::{Value, json};
+use baude_wire::{Outgoing, Request, types as wire};
+use serde_json::Value;
 
 use crate::{
     models,
     server::{Host, Sender, Server},
+    state::encode,
 };
 
 /// Every relay's number, none the same as another's, whichever connection it's on.
@@ -102,13 +103,10 @@ fn retarget(data: &[u8], cwd: &str) -> Vec<u8> {
         Some(i) => (&data[..i], &data[i..]),
         None => (data, &b""[..]),
     };
-    let Ok(mut head) = serde_json::from_slice::<Value>(first) else {
+    let Some(mut head) = crate::proxied::PiHeader::of(first).filter(|_| !cwd.is_empty()) else {
         return data.to_vec();
     };
-    if !head.is_object() || head["type"] != "session" || cwd.is_empty() {
-        return data.to_vec();
-    }
-    head["cwd"] = json!(cwd);
+    head.cwd = Some(cwd.to_owned());
     let mut out = serde_json::to_vec(&head).unwrap_or_default();
     out.extend_from_slice(rest);
     out
@@ -134,6 +132,13 @@ fn unpack<'a>(root: &Path, files: impl Iterator<Item = (&'a str, &'a str)>, ids:
         ok &= wrote.is_ok();
     }
     ok
+}
+
+/// What --mcp-config is given: a run's MCP servers, by name.
+#[derive(serde::Serialize)]
+struct McpConfig {
+    #[serde(rename = "mcpServers")]
+    servers: BTreeMap<String, crate::codex::McpServerSpec>,
 }
 
 /// agent: a model of this machine's run here for the caller on conn. Its run's id, or the error said.
@@ -180,25 +185,27 @@ pub(crate) fn start(
     let sessions = folder.join("sessions");
     let told = asked.cwd.clone().unwrap_or_default();
     let real = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-    // (pi's session files, path -> base64: any JSON in the schema, each a string)
-    let files = asked.sessions.iter().flatten().filter_map(|(rel, data)| Some((rel.as_str(), data.as_str()?)));
+    // (pi's session files, path -> base64)
+    let files = asked.sessions.iter().flatten().map(|(rel, data)| (rel.as_str(), data.as_str()));
     if !ids.is_empty() && !unpack(&sessions, files, &ids, &real.to_string_lossy()) {
         let _ = std::fs::remove_dir_all(&folder);
         return error(crate::wording::say("agent_proxy.pi_not_written", &[]));
     }
     // (this binary's own mcp-relay)
     let me = crate::state::own_exe();
-    let servers: serde_json::Map<String, Value> = names
-        .iter()
-        .map(|n| {
-            (
-                n.clone(),
-                json!({"command": me,
-        "args": ["mcp-relay", "--socket", socket, id, n, token]}),
-            )
-        })
-        .collect();
-    let cfg = json!({"mcpServers": servers});
+    let relay = |n: &String| crate::codex::McpServerSpec {
+        command: Some(me.to_string_lossy().into_owned()),
+        args: Some(vec![
+            "mcp-relay".into(),
+            "--socket".into(),
+            socket.to_string_lossy().into_owned(),
+            id.clone(),
+            n.clone(),
+            token.clone(),
+        ]),
+        ..Default::default()
+    };
+    let cfg = McpConfig { servers: names.iter().map(|n| (n.clone(), relay(n))).collect() };
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -226,7 +233,7 @@ pub(crate) fn start(
         "--tools".into(),
         String::new(),
         "--mcp-config".into(),
-        crate::text::json_str(&cfg),
+        serde_json::to_string(&cfg).unwrap_or_default(),
     ]);
     if let Some(s) = asked.system_prompt.clone().flatten() {
         args.extend(["--system-prompt".into(), s.to_owned()]);
@@ -266,18 +273,18 @@ pub(crate) fn start(
     let pid = child.id() as i32;
     {
         let tx = tx.clone();
-        std::thread::spawn(move || read(err, "err", &tx));
+        std::thread::spawn(move || read(err, |line| encode(wire::Err { line: Some(line), ..Default::default() }), &tx));
     }
     {
         let (tx, host, id) = (tx.clone(), Arc::downgrade(host), id.clone());
         std::thread::spawn(move || {
-            read(out, "out", &tx);
+            read(out, |line| encode(wire::Out { line: Some(line), ..Default::default() }), &tx);
             let status = child.wait();
             let code = status
                 .ok()
                 .and_then(crate::platform::exit_code)
                 .unwrap_or(-1);
-            let _ = tx.send(json!({"op": "exit", "code": code}));
+            let _ = tx.send(encode(wire::Exit { code: Some(Some(i64::from(code).into())), ..Default::default() }));
             if let Some(host) = host.upgrade() {
                 end(&mut host.lock().unwrap(), &id);
             }
@@ -340,13 +347,14 @@ fn writer(mut pipe: ChildStdin) -> mpsc::Sender<String> {
     tx
 }
 
-fn read(stream: impl std::io::Read, op: &str, tx: &Sender) {
+/// Each line of a program's stream sent its caller, as say has it (the message as a connection's queue takes it).
+fn read(stream: impl std::io::Read, say: impl Fn(String) -> Value, tx: &Sender) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
     while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
         let line = String::from_utf8_lossy(&buf).into_owned();
         if !str::trim(&line).is_empty() {
-            let _ = tx.send(json!({"op": op, "line": line.strip_suffix('\n').unwrap_or(&line)}));
+            let _ = tx.send(say(line.strip_suffix('\n').unwrap_or(&line).to_owned()));
         }
         buf.clear();
     }
@@ -357,45 +365,55 @@ pub(crate) fn runs_on(server: &Server, conn: u64) -> bool {
     server.setup.agents.by_conn.contains_key(&conn)
 }
 
+fn relay_number(n: u64) -> baude_wire::Integer {
+    (n as i64).into()
+}
+
+fn relay_named(conn: &Option<baude_wire::Integer>) -> Option<u64> {
+    u64::try_from(conn.as_ref()?.as_i64()?).ok()
+}
+
 /// A message from the caller, for its run.
+/// (msg: one of the wire's, as its connection has it, read by its op)
 pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) {
     let Some(id) = server.setup.agents.by_conn.get(&conn).cloned() else {
         return;
     };
-    let op = msg["op"].as_str().unwrap_or("");
-    match op {
-        "in" => {
-            if let (Some(line), Some(run)) =
-                (msg["line"].as_str(), server.setup.agents.runs.get(&id))
+    let Ok(asked) = Request::decode(msg) else {
+        return;
+    };
+    match asked {
+        Request::In(typed) => {
+            if let (Some(line), Some(run)) = (typed.line, server.setup.agents.runs.get(&id))
                 && let Some(stdin) = &run.stdin
             {
-                let _ = stdin.send(format!("{line}\n"));
+                let _ = stdin.send(line + "\n");
             }
         }
-        "close" => {
+        Request::Close(_) => {
             if let Some(run) = server.setup.agents.runs.get_mut(&id) {
                 run.stdin = None;
             }
         }
-        "kill" => end(server, &id),
-        "mcp" => {
+        Request::Kill(_) => end(server, &id),
+        Request::Mcp(said) => {
             let relay = server
                 .setup
                 .agents
                 .runs
                 .get(&id)
-                .and_then(|r| msg["conn"].as_u64().and_then(|n| r.relays.get(&n)).copied());
-            if let (Some(relay), Some(line)) = (relay, msg["line"].as_str()) {
-                server.send_raw(relay, crate::state::encode(wire::McpLine { line: Some(line.to_owned()), ..Default::default() }));
+                .and_then(|r| r.relays.get(&relay_named(&said.conn)?).copied());
+            if let (Some(relay), Some(line)) = (relay, said.line) {
+                server.send_raw(relay, encode(wire::McpLine { line: Some(line), ..Default::default() }));
             }
         }
-        "mcp_close" => {
+        Request::McpClose(gone) => {
             let relay = server
                 .setup
                 .agents
                 .runs
                 .get_mut(&id)
-                .and_then(|r| msg["conn"].as_u64().and_then(|n| r.relays.remove(&n)));
+                .and_then(|r| r.relays.remove(&relay_named(&gone.conn)?));
             if let Some(relay) = relay {
                 server.setup.agents.relays.remove(&relay);
                 close_relay(server, relay);
@@ -422,7 +440,7 @@ pub(crate) fn relay(server: &mut Server, conn: u64, asked: &wire::McpRelay) -> O
     run.relays.insert(n, conn);
     let _ = run
         .tx
-        .send(json!({"op": "mcp_open", "conn": n, "name": name}));
+        .send(encode(wire::McpOpen { conn: Some(relay_number(n)), name: name.map(str::to_owned), ..Default::default() }));
     server.setup.agents.relays.insert(conn, (id, n));
     Some(n)
 }
@@ -433,7 +451,7 @@ pub(crate) fn relay_line(server: &Server, conn: u64, asked: &wire::McpLine) -> O
     if let (Some(run), Some(line)) = (server.setup.agents.runs.get(id), asked.line.as_deref())
         && run.relays.contains_key(n)
     {
-        let _ = run.tx.send(json!({"op": "mcp", "conn": n, "line": line}));
+        let _ = run.tx.send(encode(wire::Mcp { conn: Some(relay_number(*n)), line: Some(line.to_owned()), ..Default::default() }));
     }
     Some(())
 }
@@ -447,7 +465,7 @@ pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
         && let Some(run) = server.setup.agents.runs.get_mut(&id)
         && run.relays.remove(&n).is_some()
     {
-        let _ = run.tx.send(json!({"op": "mcp_close", "conn": n}));
+        let _ = run.tx.send(encode(wire::McpClose { conn: Some(relay_number(n)), ..Default::default() }));
     }
 }
 

@@ -6,6 +6,7 @@
 //! pulls a member's model from).
 
 use std::{
+    collections::BTreeMap,
     convert::Infallible,
     path::PathBuf,
     pin::Pin,
@@ -14,7 +15,7 @@ use std::{
 };
 
 use base64::Engine;
-use baude_wire::{constants, write_line};
+use baude_wire::{Message, constants, types as wire, write_line};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
 use hyper::{
@@ -25,7 +26,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde_json::{Value, json};
+use serde::Serialize;
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 
 use crate::proxied::next_frame;
@@ -127,8 +128,19 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// What went wrong, as an OpenAI-compatible server says it.
+#[derive(Serialize)]
+struct Failure<'a> {
+    error: FailureSaid<'a>,
+}
+
+#[derive(Serialize)]
+struct FailureSaid<'a> {
+    message: &'a str,
+}
+
 fn fail(status: StatusCode, error: &str) -> Reply {
-    let body = json!({"error": {"message": error}}).to_string();
+    let body = serde_json::to_string(&Failure { error: FailureSaid { message: error } }).unwrap_or_default();
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
@@ -137,14 +149,22 @@ fn fail(status: StatusCode, error: &str) -> Reply {
         .unwrap()
 }
 
-fn headers(req: &Request<Incoming>, names: &[&str]) -> Value {
-    let mut out = serde_json::Map::new();
-    for name in names {
-        if let Some(v) = req.headers().get(*name).and_then(|v| v.to_str().ok()) {
-            out.insert((*name).to_owned(), json!(v));
-        }
+fn headers(req: &Request<Incoming>, names: &[&str]) -> BTreeMap<String, String> {
+    names
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), req.headers().get(*name)?.to_str().ok()?.to_owned())))
+        .collect()
+}
+
+/// files, asked of a member (its req: relay's one).
+fn files(method: &Method, path: String, headers: BTreeMap<String, String>) -> wire::Files {
+    wire::Files {
+        req: Some(Some(1.into())),
+        method: Some(method.to_string()),
+        path: Some(path),
+        headers: Some(headers),
+        ..Default::default()
     }
-    Value::Object(out)
 }
 
 async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
@@ -172,10 +192,9 @@ async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
             return fail(StatusCode::NOT_FOUND, "not a member's models");
         };
         let tail = rest(4);
-        let ask = json!({"op": "files", "method": method.as_str(),
-            "path": format!("/v2/library/{}{}", part(3).unwrap_or_default(),
-                            if tail.is_empty() { String::new() } else { format!("/{tail}") }),
-            "headers": headers(&req, &["Range", "Accept"])});
+        let tail = if tail.is_empty() { tail } else { format!("/{tail}") };
+        let path = format!("/v2/library/{}{tail}", part(3).unwrap_or_default());
+        let ask = files(&method, path, headers(&req, &["Range", "Accept"]));
         // (127.0.0.1 by another name: Ollama follows a redirect to the host it asked, and stops only at one elsewhere)
         let port = shared.port;
         let moved = move |to: &str| {
@@ -197,11 +216,10 @@ async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
     if !same(given, &shared.key) {
         return fail(StatusCode::UNAUTHORIZED, "not this proxy's key");
     }
-    let is_member = |p: Option<&str>| crate::state::id(&json!(p)).is_some();
+    let is_member = |p: Option<&str>| p.is_some_and(crate::state::is_id);
     if part(1) == Some("files") && parts.len() >= 4 && is_member(part(2)) && read {
         let member = part(2).unwrap().to_owned();
-        let ask = json!({"op": "files", "method": method.as_str(), "path": format!("/{}", rest(3)),
-                         "headers": headers(&req, &["Range"])});
+        let ask = files(&method, format!("/{}", rest(3)), headers(&req, &["Range"]));
         return relay(shared, &member, ask, method == Method::HEAD, &|to| {
             to.to_owned()
         })
@@ -223,9 +241,8 @@ async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
         );
     }
     let member = part(2).unwrap().to_owned();
-    let mut ask = json!({"op": "infer", "provider": provider, "method": method.as_str(),
-        "path": format!("/{}", part(4).unwrap_or_default()),
-        "headers": headers(&req, &["Content-Type", "Accept"])});
+    let path = format!("/{}", part(4).unwrap_or_default());
+    let kept = headers(&req, &["Content-Type", "Accept"]);
     let head = method == Method::HEAD;
     let body = if method == Method::POST {
         match http_body_util::Limited::new(req.into_body(), BODY_MAX)
@@ -244,7 +261,15 @@ async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
     } else {
         Bytes::new()
     };
-    ask["body"] = json!(base64::engine::general_purpose::STANDARD.encode(&body));
+    let ask = wire::Infer {
+        req: Some(Some(1.into())),
+        provider,
+        method: Some(method.to_string()),
+        path: Some(path),
+        headers: Some(kept),
+        body: Some(base64::engine::general_purpose::STANDARD.encode(&body)),
+        ..Default::default()
+    };
     relay(shared, &member, ask, head, &|to| to.to_owned()).await
 }
 
@@ -282,43 +307,40 @@ impl Body for Streamed {
 async fn relay(
     shared: &Shared,
     member: &str,
-    mut ask: Value,
+    ask: impl Message,
     head: bool,
     moved: &(dyn Fn(&str) -> String + Sync),
 ) -> Reply {
     let silent = std::time::Duration::from_secs(constants::SILENT_S as u64);
-    let (mut r, mut w, info) = match crate::proxied::reach(&shared.socket, member).await {
+    let (mut r, mut w, name) = match crate::proxied::reach(&shared.socket, member).await {
         Ok(got) => got,
         Err(e) => return fail(StatusCode::BAD_GATEWAY, &e),
     };
-    ask["req"] = json!(1);
     if write_line(&mut w, &ask).await.is_err() {
         return fail(StatusCode::BAD_GATEWAY, "the connection to it went");
     }
     // (its head first: the status and the headers kept)
     let msg = loop {
         let Some(msg) = next_frame(&mut r, silent).await else {
-            let name = crate::state::text(&info["name"]).unwrap_or(member);
-            return fail(StatusCode::BAD_GATEWAY, &format!("{name} went"));
+            return fail(StatusCode::BAD_GATEWAY, &format!("{} went", name.as_deref().unwrap_or(member)));
         };
-        match msg["op"].as_str() {
-            Some("infer_head") => break msg,
-            Some("error") => {
-                return fail(StatusCode::BAD_GATEWAY, &crate::tools::client::said(&msg));
-            }
-            _ => {}
+        if msg.is("error") {
+            return fail(StatusCode::BAD_GATEWAY, &msg.said());
+        }
+        if msg.is(wire::InferHead::OP) {
+            break msg.msg::<wire::InferHead>().unwrap_or_default();
         }
     };
-    let status = msg["status"]
-        .as_u64()
+    let status = msg
+        .status
+        .and_then(|s| s.as_i64())
         .and_then(|s| u16::try_from(s).ok())
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::BAD_GATEWAY);
     let mut res = Response::builder()
         .status(status)
         .header(header::CONNECTION, "close");
-    for (k, v) in msg["headers"].as_object().into_iter().flatten() {
-        let v = crate::state::text(v).map_or_else(|| v.to_string(), str::to_owned);
+    for (k, v) in msg.headers.into_iter().flatten() {
         let v = match k.as_str() {
             "Content-Type" | "Content-Range" | "Accept-Ranges" => v,
             "Content-Length" if head => v,
@@ -339,21 +361,18 @@ async fn relay(
     tokio::spawn(async move {
         let mut whole = false;
         while let Some(msg) = next_frame(&mut r, silent).await {
-            match msg["op"].as_str() {
-                Some("infer_data") => {
-                    let data = base64::engine::general_purpose::STANDARD
-                        .decode(msg["data"].as_str().unwrap_or_default())
-                        .unwrap_or_default();
-                    if !data.is_empty() && tx.send(Ok(Bytes::from(data))).await.is_err() {
-                        break; // (the client's gone)
-                    }
+            if let Some(some) = msg.msg::<wire::InferData>() {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(some.data.unwrap_or_default())
+                    .unwrap_or_default();
+                if !data.is_empty() && tx.send(Ok(Bytes::from(data))).await.is_err() {
+                    break; // (the client's gone)
                 }
-                Some("infer_end") => {
-                    whole = true;
-                    break;
-                }
-                Some("error") => break,
-                _ => {}
+            } else if msg.is(wire::InferEnd::OP) {
+                whole = true;
+                break;
+            } else if msg.is("error") {
+                break;
             }
         }
         if !whole {

@@ -186,7 +186,8 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             dismiss()
             HomePrefs.hide(h, s, dead(h) || off(h))
         } else {
-            if (s.takenUp != false) MenuChoice(Wording.Access.title, false) { dismiss(); accessing = true } // (a
+            if (s.takenUp != false && takes(h, Op.ACCESS_EXPLAIN) && (Levels.has(h, Level.HOST_WRITE) || Operators.isMe(s.operator, h)))
+                MenuChoice(Wording.FileView.share, false) { dismiss(); accessing = true } // (a
             // Claude Desktop chat only listed: the host's rule, till it's written in)
             if (active) MenuChoice(Wording.Common.stop, false) {
                 dismiss()

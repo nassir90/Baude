@@ -810,6 +810,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             else HeldTag(s)
             model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
+            if (!dead && !off) PresenceFaces(item.hostId, item.id, 16.dp.icon)
             StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))
             MarkNote(mark)
         }
@@ -860,6 +861,7 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: Strin
             HeldTag(item.s)
             model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
+            PresenceFaces(item.hostId, item.id, 18.dp.icon, Modifier.padding(horizontal = 6.dp))
             StatusDot(Mesh.dot(item.s), contact.asking)
             MarkNote(mark)
         }
@@ -946,8 +948,8 @@ private fun HostPick() {
     }
 }
 
-/** New session's hosts, as its picker lists them: every host known that takes chats, and the one picked, by the name it
- * had, while it isn't known. */
+/** New session's hosts, as its picker lists them: every host known that takes chats and where you may start one (Baude
+ * Write or more), and the one picked, by the name it had, while it isn't known. */
 fun newSessionHosts(): List<String> {
     val pick = picked()
     val known = knownHosts()
@@ -955,7 +957,7 @@ fun newSessionHosts(): List<String> {
 }
 
 private fun knownHosts() = (Mesh.hosts.map { it.id } + Mesh.sessions.keys + Mesh.members.keys.map { "mesh:$it" }).distinct()
-    .filter { takes(Mesh.conn(it)?.info, "subscribe") }
+    .filter { takes(Mesh.conn(it)?.info, "subscribe") && Levels.has(it, Level.BAUDE_WRITE) }
 
 /** A host's name as New session's picker says it (the one picked, while it isn't known, by the name it had). */
 fun hostName(): (String) -> String {

@@ -192,7 +192,8 @@ object TelemetryStore {
         .take(limit)
 
     /** The chats in front on this phone now (Info's front, a TelemetryFront each): what no head notifies of. */
-    fun fronts(): JSONArray = JSONArray(front.map { (h, s) -> JSONObject().put("host", h).put("session", s) })
+    fun fronts(): JSONArray = JSONArray(front.map { (h, s) -> JSONObject().put("host", h).put("session", s)
+        .put("operator", Operators.id ?: JSONObject.NULL) })
 
     private fun event(e: JSONObject, app: String): JSONObject? {
         val kind = e.optString("kind").takeIf { it in KINDS } ?: return null
@@ -201,7 +202,7 @@ object TelemetryStore {
         val session = e.optString("session").takeIf { it.isNotEmpty() } ?: return null
         val out = JSONObject().put("at", Math.round(at * 1000) / 1000.0).put("app", app).put("kind", kind)
             .put("host", host.take(200)).put("session", session.take(200))
-        for (k in listOf("turn", "model", "effort")) e.optString(k).takeIf { !e.isNull(k) && it.isNotEmpty() }?.let { out.put(k, it.take(200)) }
+        for (k in listOf("turn", "model", "effort", "operator")) e.optString(k).takeIf { !e.isNull(k) && it.isNotEmpty() }?.let { out.put(k, it.take(200)) }
         (e.opt("seconds") as? Number)?.toDouble()?.takeIf { it >= 0 }?.let { out.put("seconds", Math.round(it * 1000) / 1000.0) }
         for (k in listOf(*TOKENS, "tokens_in")) (e.opt(k) as? Number)?.toLong()?.takeIf { it >= 0 }?.let { out.put(k, it) }
         return out
@@ -223,11 +224,12 @@ object TelemetryStore {
         return out
     }
 
-    /** A turn of one of this phone's sessions ended: the host's own turn_ended (what tokens are added up from). */
-    fun turn(session: String, seconds: Double, model: String?, effort: String?, tokens: LongArray) {
+    /** A turn of one of this phone's sessions ended: the host's own turn_ended (what tokens are added up from): operator, whose message began it. */
+    fun turn(session: String, seconds: Double, model: String?, effort: String?, tokens: LongArray,
+             operator: String?, turn: String) {
         if (!on) return
         event(JSONObject().put("at", System.currentTimeMillis() / 1000.0).put("kind", "turn_ended").put("host", hostId)
-            .put("session", session).put("seconds", seconds).put("model", model ?: JSONObject.NULL)
+            .put("session", session).put("seconds", seconds).put("operator", operator ?: JSONObject.NULL).put("turn", turn).put("model", model ?: JSONObject.NULL)
             .put("effort", effort ?: JSONObject.NULL).apply { TOKENS.forEachIndexed { i, k -> put(k, tokens[i]) } }, "phone")
             ?.let { write("events", listOf(it.put("app", "host"))) }
     }
@@ -451,6 +453,9 @@ object TelemetryStore {
         val days = sortedMapOf<String, HashMap<String, Long>>()
         val models = HashMap<Pair<String, String?>, HashMap<String, Long>>()
         val combos = HashMap<Pair<String, String?>, HashMap<String, Long>>()
+        val operators = HashMap<String?, java.util.TreeMap<String, HashMap<String, Long>>>() // (whose turns: by day)
+        val rate = HashMap<Pair<Long, String?>, DoubleArray>() // (the last hour's: a minute's start and whose; all, output)
+        val hour = (System.currentTimeMillis() / 60_000 - 59) * 60
         fun add(t: HashMap<String, Long>, e: JSONObject) {
             t["turns"] = (t["turns"] ?: 0) + 1
             for ((field, name) in NAMES) {
@@ -463,7 +468,15 @@ object TelemetryStore {
             if (e.optString("kind") != "turn_ended" || e.optString("app") != "host") continue
             val key = "${e.optString("host")}/${e.optString("session")}/${e.optString("turn").ifEmpty { Math.round(e.getDouble("at")).toString() }}"
             if (!seen.add(key)) continue
-            add(days.getOrPut(day(e.getDouble("at")).toString()) { HashMap() }, e)
+            val on = day(e.getDouble("at")).toString()
+            val operator = e.str("operator")
+            add(days.getOrPut(on) { HashMap() }, e)
+            add(operators.getOrPut(operator) { java.util.TreeMap() }.getOrPut(on) { HashMap() }, e)
+            spread(e, hour) { minute, share ->
+                val t = rate.getOrPut(minute to operator) { DoubleArray(2) }
+                t[0] += share * listOf("tokens_input", "tokens_cache_write", "tokens_out").sumOf { e.optDouble(it, 0.0) }
+                t[1] += share * e.optDouble("tokens_out", 0.0)
+            }
             val model = e.optString("model").takeIf { !e.isNull("model") && it.isNotEmpty() }
                 ?.let { names(it, e.getDouble("at")) } ?: continue
             val effort = e.optString("effort").takeIf { !e.isNull("effort") && it.isNotEmpty() }
@@ -478,6 +491,23 @@ object TelemetryStore {
             counts(JSONObject().put("model", it.key.first).put("effort", it.key.second ?: JSONObject.NULL), it.value) })
         return JSONObject().put("days", JSONArray(days.map { (d, v) -> counts(JSONObject().put("day", d), v) }))
             .put("models", ranked(models)).put("combos", ranked(combos))
+            .put("operators", JSONArray(operators.entries.sortedByDescending { o -> o.value.values.sumOf { it["tokens"] ?: 0L } }.map { (who, by) ->
+                JSONObject().put("operator", who ?: JSONObject.NULL).put("days", JSONArray(by.map { (d, v) -> counts(JSONObject().put("day", d), v) })) }))
+            .put("rate", JSONArray(rate.entries.sortedWith(compareBy({ it.key.first }, { it.key.second.orEmpty() })).map { (k, v) ->
+                JSONObject().put("at", k.first).put("operator", k.second ?: JSONObject.NULL).put("tokens", Math.round(v[0])).put("output", Math.round(v[1])) }))
+    }
+
+    /** A turn's share of each minute since from that it ran in, evenly over how long it took. */
+    private fun spread(e: JSONObject, from: Long, minute: (Long, Double) -> Unit) {
+        val end = e.getDouble("at")
+        if (end < from) return
+        val took = e.optDouble("seconds", 0.0).takeIf { it > 1 } ?: 1.0
+        var m = maxOf(from, ((end - took) / 60).toLong() * 60)
+        while (m < end) {
+            val ran = minOf(end, m + 60.0) - maxOf(end - took, m.toDouble())
+            if (ran > 0) minute(m, ran / took)
+            m += 60
+        }
     }
 
     /** A chat's size from its transcript as it is. */

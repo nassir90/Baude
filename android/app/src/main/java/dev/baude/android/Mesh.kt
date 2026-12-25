@@ -533,6 +533,8 @@ object Mesh {
         if (c.state != "up") main.postDelayed({ tick.value++ }, LEEWAY_MS + 100) // (said plainly once it's been gone
                                                                                  // that long)
         PhoneBrowser.changed(c)
+        Presences.changed(c)
+        Levels.changed(c)
         if (c.state == "up") {
             c.host?.let { h ->
                 c.info?.id?.takeIf(::isId)?.let {
@@ -678,6 +680,7 @@ object Mesh {
                     }
                 }
                 Op.TURN_ENDED -> ended(c, msg)
+                Op.PRESENCE -> Presences.heard(c.id, Msg.PresenceNow.from(msg))
                 Op.INBOX_CHANGED -> Inbox.changed(c.id, Msg.InboxChanged.from(msg), msg)
                 Op.LOGIN_STATE -> { // (an open chat's sign-in, as its host has it: its card, as on every head)
                     val said = Msg.LoginState.from(msg)
@@ -1552,10 +1555,11 @@ object Mesh {
     }
 
     /** Is a chat (its connection's id, its session's) in front of you on any machine of the mesh, this phone too, as
-     * each host says of its own machine's apps (Info's front, from their telemetry)? */
+     * each host says of its own machine's apps (Info's front, from their telemetry)? Somebody else's front isn't yours. */
     fun inFront(connId: String, sid: String): Boolean {
         val host = hostIdOf(connId) ?: return false
-        return conns.values.any { c -> c.state == "up" && c.info?.front.orEmpty().any { it.host == host && it.session == sid } }
+        return conns.values.any { c -> c.state == "up" && c.info?.front.orEmpty().any { it.host == host && it.session == sid &&
+            (it.operator == null || Operators.isMe(it.operator, connId)) } }
     }
 
     /** The machine a connection's to (its id, as the mesh knows it), if it's known: this phone's agents, none. */

@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -61,12 +62,13 @@ import kotlin.math.sqrt
 /** Someone's or a Bot's picture, or their initials on libadwaita's gradient for their name (as AdwAvatar draws one),
  * set into the page under .picture-shade. */
 @Composable
-fun Avatar(name: String, picture: ImageBitmap?, size: Dp = Gap.avatar) {
+fun Avatar(name: String, picture: ImageBitmap?, size: Dp = Gap.avatar, color: Color? = null) { // (color: an operator's own)
     if (picture != null) {
         Image(picture, null, Modifier.size(size).clip(CircleShape).pictureShade(), contentScale = ContentScale.Crop)
         return
     }
-    val (top, bottom, fg) = avatarColors(name)
+    val (top, bottom, fg) = color?.let { Triple(it, it, if (it.luminance() > 0.45f) Color.Black.copy(alpha = 0.8f) else Color.White) }
+        ?: avatarColors(name)
     Box(
         Modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(top, bottom))).pictureShade(),
         contentAlignment = Alignment.Center,

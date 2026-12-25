@@ -21,12 +21,20 @@ abstract class Head {
     open val origin: String? get() = null // (a tunnel's: the member it came from, as the mesh said)
     open val sender: JSONObject? get() = null // (a tunnel's: who what's sent through it is from, as its relay named)
     open val verified: Boolean get() = true // (a tunnel's: false, unsigned by a member with no key pinned here)
+    open val acting: String? get() = null // (a tunnel's: the operator a chat there acts for, another than its machine's)
+    open val most: Level? get() = null // (a tunnel's: the most that chat may do)
     @Volatile var subscribed = false
     @Volatile var archived = false
+    @Volatile var client = "baude" // (the app it is, as its hello said)
+    @Volatile var front: Front? = null // (what's in front in it, as its presence_set said: null, nothing said)
     val mute: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet() // (the agents it's attached to whose
     // asks it won't answer, as attach says: ask_timeout's wait runs on without it)
     abstract fun send(msg: JSONObject)
 }
+
+/** What an app has in front on this phone (presence_set): the chat, since when, and when its box was last said to be
+ * being written in. With the connection only: never kept. */
+class Front(val session: String?, val since: Double, val typedAt: Long)
 
 /** One of this phone's agents: what's kept of it (meta), and what's going on in it now. */
 class PhoneSession(val meta: JSONObject) {
@@ -46,6 +54,8 @@ class PhoneSession(val meta: JSONObject) {
     /** Messages sent at a turn, taken after it: {message, uuid} each. */
     val queued: JSONArray get() = meta.optJSONArray("queued") ?: JSONArray().also { meta.put("queued", it) }
     var senders: JSONObject? = null // (its sender store, {uuid: sender}, once it's read: PhoneHost.senders)
+    val answered = LinkedHashMap<String, String?>() // (the asks answered lately: whose answer counted, by name)
+    var turnOf: String? = null // (whose message began the turn going on: its operator)
     val queuedBy = HashMap<String, Head>() // (who sent each one queued, by its uuid: not told it as it's taken, ended)
 }
 
@@ -63,7 +73,7 @@ object PhoneHost {
         "subagents", "rename", "archive", "unarchive", "delete", "always_allow", "bot", "bot_picture", "memory",
         "read_file", "catalogue", "list_dir", "senders", "telemetry", "telemetry_read", "telemetry_set", "chat_size",
         "access", "access_set", "seen", "draft_save", "queue", "ephemeral", "control",
-        "set_permission_mode", "set_model", "inbox")
+        "set_permission_mode", "set_model", "inbox", "access_explain", "operator_claim", "operator_picture", "presence_set")
     private val CONTROLS = setOf("control", "set_permission_mode", "set_model", "ephemeral") // (OPS' that aren't ops: the
     // control requests its agents take (control: any a claude takes, answered as a host answers them between turns), and
     // start's ephemeral)
@@ -98,6 +108,7 @@ object PhoneHost {
             LinkLog.wake = { Telemetry.errorsSoon() }
             LinkLog.install(ctx)
             TelemetryStore.start(root, id)
+            Operators.start(root)
             PhoneAccess.start(root)
             for (d in listOf("sessions", "transcripts", "agents", "pictures", "trash", "senders")) File(root, d).mkdirs()
             File(root, "ephemeral").deleteRecursively() // (side questions from before: gone with the app, as with their heads)
@@ -112,6 +123,7 @@ object PhoneHost {
                         continue
                     }
                     sessions[s.id] = s
+                    if (PhoneAccess.migrateChat(meta)) save(s)
                     recover(s)
                     if (s.meta.optJSONObject("bot") != null) foldMemory(s.folder) // (its memory its Home, once: an update's)
                 } catch (_: Exception) {
@@ -233,6 +245,7 @@ object PhoneHost {
     private fun gone(head: Head) {
         val left = synchronized(lock) {
             heads.remove(head)
+            if (head.front != null) work.execute { tellPresence() }
             for (s in sessions.values) {
                 s.viewers.remove(head)
                 s.live.remove(head)
@@ -295,53 +308,53 @@ object PhoneHost {
         // at as it is on the wire, this app's own head's too)
         WireCheck.refusal(JSONObject(msg.toString()), TAKES)?.let { return head.send(it) }
         when (op) {
-            Op.HELLO -> return reply(Op.HELLO, "server" to info())
+            Op.HELLO -> {
+                head.client = Msg.Hello.from(msg).client?.take(32)?.ifBlank { null } ?: "baude"
+                return reply(Op.HELLO, "server" to info(head))
+            }
             Op.INBOX -> return reply(Op.INBOX_REPLY, "asks" to org.json.JSONArray()) // (this phone runs no tasks: none)
             Op.SUBSCRIBE -> {
                 head.subscribed = true
                 head.archived = Msg.Subscribe.from(msg).archived == true
-                return reply(Op.SESSIONS, "sessions" to listing(head.archived, head), "server" to info())
+                reply(Op.SESSIONS, "sessions" to listing(head.archived, head), "server" to info(head))
+                return tellPresence(head)
             }
+            Op.ACCESS, Op.ACCESS_SET, Op.ACCESS_EXPLAIN -> return access(head, op, msg, ::reply)
+            Op.OPERATOR_CLAIM -> return claimed(head, Msg.OperatorClaim.from(msg), req, ::reply)
+            Op.OPERATOR_PICTURE -> {
+                if (!sees(head)) return head.send(PhoneAccess.refused(req, Level.BAUDE_READ))
+                val who = Msg.OperatorPicture.from(msg).operator.orEmpty()
+                val (picture, hash) = Operators.pictureOf(who)
+                return head.send(Msg.OperatorPictureReply(req = req as? Number, operator = who, picture = picture, hash = hash).json())
+            }
+            Op.PRESENCE_SET -> return presence(head, Msg.PresenceSet.from(msg))
         }
-        if (op == Op.ACCESS || op == Op.ACCESS_SET) { // (reading the rules: access_read; changing them: access_write)
-            val name = if (op == Op.ACCESS) "access_read" else "access_write"
-            if (!PhoneAccess.allowed(head, name)) return head.send(PhoneAccess.refused(req, name))
-            return access(head, msg, ::reply)
-        }
+        val level = PhoneAccess.level(head)
+        fun below(need: Level): Boolean = (level < need).also { if (it) head.send(PhoneAccess.refused(req, need)) }
         if (op == Op.START) {
             val r = Msg.Start.from(msg)
-            val src = r.forkFrom?.let { session(it) }
-            if (!PhoneAccess.allowed(head, "spawn")) return head.send(PhoneAccess.refused(req, "spawn"))
-            if (r.forkFrom != null && !PhoneAccess.allowed(head, "manage_read", src?.meta))
-                return head.send(PhoneAccess.refused(req, "manage_read"))
-            // (from a member: a Bot, or one forked, runs its browser and terminals, so it takes both; answering its own
-            // asks, or a mode that doesn't ask, takes the shell)
-            val bot = r.bot != null || (r.ephemeral != true && (
-                cleanBotOf(msg.optJSONObject("bot_of")) != null ||
-                src?.let { botOf(it) } != null ||
-                r.spawnedBy?.takeIf(::isId)?.let { session(it) }?.let { botOf(it) } != null))
-            val unasked = r.askDefault == "allow" || (r.mode ?: "default") !in ASKING_MODES
-            (if (bot) PhoneAccess.firstRefused(head, "shell", "browser_write") else if (unasked) PhoneAccess.firstRefused(head, "shell") else null)
-                ?.let { return head.send(PhoneAccess.refused(req, it)) }
-            return start(head, msg, ::reply)
+            if (head.origin != null) {
+                val copy = r.ephemeral == true && r.forkFrom != null // (a side question: a copy with no tools, for one who
+                r.forkFrom?.let { session(it) }?.let { src ->         // may ask)
+                    val need = if (copy) ShareLevel.ASK else ShareLevel.READ
+                    if (PhoneAccess.chat(head, src.meta).let { it == null || it < need }) return head.send(PhoneAccess.refused(req, need))
+                }
+                if (!copy && below(Level.BAUDE_WRITE)) return
+                if (!copy && level < Level.HOST_WRITE) // (this phone's agents have no sandbox to start one in)
+                    return head.send(PhoneAccess.refused(req, Level.HOST_WRITE).put("error", Wording.Access.noSandboxProgram(program = "Baude")))
+            }
+            return start(head, msg, tools = level == Level.HOST_WRITE, ::reply)
         }
-        if (op == Op.READ_FILE || op == Op.LIST_DIR || op == Op.CATALOGUE) { // (a member: in the folders of the chats it may
-            val path = when (op) {                                            // manage only; list_dir, manage's own)
-                Op.READ_FILE -> Msg.ReadFile.from(msg).path
-                Op.LIST_DIR -> Msg.ListDir.from(msg).path
-                else -> Msg.Catalogue.from(msg).cwd
-            }.orEmpty()
-            if (head.origin != null && (op == Op.LIST_DIR && !PhoneAccess.allowed(head, "manage_read") || !managesFolder(head, path)))
-                return head.send(PhoneAccess.refused(req, "manage_read"))
+        if (op == Op.READ_FILE || op == Op.LIST_DIR || op == Op.CATALOGUE) { // (in its agents' folders: files on this phone)
+            if (below(Level.HOST_READ)) return
             return when (op) {
                 Op.READ_FILE -> reply(Op.FILE, *readFile(msg))
-                Op.LIST_DIR -> reply(Op.DIR, *listDir(path))
-                else -> reply(Op.CATALOGUE, *catalogue(path))
+                Op.LIST_DIR -> reply(Op.DIR, *listDir(Msg.ListDir.from(msg).path.orEmpty()))
+                else -> reply(Op.CATALOGUE, *catalogue(Msg.Catalogue.from(msg).cwd.orEmpty()))
             }
         }
-        if (op == Op.TELEMETRY_SET && !PhoneAccess.allowed(head, "access_write")) // (this phone's own: Access Rules')
-            return head.send(PhoneAccess.refused(req, "access_write"))
         if (op == Op.TELEMETRY) { // (this app's: what it saw done in chats, kept here: TelemetryStore)
+            if (below(Level.HOST_WRITE)) return
             work.execute {
                 try {
                     TelemetryStore.keep(msg)
@@ -352,7 +365,10 @@ object PhoneHost {
             }
             return
         }
-        if (op == Op.TELEMETRY_READ || op == Op.TELEMETRY_SET) { // (Settings → Telemetry, any head's: this phone's)
+        if (op == Op.TELEMETRY_READ || op == Op.TELEMETRY_SET) { // (Settings → Telemetry, any head's: this phone's. Its
+            // usage's totals are Baude Read's; which chats, the machine and its errors, Host Read's)
+            val totals = op == Op.TELEMETRY_READ && Msg.TelemetryRead.from(msg).what.orEmpty().all { it == "usage" }
+            if (below(if (op == Op.TELEMETRY_SET) Level.HOST_WRITE else if (totals) Level.BAUDE_READ else Level.HOST_READ)) return
             work.execute {
                 try {
                     if (op == Op.TELEMETRY_READ) reply(op, *TelemetryStore.read(msg))
@@ -389,21 +405,29 @@ object PhoneHost {
             Op.QUEUE -> msg.optString("session")
             else -> null
         }.orEmpty()
-        val s = synchronized(lock) { sessions[sid] } ?: return reply(Op.ERROR, "error" to "no session $sid")
-        val side = PhoneAccess.side(op, msg, synchronized(lock) { s.alwaysAllow + ASK_TOOL }) // (reading it, or changing
-        // it: its own rules first)
-        if (!PhoneAccess.allowed(head, side, s.meta)) return head.send(PhoneAccess.refused(req, side))
-        needs(head, op, msg, s)?.let { return head.send(PhoneAccess.refused(req, it)) }
+        val s = synchronized(lock) { sessions[sid] }
+        val may = s?.let { PhoneAccess.chat(head, it.meta) }
+        if (s == null || may == null) return reply(Op.ERROR, "error" to "no session $sid") // (one not theirs: not even that it's there)
+        val needs = when (op) { // (what each takes: any with none here, Host Write)
+            Op.ATTACH, Op.DETACH, Op.TRANSCRIPT, Op.CHAT_SIZE, Op.SUBAGENTS, Op.SENDERS, Op.BOT_PICTURE, Op.SEEN -> ShareLevel.READ
+            Op.MEMORY -> if (Msg.Memory.from(msg).let { it.text != null || it.seen != null }) ShareLevel.WRITE else ShareLevel.READ
+            Op.INPUT, Op.STOP, Op.RENAME, Op.DRAFT_SAVE, Op.QUEUE -> ShareLevel.WRITE
+            else -> null
+        }
+        if (needs != null) {
+            if (may < needs) return head.send(PhoneAccess.refused(req, needs))
+        } else if (!(op in setOf(Op.ARCHIVE, Op.UNARCHIVE, Op.DELETE) && PhoneAccess.started(head, s.meta)) && below(Level.HOST_WRITE)) return
+        if (loosens(op, msg, s) && below(Level.HOST_WRITE)) return
         when (op) {
             Op.ATTACH -> synchronized(lock) {
                 val a = Msg.Attach.from(msg)
-                val writes = PhoneAccess.allowed(head, "manage_write", s.meta) // (one that only reads: answers nothing)
+                val writes = may == ShareLevel.WRITE // (one that only reads: answers nothing)
                 if (writes && a.answers != false) head.mute.remove(s.id) else head.mute.add(s.id)
                 s.viewers.add(head)
                 if (a.live == true) s.live.add(head)
                 if (writes) for (t in a.alwaysAllow.orEmpty()) if (t != ASK_TOOL) s.alwaysAllow.add(t)
-                reply(Op.ATTACHED, "session" to listing(s), "asks" to JSONArray(s.asks.values.toList()), "writes" to writes,
-                    "draft" to (s.meta.optJSONObject("composer")?.takeIf { writes } ?: JSONObject.NULL),
+                reply(Op.ATTACHED, "session" to listing(s, head), "asks" to JSONArray(s.asks.values.toList()), "writes" to writes,
+                    "draft" to (own(s, "composer", head)?.takeIf { writes } ?: JSONObject.NULL),
                     "queue" to (s.meta.optJSONObject("queue")?.takeIf { writes } ?: JSONObject.NULL))
             }
             Op.DETACH -> {
@@ -412,14 +436,15 @@ object PhoneHost {
                     s.live.remove(head)
                     head.mute.remove(s.id)
                     if (s.viewers.isEmpty() && leftDraft(s.meta)) dropSoon(s)
-                    s.meta.optBoolean("ephemeral") && s.viewers.isEmpty() && PhoneAccess.allowed(head, "manage_write", s.meta)
+                    s.meta.optBoolean("ephemeral") && s.viewers.isEmpty() && may == ShareLevel.WRITE
                     // (one that only reads it isn't its head: left for its head's going)
                 }
                 if (last) drop(s)
             }
             Op.INPUT -> {
                 val i = Msg.Input.from(msg)
-                input(head, s, i.msg ?: JSONObject(), sentBy(head, i.`as`))
+                input(head, s, i.msg ?: JSONObject(), sentBy(head, i.`as`))?.let {
+                    return if (req != null) reply(Op.ERROR, "error" to it, "plain" to true) else Unit }
                 if (req != null) reply(Op.ACCEPTED, "session" to s.id)
             }
             Op.STOP -> {
@@ -434,8 +459,8 @@ object PhoneHost {
             Op.SENDERS -> senders(s)?.let { reply(Op.SENDERS, "session" to s.id, "senders" to JSONObject(it.toString()),
                 "rev" to s.meta.optInt("senders")) } ?: reply(Op.ERROR, "error" to "its sender store couldn't be read")
             Op.SEEN -> { // (a head shows it on screen, up to upto: its last turn's end seen once that reaches it)
-                if (synchronized(lock) { saw(s, Msg.Seen.from(msg).upto?.toLong() ?: 0) }) changed()
-                reply(Op.SEEN_SET, "session" to s.id, "seen" to (synchronized(lock) { s.meta.optJSONObject("seen") } ?: JSONObject.NULL))
+                if (synchronized(lock) { saw(s, Msg.Seen.from(msg).upto?.toLong() ?: 0, head) }) changed()
+                reply(Op.SEEN_SET, "session" to s.id, "seen" to (synchronized(lock) { own(s, "seen", head) } ?: JSONObject.NULL))
             }
             Op.RENAME -> {
                 live(s) {
@@ -508,7 +533,7 @@ object PhoneHost {
                 var kept: JSONObject? = null
                 var stale: JSONObject? = null
                 live(s) {
-                    val was = s.meta.optJSONObject("composer") ?: JSONObject()
+                    val was = own(s, "composer", head) ?: JSONObject()
                     val epoch = was.optLong("epoch")
                     val sent = d.sent
                     if (sent != null && sent == was.opt("sent")) { // (that send's own, made again: it's emptied it already)
@@ -524,10 +549,11 @@ object PhoneHost {
                         .put("epoch", maxOf(epoch, written) + if (sent != null) 1 else 0)
                         .put("sent", sent ?: was.opt("sent")?.takeIf { it is String } ?: JSONObject.NULL)
                         .put("head", d.head?.take(64) ?: JSONObject.NULL).put("at", now())
-                    s.meta.put("composer", draft)
+                    own(s, "composer", head, draft)
                     save(s)
                     kept = draft
-                    told = s.viewers.filter { it !== head && PhoneAccess.allowed(it, "manage_write", s.meta) }
+                    val who = PhoneAccess.person(head) // (each operator's own draft: told their other apps)
+                    told = s.viewers.filter { it !== head && PhoneAccess.person(it) == who && PhoneAccess.chat(it, s.meta) == ShareLevel.WRITE }
                 }
                 stale?.let { return reply(Op.ERROR, "error" to WireCheck.SAID.getValue(WireCheck.STALE), "code" to WireCheck.STALE,
                     "session" to s.id, "draft" to it) }
@@ -579,48 +605,108 @@ object PhoneHost {
 
     private val ASKING_MODES = setOf("default", "plan", "acceptEdits") // (modes that ask before a command's run)
 
-    /** What else than manage a member's op on s takes, refused (the first it may not use), if anything: always
-     * allowing tools, answering an ask yes, or a mode that doesn't ask, the shell; making a Bot, or driving one (a
-     * message to it), its browser and terminals too. */
-    private fun needs(head: Head, op: String, msg: JSONObject, s: PhoneSession): String? {
-        if (head.origin == null) return null
-        val bot = s.meta.optJSONObject("bot") != null
-        return when (op) {
-            Op.ALWAYS_ALLOW -> PhoneAccess.firstRefused(head, "shell")
-            Op.ATTACH -> if (PhoneAccess.addsTools(msg, s.alwaysAllow + ASK_TOOL)) PhoneAccess.firstRefused(head, "shell") else null
-            Op.BOT -> if (msg.optJSONObject("bot") != null) PhoneAccess.firstRefused(head, "shell", "browser_write") else null
-            Op.QUEUE -> if (bot && (msg.optJSONArray("add")?.length() ?: 0) + msg.optString("upto").length > 0)
-                PhoneAccess.firstRefused(head, "shell", "browser_write") else null // (a queue this phone sends: a message sent)
-            Op.INPUT -> {
-                val m = Msg.Input.from(msg).msg ?: JSONObject()
-                val request = m.optJSONObject("request")
-                when (m.optString("type")) {
-                    "user" -> if (bot) PhoneAccess.firstRefused(head, "shell", "browser_write") else null
-                    "control_response" -> if (m.optJSONObject("response")?.optString("subtype") == "success" &&
-                        m.optJSONObject("response")?.optJSONObject("response")?.optString("behavior") != "deny")
-                        PhoneAccess.firstRefused(head, "shell") else null
-                    "control_request" -> if (request?.optString("subtype") == "set_permission_mode" &&
-                        request.optString("mode") !in ASKING_MODES) PhoneAccess.firstRefused(head, "shell") else null
-                    else -> null
-                }
+    /** Does an op loosen what s's agent may do unasked, or what it is? Host Write's, not lent with the chat. */
+    private fun loosens(op: String, msg: JSONObject, s: PhoneSession): Boolean = when (op) {
+        Op.ATTACH -> synchronized(lock) { Msg.Attach.from(msg).alwaysAllow.orEmpty().any { it !in s.alwaysAllow && it != ASK_TOOL } }
+        Op.INPUT -> Msg.Input.from(msg).msg?.takeIf { it.optString("type") == "control_request" }?.optJSONObject("request")
+            ?.let { it.optString("subtype") == "set_permission_mode" && it.optString("mode") !in ASKING_MODES } == true
+        else -> false
+    }
+
+    // ---- what's each operator's own of a chat: their draft (composer) and what they've seen. This phone's operator's
+    // are in its meta by those names, as they've always been; others' in <name>s, by who they are
+
+    private fun own(s: PhoneSession, what: String, head: Head?): JSONObject? {
+        val who = head?.let { PhoneAccess.person(it) } ?: return s.meta.optJSONObject(what)
+        return s.meta.optJSONObject("${what}s")?.optJSONObject(who)
+    }
+
+    private fun own(s: PhoneSession, what: String, head: Head?, now: JSONObject) {
+        val who = head?.let { PhoneAccess.person(it) }
+        if (who == null) s.meta.put(what, now)
+        else (s.meta.optJSONObject("${what}s") ?: JSONObject().also { s.meta.put("${what}s", it) }).put(who, now)
+    }
+
+    /** May head see anything here at all? */
+    private fun sees(head: Head): Boolean = head.origin == null || head.verified &&
+        PhoneAccess.seesAny(head, synchronized(lock) { sessions.values.map { it.meta } })
+
+    // ---- operators
+
+    /** operator_claim: this phone acts for the card's operator from now on. Taken from its own user, or, while it's
+     * nobody's, from that operator with Host Write here. */
+    private fun claimed(head: Head, r: Msg.OperatorClaim, req: Any?, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
+        fun not(why: String) = reply(Op.ERROR, arrayOf("error" to why, "plain" to true))
+        if (r.card == null) return not(Wording.Operators.noKey) // (their key's never on a phone: it signs nobody's)
+        if (head.origin != null) {
+            if (PhoneAccess.level(head) != Level.HOST_WRITE) return head.send(PhoneAccess.refused(req, Level.HOST_WRITE))
+            val theirs = try { JSONObject(r.card.profile.orEmpty()).str("operator") } catch (_: Exception) { null }
+            if (Operators.id.let { it != null && it != theirs }) return not(Wording.Operators.taken)
+            if (head.acting != null || theirs == null || Operators.of(head.origin) != theirs) return not(Wording.Operators.notYours)
+        }
+        if (!claim(r.card)) return not(Wording.Operators.badCard)
+        reply(Op.OPERATOR, arrayOf("operator" to Operators.list().first().json()))
+    }
+
+    /** This phone made the card's operator's, and everyone told; false if the card isn't for it, or doesn't check. */
+    fun claim(card: Msg.OperatorCard?): Boolean {
+        Operators.claim(card) ?: return false
+        PhoneLink.claimed()
+        expel()
+        changed()
+        return true
+    }
+
+    /** (levels or shares changed) Each head taken off the chats it may no longer read. */
+    private fun expel() {
+        synchronized(lock) {
+            for (s in sessions.values) for (h in (s.viewers + s.live).toSet()) if (PhoneAccess.chat(h, s.meta) == null) {
+                s.viewers.remove(h)
+                s.live.remove(h)
             }
-            else -> null
+        }
+        tellPresence()
+    }
+
+    // ---- presence: who has what in front, kept with their connections and told whole as it changes
+
+    private fun presence(head: Head, r: Msg.PresenceSet) {
+        val s = r.session?.let { session(it) }
+        if (s != null && PhoneAccess.chat(head, s.meta) == null || !sees(head)) return
+        val was = head.front
+        val now = android.os.SystemClock.elapsedRealtime()
+        val typing = r.typing == true && s != null
+        head.front = Front(s?.id, was?.since?.takeIf { was.session == s?.id } ?: now(), if (typing) now else 0L)
+        if (typing) work.schedule({ if (head.front?.typedAt == now) tellPresence() }, TYPING_MS + 50, TimeUnit.MILLISECONDS)
+        if (was == null || was.session != s?.id || typing != types(was)) tellPresence()
+    }
+
+    private fun types(f: Front) = f.typedAt > 0 && android.os.SystemClock.elapsedRealtime() - f.typedAt < TYPING_MS
+
+    /** Everybody's presence told (only: to it alone), each chat only to those who may read it. */
+    private fun tellPresence(only: Head? = null) {
+        val (to, here) = synchronized(lock) { heads.filter { it.subscribed && (only == null || it === only) } to
+            heads.mapNotNull { h -> h.front?.let { h to it } } }
+        for (h in to) {
+            if (!sees(h)) continue
+            h.send(Msg.PresenceNow(people = here.map { (o, f) ->
+                val readable = f.session?.let { session(it) }?.let { PhoneAccess.chat(h, it.meta) != null } == true
+                val op = if (o.origin == null) Operators.id else Operators.of(o.origin)
+                val member = o.origin ?: id
+                Msg.Presence(operator = op, member = member, client = o.client, session = f.session.takeIf { readable },
+                    typing = readable && types(f), since = f.since,
+                    name = Operators.list().firstOrNull { it.id == op }?.name ?: if (o.origin == null) name else PhoneLink.nameOf(member))
+            }).json())
         }
     }
 
-    /** (a member's) Is path in the folder of an agent head may manage? */
-    private fun managesFolder(head: Head, path: String): Boolean {
-        val f = File(path).takeIf { path.startsWith("/") }?.canonicalFile ?: return false
-        return synchronized(lock) {
-            sessions.values.any { s -> PhoneAccess.allowed(head, "manage_read", s.meta) &&
-                (f == s.folder.canonicalFile || f.path.startsWith(s.folder.canonicalPath + File.separator)) }
-        }
-    }
+    private const val TYPING_MS = 6_000L
 
     /** A new agent: its folder made, a Bot if it's named, its prompt sent. Its model's one the mesh serves this phone
      * (Inference's value; none given, the first of them, as a host runs its own default). ask_timeout, ask_default and
-     * spawned_by as a host's start has them (a subagent: Auto at most). */
-    private fun start(head: Head, msg: JSONObject, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
+     * spawned_by as a host's start has them (a subagent: Auto at most). tools: false, a side question of somebody who
+     * may only ask: its copy has none, and runs the chat's own model. */
+    private fun start(head: Head, msg: JSONObject, tools: Boolean, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
         val r = Msg.Start.from(msg)
         if (r.adopt != null)
             return reply(Op.ERROR, arrayOf("error" to "a chat on $name can't take up a conversation it doesn't have", "plain" to true))
@@ -629,7 +715,7 @@ object PhoneHost {
         // (a fork: a copy of one of its agents' conversations, under an id of its own; ephemeral, a side question's,
         // in Plan, kept nowhere and gone with its last head)
         val ephemeral = r.ephemeral == true
-        val model = r.model.orEmpty()
+        val model = if (tools) r.model.orEmpty() else ""
         val src = r.forkFrom.orEmpty().takeIf(::isId)?.let { f ->
             session(f) ?: return reply(Op.ERROR, arrayOf("error" to Wording.HostErrors.noForkSource(session = f)))
         }
@@ -648,7 +734,7 @@ object PhoneHost {
                 if (src != null) src.folder.copyRecursively(this, overwrite = true) else mkdirs() // (a fork: its own copy)
             }
         }
-        val spawnedBy = r.spawnedBy.orEmpty().takeIf(::isId)
+        val spawnedBy = r.spawnedBy.orEmpty().takeIf { isId(it) && tools }
         val parent = src ?: spawnedBy?.let { session(it) }
         val botOf = if (ephemeral || botName != null) null else
             cleanBotOf(msg.optJSONObject("bot_of")) ?: parent?.let { botOf(it) }
@@ -667,8 +753,10 @@ object PhoneHost {
             .put("start_key", r.startKey.orEmpty().takeIf(::isId) ?: JSONObject.NULL)
             .put("fork_from", src?.id ?: JSONObject.NULL).put("ephemeral", ephemeral)
             .put("own_folder", !(ephemeral && src != null))
+        if (!tools) meta.put("no_tools", true)
         head.origin?.let { meta.put("started_by", JSONObject().put("id", it).put("verified", head.verified)) } // (a
-        // member's: who it's from, as the rules judge what it does)
+        // member's: who it's from, as its shares' and archiving's rules have it)
+        operatorOf(head)?.let { meta.put("operator", it) }
         if (src != null && !ephemeral) meta.put("title", r.title.orEmpty().trim().ifBlank { null }
             ?: src.meta.opt("title") ?: JSONObject.NULL)
         val s = PhoneSession(meta)
@@ -692,7 +780,7 @@ object PhoneHost {
                 s.live.add(head)
             } else if (leftDraft(s.meta)) dropSoon(s) // (its head not on it yet: gone if it never comes)
         }
-        reply(Op.STARTED, arrayOf("session" to listing(s), "forked" to (src != null)))
+        reply(Op.STARTED, arrayOf("session" to listing(s, head), "forked" to (src != null)))
         if (prompt.isNotBlank()) input(head, s, JSONObject().put("type", "user").put("message", textMessage(prompt)),
             sentBy(head, r.`as`))
         changed()
@@ -703,34 +791,39 @@ object PhoneHost {
 
     /** What a head sends an agent: a message of yours (a turn, or taken after the one going on), an answer to what it
      * asked, or one of claude's control requests (initialize: what it runs; interrupt: its turn stopped; the rest, as
-     * a host answers them for an agent that isn't running: nothing to change). */
-    private fun input(head: Head?, s: PhoneSession, msg: JSONObject, sender: JSONObject? = null) {
+     * a host answers them for an agent that isn't running: nothing to change). Why it wasn't taken, if it wasn't: an
+     * ask somebody else answered first. */
+    private fun input(head: Head?, s: PhoneSession, msg: JSONObject, sender: JSONObject? = null): String? {
         when (msg.optString("type")) {
             "user" -> {
-                var message = msg.optJSONObject("message") ?: return
+                var message = msg.optJSONObject("message") ?: return null
                 // (a uuid each, as a host gives one: who it's from kept by it, if it's not from its user: Senders)
                 val given = msg.optString("uuid").takeIf(::isId)
                 val uuid = given ?: UUID.randomUUID().toString()
-                if (sender != null) message = JSONObject(message.toString()).put("content", saidBy(sender, message.opt("content")))
+                if (sender != null && !owns(s, sender)) message = JSONObject(message.toString()).put("content", saidBy(s, sender, message.opt("content")))
                 synchronized(lock) {
-                    if (s.deleted) return
-                    if (given != null && repeated(s, given)) return
+                    if (s.deleted) return null
+                    if (given != null && repeated(s, given)) return null
                     if (sender != null) stamp(s, uuid, sender)
-                    else saw(s, null) // (its user wrote in it: what it last said has been seen)
+                    if (sender == null || sender.optString("kind") == "operator") saw(s, null, head) // (somebody wrote in
+                    // it: what it last said, they've seen)
                     if (s.busy) {
                         s.queued.put(JSONObject().put("message", message).put("uuid", uuid))
                         if (head != null) s.queuedBy[uuid] = head
                         save(s)
-                        return
+                        return null
                     }
                     tellSaid(s, message, uuid, head)
                     begin(s, listOf(message to uuid))
                 }
             }
             "control_response" -> {
-                val r = msg.optJSONObject("response") ?: return
+                val r = msg.optJSONObject("response") ?: return null
                 val rid = r.optString("request_id")
-                synchronized(lock) {
+                synchronized(lock) { // (the first answer counts: a later one's told whose it was)
+                    if (rid !in s.asks) return s.answered[rid]?.let { Wording.Operators.answeredBy(name = it) }
+                    s.answered[rid] = nameOf(operatorOf(head)) ?: head?.origin?.let { PhoneLink.nameOf(it) }
+                    while (s.answered.size > TAKEN) s.answered.remove(s.answered.keys.first())
                     s.asks.remove(rid)
                     s.waits.remove(rid)
                 }?.complete(if (r.optString("subtype") == "success") r.optJSONObject("response") ?: JSONObject()
@@ -782,7 +875,21 @@ object PhoneHost {
                 }
             }
         }
+        return null
     }
+
+    /** The operator a head acts for here: its machine's, or the one its chat there does (null: none known). */
+    private fun operatorOf(head: Head?): String? = when {
+        head == null -> null
+        head.origin == null -> Operators.id
+        else -> head.acting ?: Operators.of(head.origin)
+    }
+
+    private fun nameOf(operator: String?): String? = operator?.let { op -> Operators.list().firstOrNull { it.id == op }?.name }
+
+    /** Is a sender the operator whose chat s is? Its agent isn't told so: it's who it works for. */
+    private fun owns(s: PhoneSession, sender: JSONObject): Boolean = sender.optString("kind") == "operator" &&
+        sender.str("operator") == (s.meta.str("operator") ?: Operators.id.takeIf { s.meta.optJSONObject("started_by") == null })
 
     /** (lock held) A turn begun: the messages kept in its transcript, and its agent run on a thread of its own. */
     private fun begin(s: PhoneSession, messages: List<Pair<JSONObject, String>>) {
@@ -795,6 +902,7 @@ object PhoneHost {
         save(s)
         s.busy = true
         s.cancel = false
+        s.turnOf = senders(s)?.optJSONObject(messages.first().second)?.str("operator") ?: s.meta.str("operator") ?: Operators.id
         changed()
         kotlin.concurrent.thread(name = "agent-${s.id.take(8)}", isDaemon = true) { PhoneAgent.turn(s) }
     }
@@ -825,7 +933,7 @@ object PhoneHost {
 
     /** s's queue as it is now, told every head attached that may write it, but by. */
     private fun tellQueue(s: PhoneSession, by: Head?) {
-        val (q, to) = synchronized(lock) { queueOf(s) to s.viewers.filter { it !== by && PhoneAccess.allowed(it, "manage_write", s.meta) } }
+        val (q, to) = synchronized(lock) { queueOf(s) to s.viewers.filter { it !== by && PhoneAccess.chat(it, s.meta) == ShareLevel.WRITE } }
         val told = JSONObject().put("op", Op.QUEUE_CHANGED).put("session", s.id).put("queue", q)
         for (h in to) h.send(told)
     }
@@ -861,7 +969,7 @@ object PhoneHost {
             if (repeated(s, uuid)) continue
             val sender = run[0].optJSONObject("sender")
             if (sender != null) {
-                message = JSONObject(message.toString()).put("content", saidBy(sender, message.opt("content")))
+                if (!owns(s, sender)) message = JSONObject(message.toString()).put("content", saidBy(s, sender, message.opt("content")))
                 stamp(s, uuid, sender)
             }
             if (s.busy) { // (the first of them begun a turn: the rest taken into it, or after it)
@@ -1031,11 +1139,12 @@ object PhoneHost {
             }
             if (!s.busy && !s.deleted && sessions[s.id] === s) sendQueue(s) // (what was queued at it: sent now)
             if (s.deleted) emptyList() else heads.filter { it.subscribed && (it.archived || !s.meta.optBoolean("archived")) &&
-                PhoneAccess.allowed(it, "manage_read", s.meta) } // (told only those it's listed to)
+                PhoneAccess.chat(it, s.meta) != null } // (told only those it's listed to)
         }
+        val turnOf = s.turnOf // (whose message began it: its tokens are theirs)
         if (!s.meta.optBoolean("ephemeral")) TelemetryStore.turn(s.id, ms / 1000.0,
             (s.meta.optJSONObject("infer")?.optString("model")?.ifEmpty { null }) ?: s.meta.optString("model").ifEmpty { null }, // (the id it ran on)
-            s.meta.optString("effort").ifEmpty { null }, tokens)
+            s.meta.optString("effort").ifEmpty { null }, tokens, turnOf, UUID.randomUUID().toString())
         val kept = synchronized(lock) { if (s.deleted) null else turnEnd(s) }
         val end = Msg.TurnEnded(session = s.id, uuid = kept?.uuid, size = kept?.size, result = result, isError = error,
             cost = 0, turns = turns, durationMs = ms).json()
@@ -1051,17 +1160,19 @@ object PhoneHost {
         val end = Msg.TurnEnd(uuid = UUID.randomUUID().toString(), size = transcript(s).let { if (it.exists()) it.length() else 0L })
         s.meta.put("ended", end.json())
         if ((s.meta.optJSONObject("seen")?.optLong("size") ?: 0) > (end.size?.toLong() ?: 0)) s.meta.remove("seen")
+        s.meta.optJSONObject("seens")?.let { o -> o.keys().asSequence().toList().forEach { k ->
+            if ((o.optJSONObject(k)?.optLong("size") ?: 0) > (end.size?.toLong() ?: 0)) o.remove(k) } }
         save(s)
         return end
     }
 
     /** (lock held) Its last turn's end seen, if it isn't yet: a head shows upto of its transcript, which reaches it, or
-     * (upto null) its user wrote in it. Whether that's news (kept: every head's told). */
-    private fun saw(s: PhoneSession, upto: Long?): Boolean {
+     * (upto null) its user wrote in it. Seen by head's operator (own). Whether that's news (kept: every head's told). */
+    private fun saw(s: PhoneSession, upto: Long?, head: Head?): Boolean {
         val ended = s.meta.optJSONObject("ended") ?: return false
-        if (s.meta.optJSONObject("seen")?.toString() == ended.toString()) return false
+        if (own(s, "seen", head)?.toString() == ended.toString()) return false
         if (upto != null && upto < ended.optLong("size")) return false
-        s.meta.put("seen", JSONObject(ended.toString()))
+        own(s, "seen", head, JSONObject(ended.toString()))
         save(s)
         return true
     }
@@ -1164,17 +1275,24 @@ object PhoneHost {
 
     // ---- what heads are told
 
+    /** What this phone is, as head's told it: one who may see nothing here, that it's there. */
+    private fun info(head: Head): JSONObject = info().apply {
+        if (!sees(head)) put("models", JSONArray()).put("front", JSONArray()).getJSONObject("mesh").put("operators", JSONArray())
+    }
+
     fun info(): JSONObject = JSONObject().put("id", id).put("name", name).put("group", name)
         .put("ops", JSONArray(OPS)).put("traces", true) // (a request's trace taken: the schema has it)
         .put("models", JSONArray(Inference.found().map { JSONObject().put("value", it.value).put("displayName", it.display) }))
         .put("host", name).put("home", if (::root.isInitialized) File(root, "agents").path else "")
         .put("pid", android.os.Process.myPid()).put("groups", JSONArray().put(name)).put("init", JSONObject.NULL)
         .put("commit", JSONObject.NULL).put("update", JSONObject.NULL).put("providers", JSONArray())
-        .put("phone", true).put("front", TelemetryStore.fronts())
+        .put("phone", true).put("front", TelemetryStore.fronts()).put("operator", Operators.id ?: JSONObject.NULL)
         .put("mesh", JSONObject().put("members", JSONArray()).put("links", JSONArray()).put("proxy", JSONObject.NULL)
-            .put("inactive", JSONArray()).put("found", JSONArray()).put("gone", JSONArray()))
+            .put("inactive", JSONArray()).put("found", JSONArray()).put("gone", JSONArray())
+            .put("operators", JSONArray(Operators.list().map { it.json() })))
 
-    fun listing(s: PhoneSession): JSONObject = synchronized(lock) {
+    /** An agent as it's listed, to head (null: this phone's own): what's its operator's own of it, and what it may do. */
+    fun listing(s: PhoneSession, head: Head? = null): JSONObject = synchronized(lock) {
         val f = transcript(s)
         val size = if (f.exists()) f.length() else 0L
         val bot = s.meta.optJSONObject("bot")
@@ -1193,7 +1311,11 @@ object PhoneHost {
             .put("spawned_by", s.meta.opt("spawned_by") ?: JSONObject.NULL).put("start_key", s.meta.opt("start_key") ?: JSONObject.NULL)
             .put("bot_of", if (bot == null) botOf(s) ?: JSONObject.NULL else JSONObject.NULL)
             .put("always_allow", JSONArray(s.alwaysAllow.sorted()))
-            .put("ended", s.meta.optJSONObject("ended") ?: JSONObject.NULL).put("seen", s.meta.optJSONObject("seen") ?: JSONObject.NULL)
+            .put("ended", s.meta.optJSONObject("ended") ?: JSONObject.NULL).put("seen", own(s, "seen", head) ?: JSONObject.NULL)
+            .put("operator", s.meta.str("operator") ?: JSONObject.NULL)
+            .put("shares", JSONArray(PhoneAccess.chatOf(s.meta).shares.orEmpty().map { it.json() }))
+            .put("can", (if (head == null) ShareLevel.WRITE else PhoneAccess.chat(head, s.meta) ?: ShareLevel.READ).wire)
+            .put("sandbox", Msg.SandboxState(on = false, why = Wording.Access.sandboxOff(host = name)).json())
             .put("held", JSONArray()).put("senders", s.meta.optInt("senders"))
             .put("asks", JSONArray(s.asks.entries.map { (rid, m) ->
                 val r = m.optJSONObject("request") ?: JSONObject()
@@ -1204,8 +1326,8 @@ object PhoneHost {
     /** Its agents a head's told of: those it may manage (PhoneAccess). */
     private fun listing(archived: Boolean, head: Head): JSONArray = synchronized(lock) {
         JSONArray(sessions.values.filter { (archived || !it.meta.optBoolean("archived")) && !it.meta.optBoolean("ephemeral") }
-            .filter { PhoneAccess.allowed(head, "manage_read", it.meta) }
-            .map { listing(it) }
+            .filter { PhoneAccess.chat(head, it.meta) != null }
+            .map { listing(it, head) }
             .sortedByDescending { it.optDouble("said") })
     }
 
@@ -1216,37 +1338,48 @@ object PhoneHost {
             dirty = true
         }
         work.schedule({
-            val (to, info) = synchronized(lock) {
+            val to = synchronized(lock) {
                 dirty = false
-                heads.filter { it.subscribed }.toList() to info()
+                heads.filter { it.subscribed }.toList()
             }
-            for (h in to) h.send(JSONObject().put("op", Op.SESSIONS).put("sessions", listing(h.archived, h)).put("server", info))
+            for (h in to) h.send(JSONObject().put("op", Op.SESSIONS).put("sessions", listing(h.archived, h)).put("server", info(h)))
             main.post { Mesh.tick.value++ }
         }, 80, TimeUnit.MILLISECONDS)
     }
 
     fun session(sid: String): PhoneSession? = synchronized(lock) { sessions[sid] }
 
-    /** access and access_set (PhoneAccess): its rules, a chat's own (session) too; read where access_read allows, set where access_write does. */
-    private fun access(head: Head, msg: JSONObject, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
-        val op = msg.optString("op")
-        val sid = msg.optString("session").takeIf { msg.has("session") && !msg.isNull("session") }
-        val s = sid?.let { session(it) }
-        if (sid != null && (s == null || !PhoneAccess.allowed(head, "manage_read", s.meta)))
-            return reply(Op.ERROR, arrayOf("error" to "no session $sid"))
-        if (op == Op.ACCESS_SET) {
-            val rule = msg.optJSONObject("rule")
-            val done = if (s != null) synchronized(lock) {
-                PhoneAccess.setOwn(s.meta, msg.optString("capability"), rule).also { if (it) save(s) }
-            } else PhoneAccess.set(msg.optString("capability"), rule)
-            if (!done) return reply(Op.ERROR, arrayOf("error" to Wording.Access.badRule))
-            changed()
+    /** access, access_set and access_explain (PhoneAccess): its levels, or a chat's shares. Read with Baude Read (a
+     * chat's: by those who may read it); a level set with Host Write, a chat's shares by whoever started it too. */
+    private fun access(head: Head, op: String, msg: JSONObject, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
+        val req = msg.opt("req") as? Number
+        val asked = if (op == Op.ACCESS_SET) Msg.AccessSet.from(msg) else null
+        val set = asked?.undo?.let { PhoneAccess.undoing(it) ?: return reply(Op.ERROR, arrayOf("error" to Wording.Access.badChange, "plain" to true)) } ?: asked
+        val explain = if (op == Op.ACCESS_EXPLAIN) Msg.AccessExplain.from(msg) else null
+        val sid = when {
+            set != null -> set.session
+            explain != null -> explain.session ?: explain.set?.session
+            else -> Msg.Access.from(msg).session
         }
-        val own = synchronized(lock) { PhoneAccess.ownJson(s?.meta) }
-        val extra = own?.let { o -> o.keys().asSequence().flatMap { k -> o.optJSONObject(k)?.optJSONArray("members")
-            ?.let { m -> (0 until m.length()).map { m.optString(it) } }.orEmpty() }.toList() }.orEmpty()
-        reply(op, arrayOf("state" to PhoneAccess.state(head, extra), "session" to (if (s != null) sid else null),
-            "chat" to own))
+        val s = sid?.let { session(it) }
+        if (sid != null && (s == null || PhoneAccess.chat(head, s.meta) == null)) return reply(Op.ERROR, arrayOf("error" to "no session $sid"))
+        if (s == null && PhoneAccess.level(head) < Level.BAUDE_READ) return head.send(PhoneAccess.refused(req, Level.BAUDE_READ))
+        if (explain != null) {
+            val said = synchronized(lock) { PhoneAccess.explain(explain, s?.meta) }.json()
+            return head.send(if (req != null) said.put("req", req) else said)
+        }
+        fun chat() = s?.let { synchronized(lock) { PhoneAccess.chatOf(it.meta) } }
+        if (set != null) {
+            if (PhoneAccess.level(head) < Level.HOST_WRITE && !(s != null && PhoneAccess.started(head, s.meta)))
+                return head.send(PhoneAccess.refused(req, Level.HOST_WRITE))
+            val change = synchronized(lock) { PhoneAccess.set(head, set, s?.meta, undoes = asked?.undo).also { if (it != null && s != null) save(s) } }
+                ?: return reply(Op.ERROR, arrayOf("error" to Wording.Access.badChange, "plain" to true))
+            expel()
+            changed()
+            return head.send(Msg.AccessSetReply(req = req, state = PhoneAccess.state(head), session = sid, chat = chat(), change = change).json())
+        }
+        head.send(Msg.AccessReply(req = req, state = PhoneAccess.state(head), session = sid, chat = chat(),
+            log = if (Msg.Access.from(msg).log == true) PhoneAccess.log(sid) else null).json())
     }
 
     private fun picture(s: PhoneSession) = File(root, "pictures/${s.id}")
@@ -1286,12 +1419,22 @@ object PhoneHost {
      * as names; null for the agent's user. */
     private fun sentBy(head: Head, asked: String?): JSONObject? {
         val asId = asked.orEmpty().takeIf(::isId)
-        val origin = head.origin ?: return asId?.let { chatSender(it) }
-        val said = head.sender ?: asId?.let { JSONObject().put("kind", "chat").put("session", it) } ?: return null
+        val origin = head.origin
+        if (origin == null) return asId?.let { chatSender(it) } ?: Operators.id?.let { op -> person(op, id, name) }
+        val op = Operators.of(origin)
         val name = PhoneLink.nameOf(origin)
-        return cleanSender(JSONObject(said.toString()).put("host", origin)
+        // (what a request says of who it's from is never taken: a chat's words are, as its machine signed them; a
+        // person's are their machine's operator's)
+        val said = head.sender?.takeIf { it.optString("kind") != "operator" } ?: asId?.let { JSONObject().put("kind", "chat").put("session", it) }
+            ?: return if (op != null) person(op, origin, name) else if (Operators.id == null) null
+                else cleanSender(JSONObject().put("kind", "host").put("name", name).put("host", origin))
+        return cleanSender(JSONObject(said.toString()).put("host", origin).put("operator", head.acting ?: op ?: JSONObject.NULL)
             .put("host_name", if (name == origin.take(8)) said.optString("host_name") else name))
     }
+
+    /** An operator as a message of theirs is from: op, at a machine. */
+    private fun person(op: String, host: String, hostName: String): JSONObject? = cleanSender(JSONObject().put("kind", "operator")
+        .put("operator", op).put("name", nameOf(op)).put("host", host).put("host_name", hostName))
 
     /** text given the agent sid as a message from sender, between its turns (one going: taken as it ends): the answer
      * of a chat it messaged without waiting (PhoneTools' notify). */
@@ -1305,10 +1448,11 @@ object PhoneHost {
         val s = session(sid) ?: return null
         val bot = s.meta.optJSONObject("bot")?.optString("name")
         return cleanSender(JSONObject().put("kind", if (bot != null) "bot" else "chat")
-            .put("name", bot ?: s.meta.opt("title")?.toString()).put("host", id).put("host_name", name).put("session", sid))
+            .put("name", bot ?: s.meta.opt("title")?.toString()).put("host", id).put("host_name", name).put("session", sid)
+            .put("operator", s.meta.str("operator") ?: Operators.id)) // (whom it acts for)
     }
 
-    /** wire.clean_sender: {kind, name, host, host_name, session}, words, cut short; null if it isn't one. */
+    /** wire.clean_sender: {kind, name, host, host_name, session, operator}, words, cut short; null if it isn't one. */
     fun cleanSender(o: JSONObject?): JSONObject? {
         o ?: return null
         val out = JSONObject()
@@ -1316,7 +1460,8 @@ object PhoneHost {
             val v = if (o.isNull(k)) "" else o.optString(k)
             if (v.isNotBlank()) out.put(k, v.trim().split(Regex("\\s+")).joinToString(" ").take(120))
         }
-        return out.put("kind", o.optString("kind").takeIf { it in setOf("bot", "chat", "subagent", "host") } ?: "host")
+        o.str("operator")?.takeIf(::isId)?.let { out.put("operator", it) }
+        return out.put("kind", o.optString("kind").takeIf { it in setOf("bot", "chat", "subagent", "host", "operator") } ?: "host")
     }
 
     /** wire.sender_name: who a sender is, as a message from it's headed. */
@@ -1333,12 +1478,16 @@ object PhoneHost {
     }
 
     /** wire.said_by: a message's content as from sender, for its agent: a tag at its head says so. (Heads draw who
-     * it's from from the store, never from this.) */
-    private fun saidBy(sender: JSONObject, content: Any?): Any {
+     * it's from from the store, never from this.) Another operator's, in s, says what they are here, and whose it is. */
+    private fun saidBy(s: PhoneSession, sender: JSONObject, content: Any?): Any {
         fun esc(v: String, quote: Boolean) = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .let { if (quote) it.replace("\"", "&quot;").replace("'", "&#x27;") else it }
         val attrs = sender.keys().asSequence().joinToString("") { k -> " $k=\"${esc(sender.optString(k), true)}\"" }
-        val head = "<baude-sender$attrs>A message from ${esc(senderName(sender), false)}, not from your user</baude-sender>\n\n"
+        val op = sender.str("operator")?.takeIf { sender.optString("kind") == "operator" }
+        val says = if (op == null) "A message from ${senderName(sender)}, not from your user"
+            else Wording.Operators.speaks(name = sender.optString("name"), level = PhoneAccess.levelOf(op).said,
+                owner = nameOf(s.meta.str("operator") ?: Operators.id) ?: name)
+        val head = "<baude-sender$attrs>${esc(says, false)}</baude-sender>\n\n"
         if (content is String) return head + content
         val blocks = (content as? JSONArray)?.let { JSONArray(it.toString()) } ?: JSONArray()
         val at = (0 until blocks.length()).firstOrNull { blocks.optJSONObject(it)?.optString("type") == "text" }

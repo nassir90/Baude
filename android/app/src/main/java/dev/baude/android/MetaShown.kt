@@ -151,136 +151,106 @@ object MetaSet {
                     HomePrefs.save()
                 }
             }),
-    ).apply { for (rule in PhoneAccess.RULES) put("access_$rule", MetaAccess.setting(rule)) }
+        "access" to MetaAccess.setting(),
+    )
 }
 
-/** Meta's access_<rule> settings (each of PhoneAccess.RULES, a split capability's read and
- * write each a setting): the rules of every host the phone reaches that has them, as each last said them (asked again
- * as they're read, the answers there for the next read), said "<host>: <rule>; ..." and shown as a row for each host,
- * titled "<host> / <capability>" (its capability's: both rules of a split one). Meta may set a rule itself
- * only to a narrower one ("<host>: <who>[: names]", or "<who>" for the host Meta runs on); a wider one is the user's,
- * on its row. Nothing here waits for a host: each is asked, and its answer kept, off the main thread. */
+/** Meta's access setting: who may do what on every host the phone reaches, as each last said it (asked again as it's
+ * read, the answers there for the next read): "<host>: Ada owner, Sam baude_write; ...". Meta may lower somebody's level
+ * itself ("[<host>:] <who> <level>", the host Meta runs on where it names none); only the user raises one, on the
+ * host's rows. Nothing here waits for a host: each is asked, and its answer kept, off the main thread. */
 object MetaAccess {
-    private val states = androidx.compose.runtime.mutableStateMapOf<String, JSONObject>() // (a host's id: its AccessState)
-    private val ORDER = listOf("nobody", "chosen", "everybody")
+    private val states = androidx.compose.runtime.mutableStateMapOf<String, Msg.AccessState>() // (a connection's id)
+
+    /** Somebody with a level on a host. */
+    private class Has(val who: String, val name: String, val level: Level, val owner: Boolean) {
+        val said get() = "$name ${if (owner) OWNER else level.wire}"
+    }
+    private const val OWNER = "owner"
 
     private fun hosts(): List<Pair<String, String>> = Mesh.reached(Op.ACCESS)
 
-    private fun ask(h: String) = Mesh.ask(h, Msg.Access().json()) { r -> r.optJSONObject("state")?.let { states[h] = it } }
+    private fun ask(h: String) = Mesh.ask(h, Msg.Access().json()) { r -> Msg.AccessReply.from(r).state?.let { states[h] = it } }
 
-    private fun ids(rule: JSONObject?) = rule?.optJSONArray("members")?.let { m -> (0 until m.length()).map { m.optString(it) } }.orEmpty()
-
-    private fun names(st: JSONObject) = st.optJSONArray("members")?.let { m ->
-        (0 until m.length()).associate { m.getJSONObject(it).let { x -> x.optString("id") to x.optString("name") } } }.orEmpty()
-
-    private fun ruleSaid(st: JSONObject?, cap: String): String {
-        val rule = st?.optJSONObject("rules")?.optJSONObject(cap) ?: return "unknown"
-        if (rule.optString("who") != "chosen") return rule.optString("who")
-        val named = names(st)
-        return "chosen: " + ids(rule).joinToString(", ") { named[it] ?: it.take(8) }
+    private fun everyone(h: String): List<Has>? = states[h]?.let { st ->
+        val m = AccessModel(h).apply { state = st }
+        listOfNotNull(m.owner?.let { Has(it.who, it.person!!.name, Level.HOST_WRITE, true) }) +
+            (m.operators + m.machines.filter { it.level != null }).map { e -> Has(e.who, e.person?.name ?: e.name, Level.of(e.level) ?: Level.NONE, false) }
     }
 
-    private fun said(cap: String): String {
+    private fun said(of: (String) -> List<Has>?): String = hosts().joinToString("; ") { (h, label) ->
+        "$label: ${of(h)?.joinToString(", ") { it.said } ?: "unknown"}" }.ifEmpty { "unknown" }
+
+    private fun bad(why: String): Nothing = throw IllegalArgumentException("$NAME: $why")
+
+    /** value read: each level it names, by the host's connection and who (one's owner, and an unknown, left as they are). */
+    private fun parse(value: Any?): List<Triple<String, Has, Level>> {
         val hs = hosts()
-        for ((h, _) in hs) ask(h)
-        return hs.joinToString("; ") { (h, label) -> "$label: ${ruleSaid(states[h], cap)}" }.ifEmpty { "unknown" }
-    }
-
-    /** Is rule no wider than was: everybody, then chosen (fewer members, narrower), then nobody? */
-    private fun narrower(was: JSONObject?, rule: JSONObject): Boolean {
-        val a = ORDER.indexOf(was?.optString("who") ?: "everybody")
-        val b = ORDER.indexOf(rule.optString("who"))
-        if (b == 1 && a == 1) return ids(was).containsAll(ids(rule))
-        return b < a || b == a || b == 1 && ids(rule).isEmpty()
-    }
-
-    /** value read: each host's rule it names, by the host's id (unknown: left as it is). */
-    private fun parse(cap: String, value: Any?): Map<String, JSONObject> {
-        val out = LinkedHashMap<String, JSONObject>()
-        val hs = hosts()
-        for (part in value?.toString().orEmpty().split(";").map { it.trim() }.filter { it.isNotEmpty() }) {
-            val t = part.split(":", limit = 3).map { it.trim() }
-            val (h, rest) = if (t[0].lowercase() in PhoneAccess.WHO + "unknown") (metaHost()
-                ?: throw IllegalArgumentException("access_$cap: Meta's host isn't connected")) to t
-            else (hs.firstOrNull { it.second.equals(t[0], true) || it.first == t[0] }?.first
-                ?: throw IllegalArgumentException("access_$cap: no host '${t[0]}': ${hs.joinToString(", ") { it.second }}")) to t.drop(1)
-            val who = rest.getOrNull(0)?.lowercase() ?: throw IllegalArgumentException("access_$cap: <host>: everybody|nobody|chosen[: names]")
-            if (who == "unknown") continue
-            if (who !in PhoneAccess.WHO) throw IllegalArgumentException("access_$cap is everybody, nobody or chosen: <names>")
-            val st = states[h] ?: throw IllegalArgumentException("access_$cap: that host's rules aren't known yet; ask again")
-            val named = names(st)
-            val members = if (who != "chosen") null else rest.getOrNull(1).orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                .map { n -> named.entries.firstOrNull { it.value.equals(n, true) || it.key == n }?.key
-                    ?: throw IllegalArgumentException("access_$cap: no member '$n' on that host: ${named.values.joinToString(", ")}") }
-            out[h] = Msg.AccessRule(who = who, members = members).json()
-        }
-        return out
-    }
-
-    /** value as it'd be with what's given set: each host's rule, only narrower ones. */
-    private fun coerce(cap: String, value: Any?): String {
-        val given = parse(cap, value)
-        for ((h, rule) in given) if (!narrower(states[h]?.optJSONObject("rules")?.optJSONObject(cap), rule))
-            throw IllegalArgumentException("only narrower: show its row for the user to widen")
-        return hosts().joinToString("; ") { (h, label) ->
-            val st = states[h]
-            "$label: " + (given[h]?.let { r -> ruleSaid(st?.let { JSONObject(it.toString()).put("rules", JSONObject().put(cap, r)) }, cap) }
-                ?: ruleSaid(st, cap))
-        }
-    }
-
-    private fun send(h: String, cap: String, rule: JSONObject?) =
-        Mesh.ask(h, Msg.AccessSet(capability = cap, rule = null).json().put("rule", rule)) { r ->
-            if (r.optString("op") == Op.ERROR) toast(Wording.Access.failed(why = Msg.Error.from(r).said.orEmpty()))
-            r.optJSONObject("state")?.let { states[h] = it }
-        }
-
-    fun setting(cap: String) = MetaSetting("access_$cap", {
-        Wording.Access.setting(host = hosts().joinToString(", ") { it.second }.ifEmpty { Wording.NewSession.host },
-            capability = PhoneAccess.named(cap))
-    }, { said(cap) }, { "<host>: everybody|nobody|chosen: <names>; ..." }, { v -> coerce(cap, v) },
-        { v ->
-            for ((h, rule) in parse(cap, v)) {
-                val was = states[h]?.optJSONObject("rules")?.optJSONObject(cap)
-                if (!narrower(was, rule)) throw IllegalArgumentException("only narrower: show its row for the user to widen")
-                if (was?.toString() != rule.toString()) send(h, cap, rule)
-            }
-        },
-        "who in the mesh may use it, on each host; Meta may narrow a rule, the user widens one on its row",
-        row = { _, _ -> Rows(cap, null) }, changed = { v -> changed(cap, v) }, hostRows = { only -> Rows(cap, only) })
-
-    /** The hosts whose rule value changes (all it names, where it changes none, unknown ones too). */
-    private fun changed(cap: String, value: Any?): List<String> {
-        val given = parse(cap, value)
-        return given.filter { (h, rule) -> states[h]?.optJSONObject("rules")?.optJSONObject(cap)?.toString() != rule.toString() }
-            .keys.toList().ifEmpty { given.keys.toList() }.ifEmpty { named(value) }
-    }
-
-    /** The hosts value names, by id, whatever their parts say (one with no host: Meta's own). */
-    private fun named(value: Any?): List<String> {
-        val hs = hosts()
-        return value?.toString().orEmpty().split(";").map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { part ->
-            val first = part.split(":", limit = 2)[0].trim()
-            if (first.lowercase() in PhoneAccess.WHO + "unknown") metaHost()
-            else hs.firstOrNull { it.second.equals(first, true) || it.first == first }?.first
-        }.distinct()
-    }
-
-    /** A row for each host (only: those hosts'), titled "<host> / <capability>". */
-    @Composable
-    private fun Rows(cap: String, only: List<String>?) {
-        Column {
-            for ((h, _) in hosts()) {
-                if (only != null && h !in only) continue
-                androidx.compose.runtime.LaunchedEffect(h, cap) { ask(h) }
-                val st = states[h] ?: continue
-                val whole = PhoneAccess.capability(cap)
-                AccessRule(whole, null, st,
-                    title = Wording.Access.setting(host = st.optString("host"), capability = PhoneAccess.named(whole))) { name, rule ->
-                    send(h, name, rule)
+        return value?.toString().orEmpty().split(";").map { it.trim() }.filter { it.isNotEmpty() }.flatMap { part ->
+            val (h, rest) = hostOf(part, hs)
+            if (rest == "unknown") return@flatMap emptyList()
+            val all = everyone(h) ?: bad("that host's levels aren't known yet; ask again")
+            rest.split(",").map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { one ->
+                val who = one.substringBeforeLast(" ", "").trim()
+                val word = one.substringAfterLast(" ").lowercase()
+                val level = Level.of(word) ?: if (word == OWNER) null else bad("[<host>:] <who> <level>, the level one of ${Level.entries.joinToString(", ") { it.wire }}")
+                val found = all.filter { it.name.equals(who, true) || it.who == who }
+                when {
+                    found.size > 1 -> bad("more than one is called '$who': name it as one of ${found.joinToString(", ") { it.who }}")
+                    found.isEmpty() -> bad("nobody '$who' has a level there: ${all.joinToString(", ") { it.name }}")
+                    level == null || found[0].owner && level == Level.HOST_WRITE -> null
+                    found[0].owner -> bad("${found[0].name} owns the host: their level can't be changed")
+                    else -> Triple(h, found[0], level)
                 }
             }
         }
+    }
+
+    /** A part's host, and the rest of it: the one it names before its colon (its longest name that's one), else Meta's. */
+    private fun hostOf(part: String, hs: List<Pair<String, String>>): Pair<String, String> {
+        val named = hs.flatMap { (h, label) -> listOf(h to label, h to h) }.filter { (_, n) -> part.startsWith("$n:", true) }
+        val longest = named.maxOfOrNull { it.second.length }
+        val best = named.filter { it.second.length == longest }.map { it.first }.distinct()
+        if (best.size > 1) bad("more than one host is called that")
+        if (best.size == 1) return best[0] to part.drop(longest!! + 1).trim()
+        if (":" in part.replace(Regex("(operator|machine):"), "")) bad("no host '${part.substringBefore(":").trim()}': ${hs.joinToString(", ") { it.second }}")
+        return (metaHost() ?: bad("Meta's host isn't connected")) to part
+    }
+
+    /** Each level given that's lower than what's there; a higher one is the user's. */
+    private fun lowered(value: Any?): List<Triple<String, Has, Level>> = parse(value).onEach { (_, has, level) ->
+        if (level > has.level) bad("only the user raises a level: show setting:$NAME for them to")
+    }.filter { (_, has, level) -> level < has.level }
+
+    /** value as it'd be with what's given set. */
+    private fun coerce(value: Any?): String {
+        val given = lowered(value)
+        return said { h -> everyone(h)?.map { x -> given.firstOrNull { it.first == h && it.second.who == x.who }
+            ?.let { Has(x.who, x.name, it.third, false) } ?: x } }
+    }
+
+    private const val NAME = "access"
+
+    fun setting() = MetaSetting(NAME, { Wording.Access.title }, { for ((h, _) in hosts()) ask(h); said(::everyone) },
+        { "[<host>:] <who> <level>: ${Level.entries.joinToString("; ") { "${it.wire}, ${it.means}" }}" }, ::coerce,
+        { v -> for ((h, has, level) in lowered(v)) Mesh.ask(h, Msg.AccessSet(who = has.who, level = level.wire).json()) { r ->
+            if (r.optString("op") == Op.ERROR) toast(Wording.Access.failed(why = Msg.Error.from(r).said.orEmpty()))
+            else Msg.AccessSetReply.from(r).state?.let { states[h] = it }
+        } },
+        "who may do what on each host, each level with all of those before it; Meta may lower one, the user raises one on its row",
+        row = { _, _ -> Rows(null) }, changed = ::changed, hostRows = { only -> Rows(only) })
+
+    /** The hosts whose levels value changes (all it names, where it changes none). */
+    private fun changed(value: Any?): List<String> = lowered(value).map { it.first }.distinct().ifEmpty {
+        val hs = hosts()
+        value?.toString().orEmpty().split(";").map { it.trim() }.filter { it.isNotEmpty() }
+            .mapNotNull { try { hostOf(it, hs).first } catch (_: IllegalArgumentException) { null } }.distinct()
+    }
+
+    /** Each host's levels (only: those hosts'), as its Access page has them. */
+    @Composable
+    private fun Rows(only: List<String>?) {
+        Column { for ((h, _) in hosts()) if (only == null || h in only) androidx.compose.runtime.key(h) { HostAccess(h, named = true, brief = true) } }
     }
 }
 

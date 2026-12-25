@@ -116,11 +116,12 @@ class WireLine(input: InputStream, private val output: OutputStream, private val
 /** This phone in the mesh, as a member: a link made from here to a host of yours that's up, as a host process makes
  * one (hello, then join {host} on another CONNECT over that host's ssh), one to each mesh the
  * phone reaches (a host of yours whose machine isn't reached through a link already). Its record (who it is, and the
- * hosts it's linked to) is told the mesh, and the records each link brings are passed on to the others, so meshes the
- * phone links to become one, as a host process that links to two joins them. Each tunnel the mesh opens to it is
+ * hosts it's linked to) is told the mesh, and the records each link brings are passed on to the others, so one
+ * operator's meshes the phone links to become one, as a host process that links to two joins them; never two people's
+ * (bridges). Each tunnel the mesh opens to it is
  * served by PhoneHost as a host process serves one (open, then data both ways, till close); one to another member is
- * passed on, to the link whose side of the mesh reaches that member (route). So every member, and Baude through any
- * of them, reaches the phone's agents, though the phone has no way in of its own. Its record says it isn't to be dialled (dial false:
+ * passed on, to the link whose side of the mesh reaches that member (route), under the same rule. So every member it's
+ * linked to reaches the phone's agents, though the phone has no way in of its own. Its record says it isn't to be dialled (dial false:
  * there's no sshd on a phone). Its key (Ed25519.kt, phone/mesh-key) is in its hello and record and signs the tunnels it
  * opens; the members' keys are pinned as they're first heard of (phone/mesh-pins.json: by joined, else by a record), and
  * a tunnel opened to the phone is served as from the member that signed it (opener). */
@@ -177,16 +178,58 @@ object PhoneLink {
         return true
     }
 
-    /** An open's signed and sig from here to member to (sender: open's). */
+    /** The members with a key pinned here, by their ids. */
+    fun pinned(): Set<String> = synchronized(pins) { pins.keys.toSet() }
+
+    /** (a member's record or hello) Its key pinned, then its operator's card learnt with it: false if its key isn't the
+     * one pinned (nothing it says is taken). A pinned one that leaves its key out isn't it either. */
+    private fun met(member: String, key: String?, card: Msg.OperatorCard?): Boolean {
+        if (!isKey(key) && synchronized(pins) { member in pins } || !pin(member, key)) return false
+        if (Operators.learn(member, synchronized(pins) { pins[member] }, card)) main.post { retell() }
+        return true
+    }
+
+    /** May what one member says be passed to another through this phone? Its operator's own machines are joined; with
+     * no operator of its own, those of one operator, or of none, as before there were any. Somebody else's mesh is
+     * never joined to it. */
+    private fun bridges(a: String, b: String): Boolean {
+        val mine = Operators.id
+        val of = Operators.of(a)
+        return of == Operators.of(b) && (mine == null || of == mine)
+    }
+
+    /** (who somebody acts for learnt, or this phone claimed) Its record anew, and each link told the records it may
+     * have now. */
+    private fun retell() {
+        publish()
+        for (l in links.values) {
+            val peer = l.peer ?: continue
+            val some = records.values.filter { it.second !== l && bridges(it.first.id!!, peer) }.map { it.first }
+            if (some.isNotEmpty()) l.wire.send(Msg.MeshFrame(records = some).json())
+        }
+    }
+
+    /** This phone acts for another operator (Operators.claim): the mesh told, on the main thread. */
+    fun claimed() = main.post { retell() }
+
+    /** An open's signed and sig from here to member to (sender: open's). Who this phone acts for is in it, signed. */
     private fun seal(to: String, sender: JSONObject?): Pair<String, String> {
         val nonce = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val signed = JSONObject().put("to", to).put("from", PhoneHost.id).put("time", System.currentTimeMillis() / 1000)
-            .put("nonce", nonce).apply { if (sender != null) put("sender", sender) }.toString()
-        return signed to java.util.Base64.getEncoder().encodeToString(Ed25519.sign(secret, signed.toByteArray(Charsets.UTF_8)))
+            .put("nonce", nonce).apply {
+                if (sender != null) put("sender", sender)
+                Operators.card?.let { put("card", it.json()) }
+            }.toString()
+        return signed to signed(signed)
     }
 
-    /** Who an open to here is from: (member, verified, sender), or null to close it. */
-    private class Opener(val member: String, val verified: Boolean, val sender: JSONObject?)
+    /** A text's signature by this phone's own key, base64. */
+    fun signed(text: String): String = java.util.Base64.getEncoder().encodeToString(Ed25519.sign(secret, text.toByteArray(Charsets.UTF_8)))
+
+    /** Who an open to here is from, or null to close it: the member, its sender, and, where a chat there acts for
+     * another operator than its machine's, them (acting), and the most that chat may do. One not signed, or by a member
+     * whose key isn't known here, isn't verified: it's nobody, and allowed nothing (PhoneAccess). */
+    private class Opener(val member: String, val verified: Boolean, val sender: JSONObject?, val acting: String? = null, val most: Level? = null)
 
     private fun opener(f: JSONObject): Opener? {
         val origin = (f.opt("from") as? String)?.takeIf(::isId) ?: return null
@@ -211,7 +254,11 @@ object PhoneLink {
             nonces.entries.removeAll { now - it.value > WireConstants.SIGNED_S }
             nonces[nonce] = now
         }
-        return Opener(origin, true, body.optJSONObject("sender")?.let { PhoneHost.cleanSender(it) })
+        if (Operators.learn(origin, key, body.optJSONObject("card")?.let { Msg.OperatorCard.from(it) })) main.post { retell() }
+        // (said, but not as it's known here: it may do nothing, not everything)
+        val acting = if (body.isNull("acting")) null else body.optString("acting").takeIf(::isId) ?: return null
+        val most = if (body.isNull("most")) null else Level.of(body.optString("most")) ?: return null
+        return Opener(origin, true, body.optJSONObject("sender")?.let { PhoneHost.cleanSender(it) }, acting, most)
     }
 
     /** A link: its channel, the host it joined (peer), and its tunnels by number: those the far end opened (ins: t)
@@ -233,7 +280,7 @@ object PhoneLink {
     }
 
     private class Tunnel(val link: Link, val t: Int, override val origin: String?, override val sender: JSONObject?,
-                         override val verified: Boolean) : Head(), End {
+                         override val verified: Boolean, override val acting: String? = null, override val most: Level? = null) : Head(), End {
         override fun send(msg: JSONObject) {
             checked(msg, answer = true)?.let { link.wire.send(Msg.Data(r = t, msg = it).json()) }
         }
@@ -443,12 +490,12 @@ object PhoneLink {
     }
 
     private fun hello() = Msg.HostHello(id = PhoneHost.id, name = PhoneHost.name, group = PhoneHost.name,
-        host = PhoneHost.name, dial = false, key = key)
+        host = PhoneHost.name, dial = false, key = key, operator = Operators.card)
 
     /** Its record, as the mesh has a member's: who it is, its providers (none: it serves no models), the code it
      * runs (the app's: no apps connect to it), its links. */
     private fun record() = Msg.Record(id = PhoneHost.id, seq = seq, info = Msg.MemberInfo(id = PhoneHost.id,
-        name = PhoneHost.name, group = PhoneHost.name, host = PhoneHost.name, dial = false, key = key, providers = emptyList(),
+        name = PhoneHost.name, group = PhoneHost.name, host = PhoneHost.name, dial = false, key = key, operator = Operators.card, providers = emptyList(),
         commit = BuildConfig.COMMIT.ifEmpty { null }, made = BuildConfig.MADE.takeIf { it > 0 }, heads = emptyList()),
         links = links.values.mapNotNull { it.peer }.distinct().sorted())
 
@@ -488,6 +535,8 @@ object PhoneLink {
             group = text("group", 64).orEmpty(), host = text("host", 255).orEmpty(), version = (i.version.whole() ?: 0L),
             bonjour = text("bonjour", 255), dial = if (raw.opt("dial") == false) false else null,
             key = raw.opt("key")?.takeIf(::isKey) as String?,
+            // (its operator's card, passed on word for word: signed, so only one that checks)
+            operator = raw.optJSONObject("operator")?.let { Card.of(Msg.OperatorCard.from(it))?.wire },
             // (passed on as given: where other members link to it straight)
             addresses = raw.optJSONArray("addresses")?.let { a -> (0 until minOf(a.length(), 4)).mapNotNull { (a.opt(it) as? String)?.take(64) } },
             providers = providers,
@@ -530,13 +579,14 @@ object PhoneLink {
                 Op.JOINED -> {
                     val host = Msg.Joined.from(f).host
                     val peer = host?.id?.takeIf(::isId) ?: throw Exception(Wording.HostStatus.noId)
-                    if (!pin(peer, host.key)) throw Exception(Wording.HostStatus.anotherKey(host = host.name ?: peer.take(8)))
+                    if (!met(peer, host.key, host.operator)) throw Exception(Wording.HostStatus.anotherKey(host = host.name ?: peer.take(8)))
                     link.peer = peer
                     link.joinedAt = SystemClock.elapsedRealtime()
                     LinkLog.up(link.conn.id, link.conn.host?.label, "mesh", link.joinedAt - (downAt[link.conn.id] ?: link.joinedAt),
                         (fails[link.conn.id] ?: 0) + 1)
                     publish()
-                    val known = records.values.map { it.first } // (what the other links reach: this one told)
+                    val known = records.values.map { it.first }.filter { bridges(it.id!!, peer) } // (what the other
+                    // links reach: this one told, but another operator's)
                     if (known.isNotEmpty()) wire.send(Msg.MeshFrame(records = known).json())
                     shown()
                 }
@@ -577,6 +627,7 @@ object PhoneLink {
                         }
                         continue
                     }
+                    if (!met(id, r.info?.key, r.info?.operator)) continue // (another's key: not that member's word)
                     val have = records[id]
                     if (have == null || at > have.first.seq!!.toLong()) {
                         records[id] = r to (have?.second?.takeIf { links.containsValue(it) } ?: link) // (the link it
@@ -584,10 +635,10 @@ object PhoneLink {
                         new.add(r)
                     }
                 }
-                for (r in new) if (synchronized(pins) { r.id !in pins }) pin(r.id!!, r.info?.key) // (a key as its record
-                // first says it, if neither it nor a link's said one)
-                if (new.isNotEmpty()) for (l in links.values) if (l !== link && l.peer != null) // (passed on: not back)
-                    l.wire.send(Msg.MeshFrame(records = new).json())
+                for (l in links.values) if (l !== link) l.peer?.let { peer -> // (passed on: not back, nor to another
+                    val some = new.filter { bridges(it.id!!, peer) }          // operator's mesh)
+                    if (some.isNotEmpty()) l.wire.send(Msg.MeshFrame(records = some).json())
+                }
                 if (!link.told) { // (what this host reaches known now: another mesh's host linked to, if there's one)
                     link.told = true
                     main.post { look() }
@@ -605,11 +656,13 @@ object PhoneLink {
                         link.wire.send(Msg.Close(r = t, error = Wording.HostStatus.unsigned).json())
                         return
                     }
-                    link.ins[t] = Tunnel(link, t, said.member, said.sender, said.verified)
+                    link.ins[t] = Tunnel(link, t, said.member, said.sender, said.verified, said.acting, said.most)
                     link.wire.send(Msg.Opened(r = t).json())
                     return
                 }
-                val ahead = route(to)?.takeIf { it !== link }
+                val from = o.from?.takeIf(::isId)
+                val ahead = route(to)?.takeIf { it !== link && link.peer?.let { p -> bridges(p, to) } == true &&
+                    (from == null || bridges(from, to)) } // (none carried between two people's machines)
                 val ttl = o.ttl?.toInt() ?: 0
                 if (ahead == null || ttl <= 1) {
                     link.wire.send(Msg.Close(r = t, error = Wording.HostStatus.noWay(host = PhoneHost.name, to = nameOf(to))).json())
@@ -618,7 +671,7 @@ object PhoneLink {
                 val n = ahead.next.getAndIncrement()
                 link.ins[t] = Passed(ahead, true, n)
                 ahead.outs[n] = Passed(link, false, t)
-                ahead.wire.send(Msg.Open(t = n, to = to, ttl = ttl - 1, from = o.from?.takeIf(::isId),
+                ahead.wire.send(Msg.Open(t = n, to = to, ttl = ttl - 1, from = from,
                     sender = sender?.let { Msg.Sender.from(it) }, signed = o.signed, sig = o.sig).json())
             }
             Op.OPENED -> link.outs[Msg.Opened.from(f).r?.toInt() ?: -1]?.opened()

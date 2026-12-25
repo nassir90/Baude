@@ -54,6 +54,9 @@ private fun update(m: Machine, waiting: (String) -> Unit) {
 /** Can a machine be updated from here: behind, reached, a host (not a phone)? */
 private fun updatable(m: Machine) = behind(m) && m.conn != null && m.down == null && !m.phone
 
+/** Is a machine yours (Update All's): your operator's, or nobody's said whose any is? */
+private fun yours(m: Machine): Boolean = Operators.me()?.let { me -> m.conn?.let(Operators::ofHost).let { it == null || it == me } } ?: true
+
 /** Can a machine's restart be asked of and for from here: reached, a host (not a phone)? */
 private fun restartable(m: Machine) = m.conn != null && m.down == null && !m.phone && Mesh.conn(m.conn)?.state == "up"
 
@@ -153,8 +156,8 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
     }
     Column(Modifier.fillMaxSize().background(c.frame)) {
         Bar(Wording.MeshVersions.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
-            end = { if (machines.any(::updatable)) Button(Wording.MeshVersions.updateAll, suggested = true) {
-                machines.filter(::updatable).forEach { update(it) { host -> if (host !in blockers) blockers.add(host) } } } })
+            end = { if (machines.any { updatable(it) && yours(it) }) Button(Wording.MeshVersions.updateAll, suggested = true) {
+                machines.filter { updatable(it) && yours(it) }.forEach { update(it) { host -> if (host !in blockers) blockers.add(host) } } } })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             for (m in machines) Column(Modifier.alpha(if (m.down != null) 0.55f else 1f)) { // (greyed, as the picker has it)
                 Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {

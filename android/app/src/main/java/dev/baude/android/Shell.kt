@@ -275,6 +275,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         Bar(name, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
             lead = if (bot != null) ({ Avatar(name, contact?.let { Mesh.pictures[it.pictureKey] }, size = Tokens.Gap.avatar) }) else null,
             end = {
+                PresenceFaces(at, sid, 22.dp.icon, Modifier.padding(end = 4.dp))
                 if (wide) when (if (split) "chat" else shown) {
                     "chat" -> chatControls(true)
                     "meta" -> MetaControls(inBar = true)
@@ -282,7 +283,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 if (bot != null) PhoneBrowserButton(at, sid, name) // (Phone Use: a Bot's browser on this phone)
                 if (wide) IconButton(Adwaita.SidebarShowRight, Wording.SidePanel.toggleTip,
                     background = if (split) c.fg.copy(alpha = 0.10f) else null, onClick = toggle)
-                ChatMenu(at, sid, feedback, screen, writes = chat.chrome.writes.value,
+                ChatMenu(at, sid, feedback, screen, writes = Levels.writes(chat),
                     tool = { s, h -> if (h == at) screen(s) else tool(s, h) })
             })
         if (inPane && !wide && shown == "chat") chatControls(false) // (its model row only while its chat's shown: not over its browser)

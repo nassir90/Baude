@@ -1,0 +1,10 @@
+{
+ "id": "718-page-changed-while-typing",
+ "rows": [
+  "B-105"
+ ],
+ "feature": "A page of notes changed by somebody else while it's being typed in",
+ "check": "Given a page open and being typed in, when somebody else changes other lines of it on its host (another device, a Bot, Meta), then their lines appear in it while it keeps the focus, the caret and a selection stay on their words, what's typed next is saved beside theirs, and Undo takes back only what was typed here. It's the same when a key's typed at the very moment their change comes in, and for this computer's own notebooks. Given an input method composing a word, then their change goes in once the word's done. Given both changed the same line of a page whose host refuses that (a Bot's docs, Shared), when the page is opened, then the lines both changed on their own are together already, the host's version of that line is shown under the one written here as a change to accept or reject, and nothing more of the page is sent till each is decided: accepted, the host's line is kept; rejected, the one written here is. It's still there to decide after a restart, and follows the host if the line's changed there again.",
+ "gpui": "RECORD_ACT=typed-over:MODE (lines, at-once, here, same, same-accept, same-reject); rust/record/tests/typed-over.sh BIN",
+ "tests": "whats_typed_before_the_hosts_page_is_shown_goes_with_the_base_it_was_typed_on a_page_changed_on_the_same_line_waits_till_its_decided a_page_waiting_to_be_decided_follows_its_host anothers_edits_go_in_round_whats_typed a_selection_stays_on_its_words undo_never_touches_whats_anothers edits_are_no_more_than_differs"
+}

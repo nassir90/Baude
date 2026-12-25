@@ -27,6 +27,13 @@ pub(super) fn measured(el: gpui::Div, key: String) -> gpui::Div {
     })
 }
 
+/// What the id of an edit of conflict_edits starts with: no host has it.
+const CONFLICT: &str = "conflict:";
+
+fn is_conflict(edit: &Edit) -> bool {
+    edit.id.starts_with(CONFLICT)
+}
+
 fn placed(text: &str, edit: &Edit) -> Option<std::ops::Range<usize>> {
     if edit.gone == Some(true) {
         return None;
@@ -97,6 +104,7 @@ impl Record {
                                     if old.gone == Some(true) { edit.gone = old.gone; }
                                 }
                             }
+                            pending.extend(this.conflict_edits());
                             if pending != this.edits {
                                 if let Some(Tab::Note(note)) = this.tabs.get(this.selected)
                                     && let Some(edit) = pending.iter().find(|e| e.page == note.page && !this.edits.iter().any(|a| a.id==e.id))
@@ -136,6 +144,33 @@ impl Record {
                     .collect();
             }
         }
+    }
+
+    /// The host's changes to pages of the open notebook changed here too, on the same lines (hosted.conflict), shown and
+    /// decided as edits proposed to the page are.
+    pub(super) fn show_conflicts(&mut self) {
+        self.edits.retain(|e| !is_conflict(e));
+        self.edits.extend(self.conflict_edits());
+        self.mark_edits();
+    }
+
+    fn conflict_edits(&self) -> Vec<Edit> {
+        let Some(book) = self.current.as_ref().and_then(|id| self.hosted.find(id)) else { return vec![] };
+        let of = |page: String| {
+            let text = &book.pages[&page];
+            let edits = self.hosted.conflict(&book.id, &page).into_iter().enumerate().map(|(n, change)| Edit {
+                id: format!("{CONFLICT}{page}:{n}"),
+                notebook: book.id.clone(),
+                page: page.clone(),
+                start: Some((text[..change.start].chars().count() as i64).into()),
+                old: change.old,
+                new: change.new,
+                status: EditStatus::Pending,
+                ..Default::default()
+            });
+            edits.collect::<Vec<_>>()
+        };
+        self.hosted.conflicts(&book.id).into_iter().flat_map(of).collect()
     }
 
     pub(super) fn move_edits(&mut self, moved: &std::collections::BTreeMap<String, String>) {
@@ -409,7 +444,7 @@ impl Record {
                 && self
                     .notebook()
                     .and_then(|b| b.pages.get(&edit.page))
-                    .is_none_or(|t| t != &client_core::markdown_box::to_markdown(&n.text.read(cx).value()))
+                    .is_none_or(|t| *t != n.given)
             {
                 return self.toast(
                     "What it changes isn't on the page as it was: nothing's changed",
@@ -429,10 +464,11 @@ impl Record {
             for other in self.edits.iter_mut().filter(|e| e.page==edit.page && e.id!=edit.id) {
                 record_meta::track_edit(other, &before, &now, None);
             }
-            for tab in &self.tabs {
+            for tab in &mut self.tabs {
                 if let Tab::Note(n) = tab
                     && n.page == edit.page
                 {
+                    n.given.clone_from(&now);
                     let text = n.text.read(cx).value();
                     let next = with_bullets(&now);
                     if let Some(range) = placed(&text, edit) {
@@ -448,6 +484,17 @@ impl Record {
                 }
             }
             self.save_now();
+        }
+        if is_conflict(edit) {
+            let shown = self.conflict_edits().into_iter().filter(|e| e.page == edit.page);
+            if !accept && let Some((change, _)) =
+                self.hosted.conflict(&edit.notebook, &edit.page).into_iter().zip(shown).find(|(_, shown)| shown == edit)
+            {
+                self.hosted.keep_ours(&edit.notebook, &edit.page, &change);
+                self.save_now();
+            }
+            self.show_conflicts();
+            return cx.notify();
         }
         self.edits.retain(|e| e.id != edit.id);
         self.decided.insert(edit.id.clone());

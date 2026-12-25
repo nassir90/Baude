@@ -1,6 +1,7 @@
 //! Somebody else changes the page that's being typed in. Keys go through the window as typed ones do. The host is a
 //! notebook store of its own: it takes what's sent as another machine's Record would (Store::take_changes).
 use super::passage_scene::frame;
+use gpui::Focusable as _;
 use super::*;
 use std::collections::BTreeMap;
 
@@ -80,9 +81,9 @@ impl Record {
         self.open_note(PAGE, true, window, cx);
         let input = self.page_input();
         cx.spawn_in(window, async move |weak, cx| {
-            let keys = async |keys: &[&str], cx: &mut gpui::AsyncWindowContext| {
+            let keys = async |keys: &[&'static str], cx: &mut gpui::AsyncWindowContext| {
                 for key in keys {
-                    let mut stroke = gpui::Keystroke::parse(key).unwrap();
+                    let mut stroke = gpui::Keystroke::parse(*key).ok().expect("a key");
                     if key.chars().count() == 1 { stroke.key_char = Some((*key).into()); }
                     cx.update(|w, c| w.dispatch_keystroke(stroke, c)).unwrap();
                     frame(cx).await;

@@ -99,6 +99,38 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     out
 }
 
+/// What makes now next: ranges of now and what's put there, in order, each no more of a line than differs, so a caret,
+/// or what's typed, elsewhere in the page isn't in one.
+pub fn edits(now: &str, next: &str) -> Vec<(Range<usize>, String)> {
+    let (a, b) = (lines(now), lines(next));
+    let bytes = |lines: &[&str]| lines.iter().map(|l| l.len()).sum::<usize>();
+    let mut out = Vec::new();
+    let mut add = |old: Range<usize>, new: Range<usize>| {
+        let (was, put) = (a[old.clone()].concat(), b[new].concat());
+        if was != put {
+            let from = bytes(&a[..old.start]);
+            let (range, put) = difference(&was, &put);
+            out.push((from + range.start..from + range.end, put.to_owned()));
+        }
+    };
+    for (old, new) in hunks(&a, &b) {
+        if old.len() == new.len() {
+            old.zip(new).for_each(|(o, n)| add(o..o + 1, n..n + 1));
+        } else {
+            add(old, new);
+        }
+    }
+    out
+}
+
+/// The stretch of now that isn't in next, and what next has there.
+fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
+    let head = now.chars().zip(next.chars()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum::<usize>();
+    let tail = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b);
+    let tail = tail.map(|(c, _)| c.len_utf8()).sum::<usize>();
+    (head..now.len() - tail, &next[head..next.len() - tail])
+}
+
 /// The agent's changes to a page, seen -> now, as Record's proposals: lines put in go with the line
 /// before them, as it is (the line after, at the top), so they're shown where they go; lines changed one for one are a
 /// change each, each with its own Accept and Reject.
@@ -1192,6 +1224,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn edits_are_no_more_than_differs() {
+        let put = |now: &str, next: &str| {
+            let edits = edits(now, next);
+            let mut out = now.to_owned();
+            for (range, put) in edits.iter().rev() {
+                out.replace_range(range.clone(), put);
+            }
+            assert_eq!(out, next);
+            assert!(edits.windows(2).all(|w| w[0].0.end <= w[1].0.start), "{edits:?}");
+            edits.into_iter().map(|(range, put)| (range.start, range.end, put)).collect::<Vec<_>>()
+        };
+        assert_eq!(put("a map\n\nTuesday\n\neight", "a map, a torch\n\nTuesday\n\nnine"),
+            [(5, 5, ", a torch".to_owned()), (16, 21, "nine".to_owned())]);
+        assert_eq!(put("one\ntwo", "one\n1½\ntwo"), [(4, 4, "1½\n".to_owned())]);
+        assert_eq!(put("abc", "abc\nnew"), [(3, 3, "\nnew".to_owned())]);
+        assert_eq!(put("é\nè", "è"), [(0, 3, String::new())]);
+        assert_eq!(put("gone", ""), [(0, 4, String::new())]);
+        assert!(put("same", "same").is_empty());
+        put("a\nb\nc\n", "c\nB\na\nd");
     }
 
     #[test]

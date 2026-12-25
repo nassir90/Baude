@@ -143,7 +143,7 @@ mod tests {
         let page = page.unwrap();
         let mut seen = |list| {
             page.update(cx, |p, cx| { p.list = list; cx.notify(); });
-            window.update(cx, |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); }).unwrap();
+            cx.update_window(window.into(), |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); }).unwrap();
             covered.get()
         };
         assert_eq!(seen(None), Some(false));

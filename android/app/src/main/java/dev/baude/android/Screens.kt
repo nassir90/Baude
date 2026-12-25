@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -115,7 +116,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val readOnly = Settings.isReadOnly(sid) || isArchived(at, sid) || // (archived: till it's unarchived)
         session?.elsewhere == true || // (Claude Desktop's, Desktop writing it now: till it's done, ChatBanner says so)
         !chat.chrome.writes.value // (its host lets this phone only read it)
-    var text by androidx.compose.runtime.saveable.rememberSaveable(at, sid) { mutableStateOf("") }
+    // (the chat's own, whatever host or session it's on now: one moved to another host keeps what's written, #815)
+    var text by androidx.compose.runtime.saveable.rememberSaveable(chat) { mutableStateOf("") }
     val files = chat.files
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         take(ctx, chat, uris)
@@ -451,7 +453,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             // (its subscription out, disabled or exhausted: what's sent waits in its queue, sent once it's back by its
             // host, under the fuel banner, BaudeInternal#424)
             val paused = chat.sender == null && (exhausted(chat) || subscriptionOff(chat))
-            val ready = (!chat.busy.value || chat.sender == null && chat.filing) && chat.preparing.value == 0 && !gone && !chat.chrome.missing.value &&
+            val ready = (!chat.busy.value || chat.sender == null && chat.filing) && chat.taking.isEmpty() && !gone && !chat.chrome.missing.value &&
                 reverting?.asked != true
             val sendable = ready || (chat.sender == null && isLocal(text)) ||
                 Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)
@@ -485,7 +487,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     }
                 }
             }
-            val dictation = voice.active
+            val dictation = voice.active?.takeIf { it.listening }
             fun key(e: androidx.compose.ui.input.key.KeyEvent): Boolean { // (the lists' keys, the box's, then Ctrl+Enter sends)
                 if (voice.sendShortcut(e.nativeKeyEvent)) return true
                 if (e.type != KeyEventType.KeyDown) return false
@@ -535,38 +537,49 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     scroll.scrollTo(0)
                 } else if (text.isEmpty()) followTail = false
             }
+            val call = Voice.call?.takeIf { it.chat === chat }
+            var spill by remember { mutableIntStateOf(0) }
+            // (two places, whatever voice is doing: the microphone is on the right while it's on, as the desktop's, and
+            // what there is to send or stop takes the ＋'s place, there being no Enter to send with; a box with no ＋ has the
+            // one, its microphone stopped before it's sent)
             @Composable fun actions() {
-                Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
+                val empty = text.isBlank() && files.isEmpty()
+                val stopping = busy && stop != null && empty
+                val own = LocalSkin.current?.send
+                val sendInk = if (stopping) c.destructive else own?.ink ?: c.fg
+                val sendFill = if (stopping) c.destructive.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f)
+                BoxButtons(if (attach) 2 else 1, { spill = it }) {
+                    if (attach && (dictation != null || (call != null && (stopping || !empty))))
+                        BoxButton(if (stopping) Adwaita.MediaPlaybackStop else Adwaita.Return,
+                            if (stopping) Wording.Composer.stop else Wording.Common.send, sendInk, sendFill,
+                            enabled = stopping || (sendable && !empty),
+                            hold = if (stopping) null else "Send now" to { voice.submit(true) }) {
+                            if (stopping) stop() else voice.submit()
+                        }
+                    else if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
                         pick.launch(arrayOf("*/*"))
                     }
-                    val empty = text.isBlank() && files.isEmpty()
-                    val stopping = busy && stop != null && empty
-                    val mic = ordinary && empty && !stopping
-                    val calling = Voice.call?.chat === chat
-                    val own = LocalSkin.current?.send
-                    val ink = when {
-                        stopping -> c.destructive
-                        mic -> if (calling) c.accent else c.dim
-                        else -> own?.ink ?: c.fg
-                    }
-                    HoldSend(voice, enabled = stopping || mic || (sendable && !empty),
+                    if (dictation != null) return@BoxButtons DictatingMic(dictation)
+                    val mic = call != null || (ordinary && empty && !stopping)
+                    val ink = if (!mic) sendInk else if (call?.receiving == true) c.accent else c.dim
+                    // (sent, its last words still to come: not again)
+                    HoldSend(voice, enabled = voice.active?.sending != true && (stopping || mic || (sendable && !empty)),
                         pressed = { typing = boxFocused }, tint = ink, canCall = ordinary,
-                        fill = if (stopping || mic) ink.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f),
+                        fill = if (mic) ink.copy(alpha = 0.14f) else sendFill,
                         label = when {
+                            mic -> if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip
                             stopping -> Wording.Composer.stop
-                            mic -> if (calling) Wording.Voice.stopTip else Wording.Voice.startTip
                             else -> Wording.Common.send
                         },
                         icon = when {
-                            stopping -> Adwaita.MediaPlaybackStop
                             mic -> Adwaita.AudioInputMicrophone
+                            stopping -> Adwaita.MediaPlaybackStop
                             else -> Adwaita.Return
                         }) {
                         when {
+                            mic && call != null -> Voice.stop()
+                            mic -> if (voice.active == null && !Dictating.justOver()) voice.request(Hold.Call)
                             stopping -> stop()
-                            mic && calling -> Voice.stop()
-                            mic -> voice.request(Hold.Call)
                             else -> voice.submit()
                         }
                     }
@@ -575,7 +588,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
-                    .padding(vertical = pad)) {
+                    .under({ spill }, line).padding(vertical = pad)) {
+                    if (call != null && text.isEmpty()) CallCaption(call)
                     Column(Modifier.verticalScroll(scroll, reverseScrolling = followTail)) {
                         BasicTextField(field, { v -> // (made over as the desktop's box is: bullets, lists, wraps; a soft keyboard's Enter taken by a list)
                             val names = slash?.matches?.map { it.optString("name") }.orEmpty()
@@ -612,11 +626,10 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                 })
                     }
                 }
-                if (dictation == null) actions()
+                Box(Modifier.padding(bottom = lift)) { actions() }
             }
-            if (dictation != null) Box(Modifier.align(Alignment.End)) { actions() }
         }
-        VoiceStatus(chat)
+        if (readOnly) Voice.call?.takeIf { it.chat === chat }?.let { CallRow(it) } // (no box to be in)
         foot?.invoke()
     }
     }
@@ -708,12 +721,26 @@ internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
 
 /** Files picked (or shared from another app) attached to the chat's message: read, and pictures made small, off the
  * main thread; why one can't be, said. */
-fun take(ctx: Context, chat: Chat, uris: List<Uri>) = take(ctx, chat.files, uris, chat.preparing)
+fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
+    if (uris.isEmpty()) return // (a picker closed with nothing picked)
+    val going = Taking(chat, uris.size)
+    chat.taking.add(going)
+    take(ctx, uris) { picked ->
+        if (picked != null) going.chat.files.add(picked)
+        if (--going.left == 0) going.chat.taking.remove(going)
+    }
+}
 
-/** take's, into any box's files (an Inbox reply's too, BaudeInternal#468): preparing counts those still being read. */
-fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: androidx.compose.runtime.MutableState<Int>? = null) {
+/** Files being read for a chat's message: how many still are, and the chat they go to (another, its box carried there
+ * meanwhile: Mesh.carryBox). */
+class Taking(var chat: Chat, left: Int) {
+    var left by mutableStateOf(left)
+}
+
+/** Files read for any box (an Inbox reply's too, BaudeInternal#468), each given to put as it's in: null, one that
+ * couldn't be. */
+fun take(ctx: Context, uris: List<Uri>, put: (Picked?) -> Unit) {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
-    preparing?.let { it.value += uris.size }
     kotlin.concurrent.thread(name = "pick", isDaemon = true) { // (read, and pictures made small, off the main thread)
         for (uri in uris) {
             val (picked, why) = try {
@@ -722,8 +749,7 @@ fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: a
                 null to "That file couldn't be read"
             }
             main.post {
-                preparing?.let { it.value -= 1 }
-                if (picked != null) files.add(picked)
+                put(picked)
                 if (why != null) toast(why, ctx = ctx)
             }
         }

@@ -1,0 +1,8 @@
+{
+  "id": "805-inbox-model-icons",
+  "rows": [],
+  "feature": "A model named in the Inbox has its icon beside it (BaudeInternal#805)",
+  "check": "Given an ask a model is answering, one it would answer and one it couldn't answer, and a chat running on a known model, when the Inbox is opened, then each of the three lines begins with that model's icon, before its name, and the running chat's row has its model's icon beside the model's name: the icons the chat header and the model pickers draw. The same under Meta's conversation, on Model in the form Meta opens to start a chat and in its list, and in the list a task's model is picked from. A model of no known family has none, and no gap.",
+  "gtk": "",
+  "gpui": "frontend_gpui::model_palette::icon; Shell::ask_card, Shell::chat_row; --open inbox --scene ask-proposal"
+}

@@ -1,0 +1,10 @@
+{
+  "id": "P328-1-same-colours-everywhere",
+  "rows": [
+    "P328-1",
+    "P331-1"
+  ],
+  "feature": "A name's colour, and a chat's dot, are the same in every app",
+  "check": "Given a Bot or a person with no picture, when it is shown on the desktop, on the phone and in the browser, then its initials are on the same colour in all three: \"ada\" on raspberry, \"Zoë\" on brown (a letter with an accent counts too). Given a chat waiting for an answer, then its dot is the same yellow (#e5a50a) in all three, light and dark, and one whose turn ended unseen the same blue (#3584e4).",
+  "gpui": "cargo test -p client-core avatar_colours_are_the_tokens"
+}

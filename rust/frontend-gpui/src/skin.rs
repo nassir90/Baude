@@ -456,7 +456,7 @@ impl Skin {
                     let Some(image) = self.picture(picture) else {
                         return holder;
                     };
-                    let natural = image.size(0);
+                    let natural = image.size(0).map(|n| gpui::DevicePixels(n.0 - 2)); // (its edge apart: edged)
                     let size = nth(sizes, i).unwrap_or((Span::Auto, Span::Auto));
                     // (a narrow picture stretched across its box (a 3-slice's middle) drawn from a copy made wide by
                     // repeating it: stretched many times over, the sampler blurred its ends into the box's)
@@ -474,8 +474,15 @@ impl Skin {
                         (natural.width.0 as f32, natural.height.0 as f32),
                     ))
                 }
+                // (square: with its edge outside the box, as a picture's is, so that nothing beside it in the texture
+                // shows. A rounded box can't be cut to its corners that way: a finer picture, whose outermost pixels
+                // are a five-hundredth of the box)
+                _ if radius.iter().all(|r| *r <= border) => {
+                    let whole = Span::Part { of: 1., less: 0. };
+                    holder.child(placed(self.gradient(paint, false), (whole, whole), (Place::Start(0.), Place::Start(0.)), (0., 0.)))
+                }
                 _ => holder.child(
-                    gpui::img(self.gradient(paint))
+                    gpui::img(self.gradient(paint, true))
                         .absolute()
                         .inset_0()
                         .size_full()
@@ -493,7 +500,7 @@ impl Skin {
         self.pictures
             .borrow_mut()
             .entry((picture.key, picture.bytes.len()))
-            .or_insert_with(|| decode(&picture.bytes))
+            .or_insert_with(|| decode_rgba(&picture.bytes).map(|rgba| render_image(edged(&rgba))))
             .clone()
     }
 
@@ -522,19 +529,19 @@ impl Skin {
                     image::imageops::replace(&mut out, &rgba, i64::from(tx * w), i64::from(ty * h));
                 }
             }
-            Some(render_image(out))
+            Some(render_image(edged(&out)))
         });
         self.widened.borrow_mut().insert(key, made.clone());
         made
     }
 
     /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.
-    fn gradient(&self, paint: &Paint) -> Arc<RenderImage> {
-        let key = format!("{paint:?}");
+    fn gradient(&self, paint: &Paint, rounded: bool) -> Arc<RenderImage> {
+        let key = format!("{rounded} {paint:?}");
         if let Some(image) = self.gradients.borrow().get(&key) {
             return image.clone();
         }
-        let image = render_image(gradient_image(paint, 64));
+        let image = render_image(if rounded { gradient_image(paint, 256) } else { edged(&gradient_image(paint, 64)) });
         self.gradients.borrow_mut().insert(key, image.clone());
         image
     }
@@ -1077,7 +1084,18 @@ pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 pub use crate::scene::render_image;
 
-/// A picture layer sized and placed in its box as CSS's background-size and -position say (a part of the box
+/// A picture with each edge pixel once more around it. Drawn larger than it is, a picture's outermost pixels are mixed
+/// with whatever lies beside it in the texture (other pictures): thin lines where two pieces of a slab meet. Drawn with
+/// this edge outside its box (placed), what's mixed in is its own.
+fn edged(rgba: &RgbaImage) -> RgbaImage {
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return rgba.clone();
+    }
+    RgbaImage::from_fn(w + 2, h + 2, |x, y| *rgba.get_pixel(x.saturating_sub(1).min(w - 1), y.saturating_sub(1).min(h - 1)))
+}
+
+/// A picture layer (edged) sized and placed in its box as CSS's background-size and -position say (a part of the box
 /// less px: inset from both sides, as `calc(100% - 40px)` at `20px` is). The box placed holds the picture
 /// stretched over it (a picture on its own keeps its own size whatever its insets).
 fn placed(
@@ -1120,12 +1138,16 @@ fn placed(
         }
     }
     let el = side(div().absolute(), sx, px_, natural.0, true);
-    // (the picture absolute in it, so it gives the box no size of its own)
+    let drawn = image.size(0);
+    let (edge_x, edge_y) = (1. / (drawn.width.0 - 2).max(1) as f32, 1. / (drawn.height.0 - 2).max(1) as f32);
+    // (the picture absolute in it, so it gives the box no size of its own; its edge outside it, cut)
     side(el, sy, py, natural.1, false).overflow_hidden().child(
         gpui::img(image)
             .absolute()
-            .inset_0()
-            .size_full()
+            .left(gpui::relative(-edge_x))
+            .top(gpui::relative(-edge_y))
+            .w(gpui::relative(1. + 2. * edge_x))
+            .h(gpui::relative(1. + 2. * edge_y))
             .object_fit(gpui::ObjectFit::Fill),
     )
 }

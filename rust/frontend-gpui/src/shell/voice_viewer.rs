@@ -10,7 +10,7 @@ pub(in crate::shell) struct ViewerCard {
 
 impl Shell {
     pub(super) fn viewer_card(&self) -> Option<&ViewerCard> {
-        self.lightbox.as_ref()?.voice_panel.as_ref()
+        self.lightbox.as_ref()?.panel.as_ref()
             .filter(|card| !self.voice.floating && self.voice.widget_active(card.epoch))
     }
 
@@ -19,8 +19,8 @@ impl Shell {
             return self.lightbox_close(window, cx);
         }
         if let Some(viewer) = &mut self.lightbox {
-            if viewer.voice_panel.as_mut().and_then(|card| card.search.take()).is_none() {
-                viewer.voice_panel = None;
+            if viewer.panel.as_mut().and_then(|card| card.search.take()).is_none() {
+                viewer.panel = None;
             }
         }
         if let Some(focus) = self.lightbox_focus(window) { window.focus(focus, cx); }
@@ -28,7 +28,7 @@ impl Shell {
     }
 
     pub(super) fn viewer_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.lightbox.as_mut().and_then(|l| l.voice_panel.as_mut()) else { return };
+        let Some(card) = self.lightbox.as_mut().and_then(|l| l.panel.as_mut()) else { return };
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("sidebar.search", &[])));
         cx.subscribe(&search, |_, _, ev, cx| {
             if matches!(ev, InputEvent::Change) { cx.notify(); }
@@ -90,6 +90,7 @@ impl Shell {
         }
         let tip = "Show voice controls";
         let mic = button().occlude().role(gpui::Role::Button).aria_label(tip)
+            .children(gpui_kit::scene::named("voice-mic"))
             .child(prefs_kit::icon("adwaita/audio-input-microphone-symbolic.svg", 16.).text_color(gpui::white()))
             .child(prefs_kit::icon("adwaita/go-up-symbolic.svg", 14.).text_color(gpui::white()))
             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
@@ -97,7 +98,7 @@ impl Shell {
                 if s.voice.floating || !s.voice.widget_active(epoch) || s.lightbox_focus(window) != Some(&focus) { return; }
                 window.focus(&focus, cx);
                 if let Some(viewer) = &mut s.lightbox {
-                    viewer.voice_panel = Some(ViewerCard { epoch, search: None });
+                    viewer.panel = Some(ViewerCard { epoch, search: None });
                 }
                 cx.notify();
             }));

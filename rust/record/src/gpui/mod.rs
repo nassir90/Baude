@@ -63,6 +63,7 @@ mod proofing;
 mod unexplained;
 mod meta_panel;
 mod pending;
+mod comes_back;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
 #[cfg(feature = "snapshot")]
@@ -112,13 +113,16 @@ pub fn run(launch: Launch) -> ExitCode {
             }
             let dress = frontend_gpui::scene::dress(&package, theme_path.as_deref(), cx);
             let bounds = frontend_gpui::app_window::place(launch.size, (1320., 860.), cx);
+            let place = launch.kept.as_ref().map_or(gpui::WindowBounds::Windowed(bounds), |kept| {
+                frontend_gpui::app_window::restored(&kept.place, bounds, cx)
+            });
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
             let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
-                    WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
+                    WindowOptions { window_bounds: Some(place), show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         #[cfg(feature = "snapshot")]
                         if launch.snapshot.is_some() && std::env::var("RECORD_ACT").as_deref()==Ok("page-check-wrap") {
@@ -258,6 +262,7 @@ pub struct Record {
     zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
+    chat_place: frontend_gpui::reading_place::ReadingPlace,
     /// Find in the chat read, while its bar's open: over the chat it was opened in.
     chat_find: Option<(String, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
@@ -289,6 +294,8 @@ pub struct Record {
     /// Settings open (drawn over the window, as Baude's), and its export rows (all notebooks, title, size once it's
     /// worked out).
     settings_open: bool,
+    /// A picture opened large over the window.
+    large: Option<frontend_gpui::large_view::Lightbox>,
     /// The menu scene's ☰ menu, drawn open under its button for a shot of it.
     scene_menu: Option<Entity<PopupMenu>>,
     /// ☰ open (Baude's ☰'s rows: frontend_gpui::menu_ui), when it was shut last (a press on ☰ that shut it doesn't
@@ -383,6 +390,10 @@ pub struct Record {
     reading: bool,
     open_first: bool,
     pending_notebook: Option<String>,
+    /// What a restart kept of the window, till its notebook's shown.
+    coming_back: Option<client_core::record::kept_window::KeptWindow>,
+    /// How far down the page and the chat it shows were scrolled, till they're laid out, and until when.
+    scroll_back: Option<(f32, f32, std::time::Instant)>,
     want_first: bool,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
@@ -395,6 +406,10 @@ pub struct Record {
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
     /// to it only along the focused element's path.
     focus: gpui::FocusHandle,
+    /// ☰'s app dialog's, and what had the keys as it opened.
+    dialog_focus: gpui::FocusHandle,
+    dialog_took: Option<gpui::FocusHandle>,
+    drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
     /// The right panel (as Baude's side panel): its place in the window (340 wide at the
     /// start, slid open and shut, its rule dragged), whether it's open, the page shown, its pages (Baude's own views,
     /// on the folder of the chat read beside the notes), the theme's skin and Baude's sizes it's drawn with.
@@ -502,6 +517,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
+            chat_place: Default::default(),
             chat_find: None,
             cited: None,
             project: Reading::default(),
@@ -524,6 +540,7 @@ impl Record {
             base_metrics: Metrics::of(package),
             settings,
             settings_open: false,
+            large: None,
             scene_menu: None,
             menu_open: false,
             menu_shut: None,
@@ -594,11 +611,16 @@ impl Record {
             reading: false,
             open_first: false,
             pending_notebook: None,
+            coming_back: None,
+            scroll_back: None,
             want_first: false,
             hosted_error: None,
             save_failed: Default::default(),
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
+            dialog_took: None,
+            drawn_focus: Default::default(),
             right: Frame::opening_at(RIGHT_WIDTH),
             // (open as the window opens; right-shut: a scene's shut)
             right_open: !launch.scene.iter().any(|s| s == "right-shut"),
@@ -897,6 +919,9 @@ impl Record {
         }
         if let Some(chat) = launch.chat.clone() {
             me.open_chat(&chat, true, cx);
+        }
+        if let Some(kept) = launch.kept.clone() {
+            me.come_back(kept, window, cx);
         }
         me.remember_reading(cx);
         // (the Record running here: later starts' requests, other hosts' changes: record.sock, client-core listen)
@@ -1511,7 +1536,10 @@ impl Record {
                     .open
                     .clone()
                     .filter(|id| self.store.find(id).is_some());
-                self.show(open.as_deref(), window, cx);
+                // (a notebook asked for and still being read is the one to show)
+                if self.pending_notebook.is_none() {
+                    self.show(open.as_deref(), window, cx);
+                }
                 cx.notify();
                 let _ = taken.send(ok);
             }
@@ -1677,7 +1705,9 @@ impl Record {
             self.edits.clear();
             self.show_conflicts();
             self.review_at = None;
-            if self.meta.passages.page.is_some() {
+            // (a page's quote a restart kept is this notebook's)
+            let its = self.coming_back.as_ref().is_some_and(|kept| kept.notebook.as_deref() == id);
+            if self.meta.passages.page.is_some() && !its {
                 self.meta.passages = Default::default();
             }
         }
@@ -2559,24 +2589,39 @@ impl Record {
 
     // ---- tabs
 
-    /// ☰ → Restart Record: what's written saved and the open tabs kept, then this process replaced by Record started
-    /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
+    /// ☰ → Restart Record: with a newer version in place it's asked first, as ☰ → Restart Baude does.
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match client_core::app_update::suite_restart("record") {
+            Some(ready) => {
+                self.app_dialog = Some(AppDialog::Update(ready));
+                cx.notify();
+            }
+            None => self.restart_onto(None, window, cx),
+        }
+    }
+
+    /// What's written saved and the window kept, then this process replaced by Record started again as it was (its
+    /// arguments), on program if given (a newer version's), else the code built now, which puts the window back
+    /// (comes_back.rs); why not, said.
+    fn restart_onto(&mut self, program: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
-        let Some(program) = client_core::app_update::suite_restart("record")
-            .map(|ready| ready.program)
-            .or_else(client_core::restart::program_path) else {
+        let Some(program) = program.or_else(client_core::restart::program_path) else {
             return self.toast("no executable", window, cx);
         };
         let mut command = std::process::Command::new(program);
         command.args(std::env::args_os().skip(1));
-        if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
+        if let Some(version) = client_core::app_update::running_build().restart_version() {
             command.env(crate::PREVIOUS_BUILD, version);
         }
         if let Err(e) = self.flush_saves() {
             return self.toast(e.to_string(), window, cx);
         }
-        let error = client_core::restart::exec_command(&mut command);
+        // (one that couldn't be kept isn't lost for it: no restart then)
+        let error = match client_core::restart::keep(&self.kept_window(window, cx)) {
+            Ok(()) => client_core::restart::exec_command(&mut command),
+            Err(error) => error,
+        };
+        client_core::restart::forget();
         self.flushed = false;
         self.toast(error.to_string(), window, cx);
     }
@@ -3185,7 +3230,7 @@ impl Record {
     fn settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
-        let close = kit::round_button("record-settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
+        let close = kit::close_button("record-settings-close").on_click(cx.listener(|this, _, _, cx| {
             this.settings_open = false;
             cx.notify();
         }));
@@ -3618,7 +3663,8 @@ impl Record {
     // A note uses the last chat selected, including an already-open tab.
     fn remember_reading(&mut self, cx: &mut Context<Self>) {
         let visible = match self.tabs.get(self.selected) {
-            Some(Tab::Chat(c)) => Some(&c.chat),
+            // (not the first of those there while the notebook a restart kept, and which tab was shown, is still to come)
+            Some(Tab::Chat(c)) if self.coming_back.is_none() => Some(&c.chat),
             _ => None,
         };
         if !self.project.select(visible, &mut self.store.reading) { return; }
@@ -4164,6 +4210,7 @@ impl Record {
                         self.chat_scroll.scroll_to_top_of_item(ix);
                     }
                 }
+                let place = self.chat_place.clone();
                 let chat = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
@@ -4187,13 +4234,14 @@ impl Record {
                     .gap(px(14.))
                     .children(items.into_iter().map(|item| {
                         let row = width(div(), 760.).relative().pr(px(20.)).child(item);
-                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
-                        row.pl(px(40.)).child(gpui::canvas(
+                        let Some(marks) = marks.clone() else { return place.row(row.pl(px(20.))) };
+                        place.row(row.pl(px(40.)).child(gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
-                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
-                    }))
-                    .into_any_element();
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full()))
+                    }));
+                // (its place kept as a bar beside it slides, is dragged, opens or shuts)
+                let chat = self.chat_place.around(&c.chat.path, &self.chat_scroll, chat).into_any_element();
                 // (folded from there: its mark at the top)
                 let chat = chat_marks::pinned(chat, theme.list, metrics.body, move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -4227,6 +4275,7 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frontend_gpui::large_view::new_frame();
         // The input records its new line bounds in paint. Defer from this
         // render rather than guessing when a display callback will run.
         if let Some((input, at, before, expected, remaining)) = self.zoom_anchor.take() {
@@ -4305,6 +4354,11 @@ impl Render for Record {
             .as_ref()
             .map(|(item, at)| frontend_gpui::ref_list::card(&frontend_gpui::ref_list::Row { item: item.clone(), face: None }, *at, cx));
         let link_menu = self.link_menu.as_ref().map(gpui_kit::menu::MenuAt::view);
+        // (a picture opened large, over the dialog it was opened from or under any that opens later)
+        let (large, large_over) = {
+            use frontend_gpui::large_view::LargeView as _;
+            (self.large_view(false, window, cx), self.large_view(true, window, cx))
+        };
         // (Signal's popovers over the window: a name's, a lookup's)
         let signal_pops = frontend_gpui::signal_ui::overlay(self, window, cx);
         let settings = self.settings_open.then(|| self.settings_view(window, cx));
@@ -4345,7 +4399,12 @@ impl Render for Record {
                 self.menu_drop = Some(format!("family-{view}"));
             }
         }
-        let app_dialog = self.app_dialog_view(cx);
+        // (the wheel and the pointer over a dialog are its own, never the window's under it)
+        let over = |dialog: gpui::AnyElement| div().absolute().inset_0().occlude().child(dialog);
+        let app_dialog = self.app_dialog_view(window, cx).map(|dialog| {
+            // (and Tab's stops)
+            div().absolute().inset_0().occlude().track_focus(&self.dialog_focus).tab_group().child(dialog).into_any_element()
+        });
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -4353,6 +4412,9 @@ impl Render for Record {
                     .children(rows)
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                         use frontend_gpui::resources::ResourcesHost;
+                        if frontend_gpui::menu_ui::over_list(this, window) {
+                            return;
+                        }
                         this.menu_open = false;
                         this.menu_shut = Some(std::time::Instant::now());
                         if this.menu_drop.take().is_some() {
@@ -4433,10 +4495,11 @@ impl Render for Record {
             };
             self.show(first.as_deref(), window, cx);
         }
-        if window.focused(cx).is_none() {
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        if ready {
+            self.tabs_back(false, window, cx);
         }
+        self.scrolled_back(window);
+        self.focus_drawn(window, cx);
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
         let bar_h = frontend_gpui::header::HEIGHT;
@@ -4637,6 +4700,14 @@ impl Render for Record {
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
                 }
+                // (a picture open large has the keys: nothing behind it closed or moved)
+                if frontend_gpui::large_view::LargeView::lightbox_focus(this, window).is_some() {
+                    return;
+                }
+                // (nor the page's behind a dialog of ☰'s)
+                if this.app_dialog.is_some() {
+                    return;
+                }
                 // (Ctrl+Shift+Enter: Maximise the Chat, as Baude's: P344-2)
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.control && ev.keystroke.modifiers.shift {
                     this.toggle_maximised(cx);
@@ -4729,11 +4800,17 @@ impl Render for Record {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && ev.keystroke.modifiers == gpui::Modifiers::default() && !ev.is_held
                     && !gpui_kit::WindowExt::has_active_dialog(window, cx)
-                    && this.escape_conversation(window, cx)
                 {
+                    if this.app_dialog.is_some() {
+                        this.close_app_dialog(cx);
+                    } else if !this.escape_conversation(window, cx) {
+                        return;
+                    }
                     cx.stop_propagation();
                 }
             }))
+            .on_action(cx.listener(|this, _: &gpui_kit::FocusNext, window, cx| this.tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &gpui_kit::FocusPrev, window, cx| this.tab(false, window, cx)))
             .flex()
             .flex_col()
             .when(self.frame.is_none(), |el| el.bg(theme.background))
@@ -4781,17 +4858,19 @@ impl Render for Record {
             .children(databases)
             .children(signal_pops)
             .children(name_card)
+            .children(large)
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
-            .children(settings)
-            .children(group_editor)
-            .children(palette)
+            .children(settings.map(|el| over(el.into_any_element())))
+            .children(group_editor.map(|el| over(el.into_any_element())))
+            .children(palette.map(|el| over(el.into_any_element())))
             .children(capture_bar)
-            .children(feedback)
+            .children(feedback.map(|el| over(el.into_any_element())))
             .children(app_dialog)
             .children(scene_menu)
             .children(main_menu)
             .children(Root::render_dialog_layer(window, cx))
+            .children(large_over)
             .children(Root::render_notification_layer(window, cx))
     }
 }
@@ -4835,10 +4914,10 @@ impl Record {
         in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
-    /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
+    /// A link in a chat right-clicked: its items, and Copy where a passage is selected.
     fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::menu::PopupMenuItem;
-        let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
+        let mut items = frontend_gpui::link_menu::items(copied);
         if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
             items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
@@ -5258,6 +5337,8 @@ enum AppDialog {
     /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile; mesh: opened from
     /// Mesh, which it closes to.
     Restart { shown: client_core::restart_status::Shown, mesh: bool },
+    /// Restart Record with a newer version in place: what it'd move to (frontend_gpui::update_dialog).
+    Update(client_core::app_update::Ready),
 }
 
 impl Record {
@@ -5285,8 +5366,54 @@ impl Record {
         cx.notify();
     }
 
+    /// ☰'s app dialog closed, as its ✕ and Esc do: a host's restart one to Mesh, if that's where it was opened.
+    fn close_app_dialog(&mut self, cx: &mut Context<Self>) {
+        frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_close(self, cx);
+    }
+
+    /// The keys to ☰'s app dialog as it opens, never the page's under it, and back to what had them once it's closed.
+    /// The focus kept on something the window draws (what had it closed, a menu's row pressed): the dialog, else the
+    /// window. A dialog of gpui-kit's, drawn over them, has its own.
+    fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (a picture open large keeps the keys, whatever Tab went on to behind it)
+        let view = frontend_gpui::large_view::LargeView::lightbox_focus(self, window).cloned();
+        if let Some(view) = view
+            && (self.large.as_ref().is_some_and(|l| l.over_dialog()) || !gpui_kit::WindowExt::has_active_dialog(window, cx))
+        {
+            if !view.contains_focused(window, cx) {
+                window.focus(&view, cx);
+            }
+            return;
+        }
+        if gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx) {
+            return;
+        }
+        let open = self.app_dialog.is_some();
+        let on_window = self.focus.is_focused(window);
+        if open && self.dialog_took.is_none() {
+            self.dialog_took = Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
+            window.focus(&self.dialog_focus, cx);
+        } else if !open && let Some(had) = self.dialog_took.take() {
+            // (unless something else here was given them as it closed)
+            if on_window || self.dialog_focus.contains_focused(window, cx) || !self.focus.contains_focused(window, cx) {
+                window.focus(&had, cx);
+            }
+        }
+        if self.drawn_focus.lost(&self.focus, window, cx) || open && on_window {
+            window.focus(if open { &self.dialog_focus } else { &self.focus }, cx);
+        }
+    }
+
+    /// Tab or Shift+Tab: kept to ☰'s app dialog while it's open, else the window's next stop.
+    fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_dialog.is_none() || gpui_kit::WindowExt::has_active_dialog(window, cx) {
+            return cx.propagate();
+        }
+        frontend_gpui::prefs_kit::tab_in_dialog(&self.dialog_focus, forward, window, cx);
+    }
+
     /// ☰'s Changelog or Mesh, Baude's dialogs (frontend_gpui::app_dialogs_ui), with a close button at the header's end.
-    fn app_dialog_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn app_dialog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
         let (id, title, end, body) = match self.app_dialog.as_ref()? {
@@ -5308,14 +5435,29 @@ impl Record {
                 let key = shown.key().to_owned();
                 return Some(frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx));
             }
+            AppDialog::Update(ready) => {
+                let ready = ready.clone();
+                return Some(frontend_gpui::update_dialog::update_dialog(
+                    &ready,
+                    true,
+                    look,
+                    window,
+                    cx,
+                    |this: &mut Self, window, cx| {
+                        this.close_app_dialog(cx);
+                        this.restart_onto(None, window, cx);
+                    },
+                    |this, ready, window, cx| {
+                        this.close_app_dialog(cx);
+                        this.restart_onto(Some(ready.program), window, cx);
+                    },
+                ));
+            }
         };
         let mut end = end;
         end.push(
-            kit::round_button(SharedString::from(format!("{id}-close")), "✕")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.app_dialog = None;
-                    cx.notify();
-                }))
+            kit::close_button(SharedString::from(format!("{id}-close")))
+                .on_click(cx.listener(|this, _, _, cx| this.close_app_dialog(cx)))
                 .into_any_element(),
         );
         Some(kit::dialog(id, 640., Some(720.), kit::header(vec![], title, end), body, look).into_any_element())
@@ -5535,7 +5677,7 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Record {
 }
 
 /// Ongoing Feedback in Record's window (Baude's page, B-70): read from this machine's host, in its tab; Merge and
-/// Discard asked in Record's own alert; a round's picture opened in the picture viewer; + Send Feedback.
+/// Discard asked in Record's own alert; a round's picture opened large; + Send Feedback.
 impl frontend_gpui::fixes_ui::FixesHost for Record {
     fn fixes(&mut self) -> &mut frontend_gpui::fixes_ui::FixesPage {
         &mut self.fixes
@@ -5566,19 +5708,10 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
         Self::ask_first(heading, body, go, kind, window, cx, move |this, _, cx| frontend_gpui::fixes_ui::act(this, what, cx));
     }
 
-    fn fixes_open_picture(&mut self, data: std::sync::Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
-        // (a file here opened as it is; a round's, from the host, written to a temporary file first)
-        let file = match path.filter(|p| std::path::Path::new(p).is_file()) {
-            Some(p) => std::path::PathBuf::from(p),
-            None => {
-                let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
-                if std::fs::write(&file, &data[..]).is_err() {
-                    return;
-                }
-                file
-            }
-        };
-        cx.open_url(&format!("file://{}", file.display()));
+    fn fixes_open_picture(&mut self, data: std::sync::Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use frontend_gpui::large_view::{LargeView as _, Shown};
+        let shown = Shown { data, name, path, ..Shown::default() };
+        self.open_picture_among(&shown, Some(vec![shown.clone()]), None, window, cx);
     }
 
     fn fixes_send_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5879,6 +6012,11 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
     );
     let opened = me.clone();
     gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
+    let (shown, told) = (me.clone(), me.clone());
+    frontend_gpui::link_menu::install(
+        move |items, at, window, cx| drop(shown.update(cx, |this, cx| this.show_chat_menu(items, at, window, cx))),
+        move |why, window, cx| drop(told.update(cx, |this, cx| this.toast(why, window, cx))),
+    );
     gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         in_window.window_handle().window_id() == window
             && me
@@ -5889,15 +6027,77 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
     });
 }
 
-/// The pictures in a chat's Markdown as Baude's have them: where each is from over it, a link that opens it, and their
-/// right-click menu.
+/// Record's window with Baude's large view (frontend_gpui::large_view): the pictures of the chat it reads.
+impl frontend_gpui::large_view::LargeViewHost for Record {
+    type Panel = ();
+
+    fn large(&self) -> &Option<frontend_gpui::large_view::Lightbox> {
+        &self.large
+    }
+
+    fn large_mut(&mut self) -> &mut Option<frontend_gpui::large_view::Lightbox> {
+        &mut self.large
+    }
+
+    fn large_said(&mut self, said: String, cx: &mut Context<Self>) {
+        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, 4, cx);
+    }
+
+    fn large_failed(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.toast(why, window, cx);
+    }
+
+    fn pictures(&self) -> Vec<frontend_gpui::large_view::Shown> {
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return Vec::new() };
+        let shown = c.records.items.iter().enumerate().filter_map(|(i, it)| match it {
+            Said::User { text, .. } | Said::Assistant { text, .. } | Said::Start { text, .. } => Some(text.as_str()),
+            Said::Compact { compaction, .. } if c.summaries.contains(&summary_key(it, i)) => compaction.summary.as_deref(),
+            Said::Compact { .. } | Said::Note { .. } => None,
+        });
+        shown.flat_map(frontend_gpui::large_view::sources).filter_map(|src| frontend_gpui::large_view::Shown::at(&src)).collect()
+    }
+}
+
+impl Record {
+    /// A picture in a chat's Markdown opened large, among the chat's, out of where it was clicked (at; None: its menu's
+    /// View). false: not one that can be.
+    fn open_large(&mut self, src: &str, at: Option<gpui::Point<gpui::Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use frontend_gpui::large_view::{self, LargeView as _, LargeViewHost as _, Shown};
+        // (one in a dialog of ☰'s, the update's notes: it would open under it)
+        let Some(me) = Shown::at(src).filter(|_| self.app_dialog.is_none()) else { return false };
+        let all = self.pictures();
+        let found = all.iter().find(|s| s.path == me.path && s.url == me.url).cloned();
+        let (me, all) = found.map_or_else(|| (me.clone(), vec![me.clone()]), |found| (found, all));
+        if let Some(at) = at {
+            large_view::clicked(src, at);
+        }
+        self.open_picture_among(&me, Some(all), at.map(|_| src.to_owned()), window, cx);
+        true
+    }
+}
+
+/// The pictures in a chat's Markdown as Baude's have them: where each is from over it, a link that opens it; opened
+/// large by a click; and their right-click menu.
 fn picture_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>) {
     gpui_kit::text::set_picture_line(frontend_gpui::picture_links::over);
+    let clicked = me.clone();
+    gpui_kit::text::set_picture_opener(
+        |url| frontend_gpui::large_view::Shown::at(url).is_some(),
+        move |url, in_window, cx| {
+            let at = in_window.mouse_position();
+            in_window.window_handle().window_id() == window
+                && clicked.update(cx, |this, cx| this.open_large(url, Some(at), in_window, cx)).unwrap_or(false)
+        },
+    );
     gpui_kit::text::set_picture_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         let (copied, failed) = (me.clone(), me.clone());
+        let (viewed, src) = (me.clone(), url.to_owned());
+        let view: frontend_gpui::picture_links::View = std::rc::Rc::new(move |window, cx| {
+            let _ = viewed.update(cx, |this, cx| this.open_large(&src, None, window, cx));
+        });
         let items = frontend_gpui::picture_links::menu(
             url,
-            None,
+            Some(view),
             move |window, cx| drop(copied.update(cx, |this, cx| this.toast(say("images.copied", &[]), window, cx))),
             move |why, window, cx| drop(failed.update(cx, |this, cx| this.toast(why, window, cx))),
         );

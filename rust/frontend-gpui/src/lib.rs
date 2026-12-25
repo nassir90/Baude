@@ -58,6 +58,8 @@ pub mod markdown_style;
 #[cfg(feature = "gpui")]
 pub mod markdown_file;
 #[cfg(feature = "gpui")]
+pub mod link_menu;
+#[cfg(feature = "gpui")]
 pub mod tab_strip;
 #[cfg(feature = "gpui")]
 pub mod code_view;
@@ -76,12 +78,18 @@ pub mod fixes_ui;
 /// The @ list over a box, and the row every list of names draws: Baude's chat box and Record's pages.
 #[cfg(feature = "gpui")]
 pub mod ref_list;
+/// Where a chat's being read, kept as its width changes: Record's reader.
+#[cfg(feature = "gpui")]
+pub mod reading_place;
+#[cfg(feature = "gpui")]
+pub mod wheel_glide;
 #[cfg(feature = "gpui")]
 pub mod menu_ui;
 #[cfg(feature = "gpui")]
 pub mod missing;
 #[cfg(feature = "gpui")]
 pub mod app_dialogs_ui;
+pub mod update_dialog;
 #[cfg(feature = "gpui")]
 pub mod browser_pane;
 /// Signal in a chat's window: names linked in replies, their popovers, the Signal page (Baude's chat, Record's reader).
@@ -124,6 +132,9 @@ pub mod picture;
 pub mod picture_links;
 #[cfg(all(feature = "gpui", target_os = "macos"))]
 pub mod mac_picture;
+/// A chat's pictures opened large over the window, Baude's and Record's.
+#[cfg(feature = "gpui")]
+pub mod large_view;
 /// Videos, sounds and PDFs shown and played here: a chat's (what its replies link), Files'.
 #[cfg(feature = "gpui")]
 pub mod media;

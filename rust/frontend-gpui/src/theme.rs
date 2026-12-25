@@ -337,9 +337,29 @@ fn fixed(tree: &serde_json::Value, path: &str) -> Option<Hsla> {
     Some(Rgba { r, g, b, a: alpha }.into())
 }
 
+/// A colour the same light and dark in every theme (base.tokens.json's own), where no theme's in hand.
+pub fn fixed_token(path: &str) -> Option<Hsla> {
+    let value = client_core::prefs::token(path)?.get("$value")?;
+    let alpha = value.get("alpha").and_then(client_core::prefs::TokenNode::as_f64).unwrap_or(1.) as f32;
+    Some(crate::faces::hex(value.get("hex")?.as_str()?).opacity(alpha))
+}
+
 /// token, or fallback where there's no such colour.
 pub fn token_or(path: &str, fallback: Hsla, cx: &App) -> Hsla {
     token(path, cx).unwrap_or(fallback)
+}
+
+/// A chat's dot, in every list of the desktop's (Sidebar: Status dot): the text's colour fainter as it works, the
+/// status tokens as it waits for you or is done; None: no dot.
+pub fn dot_colour(dot: client_core::desktop::Dot, cx: &App) -> Option<Hsla> {
+    use client_core::desktop::Dot;
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    match dot {
+        Dot::Working => Some(theme.foreground.opacity(0.55)),
+        Dot::Waiting => Some(token_or("status.waiting", theme.warning, cx)),
+        Dot::Done => Some(token_or("status.done", theme.primary, cx)),
+        Dot::Inactive => None,
+    }
 }
 
 /// A design token's number by its path (`markdown.quote-opacity`): a plain number's, or a dimension's px.
@@ -375,7 +395,7 @@ pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
 
 /// A colour that means something (added, removed, a pull request's state) as it reads on this ground: itself on the
 /// near-white and near-black ones it's picked for, moved toward the theme's ink on one between (IceWM's grey).
-pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
+pub fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
     use crate::accent::color;
     crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
 }

@@ -314,6 +314,9 @@ pub(crate) struct Block {
     pub text: Option<String>,
     #[serde(deserialize_with = "given::string")]
     pub tool_use_id: Option<String>,
+    /// A result's: its call failed.
+    #[serde(deserialize_with = "given::flag")]
+    pub is_error: Option<bool>,
     /// A result's content, as its text: its parts' texts, a line each.
     #[serde(deserialize_with = "result_text")]
     pub content: String,

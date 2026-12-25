@@ -12,6 +12,7 @@ use client_core::{
     notify,
     prefs::GeneralSettings as _,
     meta_forms::{Form, Values},
+    record::kept_window::{KeptMeta, MetaDraft, caret_in},
     record::meta::{self as record_meta, Ask, Making, PagesChange, Ran},
     revert::{self, Reverting},
     state::HostItem,
@@ -78,6 +79,10 @@ struct Sending {
     undone: bool,
 }
 
+/// How long after a conversation couldn't be attached to again it's tried once more, and how long what's read of it
+/// takes to be there.
+const ATTACH_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+const SETTLES: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a message waits for the names of the project it quotes: then it goes without them.
 const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -140,6 +145,12 @@ pub(super) struct MetaPanel {
     forms: Vec<MetaForm>,
     /// What the user did that it's told of with the next message: a form submitted, a turn undone.
     told: Vec<String>,
+    /// The conversation's from before a restart, not attached to again yet; and how far down it was scrolled then,
+    /// till it's read.
+    attach: bool,
+    /// What's been sent and not answered for yet, with what Meta was told beside it: kept by a restart meanwhile.
+    sending: Option<(MetaDraft, Vec<String>)>,
+    scroll_back: Option<f32>,
 }
 
 impl MetaPanel {
@@ -199,6 +210,9 @@ impl MetaPanel {
             notebook: Default::default(),
             forms: Vec::new(),
             told: Vec::new(),
+            attach: false,
+            sending: None,
+            scroll_back: None,
         }
     }
 
@@ -346,6 +360,8 @@ impl Record {
             while changes.changed().await.is_ok() {
                 let alive = weak.update(cx, |this, cx| {
                     this.meta_tell(cx);
+                    this.meta_attach(cx);
+                    this.meta_forms_recheck();
                     let answering = this.meta_answering().is_some();
                     let turned = std::mem::replace(&mut this.meta.answering, answering) != answering;
                     if (this.meta.chat().is_some() && this.meta_refresh()) || turned {
@@ -378,6 +394,97 @@ impl Record {
         notices::post(&notices::RECORD, notice, accent.as_deref(), self.still, window, cx, move |cx| Self::meta_open_told(&me, window, cx));
     }
 
+    /// Meta's page as a restart keeps it.
+    pub(super) fn meta_kept(&self, cx: &gpui::App) -> KeptMeta {
+        let input = self.meta.input.read(cx);
+        let kept = |text: &str, passages: &record_meta::Passages, notebook: &Option<String>| MetaDraft {
+            text: text.to_owned(),
+            passages: passages.clone(),
+            notebook: notebook.clone(),
+        };
+        let mut unsent: Vec<MetaDraft> = self.meta.failed.iter().map(|d| kept(&d.question, &d.passages, &d.source)).collect();
+        // (one on its way: nothing's left to send it, or to say whether it got there)
+        let (sending, mut told) = self.meta.sending.clone().unzip();
+        unsent.extend(sending);
+        told.get_or_insert_default().extend(self.meta.told.iter().cloned());
+        let (y, end) = (self.meta.scroll.offset().y, self.meta.scroll.max_offset().y);
+        KeptMeta {
+            chat: self.meta.chat(),
+            about: self.meta.about.clone(),
+            told: told.unwrap_or_default(),
+            draft: kept(&input.value(), &self.meta.passages, &self.current),
+            revert: self.meta.reverting.as_ref().map(|r| (r.uuid.clone(), kept(&r.draft, &self.meta.held, &self.current))),
+            caret: input.cursor(),
+            unsent,
+            forms: self.meta_forms_kept(),
+            scroll: (-y + px(2.) < end).then(|| y.into()),
+        }
+    }
+
+    /// Meta's page as a restart kept it.
+    pub(super) fn meta_come_back(&mut self, kept: &KeptMeta, window: &mut Window, cx: &mut Context<Self>) {
+        self.meta.attach = kept.chat.is_some();
+        *self.meta.link.chat.borrow_mut() = kept.chat.clone();
+        self.meta.about = kept.about.clone();
+        self.meta.told = kept.told.clone();
+        self.meta.scroll_back = kept.scroll;
+        self.meta.failed = kept.unsent.iter().map(|d| Draft {
+            question: d.text.clone(),
+            passages: d.passages.clone(),
+            marks: Default::default(),
+            source: d.notebook.clone(),
+        }).collect();
+        self.meta.input.update(cx, |input, cx| {
+            input.set_value(kept.draft.text.clone(), window, cx);
+            input.set_cursor(caret_in(&kept.draft.text, kept.caret), window, cx);
+        });
+        self.meta.passages = kept.draft.passages.clone();
+        self.meta.restored = true;
+        if let Some((uuid, before)) = kept.revert.clone() {
+            self.meta.reverting = Some(Reverting { uuid, draft: before.text, asked: false });
+            self.meta.held = before.passages;
+        }
+        self.meta_forms_put(kept.forms.clone(), window, cx);
+        self.meta_attach(cx);
+    }
+
+    /// The conversation from before a restart attached to with its tools, once its host's reached: gone meanwhile, the
+    /// next message starts a new one.
+    fn meta_attach(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.meta.chat().filter(|_| self.meta.attach) else { return };
+        let Some(client) = self.network.client(&chat.host) else { return };
+        self.meta.attach = false;
+        let id = chat.id.clone();
+        let task = bots_runtime().spawn(async move { client.attach_app_tools(&id).await });
+        cx.spawn(async move |weak, cx| {
+            let (attached, mut again) = (task.await, false);
+            let _ = weak.update(cx, |this, cx| {
+                if this.meta.chat().as_ref() != Some(&chat) {
+                    return;
+                }
+                match attached {
+                    Ok(Ok(())) => {}
+                    Ok(Err(client_core::connection::Error::Refused { .. })) => drop(this.meta.link.chat.borrow_mut().take()),
+                    // (its host went meanwhile, or is slow: again in a while)
+                    _ => again = true,
+                }
+                this.meta_refresh();
+                cx.notify();
+            });
+            // (what it read may be taken in a moment after)
+            cx.background_executor().timer(if again { ATTACH_AGAIN } else { SETTLES }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if again && this.meta.chat().as_ref() == Some(&chat) {
+                    this.meta.attach = true;
+                    this.meta_attach(cx);
+                } else {
+                    this.meta.scroll_back = None;
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Whether something's over the whole window: Settings, Kubernetes, Docker, Databases, the terminal or a dialog of
     /// ☰'s.
     fn covered(&self, cx: &gpui::App) -> bool {
@@ -398,6 +505,8 @@ impl Record {
             let _ = me.update(cx, |this, cx| {
                 (this.right_open, this.right_page) = (true, 0);
                 (this.settings_open, this.app_dialog) = (false, None);
+                frontend_gpui::large_view::LargeView::lightbox_close(this, window, cx);
+                this.dialog_took = None;
                 // (its programs go on)
                 if let Some(terminal) = this.terminal.clone().filter(|t| t.read(cx).over_window()) {
                     terminal.update(cx, |t, cx| t.hide(cx));
@@ -719,6 +828,8 @@ impl Record {
             source: self.current.clone(),
         };
         draft.marks.begin_frame();
+        let sent = MetaDraft { text: draft.question.clone(), passages: draft.passages.clone(), notebook: draft.source.clone() };
+        self.meta.sending = Some((sent, Vec::new()));
         input.update(cx, |i, cx| i.set_value("", window, cx));
         // Preserve the last turn until delivery succeeds. A new action
         // arriving before the acknowledgement belongs to the new turn.
@@ -796,6 +907,9 @@ impl Record {
             }
         }
         let told = std::mem::take(&mut self.meta.told);
+        if let Some((_, with)) = &mut self.meta.sending {
+            with.clone_from(&told);
+        }
         outgoing = meta::with_told(&outgoing, &told);
         let network = self.network.clone();
         let first = start.is_some();
@@ -804,6 +918,7 @@ impl Record {
             let done = task.await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.meta.starting = false;
+                this.meta.sending = None;
                 this.meta.going = None;
                 if !matches!(&done, Ok(Ok(_))) {
                     this.meta_unsent(draft, window, cx);
@@ -1024,7 +1139,10 @@ impl Record {
         }
         self.meta.own = own;
         self.meta.blocks = blocks;
-        self.meta.scroll.scroll_to_bottom();
+        match self.meta.scroll_back {
+            Some(y) => self.meta.scroll.set_offset(gpui::point(px(0.), px(y))),
+            None => self.meta.scroll.scroll_to_bottom(),
+        }
         true
     }
 

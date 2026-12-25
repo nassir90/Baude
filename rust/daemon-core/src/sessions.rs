@@ -276,6 +276,26 @@ pub(crate) fn take_input(
     result.map_err(failure_said)
 }
 
+/// take_input's text, or, where the chat's subscription is out, kept in its queue till it's back, as writer's: whether
+/// it waits there.
+pub(crate) fn take_or_wait(
+    server: &mut Server,
+    sid: &str,
+    id: String,
+    text: &str,
+    sender: Option<wire::Sender>,
+    writer: Writer,
+) -> Result<bool, String> {
+    if server.sessions.get(sid).is_some_and(|s| queue_paused(&server.dir, s)) {
+        let mut session = server.sessions.remove(sid).unwrap();
+        let kept = put_off(server, &mut session, id, text, sender, writer);
+        server.sessions.insert(sid.to_owned(), session);
+        return kept.map(|()| true).map_err(|issue| os_text(&issue, None));
+    }
+    let value = json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}});
+    take_input(server, sid, value, sender).map(|()| false)
+}
+
 /// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
 pub(crate) fn start_from_host(server: &mut Server, s: &wire::Start) -> Result<(), String> {
     let msg = serde_json::to_value(s).unwrap_or_default();
@@ -639,10 +659,18 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         Some(c) => {
             let mut m = msg.clone();
             m["spawned_by"] = json!(c.sid);
+            m.as_object_mut().unwrap().remove("_sender");
             if sent_by(server, conn, &m).is_none() {
                 m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c.name),
                     "host": server.id(), "host_name": server.name(), "session": c.sid, "task": c.task, "run": c.run});
             }
+            patched = m;
+            &patched
+        }
+        // (a task's to give, never a head's to say)
+        None if msg.get("_sender").is_some() => {
+            let mut m = msg.clone();
+            m.as_object_mut().unwrap().remove("_sender");
             patched = m;
             &patched
         }
@@ -1003,7 +1031,7 @@ fn session_request(
                         .collect(),
                 ),
                 writes: Some(writes),
-                login: Some(crate::accounts::attached(server, conn, session.session_id())),
+                login: Some(crate::accounts::attached(server, conn, session)),
                 draft: Some(session.meta.composer.clone().filter(|_| writes)),
                 queue: Some(session.meta.queue.clone().filter(|_| writes)),
                 ..Default::default()
@@ -1221,8 +1249,18 @@ fn session_request(
         Request::Transcript(asked) => {
             let finder = session.transcript_finder(&server.dir);
             let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
+            let agent = asked.agent.clone();
             return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(finder.find().as_deref(), offset, limit, exact);
+                let mut path = finder.find();
+                if let Some(agent) = &agent {
+                    path = path.and_then(|path| crate::state::subagent_file(&path, agent));
+                    // (not as an empty one: what its page has would be let go of, its chat in another conversation since)
+                    if path.is_none() {
+                        return fail_out(req, format!("No subagent's transcript {agent}"));
+                    }
+                }
+                let mut out = read_lines(path.as_deref(), offset, limit, exact);
+                out.agent = agent;
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
@@ -1231,10 +1269,13 @@ fn session_request(
         Request::Subagents(asked) => {
             let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
             let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
-            let (name, metas) = (asked.name.clone(), asked.metas == Some(true));
+            let (name, metas, before) = (asked.name.clone(), asked.metas == Some(true), int(&asked.before));
             return Ok(off_lock_reply(server, conn, move || {
                 let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit);
+                let mut out = match (&name, before) {
+                    (Some(name), Some(before)) => crate::state::count_subagent(path.as_deref(), name, before.max(0) as u64),
+                    _ => read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit),
+                };
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
@@ -1962,6 +2003,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         agent
     });
     session.tools_changed = false;
+    crate::accounts::agent_started(server, session);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
@@ -2035,6 +2077,8 @@ fn input(
     start: bool,
 ) -> Result<(), Failure> {
     let sid = session.session_id().to_owned();
+    // (who it's from, as the host itself says: a queue it sends, a task's start. A head's own word for it isn't taken)
+    let named = msg.get("_sender").filter(|_| start || conn == 0);
     // (what's read of it, read once: value itself is what's passed on, edited where it is)
     let said = crate::agentmsg::HeadSaid::of(&value);
     // Direct and held sends use the acting connection. The host's own
@@ -2090,10 +2134,15 @@ fn input(
                 crate::attached::documents_as_files(&server.dir, server.name(), &sid, &mut value["message"]["content"])
                     .map_err(|why| invalid(&why))?;
             }
-            if !start && conn != 0 && queue_paused(&server.dir, session) {
-                // Both ordinary and held sends wait for the subscription.
+            // (what the host gives a chat itself is held back by what gives it: conn 0 here is a queue being sent)
+            if (start || conn != 0) && queue_paused(&server.dir, session) {
+                // One that isn't kept may be gone before it's back, with nobody told: refused, saying why.
+                if start && session.meta.ephemeral {
+                    return Err(invalid(out_said(&session.meta)));
+                }
+                // Ordinary and held sends, and a start's own message, wait for the subscription.
                 desktop_ready(server, session)?;
-                keep_queued(server, conn, msg, session, &value)?;
+                keep_queued(server, conn, msg, named, session, &value)?;
                 return Ok(());
             }
             let at_turn = session.busy;
@@ -2111,8 +2160,7 @@ fn input(
             if !start {
                 written_in(meta, || said_text(&value["message"]["content"], "\n"));
             }
-            let sender = msg
-                .get("_sender")
+            let sender = named
                 .cloned()
                 .unwrap_or_else(|| serde_json::to_value(sent_by(server, conn, msg)).unwrap_or_default());
             if conn != 0 && sender.is_null() && session.meta.ended.is_some() {
@@ -2285,6 +2333,10 @@ fn input(
                 );
             }
             session.save(&server.dir)?;
+            if kind == "set_model" {
+                // (another program's model: on another subscription)
+                crate::accounts::tell(server, session);
+            }
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
                 ensure(server, session)?;
@@ -3102,27 +3154,62 @@ fn written_in(meta: &mut crate::meta::SessionMeta, said: impl FnOnce() -> String
 /// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled or used up), the queue
 /// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
 // value is the user message in the agent's own stream protocol, including any attachment blocks.
-fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session, value: &Value) -> io::Result<()> {
+fn keep_queued(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    named: Option<&Value>,
+    session: &mut Session,
+    value: &Value,
+) -> io::Result<()> {
     let said = crate::agentmsg::HeadSaid::of(value);
     let content = value["message"]["content"].clone();
     let text = said_text(&content, "\n\n");
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
-    let ChatQueue { mut turns, upto, .. } = queue(session);
     let id = given.map_or_else(new_id, str::to_owned);
-    let sender = sent_by(server, conn, msg);
-    turns.push(wire::QueuedMessage {
+    let named = named.filter(|s| s.is_object()).map(crate::state::from_json);
+    let turn = wire::QueuedMessage {
         id,
         text,
         content: queued_content(&content),
         at: Some(Some(crate::state::number(now()))),
-        sender: sender.map(Some),
-    });
-    // (saved with the queue, in one: a message refused is never one kept as well)
-    let was = std::mem::replace(&mut session.meta.queue_paused, true);
-    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))
-        .inspect_err(|_| session.meta.queue_paused = was)?;
+        sender: named.or_else(|| sent_by(server, conn, msg)).map(Some),
+    };
+    push_queued(server, session, turn, true, Writer::from_connection(server, conn))?;
     server.dirty = true;
     Ok(())
+}
+
+/// What the host itself gives a chat that can't take it now (a turn's going, or its subscription is out), put at the end
+/// of its queue.
+pub(crate) fn put_off(
+    server: &Server,
+    session: &mut Session,
+    id: String,
+    text: &str,
+    sender: Option<wire::Sender>,
+    writer: Writer,
+) -> io::Result<()> {
+    let turn = wire::QueuedMessage {
+        id,
+        text: text.to_owned(),
+        content: wire::QueuedMessageContent::String(text.to_owned()),
+        at: Some(Some(crate::state::number(now()))),
+        sender: sender.map(Some),
+    };
+    let out = queue_paused(&server.dir, session);
+    push_queued(server, session, turn, out, writer)
+}
+
+/// turn put at the end of the chat's queue; out: which waits for its subscription, the two saved in one (a message
+/// refused is never one kept as well).
+fn push_queued(server: &Server, session: &mut Session, turn: wire::QueuedMessage, out: bool, writer: Writer) -> io::Result<()> {
+    let ChatQueue { mut turns, upto, .. } = queue(session);
+    turns.push(turn);
+    let was = session.meta.queue_paused;
+    session.meta.queue_paused |= out;
+    write_queue(server, session, &turns, upto.flatten().as_deref(), None, writer)
+        .inspect_err(|_| session.meta.queue_paused = was)
 }
 
 /// A chat's queue as it is (empty if it has none).
@@ -3539,12 +3626,21 @@ pub(crate) fn subscription_off(meta: &crate::meta::SessionMeta) -> bool {
 }
 
 /// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
-/// (send_ready), every head's banner saying so.
-fn queue_paused(dir: &Path, session: &Session) -> bool {
+/// (send_ready), every head's banner saying so. What the host itself has for it waits too.
+pub(crate) fn queue_paused(dir: &Path, session: &Session) -> bool {
     crate::accounts::subscription(&session.meta).is_some_and(|key| {
         baude_accounts::disabled(&key)
             || crate::hostresume::exhausted(dir, &key, session.meta.model.as_deref()).is_some()
     })
+}
+
+/// Why a chat whose subscription is out was sent nothing.
+fn out_said(meta: &crate::meta::SessionMeta) -> String {
+    let (account, _, disabled) = crate::accounts::listed(meta);
+    let name = account.map(|a| a.name).filter(|n| !n.is_empty())
+        .unwrap_or_else(|| crate::wording::say("subscriptions.cli_default", &[]));
+    let said = if disabled { "subscriptions.disabled_chat" } else { "subscriptions.exhausted_chat_open" };
+    crate::wording::say(said, &[("name", name.into())])
 }
 
 /// Its queue sent now, or kept for its subscription to be back.

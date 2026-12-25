@@ -38,12 +38,13 @@
           "name": "header",
           "shows": "Status mark (same as the row, updates live), the title as a heading (one line, ellipsised), under it the same one-line info as the row's subtitle (hidden if empty, wraps), and a back button ‹ at the right end.",
           "actions": [
-            {"by": "click back (tooltip \"All subagents\")", "does": "closes into the list row", "copy": ["side_panel.all_subagents"]}
+            {"by": "click back (tooltip \"All subagents\")", "does": "closes into the list row", "copy": ["side_panel.all_subagents"]},
+            {"by": "click Open in a Pane (just before back)", "does": "shows this subagent in a pane of the main area, right of the chat, or under the last subagent's pane; one that has a pane already: that pane is given the keys", "copy": ["side_panel.open_in_pane"]}
           ]
         },
         {
           "name": "transcript",
-          "shows": "First the subagent's prompt as a user bubble (if known), then everything it does as in the main chat: replies, thinking, tool cards (including its own subagent calls, whose View button opens that nested subagent), results. It fills in live while the subagent runs. Right-click and zoom behave as in the main chat; the zoom size is the chat's.",
+          "shows": "First the subagent's prompt as a user bubble (if known), then everything it does as in the main chat: replies, thinking, tool cards (including its own subagent calls, whose View button opens that nested subagent), results. It opens at its newest and stays there while the subagent runs, till it's scrolled up; earlier parts are read as they're scrolled up to. Right-click and zoom behave as in the main chat; the zoom size is the chat's.",
           "actions": [
             {"by": "key Ctrl+F / ⌘F", "does": "opens a find bar inside this transcript"},
             {"by": "a nested subagent card's View", "does": "opens that nested subagent's detail (replaces this one; the first goes back to its box)"}

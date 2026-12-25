@@ -70,9 +70,9 @@ pub fn palette<T: 'static>(
             let tip: Vec<&str> = named.into_iter().chain(e.not_here.as_deref()).collect();
             PickRow {
                 words: format!("{} {} {fam}", e.label, e.value),
-                mark: Some(client_core::models::icon(&e.value, &e.label).map_or_else(
+                mark: Some(icon(&e.value, &e.label, 16.).map_or_else(
                     || div().w(px(16.)).into_any_element(),
-                    |i| pick_list::mark(&i, ink),
+                    |i| i.text_color(ink.fg).into_any_element(),
                 )),
                 tip: (!tip.is_empty()).then(|| tip.join("\n").into()),
                 ticked: picked == Some(e.value.as_str()),
@@ -86,6 +86,11 @@ pub fn palette<T: 'static>(
     PickList::new(format!("{prefix}-model"), search, rows, ink, say("model_picker.none", &[]), move |key, window, cx| {
         let _ = host.update(cx, |this, cx| pick(this, key.to_owned(), window, cx));
     })
+}
+
+/// The icon beside a model wherever it's named: its family's, if that's known.
+pub fn icon(value: &str, label: &str, size: f32) -> Option<gpui::Svg> {
+    client_core::models::icon(value, label).map(|name| kit::icon(kit::icon_path(&name), size))
 }
 
 /// A model-style palette with a caller-provided list (e.g. a session tree).

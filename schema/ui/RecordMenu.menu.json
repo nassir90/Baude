@@ -395,7 +395,7 @@
       "actions": [
         {
           "by": "click",
-          "does": "Saves, and replaces this process by a fresh Record that puts everything back as it was (RecordWindow, restarted). Picks up new code."
+          "does": "With a newer version in place, asks first, as Restart Baude does (MenuActions' \"Restart Baude\"). Saves, and replaces this process by a fresh Record that puts everything back as it was (RecordWindow, restarted). Picks up new code."
         }
       ]
     },

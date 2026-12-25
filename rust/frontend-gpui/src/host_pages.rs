@@ -24,6 +24,7 @@ use gpui::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
+use crate::link_menu::LinkMenu as _;
 use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
 
@@ -674,7 +675,7 @@ pub trait HostPagesOps: HostPagesHost {
                     .into_any_element()
                 })
                 .collect();
-            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 220.)))
+            gpui::deferred(gpui::anchored().child(kit::drop_list("list-add-host", rows, look, 220.)))
                 .with_priority(3)
         });
         let mut rows = vec![
@@ -1208,6 +1209,7 @@ pub trait HostPagesOps: HostPagesHost {
                         .text_color(look.accent)
                         .cursor_pointer()
                         .child(label.clone())
+                        .link_menu(u.as_str())
                         .on_click(move |_, _, cx| cx.open_url(&u)),
                 );
             }
@@ -1392,7 +1394,7 @@ pub trait HostPagesOps: HostPagesHost {
         let attempt = card.attempt();
         form.card = Some(card);
         form.sign_in = None;
-        let (host, code) = (form.host.clone(), form.code.clone());
+        let (host, code, here) = (form.host.clone(), form.code.clone(), form.host.local());
         // (nothing of an earlier sign-in's left in this one's box)
         code.update(cx, |s, cx| s.set_value("", window, cx));
         let Some(address) = self.res_network().read(|app| {
@@ -1404,7 +1406,7 @@ pub trait HostPagesOps: HostPagesHost {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
+        let task = self.res_runtime().spawn(SignIn::start(address, msg, here, tx));
         let visit = self.hp().visit.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let started = task.await;
@@ -1466,6 +1468,7 @@ pub trait HostPagesOps: HostPagesHost {
                                 }
                             }
                             SignInEvent::Login(login) => card.login(&login),
+                            SignInEvent::PortTaken => card.port_taken(),
                             SignInEvent::Page(m) => {
                                 // (Codex took it: not to be sent again)
                                 if card.pasted(&m) {
@@ -1915,7 +1918,7 @@ pub trait HostPagesOps: HostPagesHost {
                     anchored()
                         .anchor(gpui::Anchor::TopRight)
                         .snap_to_window_with_margin(px(8.))
-                        .child(kit::drop_list(rows, look, 250.)),
+                        .child(kit::drop_list("list-card-actions", rows, look, 250.)),
                 )
                 .with_priority(2),
             )
@@ -2923,7 +2926,7 @@ pub trait HostPagesOps: HostPagesHost {
                         .text_color(look.fg)
                         .hover(|st| st.bg(look.fg.opacity(0.1)))
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.remove", &[])).build(window, cx))
-                        .child("×")
+                        .child(kit::icon("adwaita/window-close-symbolic.svg", 12.).text_color(look.fg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.access_change(&h, &r, ar::remove(&keys2, &k), chat2, cx);
@@ -3081,7 +3084,7 @@ pub trait HostPagesOps: HostPagesHost {
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(8.))
-                    .child(kit::drop_list(rows, look, 300.)),
+                    .child(kit::drop_list("list-access-keys", rows, look, 300.)),
             )
             .with_priority(2)
         });
@@ -3205,6 +3208,7 @@ pub fn dep_row<T: HostPagesHost>(
                 .text_color(look.accent)
                 .cursor_pointer()
                 .child(say("deps.install_page", &[]))
+                .link_menu(link.as_str())
                 .on_click(move |_, _, cx| cx.open_url(&link))
                 .into_any_element(),
         ],

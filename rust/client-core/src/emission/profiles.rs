@@ -448,6 +448,13 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Tried again till it's so, as a window tries for the home socket: a program another test is starting holds a place
+    /// let go of here a moment longer.
+    #[cfg(unix)]
+    fn in_time(mut ok: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
+    }
+
     /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
     /// does till its input ends.
     #[cfg(unix)]
@@ -489,10 +496,14 @@ mod tests {
         let mut ours = None;
         AtHome::keep(&mut ours, &path, &tx).unwrap();
         assert!(ours.is_none());
-        // (killed, not closed: its socket file stays, its place doesn't)
+        // (killed, not closed: its socket file stays, its place doesn't. Its input's held till it's gone: wait closes
+        // it, and a kill that hasn't landed yet would find it closing as it does at its input's end)
+        let input = first.stdin.take();
         first.kill().unwrap();
         first.wait().unwrap();
-        assert!(!reached() && path.exists());
+        drop(input);
+        assert!(!reached(), "it's gone");
+        assert!(path.exists(), "its socket file stays");
         AtHome::keep(&mut ours, &path, &tx).unwrap();
         assert!(ours.is_some() && reached(), "taken the next time it's looked");
         let (third, has) = start();
@@ -500,9 +511,13 @@ mod tests {
         end(third);
         drop(ours);
         assert!(!path.exists());
-        let (fourth, has) = start();
-        assert!(has && reached());
-        end(fourth);
+        let mut fourth = None;
+        assert!(in_time(|| {
+            let (child, has) = start();
+            if has { fourth = Some(child) } else { end(child) }
+            has
+        }) && reached());
+        end(fourth.unwrap());
     }
 
     #[cfg(unix)]
@@ -513,21 +528,23 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
         let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
-        let (mut ours, mut keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let taken = |ours: &mut Option<AtHome>| in_time(|| {
+            keep(ours);
+            ours.is_some()
+        });
         let first = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached(), "it was there before");
         drop(first);
-        keep(&mut ours);
-        assert!(ours.is_some());
+        assert!(taken(&mut ours));
         // (it puts its own over ours, and takes that away as it goes)
         let second = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached());
         drop(second);
         assert!(!reached());
-        keep(&mut ours);
-        assert!(ours.is_some() && reached());
+        assert!(taken(&mut ours) && reached());
     }
 
     #[cfg(unix)]

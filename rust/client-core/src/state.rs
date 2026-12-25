@@ -43,6 +43,9 @@ pub struct AppState {
     pub settings: Settings,
     /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
     pub unanswered: std::collections::BTreeSet<String>,
+    /// Goes up with each change but those that are only of what's in a chat (DesktopUpdate::in_a_chat): while it's the
+    /// same, the hosts' lists of chats are, and what's made of them needn't be made again (BaudeInternal#582).
+    pub listings: u64,
 }
 
 /// A list of a host's chats on its way in parts (Sessions' more).
@@ -136,6 +139,13 @@ pub enum DesktopUpdate {
     LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
     AppTool(AppToolEvent),
+}
+
+impl DesktopUpdate {
+    /// Only what's in a chat: its messages, its tasks and queue. No list of chats says anything of it.
+    pub fn in_a_chat(&self) -> bool {
+        matches!(self, Self::Claude(_) | Self::Transcript(_) | Self::Tasks(_) | Self::TaskRun(_) | Self::QueueChanged(_) | Self::AppTool(_))
+    }
 }
 
 /// What a host relays of a chat's app tools (apptools.rs): a relay opened (mcp_open, its chat and server's name), a
@@ -421,6 +431,8 @@ impl HostState {
                         self.tasks.remove(*id);
                         self.turn_ended.remove(*id);
                     }
+                    // (and its subagents')
+                    self.transcripts.retain(|id, _| of_agent(id).is_none_or(|(chat, _)| current.contains(chat)));
                     self.task_runs.retain(|(session, _), _| {
                         !old.contains_key(session) || current.contains(session.as_str())
                     });
@@ -535,8 +547,12 @@ impl HostState {
             }
             DesktopUpdate::Transcript(frame) => {
                 let chunk = TranscriptChunk::try_from(&*frame)?;
+                let of = match &frame.agent {
+                    Some(file) => agent_transcript(&frame.session, file),
+                    None => frame.session,
+                };
                 self.transcripts
-                    .entry(frame.session)
+                    .entry(of)
                     .or_default()
                     .insert(chunk);
             }
@@ -601,7 +617,7 @@ pub enum LiveKind {
 
 /// A live message as it's held: its JSON text, shared, read when it's wanted. Held read (as a Value), a chat's took
 /// up to 4 times as much.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveMessage {
     pub kind: LiveKind,
     json: std::sync::Arc<str>,
@@ -639,6 +655,15 @@ impl LiveMessage {
         (self.kind == LiveKind::Said).then(|| self.read::<Said>())?.map(|said| said.uuid).filter(|id| !id.is_empty())
     }
 
+    /// Its JSON text, as it's kept across a restart (from_json).
+    pub(crate) fn json(&self) -> &str {
+        &self.json
+    }
+
+    pub(crate) fn from_json(text: &str) -> Option<Self> {
+        Some(Self::from(&serde_json::from_str::<Value>(text).ok()?))
+    }
+
     pub(crate) fn starts_new(&self) -> bool {
         #[derive(Deserialize)]
         struct Noted {
@@ -658,6 +683,17 @@ impl LiveMessage {
     pub fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         (self.kind != LiveKind::Spent).then(|| serde_json::from_str(&self.json).ok())?
     }
+}
+
+/// What a subagent's transcript is held by among its host's chats' (HostState::transcripts): its chat's id and its
+/// file's name, which no chat's id is.
+pub fn agent_transcript(chat: &str, file: &str) -> String {
+    format!("{chat}/{file}")
+}
+
+/// The chat and the file of one held by that; None, a chat's own.
+pub fn of_agent(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
 }
 
 #[derive(Clone, Default)]
@@ -919,6 +955,41 @@ mod settle_tests {
         assert_eq!(left(&transcript), ["c"]);
     }
 
+    /// BaudeInternal#803: what's held starts part way through a long line (a big file an agent read), and its host's
+    /// answer to the page before goes on past that line's end, as it sends whole lines, 512 KB at a time.
+    #[test]
+    fn earlier_pages_come_on_through_a_line_longer_than_a_page() {
+        use crate::chat::{Newest, TRANSCRIPT_PAGE};
+        let row = |id: &str, long: usize| format!("{}\n", serde_json::json!({"type": "user", "uuid": id, "message": {"content": "r".repeat(long)}}));
+        let file = row("first", 10) + &row("long", 1_620_000) + &row("last", 60);
+        let (file, size) = (file.as_bytes(), file.len() as u64);
+        // (chat.rs read_page_before, of daemon-core state.rs read_lines: read a page at a time till there's a line's end,
+        // then sent up to the last; what's left of the page asked for from there)
+        let read = |t: &mut Transcript, mut from: u64, before: u64| {
+            while from < before {
+                let mut to = from;
+                while to < size && !file[from as usize..to as usize].contains(&b'\n') {
+                    to = (to + before - from).min(size);
+                }
+                let sent = file[from as usize..to as usize].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+                t.seed_bytes(from, size, file[from as usize..from as usize + sent].to_vec());
+                from += sent as u64;
+            }
+        };
+        let mut t = Transcript { at_newest: Some(0), ..Default::default() };
+        let Newest { from, rest } = Newest::of(size);
+        read(&mut t, from, size);
+        let first = t.held().unwrap().0;
+        read(&mut t, rest, first);
+        assert_eq!(t.held(), Some((rest, size)));
+        while let Some((first, _)) = t.held().filter(|(first, _)| *first > 0) {
+            read(&mut t, first.saturating_sub(TRANSCRIPT_PAGE), first);
+            assert!(t.held().unwrap().0 < first, "nothing earlier than {first} came");
+        }
+        assert_eq!(t.held(), Some((0, size)));
+        assert_eq!(t.chunks.values().flat_map(|c| c.bytes.iter().copied()).collect::<Vec<_>>(), file);
+    }
+
     #[test]
     fn a_message_said_in_a_chat_not_read_is_placed_by_how_long_its_host_said_it_was() {
         let mut transcript = Transcript::default();
@@ -1158,6 +1229,11 @@ impl Transcript {
         Some((self.unbroken().0?.offset, end))
     }
 
+    /// The bytes held from there on.
+    pub(crate) fn from(&self, from: u64) -> Vec<u8> {
+        self.chunks.values().filter(|c| c.next > from).flat_map(|c| &c.bytes[from.saturating_sub(c.offset) as usize..]).copied().collect()
+    }
+
     /// What's not held yet just before that, an earlier page being there already: from, to.
     pub fn hole(&self) -> Option<(u64, u64)> {
         let (first, before) = self.unbroken();
@@ -1190,7 +1266,7 @@ impl Transcript {
         });
     }
 
-    fn insert(&mut self, mut chunk: TranscriptChunk) {
+    pub(crate) fn insert(&mut self, mut chunk: TranscriptChunk) {
         // (one past the end of what's held, what came between not read: a chat grown far since it was last looked at,
         // opened at its newest. What's older is let go of, to be read again as it's scrolled up to: kept, it would
         // read as if nothing came between)
@@ -1235,6 +1311,9 @@ impl Transcript {
             && !self.chunks.values().any(|old| old.next == chunk.offset)
             // (the newline ending the page doesn't count: a page before what's held ends where a line starts)
             && let Some(at) = chunk.bytes[..chunk.bytes.len().saturating_sub(1)].iter().position(|b| *b == b'\n')
+            // (nor a line what's held starts part way through, or right after: the page brings more of it, and goes on
+            // past its end, as its host sends whole lines. Dropped, nothing earlier ever came)
+            && self.chunks.range(chunk.offset + 1..=chunk.offset + at as u64 + 1).next().is_none()
         {
             chunk.offset += at as u64 + 1;
             chunk.bytes = Arc::from(&chunk.bytes[at + 1..]);

@@ -1,15 +1,17 @@
 //! Where a picture shown in a chat is from: its path (or its web address) over it, a link that opens it, and the menu a
 //! right-click on one Markdown draws itself has (a web one's; in Record, a file's too). A tool's pictures and a reply's
-//! files have the large view's own menu (shell::lightbox).
+//! files have the large view's own menu (large_view).
 
 use std::{path::PathBuf, rc::Rc};
 
 use client_core::copy::say;
 use gpui::{
-    AnyElement, App, AppContext as _, ElementId, InteractiveElement, IntoElement, ParentElement, Stateful,
+    AnyElement, App, AppContext as _, ElementId, InteractiveElement, IntoElement, ParentElement, Stateful, prelude::FluentBuilder as _,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_kit::{ActiveTheme as _, menu::PopupMenuItem};
+
+use crate::link_menu::{self, LinkMenu as _};
 
 /// text (a picture's path or address) as the link over it, cut in its middle where it doesn't fit (its start and its name
 /// are what tell it); its click is the caller's. tip: what a click does.
@@ -64,6 +66,7 @@ pub fn over(src: &str, cx: &mut App) -> Option<AnyElement> {
     };
     Some(
         line("picture-line", &text, tip, cx)
+            .when(matches!(from, From::Web(_)), |line| line.link_menu(src))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 match &from {
@@ -78,8 +81,8 @@ pub fn over(src: &str, cx: &mut App) -> Option<AnyElement> {
 /// What a menu's View does, where the app has a large view.
 pub type View = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The menu of a picture Markdown draws: View (view: the app's large view, if it has one), Open in browser, Copy image,
-/// Open with default app, Open in folder. A web one's fetched as it's asked for; copied: told once it is; failed: told
+/// The menu of a picture Markdown draws: View (view: the app's large view, if it has one), a web one's address's items
+/// (link_menu's), Copy image, Open with default app, Open in folder. A web one's fetched as it's asked for; copied: told once it is; failed: told
 /// why it couldn't be had.
 pub fn menu(
     src: &str,
@@ -94,8 +97,7 @@ pub fn menu(
         items.push(PopupMenuItem::new(say("common.view", &[])).on_click(move |_, window, cx| view(window, cx)));
     }
     if let From::Web(url) = &from {
-        let url = url.clone();
-        items.push(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)));
+        items.extend(link_menu::items(client_core::links::Copied::Link(url.clone())));
     }
     let read = |label: &str, then: Rc<dyn Fn(Vec<u8>, &mut Window, &mut App)>| {
         let (from, failed) = (from.clone(), Rc::clone(&failed));

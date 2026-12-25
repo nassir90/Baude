@@ -24,6 +24,8 @@ const PART: u64 = 256 * 1024;
 const AT_ONCE: usize = 4;
 /// Fetched ahead of where it's read.
 const AHEAD: u64 = 32 * 1024 * 1024;
+/// And of one that's read only up to a point (open_start): enough to keep a far host's link full.
+const LITTLE: u64 = 2 * 1024 * 1024;
 /// Held at a time.
 const MOST: u64 = 64 * 1024 * 1024;
 /// A look at it (peek) takes this much at most: past that, what's looked for isn't to be had for little.
@@ -54,7 +56,7 @@ pub enum Trouble {
     Refused(String),
 }
 
-type Coming = Pin<Box<dyn Future<Output = Result<Part, Trouble>> + Send>>;
+pub type Coming = Pin<Box<dyn Future<Output = Result<Part, Trouble>> + Send>>;
 
 /// What gives a file's parts.
 pub trait Source: Send + Sync + 'static {
@@ -229,17 +231,22 @@ impl Stream {
     /// source's file (path) opened: its first part fetched, a host that's away waited for (PATIENCE). host: its host's
     /// name, as it's said. On a tokio runtime.
     pub async fn open(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        Self::open_within(PATIENCE, AHEAD, source, path, host).await
+        Self::open_within(PATIENCE, AHEAD, u64::MAX, source, path, host).await
+    }
+
+    /// open, for one read only up to a point (the start of a video, made into a looping picture): little's fetched past it.
+    pub async fn open_start(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+        Self::open_within(PATIENCE, LITTLE, u64::MAX, source, path, host).await
     }
 
     /// open, for a look at a little of it (a video's first frame): only the parts read are fetched, and the one after;
     /// a host that's away isn't waited for,
     /// and past LOOK of it no more comes.
     pub async fn peek(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        Self::open_within(Duration::ZERO, PART, source, path, host).await
+        Self::open_within(Duration::ZERO, PART, LOOK, source, path, host).await
     }
 
-    async fn open_within(patience: Duration, ahead: u64, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+    async fn open_within(patience: Duration, ahead: u64, budget: u64, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
         let since = Instant::now();
         let first = loop {
             match source.part(0, PART).await {
@@ -251,7 +258,7 @@ impl Stream {
             size: first.size,
             ahead,
             fetched: 0,
-            budget: if ahead < AHEAD { LOOK } else { u64::MAX },
+            budget,
             parts: BTreeMap::new(),
             coming: HashSet::new(),
             heads: BTreeMap::new(),
@@ -611,20 +618,25 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn one_that_was_lost_is_gone_on_with_as_its_wanted_again() {
         let made = Made::new(200 * PART);
-        let away = Arc::clone(&made.away);
+        let (away, asked) = (Arc::clone(&made.away), Arc::clone(&made.asked));
         let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
         away.store(true, Ordering::Relaxed);
+        asked.lock().unwrap().clear();
         let mut reader = stream.reader();
         let far = tokio::task::spawn_blocking(move || read(&mut reader, 180 * PART, 5));
-        soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
+        // (none still on its way from before it went, to come once it's been quiet: each one's asked for again)
+        soon(|| {
+            let (state, asked) = (stream.shared.state(), asked.lock().unwrap());
+            state.heads.values().any(|h| h.waits) && !state.coming.is_empty() && state.coming.iter().all(|n| asked.contains(n))
+        }).await;
         let here = stream.here();
         let ago = Instant::now().checked_sub(2 * PATIENCE).unwrap();
         (stream.shared.state().last, stream.shared.state().quiet) = (ago, ago);
         assert!(stream.lost().is_some() && stream.came_back().is_none() && stream.was_away());
         // (tried seldom now: as long after as it's been away)
         tokio::time::sleep(2 * AGAIN).await;
-        away.store(false, Ordering::Relaxed);
         let since = Instant::now();
+        away.store(false, Ordering::Relaxed);
         stream.again();
         assert_eq!(stream.lost(), None);
         assert_eq!(far.await.unwrap().unwrap(), told(180 * PART, 5));
@@ -780,7 +792,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_stays_gone_is_nothing_to_open() {
         let source = OnHost { client: || None, session: String::new(), path: "/a/film.mp4".into() };
-        let opened = Stream::open_within(AGAIN * 2, AHEAD, source, Path::new("/a/film.mp4"), "Desk").await;
+        let opened = Stream::open_within(AGAIN * 2, AHEAD, u64::MAX, source, Path::new("/a/film.mp4"), "Desk").await;
         assert_eq!(opened.err(), Some(Trouble::Away));
     }
 }

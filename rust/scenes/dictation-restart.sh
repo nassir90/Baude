@@ -1,5 +1,6 @@
 # SCENE_SETUP for scenes.sh: a dictation going as the app restarts itself (#773), each case its own run of the app. The
-# microphone is never opened: what's heard is speech macOS's say writes to a file, and nothing's played. macOS only.
+# microphone is never opened: what's heard is speech from a file, and nothing's played. macOS's say writes it; on Linux
+# SPEECH is a folder with say.wav and after.wav, the words below said by any speech model.
 #
 #   BAUDE_VOICE_DIR=COPY SHOT=chat SCENE_SETUP=rust/scenes/dictation-restart.sh rust/scenes/scenes.sh OUT
 #
@@ -17,7 +18,7 @@ fi
 export BAUDE_VOICE_DIR
 speech() {  # name words
     [ -s "$sandbox/$1.pcm" ] && return
-    say -o "$sandbox/$1.wav" --data-format=LEI16@48000 "$2"
+    if [ -n "${SPEECH:-}" ]; then cp "$SPEECH/$1.wav" "$sandbox/$1.wav"; else say -o "$sandbox/$1.wav" --data-format=LEI16@48000 "$2"; fi
     ffmpeg -v error -y -i "$sandbox/$1.wav" -f s16le -ac 1 -ar 48000 "$sandbox/$1.pcm" </dev/null
 }
 speech say "Please move the tomatoes to the south bed before the end of April and water them every morning until the roots have settled and then add some straw around the stems to keep the soil from drying out in the summer and check the leaves for spots every week."
@@ -64,6 +65,8 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         [ "$how" = quit ] && BAUDE_SCENE_RESTARTED=1 run_app
         echo "== $name"
         grep "restart-scene" "$out/$name.log" || true
+        # (quit with nothing being dictated: nothing was tried)
+        [ "$case" = quit-on ] && ! grep -q "before: microphone true" "$out/$name.log" && { echo "$name failed: it never dictated"; status=1; }
     done
 done
 exit $status

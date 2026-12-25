@@ -7,6 +7,11 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 /// An agent that writes down each message it's given. A turn told to wait ends once the file `go` is there.
 const AGENT: &str = r#"#!/bin/sh
+if [ "$1 $2" = "auth login" ]; then
+    i=0; while [ ! -f "$HOME/signed" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done
+    exit 0
+fi
+[ "$1" = auth ] && exit 1
 while IFS= read -r line; do
     case "$line" in
       *'"type":"control_request"'*)
@@ -15,6 +20,7 @@ while IFS= read -r line; do
       *'"type":"user"'*)
         echo "$line" >> "$HOME/heard"
         case "$line" in *'ask me'*) echo '{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which milk?","options":[{"label":"Oat"},{"label":"Soy"}]}]}}}'; continue ;; esac
+        case "$line" in *'signed out'*) echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login."}'; continue ;; esac
         case "$line" in *'wait here'*) i=0; while [ ! -f "$HOME/go" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done ;; esac
         echo '{"type":"result","subtype":"success","result":"ok"}' ;;
     esac
@@ -26,7 +32,7 @@ const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
 pub(super) struct Lab {
     pub(super) home: PathBuf,
-    socket: PathBuf,
+    pub(super) socket: PathBuf,
     _daemon: super::Daemon,
 }
 
@@ -51,6 +57,22 @@ impl Lab {
     }
 
     pub(super) fn restart(&mut self) {
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host told to stop, as an update does, and started again.
+    pub(super) fn restart_kindly(&mut self) {
+        let host = self._daemon.child.id().to_string();
+        assert!(std::process::Command::new("/bin/kill").arg(host).status().unwrap().success());
+        self._daemon.child.wait().unwrap();
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host ended, its folder changed, and it started again.
+    pub(super) fn restart_with(&mut self, change: impl FnOnce(&std::path::Path)) {
+        self._daemon.child.kill().unwrap();
+        self._daemon.child.wait().unwrap();
+        change(&self.home);
         self._daemon.restart(&self.socket);
     }
 

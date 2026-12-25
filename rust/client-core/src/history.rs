@@ -166,6 +166,21 @@ pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Ite
     }).collect()
 }
 
+/// blocks each shared, those that are as they were in before being the same ones: matched from the start, or, read again
+/// from the start (rebuilt: an earlier page come in front), from the end.
+pub fn kept_blocks(blocks: &[ChatBlock], before: &[std::sync::Arc<ChatBlock>], rebuilt: bool) -> Vec<std::sync::Arc<ChatBlock>> {
+    let (n, was) = (blocks.len(), before.len());
+    let kept = |i: usize| if rebuilt { (i + was).checked_sub(n) } else { Some(i) };
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, block)| match kept(i).and_then(|j| before.get(j)).filter(|old| old.as_ref() == block) {
+            Some(old) => std::sync::Arc::clone(old),
+            None => std::sync::Arc::new(block.clone()),
+        })
+        .collect()
+}
+
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
 /// so it's seen unchanged and not drawn again.
@@ -179,7 +194,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
         .collect();
     let mut out = Vec::with_capacity(blocks.len());
     let mut run: Vec<std::sync::Arc<ChatBlock>> = Vec::new();
-    let mut flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
+    let flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
         if run.len() >= 2 {
             let made = ToolRun(std::mem::take(run));
             let kept = made.0.first().and_then(|f| earlier.get(&std::sync::Arc::as_ptr(f))).filter(
@@ -192,8 +207,9 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     };
     for block in blocks {
         match block.as_ref() {
-            // (an ask of the person's, and Meta's open_form, whose form is in its place under it: never in a run)
-            ChatBlock::Tool(t) if !crate::inboxask::ASKS_PERSON.contains(&t.name.as_str()) && !matches!(t.name.rsplit("__").next(), Some("open_form" | "Artifact")) => {
+            // (an ask of the person's, Meta's open_form, whose form is in its place under it, and what published an
+            // artifact, its title in its place: never in a run)
+            ChatBlock::Tool(t) if !crate::inboxask::ASKS_PERSON.contains(&t.name.as_str()) && t.name.rsplit("__").next() != Some("open_form") && !in_artifacts_place(t) => {
                 run.push(std::sync::Arc::clone(block))
             }
             _ => {
@@ -204,6 +220,15 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     }
     flush(&mut run, &mut out);
     out
+}
+
+/// Whether a call is told of by what it published: Claude's Artifact, and a Sites call once its Site is up (its calls
+/// before that are in runs like any other).
+fn in_artifacts_place(t: &ToolCall) -> bool {
+    use crate::side_panel::artifacts::{Artifacts, SiteTitles, publishes};
+    publishes(&t.name)
+        && (t.name.rsplit("__").next() == Some("Artifact")
+            || !t.failed && Artifacts::publication(&t.name, &t.input, t.output.as_deref().unwrap_or_default(), false, &SiteTitles::default()).is_some())
 }
 
 /// What a run's line says: "5 tool calls, 1 failed, 1 interrupted".
@@ -923,8 +948,11 @@ pub type Publications = std::sync::Arc<BTreeMap<usize, (Option<String>, crate::s
 pub struct ChatHistory {
     /// Publication block -> (tool id for a tool result, metadata). Shared with the visible rows.
     pub publications: Publications,
+    sites: crate::side_panel::artifacts::SiteTitles,
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
+    /// A subagent's own transcript: its lines, marked as a side chain's of its chat, are what's shown.
+    agent: bool,
     seen: BTreeSet<String>,
     /// Every call's block, by its id: a result finds its call by it, even one that comes after its turn ended.
     tools: BTreeMap<String, usize>,
@@ -962,6 +990,10 @@ pub struct ChatHistory {
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
+    /// A message was said here before the pages that may have its transcript's copy came: what they bring goes before it,
+    /// so the chat's read again from the start as they do (needs_rebuild). Kept apart from `said`, which a turn's end
+    /// empties whether or not its page has come.
+    early: bool,
     /// Where each message said (`_said`) put its User block, by uuid: its transcript's copy, left out, gives that block
     /// its record's uuid (user_marks), so it can be reverted as one taken in from the transcript can (BaudeInternal#698:
     /// a message sent in this window had no ⟳ till the chat was read again).
@@ -1058,10 +1090,33 @@ impl ChatHistory {
         ids
     }
 
+    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
+    /// again since).
+    pub fn cut_tasks(&self, chat: &crate::wire::types::Session) -> BTreeSet<String> {
+        use crate::wire::types::SessionState;
+        // (at a turn, one that turn started may not be listed yet: only those before it)
+        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
+        let before = if turn {
+            self.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
+        } else {
+            self.blocks.len()
+        };
+        self.blocks.iter().take(before).filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let task = tool.background.as_ref().filter(|b| !b.over)?;
+            (!crate::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+        }).collect()
+    }
+
     pub fn read(transcript: &Transcript) -> Self {
         let mut history = Self::default();
         history.update(transcript);
         history
+    }
+
+    /// One for the transcript held by id: a chat's, or a subagent's (state::agent_transcript).
+    pub fn of(id: &str) -> Self {
+        Self { agent: crate::state::of_agent(id).is_some(), ..Self::default() }
     }
 
     /// How many blocks lead the stream's (those streaming in, last, may change on the next update).
@@ -1082,10 +1137,12 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        // (what was said here before the first of its pages came, as the app starts on a message to send again: they're
-        // before it)
-        let before = self.pages.is_empty() && self.live > 0 && !transcript.chunks.is_empty()
-            && transcript.live.iter().take(self.live).all(|f| f.kind == crate::state::LiveKind::Said);
+        // (a page come after what was said here was drawn, its own copy maybe in it: that was drawn too early, before
+        // what came between: a chat left and opened again, grown meanwhile, BaudeInternal#797. Not for one with a revert
+        // in it: what it cuts from the chat as drawn would come back, taken in again after it)
+        let mut new = transcript.chunks.iter().filter(|(offset, _)| !self.pages.contains_key(offset)).map(|(_, page)| page).peekable();
+        let before = self.early && new.peek().is_some()
+            && !new.any(|page| String::from_utf8_lossy(&page.bytes).contains("\"rewound\":true"));
         replaced || earlier || before
     }
 
@@ -1112,7 +1169,7 @@ impl ChatHistory {
             return None;
         }
         if self.revision.is_none() {
-            return Some(Self::default());
+            return Some(Self { agent: self.agent, ..Self::default() });
         }
         // An attach can first deliver an empty transcript, setting revision
         // before any persisted page arrives.
@@ -1121,6 +1178,8 @@ impl ChatHistory {
             live: self.live,
             pages: self.pages.clone(),
             seen: self.seen.clone(),
+            early: self.early,
+            agent: self.agent,
             rebuilds: self.rebuilds,
             ..Self::default()
         })
@@ -1159,6 +1218,7 @@ impl ChatHistory {
             previously_seen = std::mem::take(&mut self.seen);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
+                agent: self.agent,
                 ..Self::default()
             };
         }
@@ -1197,7 +1257,10 @@ impl ChatHistory {
             }
             let rest = rest.map(<[u8]>::to_vec).unwrap_or_default();
             for line in lines {
-                if let Ok(row) = serde_json::from_slice(line) {
+                if let Ok(mut row) = serde_json::from_slice::<TranscriptRow>(line) {
+                    if self.agent {
+                        (row.is_sidechain, row.parent_tool_use_id) = (None, None);
+                    }
                     self.take(row, false);
                 }
             }
@@ -1223,7 +1286,7 @@ impl ChatHistory {
         if !cold && !rebuild && !prior.ptr_eq(&std::sync::Arc::downgrade(&self.publications)) {
             // A newly published title can change the height of an earlier reply.
             for (i, block) in self.blocks.iter().enumerate() {
-                if matches!(block, ChatBlock::Reply(text) if text.contains("claude.ai/")) {
+                if matches!(block, ChatBlock::Reply(text) if crate::side_panel::artifacts::may_link(text)) {
                     self.touched.insert(i);
                 }
             }
@@ -1632,6 +1695,7 @@ impl ChatHistory {
             if text.trim().is_empty() && pictures.is_empty() || !self.seen.insert(uuid.clone()) {
                 return;
             }
+            self.early = true;
             // (a Send now's run of several, said here: left out if its host's word of it came first; its copies known
             // by text from now on. Its host's word of one said here that way: left out)
             if row.local == Some(true) {
@@ -1743,8 +1807,8 @@ impl ChatHistory {
             self.cost = Some(cost);
         }
         if row.kind == "frame-link" {
-            use crate::side_panel::artifacts::{Artifact, url_re};
-            if let Some(url) = row.frame_url.filter(|s| url_re().find(s).is_some_and(|m| m.as_str() == s)) {
+            use crate::side_panel::artifacts::{Artifact, address};
+            if let Some(url) = row.frame_url.as_deref().and_then(address).map(str::to_owned) {
                 let info = Artifact { url: url.clone(), title: row.title, ..Default::default() };
                 let text = say("artifacts.published", &[("title", info.title().into())]);
                 std::sync::Arc::make_mut(&mut self.publications).insert(self.blocks.len(), (None, info));
@@ -1972,6 +2036,7 @@ impl ChatHistory {
                     .as_deref()
                     .filter(|n| !n.is_empty())
                     .unwrap_or("Tool");
+                self.sites.called(name, &block.input);
                 self.tools.insert(id.to_owned(), self.blocks.len());
                 self.open.push(self.blocks.len());
                 self.blocks
@@ -2004,9 +2069,9 @@ impl ChatHistory {
                     tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
                     tool.background = tool.output.as_deref().filter(|_| !tool.failed).and_then(started).map(|(task, output_file)| Background { task, output_file, over: false });
-                    if !tool.failed && tool.name.rsplit("__").next() == Some("Artifact")
+                    if !tool.failed
                         && let Some(info) = crate::side_panel::artifacts::Artifacts::publication(
-                            &tool.input, tool.output.as_deref().unwrap_or_default(), false,
+                            &tool.name, &tool.input, tool.output.as_deref().unwrap_or_default(), false, &self.sites,
                         )
                     {
                         std::sync::Arc::make_mut(&mut self.publications).insert(*index, (Some(tool.id.clone()), info));
@@ -2392,6 +2457,34 @@ mod tests {
         assert!(matches!(&history.blocks[1], ChatBlock::Note(n) if n.text == "Published Dashboard ↗" && n.artifact_url.is_some()));
         history.rewind(None);
         assert!(history.publications.is_empty());
+    }
+
+    #[test]
+    fn a_site_is_published_in_its_calls_place_once_its_up() {
+        let call = |id: &str, action: &str, input: &str| {
+            format!(r#"{{"type":"assistant","uuid":"c{id}","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"mcp__codex_apps__sites.{action}","input":{input}}}]}}}}"#)
+        };
+        let result = |id: &str, text: &str| {
+            format!(r#"{{"type":"user","uuid":"r{id}","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":[{{"type":"text","text":"{text}"}}]}}]}}}}"#)
+        };
+        let rows = [
+            call("1", "create_site", r#"{"title":"Garden planner","slug":"garden-planner-12"}"#),
+            result("1", "Site created."),
+            call("2", "save_version_and_deploy_private", "{}"),
+            result("2", "Deployment pending."),
+            call("3", "get_deployment_status", "{}"),
+            result("3", "Site URL: https://garden-planner-12.example-0001.chatgpt.site"),
+        ];
+        let chunk = page(0, &rows.each_ref().map(String::as_str));
+        let mut transcript = Transcript::default();
+        transcript.size = chunk.next;
+        transcript.chunks.insert(0, chunk);
+        let history = ChatHistory::read(&transcript);
+        assert_eq!(history.publications.iter().map(|(at, p)| (*at, p.1.title())).collect::<Vec<_>>(), [(2, "Garden planner".to_owned())]);
+        let blocks: Vec<_> = history.blocks.iter().cloned().map(std::sync::Arc::new).collect();
+        let shown = grouped(&blocks, &[]);
+        assert!(matches!(shown[0].as_ref(), ChatBlock::Tools(run) if run.calls().count() == 2));
+        assert!(matches!(shown[1].as_ref(), ChatBlock::Tool(t) if t.id == "3"));
     }
 
     #[test]
@@ -3261,6 +3354,75 @@ mod turn_tests {
         // (scrolled up: each where it was sent, and the one not taken in yet still at the end)
         unread.seed_bytes(0, file.len() as u64, file[..from].as_bytes().to_vec());
         assert_eq!(said(&ChatHistory::read(&unread)), ["question 1", "question 2", "question 3", "question 4", "one more"]);
+    }
+
+    /// A chat left with messages sent in it and opened again, grown meanwhile: its pages come after what was said here
+    /// is drawn, some of them without any of it.
+    #[test]
+    fn messages_said_here_are_where_they_were_sent_as_a_chats_newer_pages_come() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let turn = |n: usize| row("user", &format!("u{n}"), &format!("question {n}")) + &row("assistant", &format!("a{n}"), &format!("answer {n}"));
+        let words = |h: &ChatHistory| h.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.to_string()), _ => None }).collect::<Vec<_>>();
+        // (as the app does: a page read by a reader of its own)
+        let update = |history: &mut ChatHistory, transcript: &Transcript| {
+            let snapshot = history.snapshot(transcript);
+            if let Some(mut reader) = history.page_reader(&snapshot) {
+                reader.apply_snapshot(snapshot);
+                *history = reader;
+            } else {
+                history.apply_snapshot(snapshot);
+            }
+        };
+        let pages = [turn(0), turn(1) + &turn(2), row("assistant", "a3", "meanwhile"), turn(4)];
+        let size: usize = pages.iter().map(String::len).sum();
+        let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
+        transcript.seed_bytes(0, pages[0].len() as u64, pages[0].clone().into_bytes());
+        update(&mut history, &transcript);
+        for n in [1, 2, 4, 5] {
+            transcript.push_live(crate::network::said_frame(&format!("u{n}"), &format!("question {n}"), &[]));
+            update(&mut history, &transcript);
+        }
+        // (left, and opened again; the turn going on ending before the pages come, or not)
+        let whole = ["question 0", "answer 0", "question 1", "answer 1", "question 2", "answer 2", "meanwhile", "question 4", "answer 4", "question 5"];
+        for ended in [false, true] {
+            let (mut transcript, mut history) = (transcript.clone(), history.clone());
+            transcript.clear_live();
+            update(&mut history, &transcript);
+            if ended {
+                transcript.push_live(serde_json::json!({"type": "result", "subtype": "success", "is_error": false}));
+                update(&mut history, &transcript);
+            }
+            let mut from = pages[0].len();
+            // (after each: what's been read, then what's said and not read yet)
+            for (page, read) in pages[1..].iter().zip([6, 7, 9]) {
+                transcript.seed_bytes(from as u64, size as u64, page.clone().into_bytes());
+                from += page.len();
+                update(&mut history, &transcript);
+                let mut now = whole[..read].to_vec();
+                now.extend(whole[read..].iter().filter(|w| w.starts_with("question")));
+                assert_eq!(words(&history), now, "ended: {ended}");
+            }
+            assert_eq!(words(&ChatHistory::read(&transcript)), whole);
+        }
+    }
+
+    /// A revert read after a message said here and a note told only live: what it cuts stays gone.
+    #[test]
+    fn a_revert_read_after_a_message_said_here_keeps_its_note_gone() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let first = row("user", "u0", "first") + &row("assistant", "a0", "one");
+        let then = row("user", "u1", "second") + &row("assistant", "a1", "two") + "{\"type\":\"last-prompt\",\"rewound\":true,\"leafUuid\":\"a0\"}\n";
+        let (from, size) = (first.len() as u64, (first.len() + then.len()) as u64);
+        let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
+        transcript.seed_bytes(0, from, first.into_bytes());
+        history.update(&transcript);
+        transcript.push_live(crate::network::said_frame("u1", "second", &[]));
+        transcript.push_live(serde_json::json!({"type": "_note", "text": "told live"}));
+        history.update(&transcript);
+        assert_eq!(history.blocks.len(), 4);
+        transcript.seed_bytes(from, size, then.into_bytes());
+        history.update(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(u), ChatBlock::Reply(r)] if u == "first" && &**r == "one"), "{:?}", history.blocks);
     }
 
     #[test]

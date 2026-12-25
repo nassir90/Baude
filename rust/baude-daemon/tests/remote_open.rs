@@ -23,6 +23,7 @@ use client_core::{
     connection::Client,
     history::{ChatBlock, ChatHistory},
     network::{Network, NetworkOptions},
+    side_panel::work::{self, AgentPage, Usage},
     state::HostItem,
 };
 use lab::{Lab, Way};
@@ -453,6 +454,117 @@ fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     assert!(again.text < Duration::from_millis(300) && again.newest < Duration::from_millis(1500), "{again:?}");
 }
 
+/// A subagent's page opened: when its newest text was there, then all it needs (its numbers too), and how much its host
+/// had sent by then.
+#[derive(Debug)]
+struct Page {
+    newest: Duration,
+    whole: Duration,
+    kb: usize,
+    usage: Usage,
+}
+
+/// A subagent of a chat of the far host's written: this many turns, then what it said last.
+fn subagent(set: &Set, chat: &HostItem, turns: usize) -> PathBuf {
+    let dir = set.transcript("far", &chat.id).with_extension("").join("subagents");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("agent-a1.meta.json"), r#"{"agentType":"general","description":"Look","toolUseId":"t1"}"#).unwrap();
+    let last = line(5, "assistant", json!([{"type": "text", "text": "Looked at it all"}]));
+    fs::write(dir.join("agent-a1.jsonl"), (0..turns).map(turn).chain([last]).collect::<String>()).unwrap();
+    dir.join("agent-a1.jsonl")
+}
+
+impl Set {
+    /// Its page opened, as the app does it, and shut. last: what it said last.
+    fn page(&self, chat: &HostItem, last: &str) -> Page {
+        let client = self.network.client(&chat.host).unwrap();
+        let lifetime = Arc::new(());
+        let mut files = work::Subagents::default();
+        files.show(Some(AgentPage { call: "t1", task: None, counted: true }));
+        self.far.watch();
+        let click = Instant::now();
+        let mut newest = None;
+        self.rt.block_on(async {
+            while let Some(ask) = files.ask(chat, Some("1")) {
+                let weak = Arc::downgrade(&lifetime);
+                let mut fetch = Box::pin(work::fetch_subagents(&self.network, &client, chat, ask, &weak));
+                let got = loop {
+                    let got = tokio::select! {
+                        got = &mut fetch => Some(got.unwrap()),
+                        () = tokio::time::sleep(Duration::from_millis(5)) => None,
+                    };
+                    while let Some(reading) = files.read(&self.network) {
+                        files.come(reading.run());
+                    }
+                    if newest.is_none()
+                        && files.blocks().iter().any(|b| matches!(&**b, ChatBlock::Reply(t) if t.contains(last)))
+                    {
+                        newest = Some(click.elapsed());
+                    }
+                    if let Some(got) = got { break got }
+                };
+                files.take(&self.network, got);
+            }
+        });
+        let whole = click.elapsed();
+        let [sent, _] = self.far.watched();
+        let page = Page { newest: newest.unwrap(), whole, kb: sent.iter().map(|(_, b)| b.len()).sum::<usize>() / 1000, usage: files.usage() };
+        self.network.chat_left(files.item().unwrap());
+        page
+    }
+
+    /// The same as it was: the names, then the transcript from its start, answer by answer (BaudeInternal#781). When the
+    /// first of those was there, and how much of it that was; when all was.
+    fn page_from_its_start(&self, chat: &HostItem) -> (Duration, u64, Duration) {
+        let client = self.network.client(&chat.host).unwrap();
+        let click = Instant::now();
+        let mut first = None;
+        for (metas, name) in [(Some(true), None), (None, Some("agent-a1.jsonl".to_owned()))] {
+            let mut ask = Subagents { op: SubagentsOp::Value, req: None, trace: None, session: chat.id.clone(), have: None, limit: None, before: None, name, metas };
+            loop {
+                let got: SubagentsReply = self.rt.block_on(client.call(&ask)).unwrap();
+                let next = got.files.unwrap()[0].next.clone().unwrap();
+                if ask.name.is_some() {
+                    first.get_or_insert((click.elapsed(), next.as_i64().unwrap() as u64));
+                }
+                if got.more != Some(true) { break }
+                ask.have = Some([("agent-a1.jsonl".to_owned(), vec![json!(next), json!(0)])].into_iter().collect());
+            }
+        }
+        let (soon, bytes) = first.unwrap();
+        (soon, bytes, click.elapsed())
+    }
+}
+
+/// A subagent's page on another host opens at its newest, not once all of its transcript's been read (it was 2.7 s for
+/// 2.3 MB: BaudeInternal#781), and its numbers are still those of all of it.
+#[test]
+fn a_subagents_page_on_another_host_opens_at_its_newest() {
+    let _alone = alone();
+    const OPENS: usize = 5;
+    let set = Set::new(OPENS);
+    let far = set.key(&set.far_id);
+    let chats: Vec<_> = (0..OPENS).map(|n| HostItem { host: far.clone(), id: chat_id(n) }).collect();
+    chats.iter().for_each(|chat| drop(subagent(&set, chat, 60)));
+    set.slow(40, 10.0);
+    std::thread::sleep(Duration::from_secs(1));
+    let mut pages: Vec<_> = chats.iter().map(|chat| set.page(chat, "Looked at it all")).collect();
+    pages.sort_by_key(|p| p.newest);
+    let page = &pages[OPENS / 2];
+    assert!(page.newest < Duration::from_millis(1200), "{pages:?}");
+    assert!(pages.iter().all(|p| p.usage.tool_uses == 60), "{pages:?}");
+    // (gone back to, 2 MB more of it since: its newest first again, not what came between)
+    let more = (100..160).map(turn).chain([line(6, "assistant", json!([{"type": "text", "text": "And then the rest"}]))]).collect::<String>();
+    let file = set.transcript("far", &chats[0].id).with_extension("").join("subagents/agent-a1.jsonl");
+    fs::OpenOptions::new().append(true).open(file).unwrap().write_all(more.as_bytes()).unwrap();
+    let again = set.page(&chats[0], "And then the rest");
+    assert!(again.newest < Duration::from_millis(1200) && again.kb < 1000 && again.usage.tool_uses == 120, "{again:?}");
+    // (one there's no file of: refused, not said to be empty)
+    let client = set.network.client(&far).unwrap();
+    let none = set.rt.block_on(client.read_chat_before(&format!("{}/agent-none.jsonl", chats[0].id), 9));
+    assert!(matches!(none, Err(client_core::connection::Error::Refused { .. })), "{none:?}");
+}
+
 /// What's felt next to an opening: the list of another host's chats coming in as the app starts, a chat clicked while
 /// another's picture is still on its way, and a subagent's page (its files' names, then its transcript from its start).
 #[test]
@@ -464,7 +576,7 @@ fn how_long_what_is_beside_an_opening_takes() {
     set.slow(40, 10.0);
     let took = |mut all: Vec<Duration>| {
         all.sort();
-        format!("{}/{} ms", all[EACH / 2].as_millis(), all[EACH - 1].as_millis())
+        format!("{}/{} ms", all[all.len() / 2].as_millis(), all[all.len() - 1].as_millis())
     };
     // (one of its newest, never opened, clicked as soon as there's a list)
     let starts: Vec<_> = (0..EACH).map(|n| { let n = CHATS - 10 - n; set.restart_opening(&chat_id(n), &words(20, n)) }).collect();
@@ -489,20 +601,17 @@ fn how_long_what_is_beside_an_opening_takes() {
         next
     }).collect();
     println!("a chat clicked with the last one's 1.2 MB picture still coming, till its text: {}", took(switched));
-    let dir = set.transcript("far", &chat_id(0)).with_extension("").join("subagents");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("agent-a1.meta.json"), r#"{"agentType":"general","description":"Look","toolUseId":"t1"}"#).unwrap();
-    fs::write(dir.join("agent-a1.jsonl"), (0..60).map(turn).collect::<String>()).unwrap();
-    let client = set.network.client(&far).unwrap();
-    let files = (0..EACH).map(|_| {
-        let began = Instant::now();
-        for (metas, name) in [(Some(true), None), (None, Some("agent-a1.jsonl".to_owned()))] {
-            let ask = Subagents { op: SubagentsOp::Value, req: None, trace: None, session: chat_id(0), have: None, limit: None, name, metas };
-            let _: SubagentsReply = set.rt.block_on(client.call(&ask)).unwrap();
-        }
-        began.elapsed()
-    }).collect();
-    println!("a subagent's page, till its {} KB transcript is there: {}", fs::metadata(dir.join("agent-a1.jsonl")).unwrap().len() / 1000, took(files));
+    // (turn about, each transcript read once each way; a longer one takes longer only from its start)
+    for (turns, each) in [(60, EACH), (240, 1)] {
+        let chats: Vec<_> = (0..each).map(chat).collect();
+        let sizes: Vec<_> = chats.iter().map(|chat| fs::metadata(subagent(&set, chat, turns)).unwrap().len() / 1000).collect();
+        set.restart();
+        let (was, now): (Vec<_>, Vec<_>) = chats.iter().map(|chat| (set.page_from_its_start(chat), set.page(chat, "Looked at it all"))).unzip();
+        println!("a subagent's page, its transcript {} KB: from its start, till the first {} KB are there {}, till all of it is {}",
+            sizes[0], was[0].1 / 1000, took(was.iter().map(|w| w.0).collect()), took(was.iter().map(|w| w.2).collect()));
+        println!("  from its end, till its newest text {}, till no more is asked for {}, {} KB sent, {:?}",
+            took(now.iter().map(|p| p.newest).collect()), took(now.iter().map(|p| p.whole).collect()), now[0].kb, now[0].usage);
+    }
 }
 
 /// The same hosts kept up for the app itself to be opened on (its cycle-chats scene says how long each took to be in

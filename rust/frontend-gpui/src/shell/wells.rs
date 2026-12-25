@@ -40,6 +40,33 @@ pub(super) fn splice_rows(list: &ListState, old: usize, new: usize, head: usize,
     }
 }
 
+/// The rows of blocks as they were, those now: only what's changed between what's the same at the start and at the end
+/// (by identity) spliced.
+pub(super) fn reshape_rows(list: &ListState, old: &[Arc<ChatBlock>], new: &[Arc<ChatBlock>]) {
+    let head = old.iter().zip(new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+    splice_rows(list, old.len(), new.len(), head, tail);
+}
+
+/// Rows made anew by reshape, an earlier page come in front: what's in sight stays, the same block counted from the end at
+/// the same place, unless the list's following its end. (The splice alone slips where the first block held changed, a run
+/// of calls joined across the page's edge.)
+pub(super) fn keep_in_sight(list: &ListState, reshape: impl FnOnce()) {
+    let (old, top, following) = (list.item_count(), list.logical_scroll_top(), list.is_following_tail());
+    reshape();
+    if !following && old > 0 {
+        let item_ix = list.item_count().saturating_sub(old.saturating_sub(top.item_ix));
+        list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
+    }
+}
+
+/// Whether a transcript's scrolled near its top, or doesn't fill its view (its newest page short: it's still following
+/// its end then): the page before what's held is wanted.
+pub(super) fn near_top(list: &ListState) -> bool {
+    let unfilled = list.viewport_bounds().size.height > px(1.) && f32::from(list.max_offset_for_scrollbar().y) <= 1.;
+    unfilled || !list.is_following_tail() && list.logical_scroll_top().item_ix <= 2
+}
+
 /// A well's own state: what the window's fields hold while it's the active one.
 pub(super) struct Well {
     /// Which well this is (MAIN, or a split's): moves with the slot, not the state.
@@ -72,6 +99,7 @@ pub(super) struct Well {
     continuing: Option<HostItem>,
     cancelling: Option<HostItem>,
     applied_code_max: Cell<Option<f32>>,
+    applied_room: Cell<Option<f32>>,
     queued_seen: RefCell<(usize, Vec<(String, String)>)>,
     chat_focus: FocusHandle,
     /// Its chat as its host lists it (its state, model, folder, context), what's gone wrong under it, its mesh cards'
@@ -98,6 +126,11 @@ impl Shell {
         for well in &self.wells {
             well.list.remeasure();
         }
+    }
+
+    /// Every pane's questions' forms, by the request that asked.
+    pub(super) fn question_forms(&self) -> impl Iterator<Item = (&String, &Rc<super::tool_cards::QuestionForm>)> {
+        self.questions.iter().chain(self.wells.iter().flat_map(|w| &w.questions))
     }
 
     /// The active well: its state the window's own.
@@ -134,6 +167,7 @@ impl Shell {
         swap(&mut self.continuing, &mut w.continuing);
         swap(&mut self.cancelling, &mut w.cancelling);
         swap(&mut self.applied_code_max, &mut w.applied_code_max);
+        swap(&mut self.applied_room, &mut w.applied_room);
         swap(&mut self.queued_seen, &mut w.queued_seen);
         swap(&mut self.chat_focus, &mut w.chat_focus);
         swap(&mut self.frame.current, &mut w.current);
@@ -261,6 +295,7 @@ impl Shell {
             continuing: None,
             cancelling: None,
             applied_code_max: Cell::new(None),
+            applied_room: Cell::new(None),
             queued_seen: RefCell::default(),
             chat_focus: cx.focus_handle(),
             current: None,
@@ -528,5 +563,19 @@ mod row_tests {
         assert_eq!(list.item_count(), 4);
         splice_rows(&list, 12, 2, 0, 2);
         assert_eq!(list.item_count(), 2);
+    }
+
+    #[test]
+    fn a_page_come_in_front_leaves_whats_in_sight_where_it_is() {
+        let said = |text: &str| Arc::new(ChatBlock::Reply(text.into()));
+        let (first, kept) = (said("cut in two"), [said("b"), said("c")]);
+        let old: Vec<_> = [first].into_iter().chain(kept.clone()).collect();
+        let new: Vec<_> = (0..5).map(|n| said(&n.to_string())).chain([said("whole")]).chain(kept).collect();
+        // (at the block that changed, its other half come with the page)
+        let list = ListState::new(3, ListAlignment::Top, px(800.));
+        list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(7.) });
+        keep_in_sight(&list, || reshape_rows(&list, &old, &new));
+        let top = list.logical_scroll_top();
+        assert_eq!((list.item_count(), top.item_ix, top.offset_in_item), (8, 5, px(7.)));
     }
 }

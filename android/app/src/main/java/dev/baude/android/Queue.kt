@@ -205,7 +205,7 @@ object Queue {
             .put("queued", org.json.JSONArray(d.queue.map { q -> JSONObject().put("text", q.text)
                 .put("files", filesJson(q.files, names)).put("offline", q.offline).put("tried", q.tried)
                 .apply { q.uuid?.let { put("uuid", it) }; q.failed?.let { put("failed", it) } } }))
-            .put("hold", d.hold).put("dirty", d.dirty).put("epoch", d.epoch).put("base", d.base).apply { d.upto?.let { put("upto", it) } }
+            .put("hold", d.hold).put("dirty", d.dirty).put("epoch", d.epoch).put("base", d.base).apply { d.upto?.let { put("upto", it) }; d.before?.let { put("before", it) } }
         if (File(dir, f.name + ".new").apply { writeText(o.toString()) }.renameTo(f)) names(f, names) // (else it's as it was)
     }
 
@@ -229,7 +229,7 @@ object Queue {
                             ?: without.ifEmpty { null }?.joinToString("\n", transform = ::unreadable)).also { gone += without } } }
                 Mesh.drafts[o.getString("key")] = Mesh.Draft(o.optString("text"), filesOf(o.optJSONArray("files"), names, gone), queue,
                     if (o.has("upto")) o.optInt("upto") else null, o.optBoolean("hold"), o.optBoolean("dirty"),
-                    o.optLong("epoch"), o.optString("base"))
+                    o.optLong("epoch"), o.optString("base"), if (o.has("before")) o.getString("before") else null)
                 if (names.isNotEmpty()) named[f.name] = names
                 if (gone.isNotEmpty()) lost[o.getString("key")] = gone
             } catch (_: Exception) {
@@ -266,10 +266,16 @@ object Queue {
             return
         }
         val key = "$hostId/$sid"
-        val was = Mesh.drafts[key]
-        setDraft(key, Mesh.Draft(joined(was?.text.orEmpty(), text), was?.files.orEmpty() + files, was?.queue.orEmpty(),
-            was?.upto, was?.hold == true, dirty = text.isNotBlank() || was?.dirty == true, epoch = was?.epoch ?: 0L,
-            base = was?.base.orEmpty()))
+        setDraft(key, after(Mesh.drafts[key], text, files))
+    }
+
+    /** The draft kept for a chat (was) with more put after what it has, as HostDraft.added puts it in an open one's box. */
+    private fun after(was: Mesh.Draft?, text: String, files: List<Picked>): Mesh.Draft {
+        val had = toMarkdown(was?.text.orEmpty())
+        val more = text.isNotBlank()
+        return Mesh.Draft(joined(was?.text.orEmpty(), text), was?.files.orEmpty() + files, was?.queue.orEmpty(), was?.upto,
+            was?.hold == true, dirty = more || was?.dirty == true, epoch = was?.epoch ?: 0L,
+            base = if (more && was?.dirty != true) had else was?.base.orEmpty(), before = was?.before ?: had.takeIf { more })
     }
 
     /** A chat's draft as it stands: what's written and its files, and its queue: the one ↑ was pressed on (its place)
@@ -281,7 +287,7 @@ object Queue {
         val mine = chat.queued.filter { it.hosted == 0 } // (its host's kept there)
         val upto = mine.indexOf(chat.queueUpto).takeIf { it >= 0 }?.let { it + going.size }
         return Mesh.Draft(text, chat.files.toList(), going + mine, upto, chat.stopAsked && mine.isNotEmpty(),
-            chat.draftDirty, chat.draftTypedIn, chat.draftBase)
+            chat.draftDirty, chat.draftTypedIn, chat.draftBase, chat.sync.before)
     }
 
     /** A message its host took (its uuid): out of its chat's queue, the open chat's or its draft's; not if it's its host's
@@ -314,7 +320,7 @@ object Queue {
         val now = to(d.queue[i])
         val queue = d.queue.toMutableList().apply { if (now == null) removeAt(i) else set(i, now) }
         val upto = d.upto?.let { if (now == null && i <= it) it - 1 else it }?.takeIf { it >= 0 }
-        setDraft(key, Mesh.Draft(d.text, d.files, queue, upto, d.hold && queue.isNotEmpty(), d.dirty, d.epoch, d.base))
+        setDraft(key, Mesh.Draft(d.text, d.files, queue, upto, d.hold && queue.isNotEmpty(), d.dirty, d.epoch, d.base, d.before))
     }
 
     /** (a host's sessions listed) A chat not open that was left with a queue (its draft's), whose turn that host lists
@@ -335,7 +341,7 @@ object Queue {
             val going = if (turns.any { it.offline || it.tried }) turns.map(::tried) // (each by its own uuid: taken once,
                 else listOf(tried(turns.singleOrNull() ?: Queued(turns.map { it.text }.filter { it.isNotBlank() } // if it
                     .joinToString("\n\n"), turns.flatMap { it.files })))                                      // was before)
-            setDraft(key, Mesh.Draft(d.text, d.files, going + d.queue.drop(turns.size), dirty = d.dirty, epoch = d.epoch, base = d.base)) // (kept till its host takes it:
+            setDraft(key, Mesh.Draft(d.text, d.files, going + d.queue.drop(turns.size), dirty = d.dirty, epoch = d.epoch, base = d.base, before = d.before)) // (kept till its host takes it:
             going.forEach { Mesh.sendQueued(hostId, sid, it) }                            // Queue.taken)
         }
     }
@@ -363,7 +369,7 @@ object Queue {
         return keys(hostId, sid, machine).mapNotNull { Mesh.drafts.remove(it) }.reduceOrNull { a, b ->
             Mesh.Draft(merged(a.text, b.text), a.files + b.files, a.queue + b.queue, b.upto?.let { a.queue.size + it } ?: a.upto,
                 if (b.queue.isEmpty()) a.hold else b.hold, a.dirty || b.dirty, if (b.dirty && !a.dirty) b.epoch else a.epoch,
-                if (b.dirty && !a.dirty) b.base else a.base) }
+                if (b.dirty && !a.dirty) b.base else a.base, a.before ?: b.before) }
     }
 
     /** (the app started, before any chat opens) What the old unsent folder kept put into each message's chat's draft,
@@ -387,10 +393,7 @@ object Queue {
                     Picked(f.optString("name"), f.optString("mime"), File(d, "$i").readBytes())
                 }
                 val key = hostOf(o.optString("machine").ifBlank { null }, o.optString("host")) + "/" + o.optString("session")
-                val was = Mesh.drafts[key]
-                val now = Mesh.Draft(joined(was?.text.orEmpty(), o.optString("text")), was?.files.orEmpty() + files,
-                    was?.queue.orEmpty(), was?.upto, was?.hold == true, dirty = true, epoch = was?.epoch ?: 0L,
-                    base = was?.base.orEmpty())
+                val now = after(Mesh.drafts[key], o.optString("text"), files)
                 write(key, now)
                 Mesh.drafts[key] = now
                 d.deleteRecursively()

@@ -2439,7 +2439,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let input = Input::new(field).appearance(false).px(px(0.)).py(px(inset));
         let caption = self.caption(meta);
         if !self.drawing_inactive && field.read(cx).value().is_empty() && !caption.trim().is_empty() {
-            let shown = self.voice.caption_field(caption, window, cx);
+            let shown = self.voice.caption_field(&caption, window, cx);
             let shown = Input::new(&shown).appearance(false).px(px(0.)).py(px(inset));
             return div().relative().w_full()
                 .child(div().text_color(cx.theme().muted_foreground).child(corner.wrap(shown, px(0.), cx)))
@@ -2466,16 +2466,16 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     pub(super) fn draft_hint(d: &baude_voice::Dictation, cx: &Context<Self>) -> Option<AnyElement> {
-        Self::hold_chip(d.label, d.fill, d.expansion, cx)
+        Self::hold_chip(d.label.clone(), d.fill, d.expansion, cx)
     }
 
     /// A held key's chip: the mic, what letting go does, its sweep to the next.
-    fn hold_chip(label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
+    fn hold_chip(label: String, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
         Self::hold_chip_of("adwaita/audio-input-microphone-symbolic.svg", label, fill, expansion, cx)
     }
 
     /// A held key's chip with its icon (the mic for Space, ↵ for ⌘↵).
-    fn hold_chip_of(icon: &'static str, label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
+    fn hold_chip_of(icon: &'static str, label: String, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
         if label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let (side, _) = composer_corner::sizes(cx);
@@ -2773,7 +2773,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // (⌘↵ held in a busy chat: the same chip as a held Space, ↵ and Send now, filling: Shell::start_jump_hold)
         let hold = self.hold_hint(false, cx).or_else(|| {
             let (fill, grown) = self.jump_fill(window, cx)?;
-            Self::hold_chip_of("baude/baude-return-symbolic.svg", "Send now", fill, grown, cx)
+            Self::hold_chip_of("baude/baude-return-symbolic.svg", say("held_send.send_now", &[]), fill, grown, cx)
         });
         let holding = hold.is_some();
         // (voice is the active well's: another drawn shows its mic at rest)
@@ -2842,7 +2842,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .hover(|s| s.bg(theme.danger.opacity(0.32)))
                         .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
                         .tooltip(|window, cx| {
-                            gpui_kit::tooltip::Tooltip::new(format!("{} · Hold Space for voice", say("composer.stop", &[]))).build(window, cx)
+                            gpui_kit::tooltip::Tooltip::new(say("voice.stop_hold", &[("stop", say("composer.stop", &[]).into())])).build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx)))
                 } else if voice {
@@ -2852,7 +2852,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     el.bg(color.opacity(0.14 * strength))
                         .hover(move |s| s.bg(color.opacity(0.22)))
                         .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color.opacity(strength)))
-                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(if active { "Turn microphone off" } else { "Start voice · Hold to choose default" }).build(window, cx))
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(if active { say("voice.mic_off", &[]) } else { say("voice.start_choose_default", &[]) }).build(window, cx))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.voice_press(false,window,cx)))
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
@@ -2892,7 +2892,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
                 .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
                 .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
-                .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"}).build(w,cx))
+                .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {say("voice.mic_off", &[])} else {say("voice.start_choose", &[])}).build(w,cx))
                 .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
                 .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))

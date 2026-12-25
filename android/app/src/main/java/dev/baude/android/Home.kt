@@ -440,7 +440,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         // (the top: over a theme's scene it scrolls with the list, under the stage (open ground where the scene's
         // tree and presents show), so the cards ride up over the scene; else it stays put over the list)
         val top = @Composable {
-        if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
+        if (Mesh.hosts.isEmpty()) GreyBanner(Wording.Sidebar.addAHost, onClick = { adding = true })
         // the top: New session and the host it's on, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
         OnPanel(skin, "search") {
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)

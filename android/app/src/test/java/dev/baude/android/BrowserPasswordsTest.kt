@@ -21,7 +21,7 @@ class BrowserPasswordsTest {
     }
 
     @Test fun aFileThatIsntOneSaysWhatItNeeds() {
-        assertEquals(Wording.Browser.csvFormat, refused("url,password\nx,p"))
-        assertEquals(Wording.Browser.csvFormat, refused(""))
+        assertEquals(Wording.Emission.csvFormat, refused("url,password\nx,p"))
+        assertEquals(Wording.Emission.csvFormat, refused(""))
     }
 }

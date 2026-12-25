@@ -33,6 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -89,7 +92,7 @@ class BrowserActivity : ComponentActivity() {
 
     /** What the vault answers, or in its own words why not (Refused); anything else that fails is the vault not opening. */
     private fun <T> said(read: () -> T): Result<T> = runCatching(read)
-        .recoverCatching { throw it as? BrowserPasswords.Refused ?: BrowserPasswords.Refused(Wording.Browser.passwordsLocked) }
+        .recoverCatching { throw it as? BrowserPasswords.Refused ?: BrowserPasswords.Refused(Wording.Emission.vaultLocked) }
 
     /** A site's saved passwords, asked which to fill in the tab it's in (its dialog: FillDialog). */
     private class Filling(val tab: Tab, val site: String, val saved: Map<String, String>)
@@ -110,15 +113,15 @@ class BrowserActivity : ComponentActivity() {
     private fun FillDialog() {
         val f = filling ?: return
         AlertDialog({ filling = null }, confirmButton = { Button(Wording.Common.cancel) { filling = null } },
-            title = { Text(Wording.Browser.fillOn(site = f.site)) }, text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Popups.gap)) {
-                    Text(Wording.Browser.fillWarning)
-                    for ((user, password) in f.saved) Button(if (user.isEmpty()) Wording.Browser.fillPasswordOnly
-                        else Wording.Browser.fillUser(user = user), modifier = Modifier.fillMaxWidth()) {
+            title = { Text(Wording.Emission.fillAsk(site = f.site)) }, text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Popups.gap)) {
+                    Text(Wording.Emission.fillWarning)
+                    for ((user, password) in f.saved) Button(if (user.isEmpty()) Wording.Emission.passwordOnly
+                        else Wording.Emission.fill(u = user), modifier = Modifier.fillMaxWidth()) {
                         filling = null
                         if (f.tab === browser.current && BrowserPasswords.origin(f.tab.web.url) == f.site)
                             f.tab.web.evaluateJavascript(passwords.script(f.site, user, password)) {
-                                if (it != "true") toast(Wording.Browser.fillNoForm)
+                                if (it != "true") toast(Wording.Emission.noLoginForm)
                             }
                     }
                 }
@@ -127,8 +130,8 @@ class BrowserActivity : ComponentActivity() {
 
     @androidx.compose.runtime.Composable
     private fun ProfileMenu() = Popover(choosingProfile, { choosingProfile = false }) {
-        MenuChoice(Wording.Browser.fillPassword, false) { choosingProfile = false; fillPassword() }
-        MenuChoice(Wording.Browser.importPasswords, false) {
+        MenuChoice(Wording.Emission.fillMenu, false) { choosingProfile = false; fillPassword() }
+        MenuChoice(Wording.Emission.importCsv, false) {
             choosingProfile = false
             pickPasswords.launch(arrayOf("text/*", "application/csv", "application/octet-stream", "application/vnd.ms-excel"))
         }
@@ -137,7 +140,7 @@ class BrowserActivity : ComponentActivity() {
     private fun showRoutes(list: JSONArray) {
         if (isFinishing || isDestroyed) return
         routes = buildMap {
-            put("", Wording.Browser.thisDevice)
+            put("", Wording.Emission.thisDevice)
             for (i in 0 until list.length()) {
                 val host = list.getJSONObject(i)
                 put(host.getString("id"), host.getString("name"))
@@ -149,12 +152,12 @@ class BrowserActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun ExitNode() {
         Box {
-            IconButton(Adwaita.NetworkServer, if (routeLabel.isBlank()) Wording.Browser.exitNode else Wording.Browser.exitNodeOn(name = routeLabel), enabled = !routing) {
+            IconButton(Adwaita.NetworkServer, if (routeLabel.isBlank()) Wording.Emission.exitNode else Wording.Emission.exitNodeNamed(name = routeLabel), enabled = !routing) {
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE))
-                    send(JSONObject().put("op", "routes")) else toast(Wording.Browser.exitUnavailable)
+                    send(JSONObject().put("op", "routes")) else toast(Wording.Emission.noRouting)
             }
             Popover(choosingRoute, { choosingRoute = false }) {
-                Text(Wording.Browser.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
+                Text(Wording.Emission.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                 val choices = routes.map { (id, name) ->
                     HostItem(id, name, if (id.isEmpty()) Adwaita.Phone else Adwaita.NetworkServer)
                 }
@@ -170,7 +173,7 @@ class BrowserActivity : ComponentActivity() {
     private fun setRoute(id: String, port: Int) {
         if (id.isNotEmpty() && port == 0) {
             routing = false
-            return toast(Wording.Browser.exitFailed(name = routes[id] ?: id))
+            return toast(Wording.Emission.routeUnopened(name = routes[id] ?: id))
         }
         val done = Runnable {
             routing = false
@@ -186,7 +189,7 @@ class BrowserActivity : ComponentActivity() {
                 .addProxyRule("socks://127.0.0.1:$port").removeImplicitRules().build(), executor, done)
         } catch (_: Exception) {
             routing = false
-            toast(Wording.Browser.exitFailed(name = routes[id] ?: id))
+            toast(Wording.Emission.routeUnopened(name = routes[id] ?: id))
         }
     }
 
@@ -245,7 +248,7 @@ class BrowserActivity : ComponentActivity() {
         if (urls.isEmpty()) browser.open("about:blank")
         else browser.tabs.values.elementAtOrNull(had.optInt("selected"))?.let(browser::select)
         connect(intent.getStringExtra("socket") ?: "", intent.getStringExtra("host") ?: "", bot, name)
-        val where = intent.getStringExtra("where") ?: "its host"
+        val where = intent.getStringExtra("where") ?: Wording.Link.itsHost
         setContent {
             BaudeTheme {
                 val c = LocalBaude.current
@@ -290,8 +293,8 @@ class BrowserActivity : ComponentActivity() {
                         AndroidView({ stage }, Modifier.weight(1f).fillMaxWidth())
                     }
                     val said = when (serving) {
-                        null -> "Connecting to $where…"
-                        false -> why ?: "Can't reach $where"
+                        null -> Wording.Kube.connecting(context = where)
+                        false -> why ?: Wording.BotBrowser.cantReach(host = where)
                         else -> null
                     }
                     if (said != null) Text(said, style = Type.caption, color = c.dim,

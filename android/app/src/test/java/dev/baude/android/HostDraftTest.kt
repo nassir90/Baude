@@ -122,9 +122,26 @@ class HostDraftTest {
         val gone = shared("Look at", "Look at the new page") // (gone on with on the desktop meanwhile)
         assertEquals("Look at the new page\n\nhttps://orchard.example", gone.first)
         assertEquals(gone.first, gone.second)
+        for ((kept, desk) in listOf("Look at" to "", "Look at the page" to "Look at", "" to "example")) { // (deleted, cut
+            val (now, saved) = shared(kept, desk) // short, or written there: never the old words back, nor the desktop's gone)
+            assertEquals(listOf(desk, "https://orchard.example").filter { it.isNotBlank() }.joinToString("\n\n"), now)
+            assertEquals(now, saved)
+        }
         val new = shared("", "From the desk") // (never written in here)
         assertEquals("From the desk\n\nhttps://orchard.example", new.first)
         assertEquals(new.first, new.second)
         assertEquals("https://orchard.example", shared("", null).first)
+    }
+
+    @Test fun moreInAnOpenBoxIsNotTakenOutByAnothersWrite() {
+        val host = Host()
+        val text = arrayOf("")
+        val b = box(host, text)
+        b.attached(null)
+        b.added(text[0]) // (its page not on screen: a refused message back, or a share)
+        text[0] = "Not sent"
+        b.came(Msg.ChatDraft.from(JSONObject().put("text", "From the desk").put("rev", 5).put("epoch", 0).put("head", "desk")))
+        assertEquals("Not sent", text[0])
+        assertTrue(b.dirty)
     }
 }

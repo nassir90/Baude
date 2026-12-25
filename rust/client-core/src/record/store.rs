@@ -4,6 +4,7 @@
 //! as a file of its own under pages/ for an agent to read. What this
 //! doesn't know is kept as it was.
 
+use crate::copy::say;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -227,7 +228,7 @@ impl Notebook {
     pub fn full_name(&self) -> String {
         let name = base_name(&self.name);
         if name.is_empty() {
-            "Untitled".into()
+            say("record.untitled", &[])
         } else {
             name
         }
@@ -260,7 +261,7 @@ impl Notebook {
         let new = new.trim().replace('/', ":");
         let new = new.trim_matches(':').to_string();
         if old == HOME {
-            return Err("Home can't be renamed".into());
+            return Err(say("record.home_kept", &[]));
         }
         if new.is_empty() || new == old {
             return Ok(BTreeMap::new());
@@ -276,7 +277,7 @@ impl Notebook {
             .values()
             .find(|n| self.pages.contains_key(*n) && !moved.contains_key(*n))
         {
-            return Err(format!("There's a page called “{clash}” already"));
+            return Err(say("record.page_taken", &[("clash", clash.to_string().into())]));
         }
         self.pages = pages::relinked_pages(&self.pages, &moved);
         Ok(moved)

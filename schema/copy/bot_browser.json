@@ -26,6 +26,14 @@
     "connecting": "Connecting…",
     "asks_for_files": "The page asks for files to upload",
     "cant_connect": "Can't connect to the browser.",
-    "couldnt_do": ".input {$op :string} .match $op click {{Couldn't click.}} close_tab {{Couldn't close the tab.}} drag {{Couldn't drag.}} hover {{Couldn't hover.}} key {{Couldn't press the key.}} navigate {{Couldn't open the page.}} new_tab {{Couldn't open a tab.}} scroll {{Couldn't scroll.}} select_tab {{Couldn't switch tabs.}} type {{Couldn't type.}} answer_prompt {{Couldn't answer.}} * {{Couldn't do that.}}"
+    "couldnt_do": ".input {$op :string} .match $op click {{Couldn't click.}} close_tab {{Couldn't close the tab.}} drag {{Couldn't drag.}} hover {{Couldn't hover.}} key {{Couldn't press the key.}} navigate {{Couldn't open the page.}} new_tab {{Couldn't open a tab.}} scroll {{Couldn't scroll.}} select_tab {{Couldn't switch tabs.}} type {{Couldn't type.}} answer_prompt {{Couldn't answer.}} * {{Couldn't do that.}}",
+    "let_go": "the Bot's browser was let go of a moment ago",
+    "being_taken": "the Bot's browser is being taken over already",
+    "no_window": "Baude has no window for this Bot",
+    "not_let_go": "the Bot's browser didn't let its profile go",
+    "no_window_shown": "Baude has no window to show it in",
+    "cant_reach": "Can't reach {$host}",
+    "type_into": "Type into the page",
+    "on_this_phone": "{$bot}'s browser on this phone"
   }
 }

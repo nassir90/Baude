@@ -173,7 +173,7 @@ object Shares {
             ShortcutManagerCompat.removeLongLivedShortcuts(app, dropped + over)
             (dropped + over).forEach { published.remove(it) }
         }
-        if (off.isNotEmpty()) ShortcutManagerCompat.disableShortcuts(app, off, "This Bot isn't there any more")
+        if (off.isNotEmpty()) ShortcutManagerCompat.disableShortcuts(app, off, Wording.Sidebar.botGone)
         hosts.edit().apply { off.forEach(::remove) }.apply()
         val disabled = ShortcutManagerCompat.getShortcuts(app, ShortcutManagerCompat.FLAG_MATCH_PINNED)
             .filter { !it.isEnabled }.map { it.id }.toSet()

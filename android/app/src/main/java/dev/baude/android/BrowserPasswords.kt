@@ -50,40 +50,41 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
-                if (out.size() + n > 16 * 1024 * 1024) throw Refused(Wording.Browser.csvTooBig)
+                if (out.size() + n > 16 * 1024 * 1024) throw Refused(Wording.Emission.fileTooBig)
                 out.write(buffer, 0, n)
             }
             out.toByteArray()
         } } catch (e: Refused) {
             throw e
         } catch (_: Exception) {
-            throw Refused(Wording.Browser.csvUnread)
+            throw Refused(Wording.Emission.fileUnread)
         }
         val vault = read()
         val (rows, skipped) = parse(bytes.toString(Charsets.UTF_8))
         for ((who, password) in rows)
             (vault.optJSONObject(who.first) ?: JSONObject().also { vault.put(who.first, it) }).put(who.second, password)
-        if (rows.isEmpty()) throw Refused(Wording.Browser.csvEmpty)
+        if (rows.isEmpty()) throw Refused(Wording.Emission.fileNoPasswords)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(vault.toString().toByteArray())
-        val stream = file.startWrite()
+        var stream: java.io.FileOutputStream? = null
         try {
+            stream = file.startWrite()
             stream.write(cipher.iv)
             stream.write(encrypted)
             file.finishWrite(stream)
         } catch (e: Exception) {
-            file.failWrite(stream)
-            throw Refused(Wording.Browser.passwordsUnsaved)
+            stream?.let(file::failWrite)
+            throw Refused(Wording.Emission.vaultUnsaved)
         }
-        return Wording.Browser.passwordsImported(count = rows.size, skipped = skipped)
+        return Wording.Emission.csvImported(count = rows.size.toString(), skipped = skipped.toString())
     }
 
     /** The site a page at url signs in to, and what's saved for it: each user name's password. */
     @Synchronized fun choices(url: String?): Pair<String, Map<String, String>> {
-        val site = origin(url) ?: throw Refused(Wording.Browser.fillNeedsHttps)
-        if (!file.baseFile.exists()) throw Refused(Wording.Browser.passwordsNone)
-        val accounts = read().optJSONObject(site) ?: throw Refused(Wording.Browser.passwordsNoneHere)
+        val site = origin(url) ?: throw Refused(Wording.Emission.fillHttpsFirst)
+        if (!file.baseFile.exists()) throw Refused(Wording.Emission.noImported)
+        val accounts = read().optJSONObject(site) ?: throw Refused(Wording.Emission.fillNone)
         return site to accounts.keys().asSequence().associateWith { accounts.getString(it) }
     }
 
@@ -110,7 +111,7 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
                         }
                     }
             } catch (_: Exception) {
-                throw Refused(Wording.Browser.csvFormat)
+                throw Refused(Wording.Emission.csvFormat)
             }
             return found to skipped
         }

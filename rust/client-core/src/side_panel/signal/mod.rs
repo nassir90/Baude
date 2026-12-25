@@ -375,17 +375,10 @@ impl Signal {
         self.update(|st| {
             st.halted = true;
             if st.waiting > 0 {
-                stopped.push(format!(
-                    "{} {} waiting",
-                    st.waiting,
-                    if st.waiting == 1 { "reply" } else { "replies" }
-                ));
+                stopped.push(say("signal.stopped_waiting", &[("n", st.waiting.into())]));
             }
             if let Some((_, a, b)) = reading {
-                stopped.push(format!(
-                    "{}'s reading (replies {a} to {b})",
-                    crate::models::unlisted_name(&st.reader.model)
-                ));
+                stopped.push(say("signal.stopped_reading", &[("model", (crate::models::unlisted_name(&st.reader.model)).to_string().into()), ("a", a.to_string().into()), ("b", b.to_string().into())]));
             }
             st.reader.stopped = true;
             st.reader.part = None;
@@ -399,21 +392,15 @@ impl Signal {
                 })
                 .unwrap_or(0);
             if servers > 0 {
-                stopped.push(format!(
-                    "{servers} language server{}",
-                    if servers == 1 { "" } else { "s" }
-                ));
+                stopped.push(say("signal.stopped_servers", &[("n", servers.into())]));
             }
             st.waiting = 0;
             st.activity = None;
-            let entry = format!(
-                "Turned off{}",
-                if stopped.is_empty() {
-                    String::new()
-                } else {
-                    format!(": stopped {}", stopped.join(", "))
-                }
-            );
+            let entry = if stopped.is_empty() {
+                say("signal.turned_off", &[])
+            } else {
+                say("signal.turned_off_stopped", &[("what", stopped.join(", ").into())])
+            };
             st.log.push((now(), entry));
         });
         stopped
@@ -434,7 +421,7 @@ impl Signal {
             }
             let now = s.activity.clone().unwrap_or_else(|| {
                 if s.waiting > 0 {
-                    "Waiting to start".into()
+                    say("signal.waiting", &[])
                 } else {
                     String::new()
                 }
@@ -607,7 +594,7 @@ fn work(
                 if halted && !glossary.exists() {
                     continue; // (only showing links, and there's no glossary here: none is made)
                 }
-                signal.update(|st| st.activity = Some("Opening the glossary…".into()));
+                signal.update(|st| st.activity = Some(say("signal.opening", &[])));
                 let known = glossary.load_all();
                 let n = known.len();
                 signal.update(|st| {
@@ -623,7 +610,7 @@ fn work(
                     st.activity = None;
                     st.log.push((
                         now(),
-                        format!("Glossary {}: {n} names known.", glossary.path().display()),
+                        say("signal.glossary_known", &[("path", glossary.path().display().to_string().into()), ("n", n.to_string().into())]),
                     ));
                 });
             }
@@ -695,11 +682,7 @@ fn work(
                         Some(r) => r,
                         None => {
                             signal.update(|st| {
-                                st.activity = Some(format!(
-                                    "Looking up {surface} ({}), {} of {total}",
-                                    refs::kind_word(kind).to_lowercase(),
-                                    i + 1
-                                ))
+                                st.activity = Some(say("signal.looking_up_one", &[("surface", surface.to_string().into()), ("kind", (refs::kind_word(kind).to_lowercase()).to_string().into()), ("of", (i + 1).to_string().into()), ("total", total.to_string().into())]))
                             });
                             let mut r = repo.resolve(&surface, kind, &touched, &signal.agents);
                             // (a code name, through the language servers, when the patterns can't settle it)
@@ -754,13 +737,13 @@ fn work(
                     let entry = format!(
                         "{}: {surface} ({}): {}",
                         match found.status.as_str() {
-                            "resolved" => "Found",
-                            "ambiguous" => "Several matches",
-                            "not_found" => "Not found",
-                            other => other,
+                            "resolved" => say("signal.log_found", &[]),
+                            "ambiguous" => say("signal.log_several", &[]),
+                            "not_found" => say("signal.log_not_found", &[]),
+                            other => other.to_owned(),
                         },
                         refs::kind_word(&found.kind).to_lowercase(),
-                        found.summary().trim_start_matches("Not found: ")
+                        found.summary().trim_start_matches(&*say("signal.not_found_mark", &[])).trim_start()
                     );
                     signal.update(|st| {
                         // (a name not found that isn't shown before it's found stays out of the lists and links)

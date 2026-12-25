@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
  * voice/src/dictation.rs), each time dictation.hold.touch-scale times the keyboard's: let go before Dictate's it
  * sends; after, the hold's chip says what letting go does, growing out of the button. */
 internal enum class Hold(val label: String) {
-    Tap(""), Dictate("Dictate"), Call("Call"), Configure("Configure");
+    Tap(""), Dictate(Wording.Speech.dictate), Call(Wording.Speech.call), Configure(Wording.Speech.configure);
 
     companion object {
         // (the desktop's times, the keyboard's, scaled for a finger: dictation.hold.touch-scale)
@@ -110,8 +110,8 @@ internal fun HoldSend(
         .semantics {
             contentDescription = label
             onClick(label) { if (enabled) click(); enabled }
-            onLongClick("Voice options") { input.request(Hold.Configure); true }
-            customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction("Dictate") {
+            onLongClick(Wording.Speech.options) { input.request(Hold.Configure); true }
+            customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(Wording.Speech.dictate) {
                 input.request(Hold.Dictate); true
             })
         }
@@ -161,9 +161,9 @@ internal fun HoldSend(
 internal fun DictatingMic(d: Dictation) {
     val c = LocalBaude.current
     val ink = if (d.receiving) c.accent else c.dim
-    BoxButton(Adwaita.AudioInputMicrophone, if (d.paused) Wording.Voice.resume else "Stop dictating",
+    BoxButton(Adwaita.AudioInputMicrophone, if (d.paused) Wording.Speech.resume else Wording.Speech.stop,
         ink, (if (d.receiving) c.accentBg else c.dim).copy(alpha = 0.14f),
-        hold = if (d.paused) "Stop dictating" to { d.stop() } else Wording.Voice.pause to { d.togglePause() }) {
+        hold = if (d.paused) Wording.Speech.stop to { d.stop() } else Wording.Speech.pause to { d.togglePause() }) {
         if (d.paused) d.togglePause() else d.stop()
     }
 }

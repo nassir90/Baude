@@ -280,7 +280,7 @@ object Update {
         get.setRequestProperty("Cache-Control", "no-cache")
         main.post { progress.value = 0f }
         try {
-            if (get.responseCode != 200) throw java.io.IOException("the APK: HTTP ${get.responseCode}")
+            if (get.responseCode != 200) throw java.io.IOException(Wording.Updates.apkHttp(code = get.responseCode.toString()))
             var got = 0L
             var said = 0L
             get.inputStream.use { inp ->
@@ -304,7 +304,7 @@ object Update {
             val hex = digest.digest().joinToString("") { "%02x".format(it) }
             if (got != size || hex != sha) {
                 prefs(app).edit().putString("bad", "$sha ${tries + 1} ${System.currentTimeMillis()}").apply()
-                throw java.io.IOException("the APK isn't the one the feed says: $got of $size bytes, sha256 $hex")
+                throw java.io.IOException(Wording.Updates.apkOther(got = got.toString(), size = size.toString(), sum = hex))
             }
             checks(app, part, version)?.let {
                 prefs(app).edit().putString("wrong", "$sha $it").apply()
@@ -313,9 +313,9 @@ object Update {
                     why.value = it
                     state.value = "wrong"
                 }
-                throw java.io.IOException("the APK can't be installed: $it")
+                throw java.io.IOException(Wording.Updates.apkRefused(why = it))
             }
-            if (!part.renameTo(apk)) throw java.io.IOException("the APK not kept")
+            if (!part.renameTo(apk)) throw java.io.IOException(Wording.Updates.apkNotKept)
         } finally {
             get.disconnect()
             part.delete()

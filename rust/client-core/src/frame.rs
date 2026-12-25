@@ -1,5 +1,6 @@
 //! Read-only resource frames. Bind each query to the host's current context
 //! (including server identity for Kubernetes). Never change the user's context.
+use crate::copy::say;
 use crate::{connection::Client, host_ask::call};
 use baude_wire::types::{Docker, DockerReply, DockerWhat, Kube, KubeReply, KubeWhat};
 use serde_json::{Value, json};
@@ -17,16 +18,16 @@ fn checked(data: Value) -> Result<Value, String> {
         return Err(msg.into());
     }
     if let Some(dep) = data["missing"]["name"].as_str() {
-        return Err(format!("Install {dep} in Settings → Dependencies"));
+        return Err(say("frames.install_dep", &[("dep", dep.to_string().into())]));
     }
     if data["removed"] == true {
-        return Err("Context no longer available".into());
+        return Err(say("frames.context_gone", &[]));
     }
     if data["fault"].is_object() {
         return Err(data["fault"]["title"]
             .as_str()
             .or_else(|| data["fault"]["why"].as_str())
-            .unwrap_or("Could not read resources")
+            .unwrap_or(&say("frames.unread", &[]))
             .into());
     }
     Ok(data)
@@ -34,7 +35,7 @@ fn checked(data: Value) -> Result<Value, String> {
 fn context(data: &Value) -> Result<&Value, String> {
     let contexts = data["contexts"]
         .as_array()
-        .ok_or("Could not load contexts")?;
+        .ok_or_else(|| say("frames.no_contexts", &[]))?;
     contexts
         .iter()
         .find(|c| c["current"] == true)
@@ -45,11 +46,11 @@ fn context(data: &Value) -> Result<&Value, String> {
                 None
             }
         })
-        .ok_or("Select a current context on the host".into())
+        .ok_or(say("frames.pick_context", &[]))
 }
 pub async fn resources(client: Option<Client>, docker: bool, page: &str) -> Result<Value, String> {
     if !pages(docker).contains(&page) {
-        return Err("Unknown resource".into());
+        return Err(say("frames.unknown_resource", &[]));
     }
     let list = if docker {
         let d = call::<_, DockerReply>(
@@ -62,7 +63,7 @@ pub async fn resources(client: Option<Client>, docker: bool, page: &str) -> Resu
         .await?;
         let data = checked(json!(d))?;
         let selected = context(&data)?;
-        let name = selected["name"].as_str().ok_or("Missing context name")?;
+        let name = selected["name"].as_str().ok_or_else(|| say("frames.no_context_name", &[]))?;
         let result = call::<_, DockerReply>(
             client,
             &Docker {
@@ -85,7 +86,7 @@ pub async fn resources(client: Option<Client>, docker: bool, page: &str) -> Resu
         .await?;
         let data = checked(json!(k))?;
         let selected = context(&data)?;
-        let name = selected["name"].as_str().ok_or("Missing context name")?;
+        let name = selected["name"].as_str().ok_or_else(|| say("frames.no_context_name", &[]))?;
         let result = call::<_, KubeReply>(
             client,
             &Kube {

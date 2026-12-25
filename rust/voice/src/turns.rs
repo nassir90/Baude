@@ -190,7 +190,7 @@ impl Call {
     }
 
     /// The chip while Space is held in a Call (as dictation's): its label, sweep, and how far it's grown out.
-    pub fn send_hint(&self) -> Option<(&'static str, f32, f32)> {
+    pub fn send_hint(&self) -> Option<(String, f32, f32)> {
         self.turns.key.hint()
     }
 

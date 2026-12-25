@@ -1,10 +1,10 @@
 //! Imports user-selected password CSV files into the profile's encrypted vault.
 //! The native UI handles filling. Host, page IPC and bot APIs do not expose the vault.
+use crate::copy::say;
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, OsRng, rand_core::RngCore},
 };
-use crate::copy::say;
 use std::{
     collections::BTreeMap,
     fs,
@@ -12,14 +12,13 @@ use std::{
     path::{Path, PathBuf},
 };
 pub(crate) type Vault = BTreeMap<String, BTreeMap<String, String>>;
-const LIMIT: u64 = 16 * 1024 * 1024;
-
-fn format() -> String {
-    say("browser.csv_format", &[])
+fn bad_format() -> String {
+    say("emission.csv_format", &[])
 }
 fn locked() -> String {
-    say("browser.passwords_locked", &[])
+    say("emission.vault_locked", &[])
 }
+const LIMIT: u64 = 16 * 1024 * 1024;
 
 pub fn origin(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
@@ -31,18 +30,18 @@ pub fn origin(url: &str) -> Option<String> {
 }
 fn parse(bytes: &[u8]) -> Result<(Vault, usize), String> {
     let mut csv = csv::Reader::from_reader(bytes);
-    let headers = csv.headers().map_err(|_| format())?;
+    let headers = csv.headers().map_err(|_| bad_format())?;
     let index = |key: &str| {
         headers
             .iter()
             .position(|v| v.trim().eq_ignore_ascii_case(key))
-            .ok_or_else(format)
+            .ok_or_else(bad_format)
     };
     let (url, user, pass) = (index("url")?, index("username")?, index("password")?);
     let mut out = Vault::new();
     let mut skipped = 0;
     for row in csv.records() {
-        let row = row.map_err(|_| format())?;
+        let row = row.map_err(|_| bad_format())?;
         if let Some(site) = origin(&row[url])
             && !row[pass].is_empty()
         {
@@ -89,12 +88,12 @@ fn key(pid: &str, create: bool) -> Result<Vec<u8>, String> {
 fn key(pid: &str, create: bool) -> Result<Vec<u8>, String> {
     use std::process::{Command, Stdio};
     let attrs = ["application", "dev.baude.Emission", "profile", pid];
-    let tool = "Install secret-tool and unlock your desktop keyring to use passwords";
+    let tool = || say("emission.vault_no_keyring", &[]);
     let out = Command::new("secret-tool")
         .arg("lookup")
         .args(attrs)
         .output()
-        .map_err(|_| tool)?;
+        .map_err(|_| tool())?;
     if out.status.success() {
         return Ok(out.stdout.into_iter().take_while(|b| *b != b'\n').collect());
     }
@@ -107,7 +106,7 @@ fn key(pid: &str, create: bool) -> Result<Vec<u8>, String> {
         .args(attrs)
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|_| tool)?;
+        .map_err(|_| tool())?;
     child
         .stdin
         .take()
@@ -128,7 +127,7 @@ fn load(pid: &str, create: bool) -> Result<(Vault, Aes256Gcm), String> {
     let path = path(pid);
     let exists = path.try_exists().map_err(|_| locked())?;
     if !exists && !create {
-        return Err(say("browser.passwords_none", &[]));
+        return Err(say("emission.no_imported", &[]));
     }
     let cipher = Aes256Gcm::new_from_slice(&key(pid, !exists)?).map_err(|_| locked())?;
     if !exists {
@@ -146,14 +145,14 @@ pub fn import(pid: &str, file: &Path) -> Result<String, String> {
     let mut bytes = Vec::new();
     fs::File::open(file)
         .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|_| say("browser.csv_unread", &[]))?;
+        .map_err(|_| say("emission.file_unread", &[]))?;
     if bytes.len() as u64 > LIMIT {
-        return Err(say("browser.csv_too_big", &[]));
+        return Err(say("emission.file_too_big", &[]));
     }
     let (add, skipped) = parse(&bytes)?;
-    if add.is_empty() { return Err(say("browser.csv_empty", &[])); }
+    if add.is_empty() { return Err(say("emission.file_no_passwords", &[])); }
     let count = merge(pid, add)?;
-    Ok(say("browser.passwords_imported", &[("count", count.into()), ("skipped", skipped.into())]))
+    Ok(say("emission.csv_imported", &[("count", count.to_string().into()), ("skipped", skipped.to_string().into())]))
 }
 
 /// Save explicitly opted-in credentials to this profile's encrypted vault.
@@ -178,13 +177,13 @@ pub(crate) fn merge(pid: &str, add: Vault) -> Result<usize, String> {
         .map_err(|_| locked())?;
     let path = path(pid);
     let dir = path.parent().unwrap();
-    let save = say("browser.passwords_unsaved", &[]);
-    fs::create_dir_all(dir).map_err(|_| save.clone())?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| save.clone())?;
+    let save = || say("emission.vault_unsaved", &[]);
+    fs::create_dir_all(dir).map_err(|_| save())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| save())?;
     tmp.write_all(&nonce)
         .and_then(|_| tmp.write_all(&encrypted))
-        .map_err(|_| save.clone())?;
-    tmp.persist(path).map_err(|_| save.clone())?;
+        .map_err(|_| save())?;
+    tmp.persist(path).map_err(|_| save())?;
     Ok(count)
 }
 
@@ -198,9 +197,9 @@ impl Choices {
             .iter()
             .map(|(u, _)| {
                 if u.is_empty() {
-                    say("browser.fill_password_only", &[])
+                    say("emission.password_only", &[])
                 } else {
-                    say("browser.fill_user", &[("user", u.as_str().into())])
+                    say("emission.fill", &[("u", u.to_string().into())])
                 }
             })
             .collect()
@@ -215,11 +214,11 @@ impl Choices {
     }
 }
 pub fn choices(pid: &str, url: &str) -> Result<Choices, String> {
-    let site = origin(url).ok_or_else(|| say("browser.fill_needs_https", &[]))?;
+    let site = origin(url).ok_or_else(|| say("emission.fill_https_first", &[]))?;
     let accounts = load(pid, false)?
         .0
         .remove(&site)
-        .ok_or_else(|| say("browser.passwords_none_here", &[]))?
+        .ok_or_else(|| say("emission.fill_none", &[]))?
         .into_iter()
         .collect();
     Ok(Choices { site, accounts })

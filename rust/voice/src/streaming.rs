@@ -1,4 +1,5 @@
 //! Decode on a worker while the caller speaks. Only End, or a Cut in dictation, gives a phrase's final words.
+use client_core::copy::say;
 use super::*;
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};
 pub(super) const MODEL: &str = "sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms-int8";
@@ -17,7 +18,7 @@ pub enum Input {
 
 pub fn listen(mut input: UnboundedReceiver<Input>, events: &Events) -> Result<()> {
     let mut decoder = decoder()?;
-    let _ = events.send(Event::Status("Listening".into()));
+    let _ = events.send(Event::Status(say("voice.widget_listening", &[])));
     while let Some(frame) = input.blocking_recv() {
         if events.is_closed() {
             break;
@@ -76,7 +77,7 @@ pub(super) fn decoder() -> Result<impl FnMut(Input) -> Vec<Heard>> {
     m.tokens = local::path(MODEL, "tokens.txt");
     m.num_threads = 2;
     cfg.decoding_method = Some("greedy_search".into());
-    let model = OnlineRecognizer::create(&cfg).context("Failed to load streaming voice model")?;
+    let model = OnlineRecognizer::create(&cfg).with_context(|| say("speech.streaming_unread", &[]))?;
     let mut stream = model.create_stream();
     let mut partial = String::new();
     // (the phrase's sound so far, its tokens already given, and the cuts in it whose words aren't)

@@ -63,6 +63,9 @@
     "notebook_picker": "The host whose notebooks are listed",
     "notebook_missing": "This notebook is no longer on that host.",
     "page_conflict": "Someone else changed {$page}. The edits overlap.",
-    "not_saved": "{$host} didn't save the change: {$why}"
+    "not_saved": "{$host} didn't save the change: {$why}",
+    "not_there": "the server isn't there",
+    "no_answer": "the server didn't answer",
+    "gone": "the server's gone"
   }
 }

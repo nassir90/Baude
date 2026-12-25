@@ -1,5 +1,6 @@
 //! WebKitGTK has the authenticated response already. Divert that download
 //! into a private file and let the bundled viewer read it in its own tab.
+use client_core::copy::say;
 use gtk3::{
     gio::{self, prelude::*},
     glib,
@@ -119,7 +120,7 @@ fn tab_for(view: &WebView) -> Option<Rc<Tab>> {
 fn missing(r: &URISchemeRequest) {
     r.finish_error(&mut glib::Error::new(
         gio::IOErrorEnum::NotFound,
-        "Document unavailable",
+        &say("emission.pdf_unavailable", &[]),
     ))
 }
 fn serve(r: &URISchemeRequest) {

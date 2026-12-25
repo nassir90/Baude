@@ -32,7 +32,7 @@ class HostDraft(val field: String, val id: () -> String) {
     var epoch = 0L       // (the last epoch of it its host's said, or this box's own send's, to come: sentNow)
     var base = ""        // (what its host had in it as this box's typing began)
     var typedIn = 0L     // (the epoch what's in the box was written in)
-    private var adds = false // (more put in the box before its host's draft was in it: added)
+    var before: String? = null // (what the box had before more was put after it, its host's draft not in it yet: added)
     var sent: Pair<String, Long>? = null // (this box's send, its save not taken yet: its id, and the epoch before it)
 
     // ---- its box, as whoever shows it has it
@@ -51,8 +51,8 @@ class HostDraft(val field: String, val id: () -> String) {
      * saved, else what its host has had since. */
     fun attached(d: Msg.ChatDraft?) {
         val box = markdown()
-        val more = adds
-        adds = false
+        val was = before
+        before = null
         if (open) {
             if (dirty) save(box) else came(d)
             return
@@ -67,7 +67,9 @@ class HostDraft(val field: String, val id: () -> String) {
         }
         val theirs = d.text.orEmpty()
         if (dirty && box != theirs && typedIn < (d.epoch?.toLong() ?: 0L)) return rebase(d)
-        if (dirty && more && theirs != base && theirs.trim() !in box) return rebase(d) // (put after what its host has)
+        // (more put after was: after what its host has, if that was changed there since; unless was is typing its host may
+        // have taken part of, which is this box's to save)
+        if (dirty && was != null && theirs != base && (was == base || theirs.trim() !in was)) return rebase(d)
         rev = d.rev?.toLong() ?: 0L
         text = d.text.orEmpty()
         epoch = d.epoch?.toLong() ?: 0L
@@ -82,10 +84,11 @@ class HostDraft(val field: String, val id: () -> String) {
      * till its host has it, as typing is: its host's draft, coming as the box is shown, doesn't take its place, but goes
      * before it. */
     fun added(before: String) {
-        if (open) return // (seen as it's put in: typed)
-        if (!dirty) base = before // (as its host had it)
+        if (!open) {
+            if (!dirty) base = before // (as its host had it)
+            if (this.before == null) this.before = before
+        }
         dirty = true
-        adds = true
     }
 
     /** (its box's text, as markdown, changed: as it's typed) Dirty, and saved SAVE_MS after typing stops, at once as

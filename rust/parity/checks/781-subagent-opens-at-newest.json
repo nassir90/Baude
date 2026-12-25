@@ -4,5 +4,6 @@
   "feature": "A subagent's transcript opens at its newest, however long it is and wherever its chat is",
   "check": "Given a chat on another host, over a slow link, with a subagent whose transcript is over 2 MB. When the subagent's page is opened in the side panel, or it's shown in a pane, then its newest messages are there well before the whole transcript could have come, and it stays at its newest as the subagent goes on. When it's scrolled up, then earlier messages come in above, what's being read staying where it is, up to its prompt. When something said early on is looked for with ⌘F, then it's found though that part hadn't been read. Given a subagent whose numbers its chat doesn't say, then its page's header says its tool uses, tokens and time for all of its transcript, or none of them till that's known. Given a host too old to send a subagent's transcript from its end, then the page shows all of it as before.",
   "gtk": "",
-  "gpui": "cargo test -p baude-daemon --test remote_open a_subagent; SCENES=subagent-panes rust/scenes/scenes.sh DIR; fix-shots 781-subagent-opens-at-newest/"
+  "gpui": "cargo test -p baude-daemon --test remote_open a_subagent; SCENES=subagent-panes rust/scenes/scenes.sh DIR; fix-shots 781-subagent-opens-at-newest/",
+  "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*ChatReadTest' --tests '*SubagentFeedTest'"
 }

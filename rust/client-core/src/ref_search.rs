@@ -126,7 +126,7 @@ pub fn issue_items(
                     label: None,
                     canonical: format!("#{number}"),
                     icon: Some(icon.to_owned()),
-                    what: if pr { "Pull request" } else { "Issue" }.to_owned(),
+                    what: say(if pr { "lookup.pull_request" } else { "lookup.issue" }, &[]),
                     summary: title.clone(),
                     place: title,
                     tip: gh.and_then(|g| g.url.clone()),
@@ -207,15 +207,15 @@ pub fn page_items(pages: &std::collections::BTreeMap<String, String>, page: &str
 
 /// How many pages +'s list has (not counting a new one), for its foot.
 pub fn pages_found(items: &[RefItem]) -> usize {
-    items.iter().filter(|p| p.what != "New sub-page").count()
+    let new = say("record.new_sub_page", &[]);
+    items.iter().filter(|p| p.what != new).count()
 }
 
 /// A list's foot: +'s, how many pages, or that none's named that yet (recordnotes'); the rest, matched out of all.
 pub fn list_foot(mark: char, matched: usize, total: usize) -> String {
     match (mark, matched) {
-        ('+', 0) => "No page named that yet".to_owned(),
-        ('+', 1) => "1 page".to_owned(),
-        ('+', n) => format!("{n} pages"),
+        ('+', 0) => say("record.no_page_named", &[]),
+        ('+', n) => say("record.page_count", &[("n", n.into())]),
         _ => say("glossary.count", &[("matched", (matched as i64).into()), ("total", (total as i64).into())]),
     }
 }

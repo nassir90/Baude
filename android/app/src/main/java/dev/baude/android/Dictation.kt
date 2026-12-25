@@ -29,7 +29,7 @@ internal class Dictation(
     val sending get() = after != null && after !== stopped
 
     fun start() {
-        if (Voice.call != null) return toast("End the call before starting dictation.")
+        if (Voice.call != null) return toast(Wording.Speech.endCallFirst)
         Dictating.cancel()
         Dictating.now = this
         val ctx = target.context
@@ -41,7 +41,7 @@ internal class Dictation(
             listen()
         } catch (e: Exception) {
             cancel()
-            toast(e.message ?: "Android speech recognition failed")
+            toast(e.message ?: Wording.Speech.notHeard)
         }
     }
 
@@ -113,7 +113,7 @@ internal class Dictation(
         partial = null
         try { recognizer?.startListening(speechIntent()) } catch (e: Exception) {
             cancel()
-            toast(e.message ?: "Android speech recognition failed")
+            toast(e.message ?: Wording.Speech.notHeard)
         }
     }
 
@@ -133,7 +133,7 @@ internal class Dictation(
             else -> {
                 cancel()
                 toast(if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) Wording.Voice.microphoneDenied
-                    else "Android speech recognition failed ($error)")
+                    else Wording.Speech.notHeardCode(code = error.toString()))
             }
         }
     }

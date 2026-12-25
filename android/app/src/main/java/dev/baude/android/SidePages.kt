@@ -160,16 +160,16 @@ fun SideQuestionsPage(chat: Chat) {
             Column(Modifier.weight(1f).padding(top = 6.dp).inside(c)) {
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(q.thread.drop(1)) { Said(it) }
-                    if (q.status.value == "running") item { Text(Wording.Common.working, style = Type.caption, color = c.dim) }
+                    if (q.status.value == "running") item { Text(Wording.SideQuestions.working, style = Type.caption, color = c.dim) }
                 }
-                AskBox("Ask after it", enabled = q.sid.isNotEmpty() && q.status.value != "running" && q.status.value != "interrupted", compact = true) { askAfter(chat, q, it) }
+                AskBox(Wording.SideQuestions.askAfter, enabled = q.sid.isNotEmpty() && q.status.value != "running" && q.status.value != "interrupted", compact = true) { askAfter(chat, q, it) }
             }
         }
         return
     }
     Scrolled {
         Box(Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp)) {
-            AskBox("Ask a side question", enabled = takes(hostId, "ephemeral") && Mesh.session(hostId, chat.sid) != null) { askSide(chat, it) }
+            AskBox(Wording.SideQuestions.askOne, enabled = takes(hostId, "ephemeral") && Mesh.session(hostId, chat.sid) != null) { askSide(chat, it) }
         }
         if (chat.btw.isNotEmpty()) BoxedList(chat.btw.toList(), "") { sq ->
             ActionRow(sq.question, sq.thread.getOrNull(1)?.text?.lines()?.firstOrNull(), onClick = { shown = sq },
@@ -182,7 +182,7 @@ fun SideQuestionsPage(chat: Chat) {
 /** A box to ask in (the composer's look: rounded 12, its ring), its send button off while it's empty. compact: a line
  * tall wrapped close round its button (a follow-up's, the composer's); else the new question's, with room round it. */
 @Composable
-internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = "Ask",
+internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = Wording.SideQuestions.ask,
                     draft: MutableState<String>? = null, sendable: Boolean = true, incoming: MutableState<String?>? = null,
                     files: MutableList<Picked>? = null, pick: (() -> Unit)? = null, send: (String) -> Unit) {
     val c = LocalBaude.current
@@ -238,7 +238,7 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
             IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = side) { pick() }
         }
         Box(Modifier.padding(bottom = lift)) {
-            IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != "Ask" }, tint = if (ready) c.accentFg else c.fg,
+            IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != Wording.SideQuestions.ask }, tint = if (ready) c.accentFg else c.fg,
                 background = if (ready) c.accentBg else null, side = side) {
                 send(toMarkdown(text).trim())
                 field = androidx.compose.ui.text.input.TextFieldValue()

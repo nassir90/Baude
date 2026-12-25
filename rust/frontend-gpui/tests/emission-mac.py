@@ -35,7 +35,7 @@ def until(read, ok=bool):
 
 
 def run(root, binary, url):
-    env = dict(os.environ, BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false")
+    env = dict(os.environ, BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false", BAUDE_NO_DOCK="1")
     for key in "HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME BAUDE_RUNTIME_DIR XDG_RUNTIME_DIR TMPDIR".split():
         d = root / key
         d.mkdir(mode=0o700)

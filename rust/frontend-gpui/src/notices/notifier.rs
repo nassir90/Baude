@@ -376,7 +376,7 @@ fn clicked(chat: HostItem, cx: &mut App) {
     let told = notifier.told.get(&chat).copied();
     let is = |id: Option<WindowId>| notifier.windows.iter().find(|(window, _)| Some(window.window_id()) == id);
     let open = is(told).or_else(|| is(front)).or(notifier.windows.first()).map_or(&notifier.another, |(_, open)| open).clone();
-    cx.activate(true);
+    crate::app_window::activate(cx);
     open(chat, cx);
 }
 

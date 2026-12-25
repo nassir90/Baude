@@ -507,11 +507,12 @@ pub enum Response {
     Destructive,
 }
 
-/// A toast at the window's foot: its words, and a button where it has one.
-pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>) -> Div {
+/// A toast at the window's foot: its words, a button where it has one, and its ✕ (toast_close).
+pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>, close: Button) -> Div {
     row()
         .gap(px(12.))
-        .px(px(16.))
+        .pl(px(16.))
+        .pr(px(8.))
         .py(px(8.))
         .rounded_full()
         .bg(gpui::rgb(0x353535))
@@ -519,6 +520,12 @@ pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>) -> Div {
         .shadow_lg()
         .child(text.into())
         .children(button)
+        .child(close)
+}
+
+/// A toast's ✕, white on it in light and dark.
+pub fn toast_close(id: impl Into<ElementId>) -> Button {
+    round_button(id, "✕").text_color(gpui::white()).tooltip(say("common.close", &[]))
 }
 
 /// A host's name in a faint rounded box.

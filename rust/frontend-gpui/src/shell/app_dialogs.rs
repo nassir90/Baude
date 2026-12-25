@@ -92,13 +92,8 @@ impl Shell {
         }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
-            let toasts: Vec<(String, Option<(String, ToastAction)>)> = self
-                .area
-                .toasts
-                .iter()
-                .map(|t| (t.text.clone(), t.button.clone()))
-                .collect();
-            for (i, (text, button)) in toasts.into_iter().enumerate() {
+            let toasts: Vec<_> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone(), t.at)).collect();
+            for (i, (text, button, at)) in toasts.into_iter().enumerate() {
                 let b = button.map(|(label, action)| {
                     kit::text_button(SharedString::from(format!("toast-{i}")), label)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -106,7 +101,11 @@ impl Shell {
                         }))
                         .into_any_element()
                 });
-                col = col.child(kit::toast(text, b));
+                let close = kit::toast_close(SharedString::from(format!("toast-close-{i}"))).on_click(cx.listener(move |this, _, _, cx| {
+                    this.area.toasts.retain(|t| t.at != at);
+                    cx.notify();
+                }));
+                col = col.child(kit::toast(text, b, close));
             }
             out.push(
                 div()
@@ -1471,6 +1470,8 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
+            // (as ☰ → Restart Daemon asks it, its toast up)
+            "restart-daemon" => frontend_gpui::app_dialogs_ui::restart_daemon(self, cx),
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
                 // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting

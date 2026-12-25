@@ -170,6 +170,20 @@ if [ "${SCENES:-}" = settings ]; then
     done
     exit 0
 fi
+if [ "${SCENES:-}" = restart-toast ]; then
+    # (Restart Daemon asked in Baude and in Record with a terminal open, which holds it: its toast. POINTER_BAUDE,
+    # POINTER_RECORD: something in it pressed, as BAUDE_POINTER)
+    mkdir -p "$sandbox/record"
+    printf '{"records": [{"id": "scene0000001", "name": "Kitchen", "pages": {"Home": "Recipes and shopping."}}], "open": "scene0000001"}' >"$sandbox/record/records.json"
+    for mode in ${MODES:-light dark}; do
+        BAUDE_POINTER=${POINTER_BAUDE:-} shot restart-toast default "$mode" --session "$(id login)" --scene split-main:terminal:right --open restart-daemon
+        look=(--scene light); [ "$mode" = dark ] && look=(--dark)
+        BAUDE_POINTER=${POINTER_RECORD:-} RECORD_DATA="$sandbox/record" ${run[@]+"${run[@]}"} "${BAUDE_RECORD_BIN:-$target/record-gpui}" "${look[@]}" --notebook Kitchen \
+            --scene terminal --scene restart-daemon --snapshot "$out/record-restart-toast-$mode-gpui.png" --size "$size" \
+            >"$out/record-restart-toast-$mode-gpui.log" 2>&1 </dev/null && echo "drew record-restart-toast $mode" || echo "record-restart-toast $mode failed"
+    done
+    exit 0
+fi
 if [ "${SCENES:-}" = panes ]; then
     # (the main area in panes, laid out by Meta's own set_layout: chat, browser, chat; rows in columns; one of them
     # undone; a layout that can't be, refused; the left bar and side panel beside them. Each tool's answer's in the log)

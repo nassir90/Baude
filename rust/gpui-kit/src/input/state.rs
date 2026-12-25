@@ -2464,8 +2464,11 @@ impl EntityInputHandler for InputState {
             .map(|range| self.range_to_utf16(&range.into()))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.ime_marked_range = None;
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // (what was being composed stays, as it is: only now is it told, as composing isn't)
+        if self.ime_marked_range.take().is_some() {
+            cx.emit(InputEvent::Change);
+        }
     }
 
     /// Replace text in range.

@@ -3,7 +3,7 @@
 # each case in a sandbox of its own, side by side. OUT=DIR keeps the pictures.
 set -u
 bin=$1; shift
-[ $# -gt 0 ] || set -- lines at-once here same-accept same-reject
+[ $# -gt 0 ] || set -- lines at-once here composing same-accept same-reject
 case_of() {
   local sandbox; sandbox=$(mktemp -d "${TMPDIR:-/tmp}/typedover.XXXXXX")
   for k in HOME XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR BAUDE_RUNTIME_DIR RECORD_DATA CLAUDE_CONFIG_DIR; do

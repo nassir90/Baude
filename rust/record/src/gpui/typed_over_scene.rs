@@ -1,7 +1,7 @@
 //! Somebody else changes the page that's being typed in. Keys go through the window as typed ones do. The host is a
 //! notebook store of its own: it takes what's sent as another machine's Record would (Store::take_changes).
 use super::passage_scene::frame;
-use gpui::Focusable as _;
+use gpui::{EntityInputHandler as _, Focusable as _};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -105,6 +105,10 @@ impl Record {
                 assert!(host.says().contains("Tuesday!."), "typing isn't reaching the page: {}", host.says());
             }
 
+            if mode == "composing" {
+                input.update_in(cx, |i, w, c| i.replace_and_mark_text_in_range(None, "?", None, w, c)).unwrap();
+            }
+
             // Somebody else writes in the page.
             if mode.starts_with("same") {
                 host.writes("Tuesday!.", "Wednesday.");
@@ -138,6 +142,11 @@ impl Record {
                 caret_after("Tuesday!?", cx);
                 for _ in 0..3 { frame(cx).await; }
                 keys(&[if mode == "same-accept" { "tab" } else { "escape" }], cx).await;
+            } else if mode == "composing" {
+                input.update_in(cx, |i, w, c| {
+                    assert!(i.is_composing() && !i.value().contains("torch"), "written over what's being composed");
+                    i.unmark_text(w, c);
+                }).unwrap();
             } else {
                 keys(&["?"], cx).await;
             }
@@ -155,7 +164,7 @@ impl Record {
             };
             eprintln!("Typed over: the page's box {shown:?}");
             eprintln!("Typed over: its host has   {said:?}");
-            let line = match mode.as_str() { "same-accept" => "Wednesday.", "same-reject" => "Tuesday!?.", _ => "Tuesday!?." };
+            let line = match mode.as_str() { "same-accept" => "Wednesday.", _ => "Tuesday!?." };
             assert!(said.contains(line), "what was typed is lost");
             assert!(said.contains("a map and a torch"), "somebody else's change is lost");
             assert!(mode.starts_with("same") || said.contains("nine"), "somebody else's change is lost");
@@ -168,7 +177,7 @@ impl Record {
                     assert_eq!(i.cursor(), said.find("Tuesday!?").unwrap() + 9, "the caret moved");
                 }
             }).unwrap();
-            if !mode.starts_with("same") {
+            if !mode.starts_with("same") && mode != "composing" {
                 let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
                 keys(&[undo], cx).await;
                 let undone = input.read_with(cx, |i, _| i.value().to_string());

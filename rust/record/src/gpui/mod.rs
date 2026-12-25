@@ -1556,6 +1556,7 @@ impl Record {
                     this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
                     this.remember_reading(cx);
                 }
+                this.show_conflicts();
                 this.read_once = false;
                 this.save_failed.remove(&key);
                 this.keep_pending();

@@ -67,13 +67,43 @@ impl Shell {
     /// Where the chat's room starts from the window's left: past the left bar, or, the bar shut, its 8 px gutter (as
     /// the right edge's with the panel shut: BaudeInternal#702); none with panes open.
     pub(super) fn left_edge(&self) -> f32 {
-        if self.sidebar {
-            self.sidebar_width
-        } else if self.quad.is_some() {
-            0.
-        } else {
-            8.
+        self.sidebar_drawn().max(if self.quad.is_some() { 0. } else { 8. })
+    }
+
+    /// The left bar's width as it's drawn now: sliding, where the slide's got to; shut, 0.
+    pub(super) fn sidebar_drawn(&self) -> f32 {
+        match self.sidebar_slide {
+            Some(slide) => slide.at(client_core::rt::Instant::now()) as f32,
+            None if self.sidebar => self.sidebar_width,
+            None => 0.,
         }
+    }
+
+    /// The left bar slid open or shut, from wherever it's got to, as the side panel is.
+    pub(super) fn set_sidebar(&mut self, show: bool, cx: &mut Context<Self>) {
+        if show == self.sidebar {
+            return;
+        }
+        let from = self.sidebar_drawn();
+        self.sidebar = show;
+        let to = if show { self.sidebar_width } else { 0. };
+        self.sidebar_slide = Some(client_core::side_panel::slide::Slide::new(from.into(), to.into()));
+        cx.notify();
+    }
+
+    /// Whether any of the left bar's drawn this frame, the next asked for while it slides.
+    fn sidebar_moves(&mut self, window: &mut Window) -> bool {
+        if self.sidebar_slide.is_some_and(|slide| slide.done(client_core::rt::Instant::now())) {
+            self.sidebar_slide = None;
+        }
+        if self.sidebar_slide.is_some() {
+            window.request_animation_frame();
+        }
+        self.sidebar_shown()
+    }
+
+    fn sidebar_shown(&self) -> bool {
+        self.sidebar || self.sidebar_slide.is_some()
     }
 
     /// The sidebar dragged wider or narrower: between its least and a share of the window; dragged all the way to the
@@ -86,16 +116,19 @@ impl Shell {
         let want = from + f32::from(event.event.position.x) - x;
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
-                self.sidebar = false;
+                self.set_sidebar(false, cx);
                 self.sidebar_width = from;
-                cx.notify();
             }
             return;
         }
         let to = want.clamp(SIDEBAR_LEAST, most);
         if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
-            self.sidebar = true;
             self.sidebar_width = to;
+            self.set_sidebar(true, cx);
+            // (still sliding open: to where the pointer has it now)
+            if let Some(slide) = self.sidebar_slide.as_mut() {
+                slide.to = to.into();
+            }
             cx.notify();
         }
     }
@@ -237,6 +270,10 @@ impl Render for Shell {
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        // (under a dialog it would take the keyboard from it: once that's closed)
+        if self.area.overlays.is_empty() {
+            super::side_panel::signal::show_view(self, window, cx);
+        }
         // (a Bot's browser hosted here: out of sight unless the Browser page draws it this frame)
         #[cfg(target_os = "macos")]
         frontend_gpui::emission::host::hide_in(window.window_handle().window_id(), cx);
@@ -522,8 +559,24 @@ impl Render for Shell {
             let calls = std::mem::take(&mut self.tool_scenes);
             self.meta_tools_run(calls, cx);
         }
+        // (before the header, which has the bar's start in it once none of the left bar's drawn)
+        let sidebar_shown = self.sidebar_moves(window);
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
-        let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
+        let sidebar = sidebar_shown.then(|| {
+            let bar = self.sidebar_view(&skin, metrics, cx);
+            match self.sidebar_slide {
+                None => bar.into_any_element(),
+                // (sliding, it goes past the window's left edge whole, its right edge the chat's)
+                Some(_) => div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h_full()
+                    .w(px(self.sidebar_drawn()))
+                    .overflow_hidden()
+                    .child(row().absolute().top_0().bottom_0().right_0().items_stretch().child(bar))
+                    .into_any_element(),
+            }
+        });
         self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
@@ -591,7 +644,7 @@ impl Render for Shell {
             .pb(px(if self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
-            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { gutter }))
+            .pl(px(if self.quad.is_some() { 0. } else { (gutter - self.sidebar_drawn()).max(0.) }))
             .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             .child(body);
         let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
@@ -921,6 +974,7 @@ impl Shell {
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
+        let sidebar_w = self.sidebar_shown().then(|| self.sidebar_drawn());
 let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let Some(backdrop) = self.backdrop.as_mut() else {
             return;
@@ -957,12 +1011,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let mut frost = Vec::new();
         // (a skin that draws the chats on cards of their own stands them on the scene itself, as GTK's: the column
         // frosted whole was a slab behind them)
-        if self.sidebar && !self.skin.look.paper() {
+        if let Some(sidebar_w) = sidebar_w.filter(|_| !self.skin.look.paper()) {
             frost.push(baude_scene::Pane {
                 // (a full-height sidebar's from the window's top, beside the bar)
                 rect: {
                     let top = if sidebar_full { 0. } else { metrics.bar };
-                    rect(0., top, self.sidebar_width, h - top)
+                    rect(0., top, sidebar_w, h - top)
                 },
                 radius: 0.,
             });
@@ -1132,9 +1186,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
-    /// "sidebar": {"height": "full"}, while the sidebar's shown.
+    /// "sidebar": {"height": "full"}, while any of the sidebar's shown.
     pub(super) fn sidebar_full(&self, skin: &Skin) -> bool {
-        skin.look.sidebar_full && self.sidebar
+        skin.look.sidebar_full && self.sidebar_shown()
     }
 
     fn header(
@@ -3259,7 +3313,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
             .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
-        let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
+        let at_list = self.at_list_view(window, cx).or_else(|| self.slash_list_view(window, cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
         let host = self
             .view
@@ -3340,9 +3394,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 client_core::side_panel::running_line(&self.running_tasks()),
                 |el, (said, tip)| {
                     el.child(
+                        // (cut short as the chat narrows, well before the cost and the context meter are, its cog and
+                        // count kept)
                         flat("tasks-indicator")
+                            .flex_shrink(50.)
+                            .min_w(px(48.))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(metrics.caption * 0.9))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .child(said),
@@ -3364,9 +3424,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(text.clone()).build(window, cx))
                 })))
             })
-            .child(client_core::chat::cost_text(cost, model.as_deref()))
+            .child(div().flex_shrink_0().child(client_core::chat::cost_text(cost, model.as_deref())))
             .child(meter);
-        let empty = self.history.blocks.is_empty() && !saying;
+        // (a new chat's first message waiting in its queue is something in it: shown, not the greeting, BaudeInternal#787)
+        let empty = self.history.blocks.is_empty() && !saying && queued_alone.is_none();
         let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
@@ -3942,40 +4003,26 @@ pub(super) fn transcript_item_beside(
         // (where Claude Code compacted the conversation: a quiet line between two rules saying
         // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
         ChatBlock::Compaction(compaction) => {
-            use client_core::history::CompactState;
-            let failed = matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished);
-            let line = frontend_gpui::chat_marks::compact_line(
-                compaction.line(), failed, matches!(compaction.state, CompactState::Running(_)), metrics.body, cx,
-            );
-            let summary = compaction.summary.clone().filter(|s| !s.is_empty());
             let key = super::copied_text::compaction_key(compaction);
-            column().child(column()
-                .id(("compact", index))
-                .w_full()
-                .gap(px(2.))
-                .py(px(6.))
-                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
-                // (one whose place isn't read: its summary alone)
-                .when(compaction.state != CompactState::Unmarked, |el| el.child(line))
-                .when_some(summary, |el, summary| {
-                    let tools = client_core::history::tools_said(&compaction.tools);
-                    let open = disclosed.contains(&(key.clone(), false));
-                    let noted = open.then(|| frontend_gpui::chat_marks::note_open(key.clone(), index, tools.clone()));
-                    el.child(div().relative().w_full().child(fold(
-                        say("compaction.summary", &[]),
-                        (!tools.is_empty()).then_some(tools),
-                        false,
-                        key,
-                        &summary,
-                        disclosed,
-                        shell,
-                        index,
-                        metrics,
-                        &markdown_any,
-                        window,
-                        cx,
-                    )).children(noted))
-                }))
+            let summary = compaction.summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                let tools = client_core::history::tools_said(&compaction.tools);
+                fold(
+                    say("compaction.summary", &[]),
+                    (!tools.is_empty()).then_some(tools),
+                    false,
+                    key.clone(),
+                    summary,
+                    disclosed,
+                    shell,
+                    index,
+                    metrics,
+                    &markdown_any,
+                    window,
+                    cx,
+                )
+            });
+            let open = (summary.is_some() && disclosed.contains(&(key.clone(), false))).then_some(key);
+            column().child(frontend_gpui::chat_marks::compact_mark(index, compaction, summary, open, metrics.body, cx))
         }
         // (a background task's ending: one quiet line; red if it failed)
         ChatBlock::TaskNote(note) => div()
@@ -4162,7 +4209,6 @@ pub(super) fn transcript_item_beside(
         .into_any_element()
 }
 
-/// What a compaction's summary's open state is kept by, and a folded note's.
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text
 /// as Markdown under it, indented (compact.indent), made only while it's open. key: its open state's in disclosed.
 #[allow(clippy::too_many_arguments)]

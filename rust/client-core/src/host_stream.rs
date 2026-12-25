@@ -665,7 +665,8 @@ mod tests {
         let far = 400 * 1024 * 1024 + 5;
         let moved = tokio::task::spawn_blocking(move || (read(&mut reader, far, 1000).unwrap(), reader));
         soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
-        let_go.add_permits(2 * AT_ONCE);
+        // (all of them: those asked for along with it may be let through before it)
+        let_go.add_permits(1000);
         assert_eq!(moved.await.unwrap().0, told(far, 1000));
         // (those under way as it moved, then the one it's at, among those asked for along with it: each is its own task)
         assert!(asked.lock().unwrap()[1 + AT_ONCE..].iter().take(AT_ONCE).any(|n| *n == far / PART));

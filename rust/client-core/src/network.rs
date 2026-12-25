@@ -484,20 +484,24 @@ impl Network {
     }
 
     /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the
-    /// chat's transcript has it.
-    pub fn said(&self, host: &str, session: &str, uuid: &str, text: &str) {
-        self.said_with(host, session, uuid, text, &[]);
-    }
-
-    /// said, with the pictures (and documents) that went with it: shown with it at once, as its transcript's copy
-    /// (left out as it comes, being the same message) would show them.
-    pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment]) {
+    /// chat's transcript has it; with the pictures (and documents) that went with it, as its transcript's copy (left
+    /// out as it comes, being the same message) would show them. after: how long the transcript was as it was first
+    /// given to its host (length), which may be long before its host says so.
+    pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment], after: u64) {
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
-            let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            entry.push_live(said_frame(uuid, text, attachments));
+            remote.transcripts.entry(session.to_owned()).or_default().push_sent(said_frame(uuid, text, attachments), after);
             self.shared.changed(&mut inner);
         }
+    }
+
+    /// How long a chat's transcript is, as far as is known here: a message sent now comes after that.
+    pub fn length(&self, host: &str, session: &str) -> u64 {
+        self.read(|app| {
+            let remote = app.hosts.remotes.get(host)?;
+            Some(remote.listed_size(session).max(remote.transcripts.get(session).map_or(0, |t| t.size)))
+        })
+        .unwrap_or_default()
     }
 
     /// A quiet line in a chat, at its end (state::note_frame).
@@ -553,10 +557,11 @@ impl Network {
         }
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let listed = remote.listed_size(session);
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
             for (uuid, text) in runs {
                 let frame = serde_json::json!({"type": "_said", "uuid": uuid, "message": {"role": "user", "content": text}});
-                entry.push_live(frame);
+                entry.push_said(frame, listed);
             }
             self.shared.changed(&mut inner);
         }

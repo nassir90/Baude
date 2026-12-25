@@ -6,11 +6,11 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
@@ -165,8 +165,23 @@ const EMBEDDED: f32 = 480.;
 const LINE_GAP: f32 = 4.;
 /// Previews made at a time.
 const MAKING: usize = 3;
+/// Videos looked into there at a time, whatever asks (a chat's cards, Files).
+static LOOKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAKING);
+/// One look at a time at each video (File::key).
+fn turn(key: String) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = turns.get(&key).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    turns.insert(key, Arc::downgrade(&turn));
+    turn
+}
+
 /// A preview its host was away for is made again this long after, or as it's back.
-const ANEW: Duration = Duration::from_secs(30);
+const ANEW: Duration = Duration::from_secs(10);
 
 /// A video's first part's waited for this long.
 const OPENS: Duration = Duration::from_secs(15);
@@ -436,12 +451,12 @@ impl Shell {
     }
 
     /// A host's file read there as it comes; peek: only a look at a little of it, its host not hurried to if it's away.
-    fn stream(&self, file: &File, peek: bool) -> Option<tokio::task::JoinHandle<Result<Stream, Trouble>>> {
+    fn stream(&self, file: &File, peek: bool) -> Option<impl Future<Output = Result<Stream, Trouble>> + Send + use<>> {
         let (host, session) = file.from.clone()?;
         let (name, network, path) = (self.host_label(&host), self.network.clone(), file.path.clone());
         let client = move || if peek { network.client(&host) } else { network.wanted(&host) };
         let source = OnHost { client, session, path: path.clone() };
-        Some(self.runtime.spawn(async move { if peek { Stream::peek(source, &path, &name).await } else { Stream::open(source, &path, &name).await } }))
+        Some(async move { if peek { Stream::peek(source, &path, &name).await } else { Stream::open(source, &path, &name).await } })
     }
 
     /// A file to be played: itself, a host's video as it comes, any other of a host's fetched (got: how much of it has
@@ -452,6 +467,7 @@ impl Shell {
             return cx.background_spawn(async move { brought.await.map(Media::Here) });
         }
         let Some(opened) = self.stream(file, false) else { return Task::ready(Err(say("linked_media.host_gone", &[]))) };
+        let opened = self.runtime.spawn(opened);
         let file = file.clone();
         cx.spawn(async move |weak, cx| match opened.await.map_err(|e| e.to_string())? {
             Ok(stream) => Ok(Media::There(stream)),
@@ -612,13 +628,15 @@ impl Shell {
                         forget(&file, &visit);
                         continue;
                     }
-                    let room = HELD.with_borrow_mut(|h| {
+                    // (a video there waits its turn at LOOKS instead, maybe behind Files' ones: it holds up nothing here)
+                    let counted = !file.film_there();
+                    let room = !counted || HELD.with_borrow_mut(|h| {
                         let room = h.making < MAKING;
                         h.making += usize::from(room);
                         room
                     });
                     if room {
-                        self.make_preview(file, visit, cx)
+                        self.make_preview(file, visit, counted, cx)
                     } else {
                         later.push(Want::Preview(file, visit))
                     }
@@ -682,7 +700,8 @@ impl Shell {
         .detach();
     }
 
-    fn make_preview(&mut self, file: File, visit: Visit, cx: &mut Context<Self>) {
+    /// file's preview made and kept (counted: as one of MAKING).
+    fn make_preview(&mut self, file: File, visit: Visit, counted: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
             let made = Self::made_preview(&weak, &file, &visit, cx).await;
             let away = made.is_none();
@@ -693,7 +712,7 @@ impl Shell {
             });
             let key = file.key();
             HELD.with_borrow_mut(|h| {
-                h.making -= 1;
+                h.making -= usize::from(counted);
                 h.complete(key.clone(), &visit, made);
             });
             let drawn = weak.update(cx, |this, cx| {
@@ -703,14 +722,8 @@ impl Shell {
             if !away || drawn.is_err() {
                 return;
             }
-            let (since, mut gone) = (Instant::now(), false);
-            while visit.current() && since.elapsed() < ANEW || gone {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(there) = weak.update(cx, |this, _| this.host_there(&file)) else { return };
-                if !visit.current() || gone && there {
-                    break;
-                }
-                gone = !there;
+            if Self::anew(&weak, &file, &visit, cx).await.is_err() {
+                return;
             }
             // (what's shown of it stays till it's made; unless it's being made already)
             let again = HELD.with_borrow_mut(|h| {
@@ -732,6 +745,22 @@ impl Shell {
         .detach();
     }
 
+    /// Waits till a preview file's host was away for is to be made again: ANEW later, as it's back, or as it's
+    /// been made for something else that shows it (or it's not shown).
+    async fn anew(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
+        let (since, mut gone) = (Instant::now(), false);
+        while visit.current() && since.elapsed() < ANEW || gone {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let there = weak.update(cx, |this, _| this.host_there(file))?;
+            let known = file.clone();
+            if !visit.current() || gone && there || cx.background_spawn(async move { kept(&known).is_some() }).await {
+                break;
+            }
+            gone = !there;
+        }
+        Ok(())
+    }
+
     fn host_there(&self, file: &File) -> bool {
         file.from.as_ref().is_none_or(|(host, _)| self.network.client(host).is_some())
     }
@@ -740,11 +769,9 @@ impl Shell {
     /// its host's away.
     async fn made_preview(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> Option<Result<Preview, String>> {
         let tall = file.tall();
+        // (one fetched whole keeps its turn till it's here)
+        let mut _held = None;
         if file.film_there() {
-            let of = file.clone();
-            if let Some(kept) = cx.background_spawn(async move { kept(&of) }).await {
-                return Some(Ok(kept));
-            }
             let (of, seen) = (file.clone(), visit.clone());
             let made = weak.update(cx, |this, _| {
                 let opened = this.stream(file, true)?;
@@ -755,23 +782,36 @@ impl Shell {
                             tokio::time::sleep(Duration::from_millis(250)).await;
                         }
                     };
-                    let opened = tokio::select! {
-                        opened = opened => opened.map_err(|e| e.to_string()),
+                    let turn = turn(of.key());
+                    let known = of.clone();
+                    let opened = async {
+                        // (its card and Files both want it: one looks, the other has what's kept)
+                        let turn = turn.lock_owned().await;
+                        if let Ok(Some(kept)) = tokio::task::spawn_blocking(move || kept(&known)).await {
+                            return Err(kept);
+                        }
+                        let look = LOOKS.acquire().await;
+                        Ok((tokio::time::timeout(OPENS, opened).await.unwrap_or(Err(Trouble::Away)), look, turn))
+                    };
+                    let (opened, look, turn) = tokio::select! {
+                        opened = opened => match opened {
+                            Ok(opened) => opened,
+                            Err(kept) => return Ok(Some(Ok(kept))),
+                        },
                         () = hidden => return Ok(None),
-                        () = tokio::time::sleep(OPENS) => return Ok(None),
                     };
                     Ok(match opened {
-                        Ok(Ok(stream)) => film(stream, of, seen, || network.client(&host).is_some()).await,
-                        Ok(Err(Trouble::Away)) => None,
+                        Ok(stream) => film(stream, of, seen, || network.client(&host).is_some()).await,
+                        Err(Trouble::Away) => None,
                         // (a host that can't send part of one: by the rule for any other file, below)
-                        Ok(Err(Trouble::Whole)) => return Err(Trouble::Whole),
-                        Ok(Err(Trouble::Refused(why))) | Err(why) => Some(Err(why)),
+                        Err(Trouble::Whole) => return Err((look, turn)),
+                        Err(Trouble::Refused(why)) => Some(Err(why)),
                     })
                 }))
             });
             match made.ok()??.await {
                 Ok(Ok(made)) => return made,
-                Ok(Err(_)) => {}
+                Ok(Err(held)) => _held = Some(held),
                 Err(e) => return Some(Err(e.to_string())),
             }
         }
@@ -809,7 +849,8 @@ impl Shell {
     pub(super) fn files_there(&self, chat: &client_core::state::HostItem, cx: &mut Context<Self>) -> frontend_gpui::side_pages::files::Elsewhere {
         let home = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.info.as_ref()?.home.clone());
         let (host, from) = (chat.host.clone(), (chat.host.clone(), chat.id.clone()));
-        let (lists, fetches) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (lists, fetches, films) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
+        let filmed = from.clone();
         frontend_gpui::side_pages::files::Elsewhere {
             host: host.clone(),
             home,
@@ -829,6 +870,20 @@ impl Shell {
                     None => Task::ready(Err(String::new())),
                 });
                 brought.unwrap_or_else(|e| Task::ready(Err(e.to_string())))
+            }),
+            film: Rc::new(move |path, item, visit, cx| {
+                let (file, shell) = (there(&filmed, path, item), films.clone());
+                cx.spawn(async move |cx| {
+                    let file = file?;
+                    let made = loop {
+                        match Self::made_preview(&shell, &file, &visit, cx).await {
+                            Some(made) => break made,
+                            None if !visit.current() => return None,
+                            None => Self::anew(&shell, &file, &visit, cx).await.ok()?,
+                        }
+                    };
+                    made.inspect_err(|why| eprintln!("{}: no preview of it: {why}", file.path.display())).ok()?.picture
+                })
             }),
         }
     }
@@ -1445,6 +1500,15 @@ mod tests {
         let mut map: HashMap<u64, u64> = (0..9).map(|n| (n, n)).collect();
         trim(&mut map, 8, |n| *n);
         assert_eq!({ let mut left: Vec<u64> = map.into_keys().collect(); left.sort_unstable(); left }, [3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn one_look_at_a_time_at_each_video() {
+        let first = turn("a".into());
+        let looking = first.try_lock().unwrap();
+        assert!(turn("a".into()).try_lock().is_err() && turn("b".into()).try_lock().is_ok());
+        drop(looking);
+        assert!(turn("a".into()).try_lock().is_ok());
     }
 
     #[test]

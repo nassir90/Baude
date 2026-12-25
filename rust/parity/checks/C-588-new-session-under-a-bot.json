@@ -1,0 +1,10 @@
+{
+ "id": "C-588-new-session-under-a-bot",
+ "rows": [
+  "P578-1",
+  "P775-1"
+ ],
+ "feature": "New session under a Bot or a chat",
+ "check": "Given a Bot's row in the left bar, when New session is picked from its menu, then an empty chat opens under the Bot, its box ready to type in, with its model, effort and mode in the header and the Bot's memory in the side panel. As the message is typed, the row under the Bot takes its first words, and the Bot stays where it is, whatever the list is grouped by. When the unsent session is opened in another window, then the Bot stays where it is there too. When it's sent, then the chat has the message once, and one row, and by Updated the Bot is now among today's. The same under a chat that isn't a Bot's, but for the memory.",
+ "gpui": "frontend-gpui --panel --scene pending:BOT --scene 'say:Check the rain gauges' --scene wait:12000"
+}

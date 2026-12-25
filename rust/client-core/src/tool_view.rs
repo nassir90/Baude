@@ -546,9 +546,13 @@ pub fn card_actions(tool: &ToolCall, listed: bool) -> (bool, Option<&str>) {
     (view, output)
 }
 
-/// The output a card offers to open: none where it only says the edit or write went through (said_nothing).
+/// The output a card offers to open: none where it only says the edit or write went through (said_nothing), or it's
+/// only pictures, which the card shows.
 pub fn shown_output(tool: &ToolCall) -> Option<&str> {
-    tool.output.as_deref().filter(|text| !crate::history::said_nothing(&tool.name, text, tool.failed))
+    let nothing = |text: &str| {
+        crate::history::said_nothing(&tool.name, text, tool.failed) || !tool.images.is_empty() && text.trim().is_empty()
+    };
+    tool.output.as_deref().filter(|text| !nothing(text))
 }
 
 /// Stopped before it gave anything back: marked, "· interrupted" after its line, not left spinning or looking done.
@@ -741,6 +745,17 @@ mod tests {
             tool.output = Some(format!("{message}\nWarning: follow up"));
             assert_eq!(shown_output(&tool), tool.output.as_deref());
         }
+    }
+
+    #[test]
+    fn a_picture_read_has_no_empty_output_to_open() {
+        let mut tool = call("Read", serde_json::json!({"file_path": "/x.png"}));
+        tool.output = Some(String::new());
+        assert_eq!(shown_output(&tool), Some(""));
+        tool.images = vec![crate::history::ToolImage { media_type: "image/png".into(), data: std::sync::Arc::new(vec![1].into()) }];
+        assert_eq!(shown_output(&tool), None);
+        tool.output = Some("cropped".into());
+        assert_eq!(shown_output(&tool), Some("cropped"));
     }
 
     #[test]

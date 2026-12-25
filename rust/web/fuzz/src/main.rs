@@ -9,6 +9,7 @@
 
 mod cards;
 mod cdp;
+mod files;
 mod rig;
 
 use std::{
@@ -104,15 +105,9 @@ impl Walk<'_> {
 
     async fn step(&mut self, what: &str, result: Result<(), String>) -> bool {
         if let Err(error) = result {
-            let body = self
-                .chrome
-                .eval("document.body.innerHTML.slice(0, 1500)")
-                .await
-                .unwrap_or_default();
-            self.failures.push(format!(
-                "{what} {}: {error} (the page shows {body})",
-                self.name
-            ));
+            let shot = format!("failed-{}", what.replace(' ', "-"));
+            self.shot(&shot).await;
+            self.failures.push(format!("{what} {}: {error} (the page: {shot}-{}.png)", self.name, self.name));
             self.problems(what);
             return false;
         }
@@ -184,12 +179,14 @@ async fn main() -> ExitCode {
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
-    let (mut web, mut only_cards) = (None, false);
+    let (mut web, mut only_cards, mut only_files) = (None, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // (another build of the page, to picture beside this one; only the chat's cards walked)
+            // (another build of the page, to picture beside this one; only the chat's cards, or what's sent,
+            // walked)
             "--web" => web = args.next().map(PathBuf::from),
             "--cards" => only_cards = true,
+            "--files" => only_files = true,
             "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
             "--long" => {
                 long_turns = args
@@ -310,6 +307,11 @@ async fn main() -> ExitCode {
                     walk.check("sessions-search").await;
                 }
                 let _ = chrome.eval(&format!("({search})('')")).await;
+            }
+            if only_files {
+                report.extend(files::walk(&mut walk, &rig, mobile).await);
+                failures.extend(walk.failures);
+                continue;
             }
             if only_cards {
                 cards::walk(&mut walk, &rig, mobile).await;
@@ -551,6 +553,12 @@ async fn main() -> ExitCode {
                     .await;
             }
             cards::walk(&mut walk, &rig, mobile).await;
+            report.extend(files::walk(&mut walk, &rig, mobile).await);
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
+            }
             // The long chat: how long until all of it is drawn, and how smooth scrolling it is.
             let started = Instant::now();
             let _ = chrome.eval(&click_text("Long chat")).await;

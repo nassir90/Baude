@@ -35,8 +35,9 @@ enum How {
 fn answer(cards: Cards, shell: &Shell, request: String, how: How) {
     let Some(chat) = cards.chat.get_untracked() else { return };
     let Some(client) = shell.network.client(&chat.host) else { return };
-    cards.trouble.update(|t| { t.remove(&request); });
-    cards.answered.update(|a| { a.insert(request.clone()); });
+    let about = cards.here(&request);
+    cards.trouble.update(|t| { t.remove(&about); });
+    cards.answered.update(|a| { a.insert(about.clone()); });
     let (answer, always) = match how {
         How::Allow => (PermissionAnswer::Allow, None),
         How::Always(tool) => (PermissionAnswer::Allow, Some(tool)),
@@ -47,18 +48,18 @@ fn answer(cards: Cards, shell: &Shell, request: String, how: How) {
     // (refused, this call's allowed all the same: said on its own)
     if let Some(tool) = always {
         let (client, session) = (client.clone(), chat.id.clone());
-        let request = request.clone();
+        let about = about.clone();
         spawn_local(async move {
             if let Err(why) = client.always_allow(&session, &tool).await {
                 let why = why.to_string();
-                cards.tell(request, say("asks.not_always_allowed", &[("tool", tool_label(&tool).into()), ("why", why.as_str().into())]));
+                cards.tell(about, say("asks.not_always_allowed", &[("tool", tool_label(&tool).into()), ("why", why.as_str().into())]));
             }
         });
     }
     spawn_local(async move {
         if let Err(why) = client.answer_permission_as(&chat.id, &request, answer).await {
-            cards.answered.update(|a| { a.remove(&request); });
-            cards.tell(request, why.to_string());
+            cards.answered.update(|a| { a.remove(&about); });
+            cards.tell(about, why.to_string());
         }
     });
 }
@@ -68,8 +69,8 @@ fn answer(cards: Cards, shell: &Shell, request: String, how: How) {
 fn Buttons(request: String, tool: String, label: String) -> impl IntoView {
     let (cards, shell) = (cards(), shell());
     let answered = {
-        let request = request.clone();
-        Memo::new(move |_| cards.answered.with(|a| a.contains(&request)))
+        let about = cards.here(&request);
+        Memo::new(move |_| cards.answered.with(|a| a.contains(&about)))
     };
     let button = |class: &'static str, word: String, how: How| {
         let (shell, request) = (shell.clone(), request.clone());
@@ -86,7 +87,7 @@ fn Buttons(request: String, tool: String, label: String) -> impl IntoView {
             {always}
             {button("destructive-action", say("common.deny", &[]), How::Deny)}
         </div>
-        {cards.trouble_line(request.clone())}
+        {cards.trouble_line(cards.here(&request))}
     }
 }
 
@@ -110,15 +111,15 @@ fn Questions(request: String, input: serde_json::Value) -> impl IntoView {
     let asked = tool_view::asked(&input);
     // (kept by its ask, so the card drawn again keeps what's picked; not the card's to let go of)
     let form = cards.forms.try_update_value(|forms| {
-        *forms.entry(request.clone()).or_insert_with(|| {
+        *forms.entry(cards.here(&request)).or_insert_with(|| {
             let form = Form { picked: vec![Picked::default(); asked.len()], own: vec![String::new(); asked.len()] };
             cards.owner.with_value(|owner| owner.with(|| RwSignal::new(form)))
         })
     });
     let Some(form) = form else { return ().into_any() };
     let answered = {
-        let request = request.clone();
-        Memo::new(move |_| cards.answered.with(|a| a.contains(&request)))
+        let about = cards.here(&request);
+        Memo::new(move |_| cards.answered.with(|a| a.contains(&about)))
     };
     let input = StoredValue::new(input);
     let ready = move || form.with(|f| input.with_value(|i| tool_view::answered_input(i, &f.picked, &f.own)));
@@ -148,7 +149,7 @@ fn Questions(request: String, input: serde_json::Value) -> impl IntoView {
                 </button>
                 <button type="button" class="flat" disabled=move || answered.get() on:click=skip>{say("asks.skip", &[])}</button>
             </div>
-            {cards.trouble_line(request)}
+            {cards.trouble_line(cards.here(&request))}
         </div>
     }
     .into_any()
@@ -193,8 +194,9 @@ fn question(n: usize, q: Asked, group: String, form: RwSignal<Form>, answered: M
 /// The asks no call shown waits on (tool_view::unplaced_asks), each a card of its own over the box.
 #[component]
 pub fn Unplaced(asks: Memo<Vec<Ask>>) -> impl IntoView {
+    let cards = cards();
     view! {
-        <For each=move || asks.get() key=|ask| ask.request_id.clone() children=|ask| {
+        <For each=move || asks.get() key=move |ask| cards.here(&ask.request_id) children=|ask| {
             let tool = ask.tool.clone().flatten().unwrap_or_default();
             let label = if tool.is_empty() { say("asks.a_tool", &[]) } else { tool_label(&tool) };
             let what = tool_view::ask_line(&ask);

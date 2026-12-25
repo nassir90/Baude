@@ -167,7 +167,8 @@ impl Rig {
             .prefix("bw-")
             .tempdir_in("/tmp")
             .map_err(|e| e.to_string())?;
-        let root = folder.path();
+        // (its real path, as its processes see it: a chat's folder names its transcript's, and a link's isn't it)
+        let root = &folder.path().canonicalize().map_err(|e| e.to_string())?;
         let home = root.join("home");
         let claude = root.join("claude-config");
         std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
@@ -416,6 +417,11 @@ impl Rig {
     /// The Inbox's fixtures raised again: a walk's random clicks answer asks on the one host every walk shares.
     pub async fn reseed(&self) -> Result<(), String> {
         seed_inbox(&self.socket, &self.claude, &self.home).await
+    }
+
+    /// The throwaway folder everything's in.
+    pub fn folder(&self) -> &Path {
+        self._folder.path()
     }
 
     /// A message sent to a chat from elsewhere than the page.

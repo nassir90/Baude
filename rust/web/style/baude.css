@@ -150,14 +150,17 @@ button.circular { border-radius: 9999px; }
     border-radius: var(--radius-code); }
 .code-wrap .code-block { padding: 0 10px; background: none; border-radius: 0; }
 .code-tools { float: right; position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px;
-    margin: -4px 4px 0 8px; user-select: none; -webkit-user-select: none; }
-.line-number { opacity: 0.6; }
+    height: 21px; margin: 0 4px 0 8px; user-select: none; -webkit-user-select: none; }
+.syntax { color: var(--token); }
+/* (light: a shade deeper than Pygments' own, so its comments are readable at the web's AA contrast) */
+@media (prefers-color-scheme: light) { .syntax { color: color-mix(in srgb, var(--token) 90%, black); } }
+.line-number { opacity: 0.65; }
 .diff-line { display: block; margin: 0 -10px; padding: 0 10px; }
 .diff-line.removed { background: var(--diff-removed-line); }
 .diff-line.added { background: var(--diff-added-line); }
 .diff-mark { user-select: none; -webkit-user-select: none; }
 .code-language { font-size: 0.75em; opacity: 0.8; font-family: inherit; }
-.code-tools button { min-height: 24px; min-width: 24px; padding: 4px; }
+.code-tools button.image-button { min-height: 28px; min-width: 28px; padding: 4px; }
 .md-table { overflow-x: auto; margin: 0 0 8px; }
 .md-table table { border-collapse: collapse; }
 .md-table td { border: 1px solid var(--baude-rule); padding: 4px 8px; vertical-align: top; }
@@ -168,6 +171,7 @@ button.circular { border-radius: 9999px; }
 .tool-card { border: 1px solid var(--baude-rule); border-radius: var(--radius-card);
     padding: var(--gap-card-v) var(--gap-card-h); display: flex; flex-direction: column; gap: 6px; }
 .tool-card.error { border-color: var(--libadwaita-error_color); }
+.tool-card.error .tool-header { opacity: 0.9; }
 .tool-card.interrupted { border-color: color-mix(in srgb, var(--libadwaita-error_color) 70%, transparent); }
 .tool-card.asking { border-color: var(--libadwaita-warning_color); }
 .tool-cut { flex: none; color: var(--libadwaita-error_color); }
@@ -191,8 +195,8 @@ span.tool-url { color: inherit; }
 .tool-pictures img { width: auto; height: auto; max-width: 100%; max-height: 360px; border-radius: 4px;
     border: 1px solid var(--baude-rule); }
 /* what's asked: its buttons in the card, its questions as a form */
-button.destructive-action { background: var(--accent-red); color: white; }
-@media (prefers-color-scheme: light) { button.destructive-action { background: color-mix(in srgb, var(--accent-red) 85%, black); } }
+/* (deeper than the accent, so its white words are readable) */
+button.destructive-action { background: color-mix(in srgb, var(--accent-red) 85%, black); color: white; }
 .tool-card .ask-buttons { gap: 6px; padding-top: 2px; }
 .tool-card .ask-buttons button { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .questions { display: flex; flex-direction: column; gap: 10px; margin-top: 2px; }

@@ -81,7 +81,7 @@ fn spans(text: &str, pieces: &[Piece]) -> Vec<AnyView> {
             out.push(before.to_owned().into_any());
         }
         out.push(match token {
-            Some(token) => view! { <span style:color=format!("var(--syntax-{token})")>{piece.to_owned()}</span> }.into_any(),
+            Some(token) => view! { <span class="syntax" style:--token=format!("var(--syntax-{token})")>{piece.to_owned()}</span> }.into_any(),
             None => view! { <span class="line-number">{piece.to_owned()}</span> }.into_any(),
         });
         at = range.end;

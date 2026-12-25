@@ -33,7 +33,7 @@ pub struct Cards {
     pub disclosed: RwSignal<Disclosed>,
     /// The calls opened as they asked (tool_view::open_asked).
     opened: StoredValue<HashMap<String, bool>>,
-    /// The asks answered here, their hosts not heard to agree yet.
+    /// The asks answered here, their hosts not heard to agree yet, each by its chat too (Cards::here).
     pub answered: RwSignal<BTreeSet<String>>,
     /// What the cards make that outlives a card drawn again is this one's (the chat pane's).
     pub owner: StoredValue<Owner>,
@@ -90,11 +90,18 @@ impl Cards {
         if changed.is_some_and(|rows| !rows.is_empty()) {
             self.disclosed.set(disclosed);
         }
-        let waiting = |id: &String| asks.iter().any(|a| &a.request_id == id);
+        // (another chat's are left as they are: its asks aren't these)
+        let here = self.here("");
+        let waiting = |id: &String| id.strip_prefix(&here).is_none_or(|id| asks.iter().any(|a| a.request_id == id));
         if self.answered.with_untracked(|a| !a.iter().all(waiting)) {
             self.answered.update(|a| a.retain(waiting));
         }
         self.forms.update_value(|forms| forms.retain(|id, _| waiting(id)));
+    }
+
+    /// An ask of the open chat's, by its chat and its id: two chats' agents may give theirs the same id.
+    pub fn here(&self, request: &str) -> String {
+        self.chat.with_untracked(|c| c.as_ref().map_or_else(String::new, |c| format!("{}/{}/{request}", c.host, c.id)))
     }
 
     /// Whether key's open, and what flips it.

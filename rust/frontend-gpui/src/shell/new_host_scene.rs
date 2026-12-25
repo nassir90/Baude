@@ -17,6 +17,7 @@ const WORDS: &str = "Which host is this";
 impl Shell {
     pub(super) fn scene_new_host(&mut self, spec: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
+            let _undone = frontend_gpui::snapshot::Undone::new();
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
             let (case, name) = spec.split_once(':').unwrap_or((&spec, ""));
             // (the launch's own New session open, the other host reached)

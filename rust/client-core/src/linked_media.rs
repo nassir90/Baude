@@ -92,7 +92,6 @@ pub fn blocks(text: &str) -> Vec<(Range<usize>, bool)> {
         Text,
         List,
     }
-    static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])\s").unwrap());
     // (each block's bytes, and whether it's a code block)
     let mut out: Vec<(Range<usize>, bool)> = Vec::new();
     let mut now = In::Nothing;
@@ -152,39 +151,139 @@ pub fn blocks(text: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
-/// A reply's files, each block's end (a byte of its text) and the paths it's the first to link: not known to be there
-/// yet (kept). base: the chat's folder; home: its host's.
-pub fn linked(text: &str, base: Option<&Path>, home: Option<&Path>) -> Vec<(Range<usize>, Vec<PathBuf>)> {
-    static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(!?)\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)").unwrap());
-    static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]+)`").unwrap());
+/// A list item's mark.
+static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])\s").unwrap());
+
+/// A file a reply links or shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub path: PathBuf,
+    /// How it was written, if it's a picture shown where it's written (![alt](src)) and not only linked.
+    pub embedded: Option<Embed>,
+}
+
+/// A picture as a reply embeds it: ![alt](src).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Embed {
+    pub alt: String,
+    /// As it was written, but for its percent signs.
+    pub src: String,
+}
+
+/// A Markdown link, or a picture (its !): its words, and what it goes to in one of the last two.
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)").unwrap());
+static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]+)`").unwrap());
+
+/// The code blocks inside a block (a list's, a quote's), their fences' lines with them.
+fn fenced(block: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut at = 0;
+    for line in block.split_inclusive('\n') {
+        let (from, to) = (at, at + line.len());
+        at = to;
+        // (after a quote's >, and an item's mark on its first line)
+        let bare = line.trim_start_matches([' ', '\t', '>']);
+        let bare = if fence.is_none() { ITEM.find(bare).map_or(bare, |m| &bare[m.end()..]) } else { bare }.trim();
+        let mark = bare.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |m| bare.chars().take_while(|c| *c == m).count());
+        match fence {
+            Some((m, n)) => {
+                if let Some(last) = out.last_mut() {
+                    last.end = to;
+                }
+                if mark == Some(m) && run >= n && bare.chars().all(|c| c == m) {
+                    fence = None;
+                }
+            }
+            // (```x``` in a line is a code span)
+            None if run >= 3 && !(mark == Some('`') && bare[run..].contains('`')) => {
+                fence = mark.map(|m| (m, run));
+                out.push(from..to);
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// A block's embedded pictures (not one written as code): where each is written, and how.
+fn embeds(block: &str) -> Vec<(Range<usize>, Embed)> {
+    let code: Vec<Range<usize>> = CODE.find_iter(block).map(|m| m.range()).chain(fenced(block)).collect();
+    LINK.captures_iter(block)
+        .filter(|c| &c[1] == "!")
+        .filter_map(|c| {
+            let (whole, src) = (c.get(0)?.range(), c.get(3).or(c.get(4))?.as_str());
+            let in_code = code.iter().any(|s| s.start < whole.end && whole.start < s.end);
+            (!in_code).then(|| (whole, Embed { alt: c[2].to_owned(), src: percent_encoding::percent_decode_str(src).decode_utf8_lossy().into_owned() }))
+        })
+        .collect()
+}
+
+/// The file on this machine a Markdown picture's source names by its whole path (/a/b.png, file:///a%20b.png).
+pub fn whole_path(src: &str) -> Option<PathBuf> {
+    let path = src.strip_prefix("file://").map_or(src, |p| p.strip_prefix("localhost").unwrap_or(p));
+    let path = percent_encoding::percent_decode_str(path).decode_utf8().ok()?;
+    Path::new(path.as_ref()).is_absolute().then(|| PathBuf::from(path.as_ref()))
+}
+
+/// block without its lines that are nothing but pictures shown says are drawn (embeds' sources): what's left to draw as
+/// text. One in a line of words stays, its alt text among them.
+pub fn without_embeds(block: &str, shown: impl Fn(&str) -> bool) -> String {
+    let drawn: Vec<Range<usize>> = embeds(block).into_iter().filter(|(_, e)| shown(&e.src)).map(|(at, _)| at).collect();
+    let mut at = 0;
+    block
+        .split_inclusive('\n')
+        .filter(|line| {
+            let (from, to) = (at, at + line.len());
+            at = to;
+            let here: Vec<_> = drawn.iter().filter(|d| from <= d.start && d.end <= to).collect();
+            let mut left = String::new();
+            let mut done = from;
+            for d in &here {
+                left.push_str(&block[done..d.start]);
+                done = d.end;
+            }
+            left.push_str(&block[done..to]);
+            here.is_empty() || !left.trim().is_empty()
+        })
+        .collect()
+}
+
+/// A reply's files, each block's bytes and those it's the first to link: not known to be there yet (kept). A picture
+/// it embeds goes where it does, whatever links it before. base: the chat's folder; home: its host's.
+pub fn linked(text: &str, base: Option<&Path>, home: Option<&Path>) -> Vec<(Range<usize>, Vec<Link>)> {
     let at = |raw: &str| {
-        let raw = raw.strip_prefix("file://").unwrap_or(raw);
+        let raw = raw.strip_prefix("file://").map_or(raw, |p| p.strip_prefix("localhost").unwrap_or(p));
         if raw.contains("://") {
             return None;
         }
         Kind::of(raw)?;
         crate::links::absolute_on(raw, base, home)
     };
-    // (one it draws itself (![alt](src)) isn't drawn again, wherever it's linked)
-    let mut seen: HashSet<PathBuf> = LINK
-        .captures_iter(text)
-        .filter(|c| &c[1] == "!")
-        .filter_map(|c| at(c.get(2).or(c.get(3))?.as_str()))
-        .collect();
+    let picture = |raw: &str| at(raw).filter(|p| Kind::of(p) == Some(Kind::Image));
+    let blocks: Vec<Range<usize>> = blocks(text).into_iter().filter(|(_, code)| !code).map(|(range, _)| range).collect();
+    let mut embedded: HashSet<PathBuf> =
+        blocks.iter().flat_map(|r| embeds(&text[r.clone()])).filter_map(|(_, e)| picture(&e.src)).collect();
+    let mut seen = embedded.clone();
     let mut out = Vec::new();
-    for (range, code) in blocks(text) {
-        if code {
-            continue;
-        }
+    for range in blocks {
         let block = &text[range.clone()];
-        let mut found: Vec<(usize, PathBuf)> = Vec::new();
+        let mut found: Vec<(usize, Link)> = Vec::new();
+        for (at, embed) in embeds(block) {
+            // (each once: where it's first embedded)
+            if let Some(path) = picture(&embed.src).filter(|p| embedded.remove(p)) {
+                found.push((at.start, Link { path, embedded: Some(embed) }));
+            }
+        }
+        let mut named: Vec<(usize, PathBuf)> = Vec::new();
         for c in LINK.captures_iter(block).filter(|c| c[1].is_empty()) {
-            let Some(target) = c.get(2).or(c.get(3)) else { continue };
+            let Some(target) = c.get(3).or(c.get(4)) else { continue };
             let written = percent_encoding::percent_decode_str(target.as_str()).decode_utf8_lossy();
-            found.extend(at(&written).map(|p| (target.start(), p)));
+            named.extend(at(&written).map(|p| (target.start(), p)));
         }
         for c in CODE.captures_iter(block) {
-            found.extend(at(c[1].trim()).map(|p| (c.get(1).map_or(0, |m| m.start()), p)));
+            named.extend(at(c[1].trim()).map(|p| (c.get(1).map_or(0, |m| m.start()), p)));
         }
         // (paths in plain words: the links and code spans, taken already, spaced out)
         let mut plain = block.to_owned();
@@ -195,13 +294,14 @@ pub fn linked(text: &str, base: Option<&Path>, home: Option<&Path>) -> Vec<(Rang
             if let crate::links::Target::File { .. } = link.target {
                 let raw = block[link.start..link.end].trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
                 let raw = if Kind::of(raw).is_some() { raw } else { &block[link.start..link.end] };
-                found.extend(at(raw).map(|p| (link.start, p)));
+                named.extend(at(raw).map(|p| (link.start, p)));
             }
         }
+        named.sort_by_key(|(at, _)| *at);
+        found.extend(named.into_iter().filter(|(_, p)| seen.insert(p.clone())).map(|(at, path)| (at, Link { path, embedded: None })));
         found.sort_by_key(|(at, _)| *at);
-        let files: Vec<PathBuf> = found.into_iter().filter(|(_, p)| seen.insert(p.clone())).map(|(_, p)| p).collect();
-        if !files.is_empty() {
-            out.push((range, files));
+        if !found.is_empty() {
+            out.push((range, found.into_iter().map(|(_, link)| link).collect()));
         }
     }
     out
@@ -251,7 +351,10 @@ mod tests {
     fn plan(text: &str) -> Vec<(&str, Vec<String>)> {
         linked(text, Some(Path::new("/g")), Some(Path::new("/home/dev")))
             .into_iter()
-            .map(|(r, files)| (text[r].trim(), files.iter().map(|p| p.display().to_string()).collect()))
+            .map(|(r, files)| (text[r].trim(), files.iter().map(|l| {
+                let path = l.path.display();
+                l.embedded.as_ref().map_or_else(|| path.to_string(), |e| format!("{} at {path}", e.src))
+            }).collect()))
             .collect()
     }
 
@@ -284,8 +387,39 @@ mod tests {
     }
 
     #[test]
-    fn not_whats_drawn_already_nor_code_nor_the_webs() {
-        assert!(plan("![dawn](dawn.jpg)\n\nThat's `dawn.jpg`.").is_empty());
+    fn a_picture_embedded_goes_where_it_is_and_nowhere_else() {
+        assert_eq!(plan("Of `dawn.jpg`:\n\n![dawn](dawn.jpg)\n\nThat's `dawn.jpg`, again: ![](dawn.jpg)"),
+            [("![dawn](dawn.jpg)", vec!["dawn.jpg at /g/dawn.jpg".into()])]);
+        assert_eq!(plan("![a](a%20b.png) then `c.png` and ![d](file:///x/d.png)")[0].1,
+            ["a b.png at /g/a b.png", "/g/c.png", "file:///x/d.png at /x/d.png"]);
+        // (only how one's written, a film, the web's: none embedded)
+        assert!(plan("Write `![x](x.png)`.\n\n```\n![y](y.png)\n```\n\n![film](f.mp4) ![web](https://example.org/w.png)").is_empty());
+    }
+
+    #[test]
+    fn an_example_in_a_lists_or_a_quotes_code_is_left_alone() {
+        for text in ["- Add this:\n  ```md\n  ![a](s1.png)\n  ```", "> ~~~\n> ![a](s1.png)\n> ~~~", "- ```\n  ![a](s1.png)\n  ```"] {
+            assert!(linked(text, Some(Path::new("/g")), None).iter().all(|(_, l)| l.iter().all(|l| l.embedded.is_none())), "{text}");
+            assert_eq!(without_embeds(text, |_| true), text);
+        }
+        // (after the code, or after ```x``` in a line: a picture again)
+        assert_eq!(without_embeds("- a\n  ```\n  x\n  ```\n  ![a](s1.png)\n", |_| true), "- a\n  ```\n  x\n  ```\n");
+        assert_eq!(without_embeds("```x``` is it\n![a](s1.png)\n", |_| true), "```x``` is it\n");
+    }
+
+    #[test]
+    fn a_line_of_only_pictures_shown_goes() {
+        let cut = |text: &str| without_embeds(text, |src| src.starts_with('s'));
+        assert_eq!(cut("See:\n![a](s1.png) ![b](<s 2.png>)\nand after"), "See:\nand after");
+        assert_eq!(cut("![a](s1.png)"), "");
+        // (one that isn't there, or in words: as it was)
+        for kept in ["![a](gone.png)\n", "![a](s1.png) ![b](gone.png)\n", "Here: ![a](s1.png)\n", "- ![a](s1.png)\n", "`![a](s1.png)`"] {
+            assert_eq!(cut(kept), kept);
+        }
+    }
+
+    #[test]
+    fn not_code_nor_the_webs() {
         assert!(plan("```\ncp a.jpg b.jpg\n```\nhttps://example.org/a.jpg and [b](https://example.org/b.png)").is_empty());
         // (another host's home not known: nothing to look for)
         assert!(linked("~/x.png", None, None).is_empty());

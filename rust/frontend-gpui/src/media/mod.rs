@@ -67,13 +67,17 @@ fn picture(path: &Path, tall: u32) -> Result<Preview, String> {
     const SMALL: usize = 512 * 1024;
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let format = image::guess_format(&data).map_err(|e| e.to_string())?;
-    let size = image::ImageReader::with_format(std::io::Cursor::new(&data), format).into_dimensions().map_err(|e| e.to_string())?;
+    let size = match client_core::pictures::size(&data) {
+        Some(size) => size,
+        None => image::ImageReader::with_format(std::io::Cursor::new(&data), format).into_dimensions().map_err(|e| e.to_string())?,
+    };
     if data.len() <= SMALL || format == image::ImageFormat::Gif {
         return Ok(Preview { picture: Some(Arc::from(data)), size, ..Preview::default() });
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&data), format);
     reader.limits(image::Limits::default());
-    let whole = reader.decode().map_err(|e| e.to_string())?;
+    let mut whole = reader.decode().map_err(|e| e.to_string())?;
+    whole.apply_orientation(client_core::pictures::turn(&data));
     let small = if size.1 > tall { whole.resize(u32::MAX, tall, image::imageops::FilterType::Triangle) } else { whole };
     Ok(Preview { picture: Some(file_of(&small.into_rgba8())?), size, ..Preview::default() })
 }

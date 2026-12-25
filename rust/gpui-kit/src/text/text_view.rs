@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
+    AnyElement, App, AppContext, BackgroundExecutor, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
     EntityId, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
     KeyBinding, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, RenderOnce, SharedString, Size, StyleRefinement, Styled, Window, div, px,
+    Pixels, Point, RenderOnce, SharedString, Size, StyleRefinement, Styled, Task, Window, div, px,
 };
 use smol::stream::StreamExt;
 
@@ -142,7 +142,9 @@ struct UpdateFuture {
     type_: TextViewType,
     current_style: TextViewStyle,
     current_text: SharedString,
-    timer: smol::Timer,
+    executor: BackgroundExecutor,
+    /// The wait since the last change, while there is one.
+    timer: Option<Task<()>>,
     rx: Pin<Box<smol::channel::Receiver<Update>>>,
     tx_result: smol::channel::Sender<Result<ParsedContent, SharedString>>,
     delay: Duration,
@@ -152,6 +154,7 @@ struct UpdateFuture {
 impl UpdateFuture {
     #[allow(clippy::too_many_arguments)]
     fn new(
+        executor: BackgroundExecutor,
         type_: TextViewType,
         style: TextViewStyle,
         text: SharedString,
@@ -164,7 +167,8 @@ impl UpdateFuture {
             type_,
             current_style: style,
             current_text: text,
-            timer: smol::Timer::never(),
+            executor,
+            timer: None,
             rx: Box::pin(rx),
             tx_result,
             delay,
@@ -192,8 +196,7 @@ impl Future for UpdateFuture {
                         _ => false,
                     };
                     if changed {
-                        let delay = self.delay;
-                        self.timer.set_after(delay);
+                        self.timer = Some(self.executor.timer(self.delay));
                     }
                     continue;
                 }
@@ -201,8 +204,12 @@ impl Future for UpdateFuture {
                 Poll::Pending => {}
             }
 
-            match self.timer.poll_next(cx) {
-                Poll::Ready(Some(_)) => {
+            let Some(timer) = self.timer.as_mut() else {
+                return Poll::Pending;
+            };
+            match Pin::new(timer).poll(cx) {
+                Poll::Ready(()) => {
+                    self.timer = None;
                     let res = parse_content(
                         self.type_,
                         &self.current_text,
@@ -213,7 +220,7 @@ impl Future for UpdateFuture {
                     _ = self.tx_result.try_send(res);
                     continue;
                 }
-                Poll::Ready(None) | Poll::Pending => return Poll::Pending,
+                Poll::Pending => return Poll::Pending,
             }
         }
     }
@@ -707,6 +714,7 @@ impl Element for TextView {
             .detach();
 
             cx.background_spawn(UpdateFuture::new(
+                cx.background_executor().clone(),
                 type_,
                 style,
                 text,
@@ -822,6 +830,8 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
+            // (what's in sight of it: a press over lines a box has scrolled past isn't on them)
+            let seen = bounds.intersect(&window.content_mask().bounds);
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
@@ -829,7 +839,7 @@ impl Element for TextView {
                 let state = self.state.clone();
                 move |event: &MouseDownEvent, phase, _, cx| {
                     // (another button's leaves what's selected: a menu may copy it)
-                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
@@ -877,7 +887,7 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseDownEvent, _, _, cx| {
-                        if event.button != gpui::MouseButton::Left || bounds.contains(&event.position) {
+                        if event.button != gpui::MouseButton::Left || seen.contains(&event.position) {
                             return;
                         }
 
@@ -1030,6 +1040,46 @@ mod tests {
         let (plain, red) = (dragged(false), dragged(true));
         assert!(plain.1.contains("the platform"), "{plain:?}");
         assert_eq!(plain, red);
+    }
+
+    struct Changing(&'static str);
+
+    impl gpui::Render for Changing {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(900.)).child(div().debug_selector(|| "view".into()).child(TextView::markdown("page", self.0, window, cx)))
+        }
+    }
+
+    /// Text that changes is read again a moment after its last change, on the app's own clock.
+    #[gpui::test]
+    fn changed_text_is_drawn_after_the_wait(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut page = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let made = cx.new(|_| Changing("one"));
+            page = Some(made.clone());
+            crate::Root::new(made, window, cx)
+        });
+        let page = page.unwrap();
+        let mut height = |wait: u64, text: Option<&'static str>| {
+            if let Some(text) = text {
+                page.update(cx, |page, cx| {
+                    page.0 = text;
+                    cx.notify();
+                });
+            }
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(wait));
+            cx.run_until_parked();
+            cx.debug_bounds("view").expect("drawn").size.height
+        };
+        let one = height(0, None);
+        assert_eq!(height(150, Some("one\n\ntwo")), one);
+        // (changed again before the wait's over: it starts over)
+        assert_eq!(height(150, Some("one\n\ntwo\n\nthree")), one);
+        let three = height(100, None);
+        assert!(three > one * 2., "{one:?} {three:?}");
+        assert!(height(250, Some("one\n\ntwo")) < three);
     }
 
     #[test]

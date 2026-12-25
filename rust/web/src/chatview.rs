@@ -188,11 +188,23 @@ fn take_in(
     true
 }
 
+/// Pictures sent to the chat.
+fn sent(pictures: &[client_core::history::ToolImage]) -> Vec<impl IntoView + use<>> {
+    pictures
+        .iter()
+        .map(|p| {
+            let src = format!("data:{};base64,{}", p.media_type, STANDARD.encode(&p.data));
+            view! { <img src=src alt=""/> }
+        })
+        .collect()
+}
+
 fn draw_block(block: &ChatBlock) -> AnyView {
     match block {
-        ChatBlock::StartPrompt(text) => view! {
+        ChatBlock::StartPrompt { text, images } => view! {
             <div class="message start-prompt">
                 <div class="dim caption">{say("chat_turns.started_with_prompt", &[])}</div>
+                {(!images.is_empty()).then(|| view! { <div class="sent-pictures">{sent(images)}</div> })}
                 <Markdown source=text.clone()/>
                 <hr/>
             </div>
@@ -238,16 +250,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
                 None => view! { <div class="message sysnote">{said}</div> }.into_any(),
             }
         }
-        ChatBlock::Pictures(pictures) => {
-            let pictures: Vec<_> = pictures
-                .iter()
-                .map(|p| {
-                    let src = format!("data:{};base64,{}", p.media_type, STANDARD.encode(&p.data));
-                    view! { <img src=src alt=""/> }
-                })
-                .collect();
-            view! { <div class="message user sent-pictures">{pictures}</div> }.into_any()
-        }
+        ChatBlock::Pictures(pictures) => view! { <div class="message user sent-pictures">{sent(pictures)}</div> }.into_any(),
         ChatBlock::Interrupted => view! {
             <div class="message sysnote">{client_core::copy::say("chat_notes.interrupted", &[])}</div>
         }
@@ -267,7 +270,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
             view! {
                 <div class="message compact-mark" title=client_core::copy::say("compaction.tooltip", &[])>
-                    <div class="sysnote compact-line">{line}</div>
+                    {(!line.is_empty()).then(|| view! { <div class="sysnote compact-line">{line}</div> })}
                     {summary.map(|text| view! {
                         <details><summary class="sysnote" title=tools>{client_core::copy::say("compaction.summary", &[])}</summary>
                         <Markdown source=text/></details>

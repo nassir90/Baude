@@ -77,22 +77,17 @@ impl Shell {
             return true;
         }
         let (chat, uuid, well) = (rev.chat.clone(), rev.uuid.clone(), rev.well);
-        let Some(client) = self.network.client(&chat.host) else {
+        if self.network.client(&chat.host).is_none() {
             self.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("chat_tile.host_away", &[("host", chat.host.as_str().into())]).into())]));
             cx.notify();
             return false;
-        };
+        }
         // Offline attempts must leave Escape and retry available. Each new
         // preview owns a distinct Rc, even when revisiting the same message.
         rev.asked = true;
         self.cutting.push((chat.clone(), uuid.clone()));
-        let (id, target) = (chat.id.clone(), uuid.to_string());
-        let task = self.runtime.spawn(async move {
-            client
-                .control(&id, &client_core::chat::ControlRequest::RewindConversation { target_message_uuid: target, interrupt_if_running: true })
-                .await
-                .map_err(|e| e.to_string())
-        });
+        let (network, to, target) = (self.network.clone(), chat.clone(), uuid.to_string());
+        let task = self.runtime.spawn(async move { client_core::revert::rewind(&network, &to, &target).await });
         cx.spawn(async move |weak, cx| {
             let asked = task.await.unwrap_or_else(|e| Err(e.to_string()));
             // (said, and the revert left waiting: Esc puts it back, sending asks again; its chat left since, only said)

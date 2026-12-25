@@ -52,10 +52,32 @@ pub async fn rewind(network: &Network, chat: &HostItem, uuid: &str) -> Result<()
             app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().find_map(|m| rewound(m, &asked))
         });
         if let Some(answer) = live {
+            if answer.is_ok() {
+                read_on(network, chat, "\"rewound\"").await;
+            }
             return answer;
         }
     }
     Err(say("host_status.no_answer", &[]))
+}
+
+/// What a chat's transcript has gained since it was read, read too, till that says what (a few tries: it's written
+/// about when its agent says so): a window attached to the chat is told its live messages, not their records.
+pub async fn read_on(network: &Network, chat: &HostItem, what: &str) {
+    let Some(client) = network.client(&chat.host) else { return };
+    let held = || network.read(|app| Some(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.held()?.1)).unwrap_or(0);
+    let from = held();
+    for _ in 0..5 {
+        let read = client.read_chat_from(&chat.id, held()).await;
+        let said = network.read(|app| {
+            let chunks = &app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.chunks;
+            Some(chunks.range(from..).any(|(_, c)| String::from_utf8_lossy(&c.bytes).contains(what)))
+        });
+        if read.is_err() || said == Some(true) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 /// Whether a message is the answer to a rewind (its request's id), and what it says: done, or why not.

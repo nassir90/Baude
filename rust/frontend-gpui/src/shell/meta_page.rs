@@ -687,7 +687,8 @@ impl Shell {
             !self.meta.starting && !self.meta_revert_going() && self.meta.pending.text().is_empty()
                 && !self.network.read(|app| app.session(&c).is_none_or(|s| matches!(s.state, Some(SessionState::Working))))
         });
-        if self.meta.scene_ask.is_empty() && answered && !self.meta.own.is_empty() && !self.meta.scene_then.is_empty() {
+        if self.meta.scene_ask.is_empty() && answered && !self.meta.own.is_empty() && !self.meta.scene_then.is_empty()
+            && self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::User(_))).count() == self.meta.own.len() {
             let step = self.meta.scene_then.remove(0);
             let (weak, window) = (cx.entity().downgrade(), self.window);
             cx.defer(move |cx| {
@@ -748,9 +749,9 @@ impl Shell {
                 blocks.insert(0, Arc::new(ChatBlock::User(first)));
             }
         }
-        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) && let Some(client) = self.network.client(&chat.host) {
-            let id = chat.id.clone();
-            drop(self.runtime.spawn(async move { client.attach_app_tools(&id).await }));
+        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
+            let (network, chat) = (self.network.clone(), chat.clone());
+            drop(self.runtime.spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
         let old = Rc::clone(&self.meta.blocks);
         let mut grouped = client_core::history::grouped(&blocks, &old);

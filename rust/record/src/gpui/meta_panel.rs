@@ -780,9 +780,9 @@ impl Record {
                 blocks.insert(0, ChatBlock::User(first));
             }
         }
-        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) && let Some(client) = self.network.client(&chat.host) {
-            let id = chat.id.clone();
-            drop(bots_runtime().spawn(async move { client.attach_app_tools(&id).await }));
+        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
+            let (network, chat) = (self.network.clone(), chat.clone());
+            drop(bots_runtime().spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
         let mut own = match self.meta.first_said {
             None => client_core::history::revert_targets(&uuids, &blocks),

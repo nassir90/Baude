@@ -12,6 +12,7 @@ use client_core::{
     desktop::Dot,
     inbox::{self, AskRef, ChatRef, Filters},
     inboxask,
+    restart::Unfinished,
     side_panel::tasks::{self as forms, Field, FormValue},
     state::HostItem,
     wire::types::{InboxAskStatus, InboxButtonStyle, InboxProposalStatus},
@@ -1533,7 +1534,7 @@ impl Shell {
     }
 
     /// An ask opened on a page of its own, what's selected let go of.
-    fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
+    pub(super) fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
         self.inbox_inputs.touched = true;
         self.inbox_inputs.picked.clear();
         // (a tab of its own after the others, or its tab shown if it has one: never opened twice)
@@ -1550,7 +1551,10 @@ impl Shell {
 
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.
     fn ask_write(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let item = ask.item();
+        self.ask_box(ask.item(), window, cx)
+    }
+
+    fn ask_box(&mut self, item: HostItem, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         match self.inbox_inputs.writes.get(&item) {
             Some(w) => w.clone(),
             None => {
@@ -1569,6 +1573,53 @@ impl Shell {
                 w
             }
         }
+    }
+
+    /// What's written and picked in the asks and not sent, for a restart.
+    pub(super) fn keep_inbox_inputs(&self, kept: &mut Unfinished, cx: &gpui::App) {
+        let inputs = &self.inbox_inputs;
+        let said = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        kept.replies.extend(inputs.writes.iter().map(|(ask, input)| (ask.clone(), said(input))).filter(|(_, text)| !text.trim().is_empty()));
+        kept.reply_files.extend(self.ask_attachments.iter().flat_map(|(ask, held)| held.iter().map(|h| (ask.clone(), h.attached().into()))));
+        kept.answers = inputs.texts.iter().map(|(key, input)| (key.clone(), FormValue::Text(said(input))))
+            .chain(inputs.picks.iter().map(|(key, value)| (key.clone(), value.clone())))
+            .collect();
+        kept.filled_from = inputs.filled_from.clone();
+    }
+
+    /// A restart's put back, before any ask is drawn.
+    pub(super) fn put_inbox_inputs(&mut self, kept: &mut Unfinished, window: &mut Window, cx: &mut Context<Self>) {
+        for (ask, text) in std::mem::take(&mut kept.replies) {
+            self.ask_box(ask, window, cx).update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        for (ask, file) in std::mem::take(&mut kept.reply_files) {
+            self.ask_attachments.entry(ask).or_default().extend(file.attached().map(super::attachments::Held::of));
+        }
+        for (key, value) in std::mem::take(&mut kept.answers) {
+            match value {
+                FormValue::Text(text) => { self.inbox_inputs.texts.insert(key, form_editor(text, window, cx)); }
+                value => { self.inbox_inputs.picks.insert(key, value); }
+            }
+        }
+        self.inbox_inputs.filled_from = std::mem::take(&mut kept.filled_from);
+    }
+
+    /// The unfinished scene's: a field of an ask's form filled in, as typing or picking in it does.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_fill(&mut self, ask: &HostItem, field: &Field, value: FormValue, window: &mut Window, cx: &mut Context<Self>) {
+        let key = forms::AnswerKey::new(ask, field);
+        match value {
+            FormValue::Text(text) => {
+                let input = self.inbox_inputs.texts.get(&key).cloned().expect("the field drawn");
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            value => { self.inbox_inputs.picks.insert(key, value); }
+        }
+    }
+
+    /// An ask's Forward… open, a message to go with it maybe written.
+    pub(super) fn forwarding_ask(&self) -> bool {
+        self.inbox_inputs.forward_open.is_some()
     }
 
     /// An ask's form's values as they're sent with a press.

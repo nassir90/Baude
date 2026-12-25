@@ -100,6 +100,11 @@ impl Shell {
         }
     }
 
+    /// Every pane's questions' forms, by the request that asked.
+    pub(super) fn question_forms(&self) -> impl Iterator<Item = (&String, &Rc<super::tool_cards::QuestionForm>)> {
+        self.questions.iter().chain(self.wells.iter().flat_map(|w| &w.questions))
+    }
+
     /// The active well: its state the window's own.
     pub(super) fn active_well(&self) -> WellId {
         self.well_ids.active()

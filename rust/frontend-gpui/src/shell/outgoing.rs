@@ -938,6 +938,26 @@ impl Shell {
         }
     }
 
+    /// Those with no chat's box to go back to: Meta's, before what's in its box, and replies their asks' hosts might
+    /// take twice, in their own boxes.
+    pub(super) fn keep_unsent_elsewhere(&self, kept: &mut client_core::restart::Unfinished) {
+        let mut meta = Vec::new();
+        for m in self.coming_back.iter().map(|b| &b.message).chain(self.outbox.iter().filter(|m| !m.arrived())) {
+            match &m.to {
+                // (a call's turns aren't: it's over)
+                To::Meta if !self.voice.meta => meta.push(m.text.clone()),
+                To::Ask(ask) if m.with.reply.is_none() && !((m.going() || m.again) && self.asked_again(m).is_some()) => {
+                    kept.replies.push((ask.clone(), m.text.clone()));
+                    kept.reply_files.extend(m.with.attachments.iter().map(|h| (ask.clone(), h.attached().into())));
+                }
+                _ => {}
+            }
+        }
+        meta.push(std::mem::take(&mut kept.meta));
+        meta.retain(|text| !text.trim().is_empty());
+        kept.meta = meta.join("\n\n");
+    }
+
     fn takes_once(&self, host: &str) -> bool {
         self.network.read(|app| app.hosts.remotes.get(host)?.info.as_ref()?.takes_once).unwrap_or(false)
     }

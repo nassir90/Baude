@@ -1,5 +1,5 @@
-# Pull requests' links in a chat as their pills, in each app that draws replies. Run from rust/ on macOS with the
-# snapshot-enabled apps, the daemon and baude-testkit built: bash frontend-gpui/tests/pull-links.sh TARGET/debug PICTURES [case…]
+# Pull requests' links in a chat as their pills, in each app that draws replies. Run from rust/ with the snapshot-enabled
+# apps, the daemon and baude-testkit built (on Linux under xvfb-run): bash frontend-gpui/tests/pull-links.sh TARGET/debug PICTURES [case…]
 # Everything runs in a sandbox of its own, with a stand-in for gh that lists made-up pull requests.
 set -eu
 bin=$1 out=$2
@@ -11,10 +11,11 @@ if test -z "${PULLS_CASE:-}"; then
     exit
 fi
 case=$PULLS_CASE
-sandbox=$(mktemp -d /private/tmp/pulls.XXXXXX)
+sandbox=$(mktemp -d /tmp/pulls.XXXXXX)
 host=
 trap 'test -z "$host" || kill "$host" 2>/dev/null; wait 2>/dev/null; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
+unset WAYLAND_DISPLAY
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin

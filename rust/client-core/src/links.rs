@@ -11,6 +11,19 @@ use std::{
 
 use regex::Regex;
 
+static KEPT_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From here on this app opens nothing in another program (a picture run, --snapshot): what would start one, or hand
+/// one something, asks kept_in first.
+pub fn keep_in() {
+    KEPT_IN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Why nothing's opened in another program, if it isn't to be (keep_in).
+pub fn kept_in() -> Option<&'static str> {
+    KEPT_IN.load(std::sync::atomic::Ordering::Relaxed).then_some("a --snapshot run opens nothing in other programs")
+}
+
 /// Where a link is in text (byte range) and what it opens.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {

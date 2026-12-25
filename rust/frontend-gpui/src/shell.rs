@@ -190,7 +190,7 @@ impl Launch {
                 }
                 "--scene" => result.scene.push(value("--scene")?),
                 "--open" => result.open = Some(value("--open")?),
-                "--snapshot" => result.snapshot = Some(value("--snapshot")?.into()),
+                "--snapshot" => result.snapshot = Some(frontend_gpui::snapshot::to(value("--snapshot")?)?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;

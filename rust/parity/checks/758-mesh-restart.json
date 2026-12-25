@@ -1,0 +1,8 @@
+{
+  "id": "758-mesh-restart",
+  "rows": [],
+  "feature": "Every host in the mesh says its waiting update and what holds its restart, and can be force restarted by whoever its access rules let (BaudeInternal#758)",
+  "check": "Given two hosts linked in a mesh, each with a newer version ready and something running (a chat's command, a task, a terminal someone's at), when ☰ → Mesh is opened on one, then under each host, the other as this one, it says dim which version is ready, how many things it waits for and their names. When Restart… is clicked on either, then the same dialog says that host's name, what's listed there now, that Force Restart stops it, which terminals nobody has open end too, and how many chats' turns it cuts short; Cancel changes nothing; Force Restart restarts that host at once, and Restart once nothing's running. Given the other host's access rules don't let this one change them (as they don't unless set), then the dialog says so and offers neither, and a restart asked of it anyway is refused, what's running there left be. Something there the asker may not see is counted without its name. A host on older code says it can't say whether an update is waiting, never that none is.",
+  "gtk": "",
+  "gpui": "rust/baude-daemon/tests/mesh.rs another_hosts_restart_is_told_and_forced_only_as_its_rules_let (two linked daemons); client_core::restart_status; frontend_gpui::app_dialogs_ui::restart_dialog, Baude's and Record's. Rendered: --open mesh and --open waiting-for:NAME, fix-shots 758-mesh-restart/"
+}

@@ -96,6 +96,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSRunningApplication", "NSImage", "NSResponder", "NSCursor", "NSWindow", "NSEvent", "NSGraphicsContext", "NSView"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# (Oniguruma is C: in the browser the grammars run on fancy-regex)
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
 uuid = { version = "1", features = ["v4", "js"] }
 jiff = { version = "0.2", features = ["js"] }
 js-sys = "0.3"

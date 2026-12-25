@@ -26,10 +26,20 @@ fn re(pattern: &str) -> &'static Regex {
     if let Some(kept) = KEPT.read().unwrap().get(pattern) {
         return kept;
     }
+    #[cfg(test)]
+    COMPILED.with_borrow_mut(|all| all.push(pattern.to_owned()));
+    // (compiled before the lock's held: those already there are read meanwhile)
+    let compiled = compile(pattern);
     KEPT.write()
         .unwrap()
         .entry(pattern.to_owned())
-        .or_insert_with(|| Box::leak(Box::new(compile(pattern))))
+        .or_insert_with(|| Box::leak(Box::new(compiled)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The patterns this thread has compiled (re).
+    pub(crate) static COMPILED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 macro_rules! pattern {

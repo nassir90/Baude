@@ -1,0 +1,355 @@
+//! Opening a chat that's on another host, as the desktop app does it (client_core's own network, mirror and history),
+//! over real host processes shaped like two Macs that reach each other only through a third machine: the app's host, one
+//! in the middle, and the chat's, with a slow way each side of the middle, a list of a thousand chats, and agents at
+//! work in a few of them. (BAUDE_OPEN_BENCH=1: the whole table, --ignored; the rest hold it to a bound.)
+#![cfg(unix)]
+
+mod lab;
+
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use client_core::{
+    history::{ChatBlock, ChatHistory},
+    network::{Network, NetworkOptions},
+    state::HostItem,
+};
+use lab::{Lab, Way};
+use serde_json::{Value, json};
+
+/// Chats on the far host.
+const CHATS: usize = 1000;
+/// Of them, those an agent's at work in.
+const BUSY: usize = 3;
+
+fn chat_id(n: usize) -> String {
+    format!("{n:08x}-0000-4000-8000-000000000000")
+}
+
+fn words(n: usize, seed: usize) -> String {
+    const WORDS: [&str; 12] =
+        ["build", "the", "parser", "failed", "because", "its", "input", "was", "cut", "short", "again", "today"];
+    (0..n).map(|i| WORDS[(i * 7 + seed * 5 + i / 3) % 12]).collect::<Vec<_>>().join(" ")
+}
+
+fn line(n: usize, kind: &str, content: Value) -> String {
+    let role = if kind == "assistant" { "assistant" } else { "user" };
+    let row = json!({"type": kind, "uuid": format!("{n:08x}-1111-4111-8111-111111111111"), "sessionId": "s",
+        "timestamp": "2026-01-01T10:00:00.000Z", "cwd": "/w", "message": {"id": format!("m{n}"), "role": role, "content": content}});
+    format!("{row}\n")
+}
+
+/// Turn n of an agent's chat: it says something, runs a tool, and is given what it printed (every tenth, a picture).
+fn turn(n: usize) -> String {
+    let tool = format!("t{n}");
+    let result = match n % 10 {
+        9 => json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoA".repeat(25_000)}}]),
+        4 => json!(words(9_000, n)),
+        _ => json!(words(500, n)),
+    };
+    line(n * 3, "assistant", json!([{"type": "text", "text": format!("Step {n}. {}", words(60, n))}]))
+        + &line(n * 3 + 1, "assistant", json!([{"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": "make"}}]))
+        + &line(n * 3 + 2, "user", json!([{"type": "tool_result", "tool_use_id": tool, "content": result}]))
+}
+
+/// A long chat, about 30 MB: thousands of messages, large outputs, pictures; at its end a few plain turns.
+fn long_chat() -> String {
+    let mut all = line(1_000_000, "user", json!("Make the parser faster"));
+    for n in 0..750 {
+        all += &turn(n);
+    }
+    for n in 0..3 {
+        all += &line(900_000 + n, "assistant", json!([{"type": "text", "text": format!("Done, part {n}. {}", words(80, n))}]));
+    }
+    all
+}
+
+/// The far host's chats written: a thousand kept, the first ones long.
+fn furnish(home: &Path, chats: usize, long: usize) {
+    let (sessions, project) = (home.join("state/sessions"), home.join(".claude/projects/-w"));
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let whole = home.join("long.jsonl");
+    fs::write(&whole, long_chat()).unwrap();
+    for n in 0..chats {
+        let id = chat_id(n);
+        let transcript = project.join(format!("{id}.jsonl"));
+        if n < long {
+            // (cloned by the file system where it can: no room taken)
+            fs::copy(&whole, &transcript).unwrap();
+        } else {
+            fs::write(&transcript, line(n, "user", json!(words(20, n)))).unwrap();
+        }
+        let tokens = |k: usize| json!({"name": words(2, k), "tokens": 1000 + k, "color": "promptBorder"});
+        let meta = json!({"id": id, "cwd": "/w/some/project/folder", "title": words(8, n), "created": 1.7e9 + n as f64,
+            "said": 1.7e9 + n as f64, "model": "claude-opus-5-5", "effort": "high", "mode": "auto", "group": "work",
+            "path": transcript, "prompt": words(60, n),
+            "context_usage": {"totalTokens": 100_000, "maxTokens": 200_000, "percentage": 50, "model": "claude-opus-5-5",
+                "categories": (0..8).map(tokens).collect::<Vec<_>>()}});
+        fs::write(sessions.join(format!("{id}.json")), meta.to_string()).unwrap();
+    }
+}
+
+struct Set {
+    lab: Lab,
+    near: Arc<Way>,
+    far: Arc<Way>,
+    network: Network,
+    rt: tokio::runtime::Runtime,
+    far_id: String,
+    here_id: String,
+    working: Arc<AtomicBool>,
+}
+
+/// One opening: from the click, when each thing came.
+#[derive(Clone, Debug)]
+struct Opened {
+    /// Any text at all in sight.
+    text: Duration,
+    /// The chat's own newest message in sight.
+    newest: Duration,
+    whole: Duration,
+    /// When the chat's host had the request, and the first of its page had come as far as the machine in the middle.
+    asked: Option<Duration>,
+    page: Option<Duration>,
+    /// What came from the chat's host before the newest message was in sight.
+    bytes: usize,
+}
+
+impl Set {
+    fn new(long: usize) -> Set {
+        let lab = Lab::new();
+        for name in ["here", "far"] {
+            fs::create_dir_all(lab.home(name)).unwrap();
+            furnish(&lab.home(name), if name == "far" { CHATS } else { 20 }, if name == "far" { long } else { 11 });
+        }
+        for name in ["here", "middle", "far"] {
+            lab.host(name, false);
+        }
+        // (each Mac goes to the middle; neither takes anyone in)
+        let near = lab.link("here", "middle");
+        let far = lab.link("far", "middle");
+        lab.until(30, "here has far in its mesh", || lab.hops("here", "far") == Some(2));
+        let (here_id, far_id) = (lab.id("here"), lab.id("far"));
+        // (one test at a time has these: the app's own folders and its machine's host)
+        // SAFETY: set before this test starts any thread that reads the environment.
+        unsafe {
+            std::env::set_var("BAUDE_RUNTIME_DIR", lab.home("here").join("run"));
+            std::env::set_var("XDG_DATA_HOME", lab.home("app"));
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let network = {
+            let _in = rt.enter();
+            Network::start(NetworkOptions { home: Some(lab.home("app-net")), ..Default::default() }).unwrap()
+        };
+        let set = Set { lab, near, far, network, rt, far_id, here_id, working: Arc::default() };
+        set.lists(&set.key(&set.far_id), CHATS);
+        set.lists(&set.key(&set.here_id), 20);
+        set.work();
+        set
+    }
+
+    /// Waits till the app lists the host at key's chats.
+    fn lists(&self, key: &str, chats: usize) {
+        let began = Instant::now();
+        while self.network.read(|app| app.hosts.remotes.get(key).map_or(0, |r| r.chats.len())) < chats {
+            assert!(began.elapsed() < Duration::from_secs(60), "{key} isn't listed\n{}", self.lab.logs());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn key(&self, id: &str) -> String {
+        let began = Instant::now();
+        loop {
+            if let Some(key) = self.network.read(|app| {
+                app.hosts.remotes.values().find(|r| r.info.as_ref().is_some_and(|i| i.id == id)).map(|r| r.key.clone())
+            }) {
+                return key;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "the app doesn't know {id}\n{}", self.lab.logs());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Agents at work in a few of the far host's chats: each writes a turn a second.
+    fn work(&self) {
+        let project = self.lab.home("far").join(".claude/projects/-w");
+        self.working.store(true, Ordering::Relaxed);
+        let working = self.working.clone();
+        std::thread::spawn(move || {
+            let mut n = 1_000_000;
+            while working.load(Ordering::Relaxed) {
+                for k in 1..=BUSY {
+                    n += 10; // (no pictures)
+                    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(project.join(format!("{}.jsonl", chat_id(CHATS - k)))) {
+                        let _ = f.write_all(turn(n).as_bytes());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1000));
+            }
+        });
+    }
+
+    fn slow(&self, delay: u64, megabits: f64) {
+        for way in [&self.near, &self.far] {
+            way.delay.store(delay, Ordering::Relaxed);
+            way.rate.store((megabits * 125_000.0) as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn transcript(&self, host: &str, id: &str) -> PathBuf {
+        self.lab.home(host).join(format!(".claude/projects/-w/{id}.jsonl"))
+    }
+
+    /// chat clicked, and shown till all of it that's asked for is there. newest: what its last message says.
+    fn open(&self, chat: &HostItem, newest: &str) -> Opened {
+        let lifetime = Arc::new(());
+        let copied = tokio::sync::Mutex::new(false);
+        self.far.watch();
+        let mut changes = self.network.changes();
+        let click = Instant::now();
+        self.network.chat_opened(chat);
+        let client = self.network.client(&chat.host).expect("reached");
+        let (mut text, mut last) = (None, None);
+        self.rt.block_on(async {
+            let weak = Arc::downgrade(&lifetime);
+            let opening = client_core::opening::open(&self.network, &client, chat, &weak, &copied);
+            tokio::pin!(opening);
+            let mut opened = false;
+            let mut history = ChatHistory::default();
+            while !opened || last.is_none() {
+                let has = self.network.read(|app| {
+                    let t = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+                    Some(history.snapshot(t))
+                });
+                if let Some(update) = has {
+                    if let Some(mut anew) = history.page_reader(&update) {
+                        anew.apply_snapshot(update);
+                        history = anew;
+                    } else {
+                        history.apply_snapshot(update);
+                    }
+                    let said = |b: &ChatBlock| match b { ChatBlock::Reply(t) | ChatBlock::User(t) => t.clone(), _ => String::new() };
+                    if text.is_none() && history.blocks.iter().any(|b| !said(b).is_empty()) {
+                        text = Some(click.elapsed());
+                    }
+                    if last.is_none() && history.blocks.iter().any(|b| said(b).contains(newest)) {
+                        last = Some(click.elapsed());
+                    }
+                }
+                assert!(click.elapsed() < Duration::from_secs(60), "never opened\n{}", self.lab.logs());
+                tokio::select! {
+                    got = &mut opening, if !opened => { got.unwrap_or_else(|e| panic!("{e:?}")); opened = true; }
+                    _ = changes.changed() => {}
+                    () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                }
+            }
+        });
+        let whole = click.elapsed();
+        let newest = last.unwrap();
+        let seen = self.far.watched();
+        let found = |lane: usize, what: &str| {
+            let mut all = Vec::new();
+            for (at, bytes) in &seen[lane] {
+                let from = all.len();
+                all.extend_from_slice(bytes);
+                let start = from.saturating_sub(what.len());
+                if all[start..].windows(what.len()).any(|w| w == what.as_bytes()) {
+                    return Some(*at - click);
+                }
+            }
+            None
+        };
+        let opened = Opened {
+            text: text.unwrap(),
+            newest,
+            whole,
+            asked: found(1, r#""op":"transcript""#),
+            page: found(0, r#"\"data\":\""#),
+            bytes: seen[0].iter().filter(|(at, _)| *at - click <= newest).map(|(_, b)| b.len()).sum(),
+        };
+        // (left, as a window leaves it)
+        self.rt.block_on(client.detach_chat(&chat.id)).unwrap();
+        let _in = self.rt.enter();
+        self.network.chat_left(chat);
+        opened
+    }
+
+    /// The app quit and started again: only its copies on disk are left of what it had read.
+    fn restart(&mut self) {
+        std::thread::sleep(Duration::from_millis(500)); // (its copies written)
+        self.network = {
+            let _in = self.rt.enter();
+            Network::start(NetworkOptions { home: Some(self.lab.home("app-net")), ..Default::default() }).unwrap()
+        };
+        self.lists(&self.key(&self.far_id), CHATS);
+        self.lists(&self.key(&self.here_id), 20);
+    }
+}
+
+impl Drop for Set {
+    fn drop(&mut self) {
+        self.working.store(false, Ordering::Relaxed);
+    }
+}
+
+fn row(name: &str, all: &[Opened]) {
+    let of = |f: &dyn Fn(&Opened) -> Option<Duration>| {
+        let mut v: Vec<u128> = all.iter().filter_map(f).map(|d| d.as_millis()).collect();
+        v.sort();
+        if v.is_empty() { "-".into() } else { format!("{}/{}", v[v.len() / 2], v[v.len() - 1]) }
+    };
+    let mut bytes: Vec<usize> = all.iter().map(|o| o.bytes / 1000).collect();
+    bytes.sort();
+    println!(
+        "| {name} | {} | {} | {} | {} | {} | {} | {} |",
+        all.len(), of(&|o| o.asked), of(&|o| o.page), of(&|o| Some(o.text)), of(&|o| Some(o.newest)), of(&|o| Some(o.whole)), bytes[bytes.len() / 2]
+    );
+}
+
+#[test]
+#[ignore = "a bench, minutes long"]
+fn how_long_a_chat_on_another_host_takes_to_open() {
+    let each: usize = std::env::var("OPENS").ok().and_then(|n| n.parse().ok()).unwrap_or(10);
+    let ways: Vec<(u64, f64)> = std::env::var("WAYS").map_or_else(
+        |_| vec![(10, 20.0), (40, 20.0), (10, 5.0), (40, 5.0)],
+        |w| w.split(',').map(|w| { let (d, m) = w.split_once(':').unwrap(); (d.parse().unwrap(), m.parse().unwrap()) }).collect(),
+    );
+    let mut set = Set::new(each * ways.len());
+    let listing = set.network.read(|app| serde_json::to_string(&app.hosts.remotes[&set.key(&set.far_id)].chats).unwrap().len());
+    println!("list of the far host's chats: {} KB", listing / 1000);
+    println!("(ms, median/worst)\n| open | n | host has request | page starts | first text | newest text | page complete | KB before newest |\n|---|---|---|---|---|---|---|---|");
+    let (far, here) = (set.key(&set.far_id), set.key(&set.here_id));
+    let local: Vec<_> = (0..each).map(|n| set.open(&HostItem { host: here.clone(), id: chat_id(n) }, "Done, part 2")).collect();
+    row("this machine, cold", &local);
+    for (w, (delay, megabits)) in ways.iter().enumerate() {
+        set.slow(*delay, *megabits);
+        std::thread::sleep(Duration::from_secs(5));
+        let name = format!("{delay} ms a link, {megabits} Mbit");
+        let chats: Vec<_> = (0..each).map(|n| HostItem { host: far.clone(), id: chat_id(w * each + n) }).collect();
+        row(&format!("{name}: cold"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
+        row(&format!("{name}: gone back to"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
+        set.restart();
+        row(&format!("{name}: after a restart"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(500));
+        // (its agent went on meanwhile, a few hundred KB)
+        for c in &chats {
+            let mut f = fs::OpenOptions::new().append(true).open(set.transcript("far", &c.id)).unwrap();
+            for n in 0..60 {
+                f.write_all(turn(2_000_000 + n).as_bytes()).unwrap();
+            }
+            f.write_all(line(7, "assistant", json!([{"type": "text", "text": "Finished later"}])).as_bytes()).unwrap();
+        }
+        set.restart();
+        std::thread::sleep(Duration::from_secs(8));
+        row(&format!("{name}: after a restart, grown"), &chats.iter().map(|c| set.open(c, "Finished later")).collect::<Vec<_>>());
+    }
+}

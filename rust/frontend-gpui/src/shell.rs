@@ -2479,25 +2479,7 @@ impl Shell {
             if pending.upgrade().is_none() {
                 return Ok(());
             }
-            // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
-            let restored = {
-                let mut copied = copied.lock().await;
-                let before = std::mem::take(&mut *copied);
-                client_core::mirror::restore(&network, &chat, &pending).await || before
-            };
-            if pending.upgrade().is_none() {
-                return Ok(());
-            }
-            let from = network.read(|app| {
-                if restored
-                    && let Some(remote) = app.hosts.remotes.get(&chat.host)
-                    && let Some(held) = remote.transcripts.get(&chat.id).and_then(|t| t.held())
-                {
-                    return client_core::mirror::verified_from(held);
-                }
-                client_core::chat::first_read(app, &chat)
-            });
-            client.open_chat_from(&chat.id, false, from).await
+            client_core::opening::open(&network, &client, &chat, &pending, &copied).await
         });
         showing.attaching = Some(cx.spawn(async move |weak, cx| {
             let error = match task.await {

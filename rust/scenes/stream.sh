@@ -6,6 +6,7 @@
 # the app had. No ssh, no agent, nothing of yours read; only the processes it starts are stopped.
 #
 #   rust/scenes/stream.sh VIDEO [RATE]     SHOTS=DIR: the window drawn there at each step; DARK=1; PLAYS=SECONDS;
+#   TELLS=1: where it is said at each step (each keeps a picture: the memory said is then not the app's own);
 #   AWAY=SECONDS: nothing reaches Desk for so long once it plays;
 #   CUT=1: the link goes quiet once it plays, is back once that's said, and ▶ is pressed; OLD=1: Desk answers as a host too old to say where a part starts does
 #   CARDS="VIDEO…": a chat on Desk whose reply links these and VIDEO open meanwhile: drawn before VIDEO's opened (SHOTS'

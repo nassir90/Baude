@@ -7,7 +7,7 @@ use gpui::{
     EntityInputHandler as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo, state::{
+use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Redo, Search, Undo, state::{
     Backspace, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToPreviousWordStart, SelectToStartOfLine,
 }};
 use crate::actions::SelectRight;
@@ -526,6 +526,105 @@ fn a_review_is_applied_to_a_box_only_read(cx: &mut TestAppContext) {
         i.undo(&Undo, w, cx);
     });
     assert_eq!(value(&input, cx), "two more");
+}
+
+/// What another writes in the page meanwhile goes in without moving the caret off its words, and undo takes back only
+/// what was typed here.
+#[gpui::test]
+fn anothers_edits_go_in_round_whats_typed(cx: &mut TestAppContext) {
+    let (input, cx) = page("map\nTuesday\neight", &Spans::default(), cx);
+    act(&input, cx, |i, w, cx| {
+        i.replace_range(11..11, "!".to_owned(), w, cx);
+        i.history.break_group();
+        i.replace_range(0..3, "chart".to_owned(), w, cx);
+        i.set_cursor(14, w, cx);
+        i.put_elsewhere(&[(0..0, "one\n".to_owned()), (15..20, "nine".to_owned())], w, cx);
+    });
+    assert_eq!(value(&input, cx), "one\nchart\nTuesday!\nnine");
+    assert_eq!(caret(&input, cx), 18, "still after the !");
+    act(&input, cx, |i, w, cx| i.undo(&Undo, w, cx));
+    assert_eq!(value(&input, cx), "one\nmap\nTuesday!\nnine");
+    act(&input, cx, |i, w, cx| {
+        i.put_elsewhere(&[(4..4, "two\n".to_owned())], w, cx);
+        i.undo(&Undo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "one\ntwo\nmap\nTuesday\nnine");
+    act(&input, cx, |i, w, cx| {
+        i.put_elsewhere(&[(0..8, String::new())], w, cx);
+        i.redo(&Redo, w, cx);
+        i.redo(&Redo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "chart\nTuesday!\nnine");
+    // (what was typed, written over by another: not to be undone any more, nor what was typed before it)
+    act(&input, cx, |i, w, cx| {
+        i.put_elsewhere(&[(1..3, "oa".to_owned())], w, cx);
+        i.undo(&Undo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "coart\nTuesday!\nnine");
+}
+
+/// The caret and a selection, with something put in right where they are.
+#[gpui::test]
+fn a_selection_stays_on_its_words(cx: &mut TestAppContext) {
+    let (input, cx) = page("one two", &Spans::default(), cx);
+    act(&input, cx, |i, w, cx| {
+        i.restore_selection(4..7, true, cx);
+        i.put_elsewhere(&[(4..4, "and ".to_owned()), (7..7, "s".to_owned())], w, cx);
+        assert_eq!(i.selection_range(), 8..11);
+        assert_eq!(i.cursor(), 8, "its active end too");
+        i.set_cursor(12, w, cx);
+        i.put_elsewhere(&[(12..12, "\nthree".to_owned())], w, cx);
+        assert_eq!(i.cursor(), 12, "lines put in after the one it ends");
+        i.set_cursor(0, w, cx);
+        i.put_elsewhere(&[(0..0, "zero\n".to_owned())], w, cx);
+        assert_eq!(i.cursor(), 5);
+    });
+}
+
+/// Whatever's typed and whatever another writes, in any order: undoing everything never takes what's another's or
+/// leaves half of it, and doing it all again gives the page as it was.
+#[gpui::test]
+fn undo_never_touches_whats_anothers(cx: &mut TestAppContext) {
+    let (input, cx) = page("", &Spans::default(), cx);
+    let mut seed = 7u64;
+    let mut roll = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for round in 0..200 {
+        act(&input, cx, |i, w, cx| {
+            i.set_value("aaaa\nbbbb\ncccc", w, cx);
+            i.forget_history();
+            let mut anothers = 0;
+            for _ in 0..12 {
+                let len = i.value().len();
+                let from = roll(len + 1);
+                if roll(3) > 0 {
+                    // (typed: lower case, or taken away; never of another's words, which are upper case)
+                    let to = (from + roll(3)).min(len);
+                    if !i.value()[from..to].contains('X') {
+                        i.history.break_group();
+                        i.replace_range(from..to, "typed"[..roll(6)].to_owned(), w, cx);
+                    }
+                } else {
+                    let far = (from + roll(4)).min(len);
+                    let mut edits = vec![(from..from, "X".to_owned())];
+                    if far > from { edits.push((far..far, "X".to_owned())); }
+                    anothers += edits.len();
+                    i.put_elsewhere(&edits, w, cx);
+                }
+                assert_eq!(i.value().matches('X').count(), anothers, "round {round}");
+            }
+            let last = i.value().to_string();
+            let undos = i.history.undos().len();
+            for _ in 0..undos {
+                i.undo(&Undo, w, cx);
+                assert_eq!(i.value().matches('X').count(), anothers, "round {round}: {last:?}");
+            }
+            for _ in 0..undos { i.redo(&Redo, w, cx); }
+            assert_eq!(i.value().as_ref(), last, "round {round}");
+        });
+    }
 }
 
 /// A page's box grows with its text and is scrolled by its page: the caret at its foot, or lines taken away, never

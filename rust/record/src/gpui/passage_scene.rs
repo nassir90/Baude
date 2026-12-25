@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{MouseButton as B, PlatformInput as E};
 
-async fn frame(cx: &mut gpui::AsyncWindowContext) {
+pub(super) async fn frame(cx: &mut gpui::AsyncWindowContext) {
     // A hidden snapshot window has no display link to deliver on_next_frame.
     // Drive its draw just like snapshot::once_settled, yielding for async layout.
     cx.background_executor().timer(Duration::from_millis(16)).await;

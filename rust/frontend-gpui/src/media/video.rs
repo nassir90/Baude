@@ -2,7 +2,7 @@
 //! (OpenH264, as an ask's looping one is), its sound played by rodio, which the frames keep time with.
 
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc},
     time::{Duration, Instant},
 };
 
@@ -49,6 +49,8 @@ pub struct Video {
     length: Duration,
     sound: Option<sound::Sound>,
     frames: mpsc::Receiver<Frame>,
+    /// Where it is, in ms, as of its last step: what its frames keep up with.
+    clock: Arc<AtomicU64>,
     now: Option<Arc<RenderImage>>,
     next: Option<Frame>,
     /// Where it was when it was last started or stopped, and since when it's played (without a sound to keep time by).
@@ -56,12 +58,13 @@ pub struct Video {
     since: Option<Instant>,
 }
 
-/// path's frames from there on, two ahead of what's taken, till no one takes them.
-fn frames(media: &Media, from: Duration) -> mpsc::Receiver<Frame> {
+/// path's frames from there on, two ahead of what's taken, till no one takes them; fewer of them while it's behind clock.
+fn frames(media: &Media, from: Duration, clock: &Arc<AtomicU64>) -> mpsc::Receiver<Frame> {
     let (send, frames) = mpsc::sync_channel(2);
-    let media = media.clone();
+    let (media, clock) = (media.clone(), Arc::clone(clock));
     std::thread::spawn(move || {
-        let done = looping_video::h264(&media, from, &mut |at, yuv| {
+        let clock = || Duration::from_millis(clock.load(Ordering::Relaxed));
+        let done = looping_video::h264_in_time(&media, from, &clock, &mut |at, yuv| {
             // (those before it only decoded: the ones after need them)
             if at + Duration::from_millis(50) < from {
                 return true;
@@ -78,7 +81,8 @@ fn frames(media: &Media, from: Duration) -> mpsc::Receiver<Frame> {
 impl Video {
     pub fn new(media: &Media, opened: Opened) -> Result<Self, String> {
         let sound = opened.sound.map(|sound| sound::Sound::new(media, sound));
-        let frames = frames(media, Duration::ZERO);
+        let clock = Arc::default();
+        let frames = frames(media, Duration::ZERO, &clock);
         Ok(Self {
             media: media.clone(),
             places: opened.places,
@@ -89,6 +93,7 @@ impl Video {
             length: opened.length,
             sound,
             frames,
+            clock,
             now: None,
             next: None,
             from: Duration::ZERO,
@@ -187,7 +192,8 @@ impl Plays for Video {
         self.from = to;
         self.since = self.since.map(|_| Instant::now());
         self.next = None;
-        self.frames = frames(&self.media, to);
+        self.clock.store(to.as_millis() as u64, Ordering::Relaxed);
+        self.frames = frames(&self.media, to, &self.clock);
         if let Some(sound) = &mut self.sound {
             sound.seek(to);
         }
@@ -213,6 +219,7 @@ impl Plays for Video {
         }
         self.hold();
         let at = self.at();
+        self.clock.store(at.as_millis() as u64, Ordering::Relaxed);
         let mut any = false;
         loop {
             if self.next.is_none() {
@@ -245,8 +252,6 @@ impl Plays for Video {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
     use super::*;
     use crate::media::tests::{far, film, untouched};
 

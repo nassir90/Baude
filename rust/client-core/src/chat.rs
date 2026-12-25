@@ -665,8 +665,9 @@ impl Client {
         self.read_on_from(session, start_offset).await.map(|_| ())
     }
 
-    /// read_chat_from, and where the line it starts part way through begins, if it does and its host says.
-    pub(crate) async fn read_on_from(&self, session: &str, start: u64) -> Result<Option<u64>, Error> {
+    /// read_chat_from: how far that came, and where the line it starts part way through begins, if it does and its host
+    /// says.
+    pub(crate) async fn read_on_from(&self, session: &str, start: u64) -> Result<(u64, Option<u64>), Error> {
         let (mut offset, mut line) = (start, None);
         loop {
             let frame = self.read_transcript(session, offset, 1024 * 1024).await?;
@@ -675,7 +676,7 @@ impl Client {
             }
             match (unsigned(&frame.next), unsigned(&frame.size)) {
                 (Some(next), Some(size)) if next < size && next > offset => offset = next,
-                _ => return Ok(line),
+                (next, _) => return Ok((next.unwrap_or(offset), line)),
             }
         }
     }

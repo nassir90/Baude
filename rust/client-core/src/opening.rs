@@ -1,7 +1,7 @@
 //! A chat opened: what's shown at once, and what's asked of its host (a window's, a well's, a call's, whichever head).
 //! What this machine has of it is shown while its host is asked for what's newer, however much that is.
 
-use std::sync::Weak;
+use std::{sync::Weak, time::Duration};
 
 use crate::{
     chat::{ChatOpenError, FirstRead, Newest, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, newest, unsigned},
@@ -35,7 +35,8 @@ pub async fn open(
     let reading = async {
         let Newest { from, rest } = match read {
             FirstRead::On { from } => {
-                client.read_chat_from(&chat.id, from).await?;
+                let (to, _) = client.read_on_from(&chat.id, from).await?;
+                landed(network, chat, to).await;
                 if shows(network, chat) {
                     return fill_holes(network, client, chat, lifetime).await;
                 }
@@ -44,7 +45,8 @@ pub async fn open(
             }
             FirstRead::Newest(newest) => newest,
         };
-        let line = client.read_on_from(&chat.id, from).await?;
+        let (to, line) = client.read_on_from(&chat.id, from).await?;
+        landed(network, chat, to).await;
         fill(network, client, chat, lifetime, rest, line).await?;
         fill_holes(network, client, chat, lifetime).await
     };
@@ -94,12 +96,16 @@ async fn fill(
             Some(at) => {
                 let from = at.saturating_sub(TRANSCRIPT_NEWEST);
                 let page = client.read_transcript(&chat.id, from, at - from).await?;
+                landed(network, chat, at).await;
                 line = unsigned(&page.line).or(Some(from));
                 further = true;
             }
             // (its host is from before it said so, or the page starts where a line does)
             None if first == 0 => return Ok(()),
-            None => client.read_page_before(&chat.id, first, if first > rest { first - rest } else { TRANSCRIPT_PAGE }).await?,
+            None => {
+                client.read_page_before(&chat.id, first, if first > rest { first - rest } else { TRANSCRIPT_PAGE }).await?;
+                landed(network, chat, first).await;
+            }
         }
     }
     Ok(())
@@ -114,8 +120,25 @@ async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetim
         }
         last = Some((from, to));
         client.read_page_before(&chat.id, to, to - from).await?;
+        landed(network, chat, to).await;
     }
     Ok(())
+}
+
+/// Waits till a page read up to to is in what's held of chat: its answer's told to who asked and to the network's state
+/// apart, and the state can be the later of the two. (Not for long: one that's another conversation's now never is.)
+async fn landed(network: &Network, chat: &HostItem, to: u64) {
+    let mut changes = network.changes();
+    let there = || {
+        network.read(|app| {
+            let transcript = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+            Some(transcript.chunks.values().any(|page| page.offset < to && to <= page.next))
+        })
+    };
+    let _ = crate::rt::timeout(Duration::from_secs(5), async {
+        while to > 0 && there() != Some(true) && changes.changed().await.is_ok() {}
+    })
+    .await;
 }
 
 fn of(network: &Network, chat: &HostItem, ask: fn(&Transcript) -> Option<(u64, u64)>) -> Option<(u64, u64)> {

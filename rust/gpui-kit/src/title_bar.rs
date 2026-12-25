@@ -306,8 +306,9 @@ impl RenderOnce for TitleBar {
                         .when(window.is_fullscreen(), |this| this.pl_3())
                         .h_full()
                         .justify_between()
-                        .flex_shrink_0()
                         .flex_1()
+                        // (as wide as the window leaves it: what's in it gives way)
+                        .min_w_0()
                         .when(is_linux && is_client_decorated, |this| {
                             this.child(
                                 div()

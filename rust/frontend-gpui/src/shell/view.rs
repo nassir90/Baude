@@ -1338,10 +1338,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let size = (metrics.bar - 6.).min(34.);
         let icon_button = |id: &'static str| Button::new(id).custom(clear.clone()).size(px(size));
         let label_button =
-            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.)).flex_shrink();
+            |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.)).flex_shrink(1.).min_w_0();
         // (a picker's place: it gives way in a narrow bar, its words cut, never past its icons)
         let gives = |least: f32, el: gpui::Stateful<Div>, menu: Option<AnyElement>| {
-            hang(el.flex_shrink().min_w_0().w_full(), menu).flex_shrink().min_w(px(least))
+            hang(el.flex_shrink(1.).min_w_0().w_full(), menu).flex_shrink(1.).min_w(px(least))
         };
         let words = |text: String| div().min_w_0().truncate().child(text);
         // (where the package paints none, GTK's flat header button: a shade while it's on)
@@ -1462,7 +1462,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let enabled = picker.choices.len() > 1;
                 let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
                 el.child(gives(
-                36.,
+                42.,
                     wear("provider", &provider_look, false,
                         dropdown("provider-button", &provider_look, picker.face(), enabled)
                             .tooltip(say(tip, &[]))
@@ -1475,7 +1475,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when_some(account, |el, picker| {
                 let label = picker.choices.get(picker.picked).map(|c| c.label.clone()).unwrap_or_default();
                 el.child(gives(
-                36.,
+                42.,
                     wear(
                         "account",
                         &account_look,
@@ -1514,7 +1514,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 )))
             })
             .child(gives(
-                58.,
+                64.,
                 wear(
                     "model",
                     &model_look,
@@ -1548,7 +1548,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 menu_for(Menu::Model),
             ))
             .child(gives(
-                36.,
+                42.,
                 wear(
                     "effort",
                     &effort_look,
@@ -1572,7 +1572,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 menu_for(Menu::Effort),
             ))
             .child(gives(
-                36.,
+                42.,
                 wear(
                     "mode",
                     &mode_look,
@@ -1663,8 +1663,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             measured(left, self.header_left.clone())
                         })
                         // (room kept for the title: the pickers after it give way first)
-                        .child(div().flex_none().w(px(title_room)))
-                        .child(measured(right, self.header_right.clone()).min_w_0().flex_shrink()),
+                        .child(div().flex_shrink(1.).w(px(title_room)).min_w(px(title_room.min(56.))))
+                        .child(measured(right, self.header_right.clone()).min_w_0().flex_shrink(1.)),
                 ),
         )
     }
@@ -1731,8 +1731,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let folder = Node::new("label", if group.current { &["sidebar-folder", "current"] } else { &["sidebar-folder"] });
         let words = skin.css(&[FRAME, SIDEBAR, list, heading, folder]);
         let slab = Some(skin.css(&[FRAME, SIDEBAR, list, heading])).filter(|css| !dressed && css.has_background());
-        let own = words.color.map(hsla).filter(|_| !dressed).map(|c| {
-            if slab.is_some() { c } else { frontend_gpui::theme::seen_on(c, theme.sidebar, theme.foreground) }
+        // (none of its own for the current folder's: that stays the accent)
+        let plain = || skin.css(&[FRAME, SIDEBAR, list, heading, Node::new("label", &["sidebar-folder"])]).color;
+        let own = words.color.filter(|c| !dressed && !(group.current && plain() == Some(*c))).map(hsla).map(|c| {
+            if slab.is_some() { c } else { Hsla { a: c.a, ..frontend_gpui::theme::seen_on(c, theme.sidebar, theme.foreground) } }
         });
         let folder_ink = folder_ink.or(own);
         let (colour, opacity) = if let Some(own) = own {
@@ -2204,7 +2206,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .items_center()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
-                            .when_some(row_ink, |el, ink| el.text_color(ink))
+                            .when_some(row_ink.filter(|_| active || !marked), |el, ink| el.text_color(ink))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
                             // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished
@@ -2301,6 +2303,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let (over, target, name) = (chat.clone(), chat.clone(), title.clone());
                 let hover_parents = ancestors.clone();
                 let live_drag = self.chat_drag.clone();
+                // (a tint over the row's own ground; where the theme gives its words a colour, on the page's: a tint alone
+                // would leave them on the bar's)
+                let tinted_ground = |tint: Hsla| if row_ink.is_some() && !active { theme.background.blend(tint) } else { tint };
+                let target_ink = tinted_ground(target_ink);
                 let rowed = |el: gpui::Stateful<Div>| {
                     if pending {
                         return el.opacity(0.5);
@@ -2310,7 +2316,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     })
                     .cursor_pointer()
                     // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
-                    .when(picked, |el| el.bg(theme.primary.opacity(0.22)))
+                    .when(picked, |el| el.bg(tinted_ground(theme.primary.opacity(0.22))))
                     .when(cut, |el| el.opacity(0.45))
                     // (pointed out by Meta (highlight_chats): its words in the accent till the next, as GTK's .accent)
                     .when(marked, |el| el.text_color(theme.primary))

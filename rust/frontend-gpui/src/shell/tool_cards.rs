@@ -158,7 +158,8 @@ const UNDER_LINE: f32 = CARD_H;
 
 /// The pill on a call's line that opens what went in (out false) or came out (true) under it: word, pressed while open.
 /// Its own click: not the line's under it.
-fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx, ink: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {
+    let ink = theme.foreground;
     let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
     div()
         .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
@@ -379,7 +380,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
-    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
+    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, &theme);
     let label = history::tool_label(&tool.name);
     let line = row()
         .gap(px(8.))
@@ -1514,7 +1515,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
     let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
     let unread = mesh_unread(tool);
     let output_open = unread.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
-    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
+    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, &theme);
     let openable = line.tip.is_some();
     let head = row()
         .id(SharedString::from(format!("mesh-head:{}", tool.id)))

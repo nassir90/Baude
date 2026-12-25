@@ -28,5 +28,9 @@ baude-providers = { workspace = true, optional = true }
 baude-telemetry = { workspace = true, optional = true }
 
 [dev-dependencies]
+baude-pipe.workspace = true
+baude-wire.workspace = true
+base64 = "0.22"
 client-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 tempfile = "3"

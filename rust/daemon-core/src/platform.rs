@@ -22,8 +22,6 @@ use std::os::windows::process::CommandExt as _;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
-pub(crate) const ERROR_PIPE_BUSY: i32 = 231;
 
 /// Where Windows keeps per-user Baude data (`%LOCALAPPDATA%\Baude`), falling back to `dirs::data_local_dir`.
 #[cfg(windows)]
@@ -69,15 +67,7 @@ pub(crate) fn endpoints_path(socket: &Path) -> PathBuf {
 
 // ----------------------------------------------------------------------------- local IPC (async)
 
-#[cfg(unix)]
-pub(crate) type LocalClientStream = tokio::net::UnixStream;
-#[cfg(windows)]
-pub(crate) type LocalClientStream = tokio::net::windows::named_pipe::NamedPipeClient;
-
-#[cfg(unix)]
-pub(crate) type LocalServerStream = tokio::net::UnixStream;
-#[cfg(windows)]
-pub(crate) type LocalServerStream = tokio::net::windows::named_pipe::NamedPipeServer;
+pub(crate) use baude_pipe::{ClientStream as LocalClientStream, ServerStream as LocalServerStream};
 
 #[cfg(unix)]
 pub(crate) type LocalClientRead = tokio::net::unix::OwnedReadHalf;
@@ -125,43 +115,10 @@ fn hold_little(stream: &tokio::net::UnixStream) {
 }
 
 pub(crate) async fn connect_local(path: &Path) -> io::Result<LocalClientStream> {
+    let stream = baude_pipe::connect(path).await?;
     #[cfg(unix)]
-    {
-        let stream = tokio::net::UnixStream::connect(path).await?;
-        hold_little(&stream);
-        Ok(stream)
-    }
-    #[cfg(windows)]
-    {
-        use std::time::{Duration, Instant};
-        use tokio::net::windows::named_pipe::ClientOptions;
-
-        let pipe = pipe_name_for(path);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match ClientOptions::new().open(&pipe) {
-                Ok(client) => {
-                    // (a pipe another user made under this name first isn't our daemon: nothing's sent to it)
-                    if !baude_pipe::owned_by_me(&client)? {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            format!(
-                                "{} belongs to another user, not this machine's daemon",
-                                pipe.display()
-                            ),
-                        ));
-                    }
-                    return Ok(client);
-                }
-                Err(e)
-                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
+    hold_little(&stream);
+    Ok(stream)
 }
 
 #[cfg(unix)]
@@ -227,52 +184,19 @@ pub(crate) struct LocalListener {
 #[cfg(windows)]
 impl LocalListener {
     pub(crate) fn bind(path: &Path) -> io::Result<Self> {
-        use tokio::net::windows::named_pipe::ServerOptions;
-
-        let pipe = pipe_name_for(path);
         // Ensure the runtime directory exists for mesh-endpoints.json and helper files.
         let _ = crate::state::mkdir(&crate::state::runtime_dir());
-        // (only this user and SYSTEM may open it: the default DACL lets everyone read)
-        let only_me = baude_pipe::OnlyMe::new()?;
-        let create =
-            move |first: bool| -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-                let mut options = ServerOptions::new();
-                options
-                    .first_pipe_instance(first)
-                    .reject_remote_clients(true);
-                // SAFETY: only_me's attributes and descriptor live as long as this closure, which outlives each call.
-                unsafe { options.create_with_security_attributes_raw(&pipe, only_me.as_ptr()) }
-            };
-        let first = create(true)?;
+        let mut listener = baude_pipe::PipeListener::bind(path)?;
         let (tx, rx) = tokio::sync::mpsc::channel(32);
         let task = tokio::spawn(async move {
-            let mut server = first;
             loop {
-                match server.connect().await {
-                    Ok(()) => {
-                        // (the next instance made before this one's handed on; if it can't be, tried again)
-                        let next = loop {
-                            match create(false) {
-                                Ok(next) => break next,
-                                Err(err) => {
-                                    eprintln!(
-                                        "baude-server: couldn't make the pipe's next instance: {err}"
-                                    );
-                                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                                }
-                            }
-                        };
-                        let connected = std::mem::replace(&mut server, next);
-                        if tx.send(Ok(connected)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Err(err) => {
-                        if tx.send(Err(err)).await.is_err() {
-                            return;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
+                let got = listener.accept().await;
+                let failed = got.is_err();
+                if tx.send(got).await.is_err() {
+                    return;
+                }
+                if failed {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
             }
         });

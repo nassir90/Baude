@@ -27,6 +27,16 @@ use super::{
     prefs_kit::{self as kit, Look, Response},
 };
 
+/// Every Emission asked to quit, then Baude's own end. (Not on this thread: one that's stuck is waited for)
+fn quit_with_emissions(cx: &mut Context<Shell>) {
+    let asked = cx.background_executor().spawn(async { restart::quit_emissions() });
+    cx.spawn(async move |_, cx| {
+        asked.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 impl Shell {
     /// What's over the window, drawn (the Settings dialog first, others over it), then the toasts.
     pub(super) fn area_overlays(
@@ -89,9 +99,14 @@ impl Shell {
         let asks = (updates || matches!(self.area.overlays.last(), Some(Overlay::Alert { .. })))
             && !self.overlay_focus.contains_focused(window, cx)
             && !self.dialog_up(window, cx);
-        if asks || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
-            // (an update's gives them back to what had them: view.rs)
-            if updates && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
+        // (nor from the terminal behind it, which keeps Tab and Escape to itself)
+        let terminal = !self.area.overlays.is_empty()
+            && !self.overlay_focus.contains_focused(window, cx)
+            && !self.dialog_up(window, cx)
+            && window.context_stack().iter().any(|c| c.contains("Terminal"));
+        if asks || terminal || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
+            // (an update's, and one over a terminal, gives them back to what had them: view.rs)
+            if (updates || terminal) && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
                 self.dialog_took = window.focused(cx);
             }
             window.focus(&self.overlay_focus, cx);
@@ -561,8 +576,7 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         }) else {
-            restart::quit_emissions();
-            cx.quit();
+            quit_with_emissions(cx);
             return;
         };
         let client = self.client_for(&key);
@@ -573,10 +587,7 @@ impl Shell {
             let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
                 match reply {
-                    Ok(restart::QuitReply::Quitting(_)) => {
-                        restart::quit_emissions();
-                        cx.quit();
-                    }
+                    Ok(restart::QuitReply::Quitting(_)) => quit_with_emissions(cx),
                     Ok(restart::QuitReply::Busy(busy)) if !confirmed => {
                         let why = restart::quit_blockers(&busy, &host_filter::this_machine());
                         this.area.overlays.push(Overlay::Alert {

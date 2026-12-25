@@ -434,33 +434,34 @@ fn edit_op(request: &Request) -> Result<baude_wire::Outgoing, String> {
 // ---- Bots' docs as notebooks
 
 /// Every Bot's docs here as notebooks are (and the Shared notebook, where it's this host's to show): what's to be read,
-/// taken under the host's lock (each Bot's notebook id, name and folder; the Shared notebook's folder, if it's
-/// here's), read off it (read_bot_notebooks).
+/// (each Bot's notebook id, name and folder; the Shared notebook's folder, if it's here's), read after
+/// (read_bot_notebooks).
 struct BotBooks {
     bots: Vec<(String, String, std::path::PathBuf)>,
     shared: Option<std::path::PathBuf>,
 }
 
-fn bot_books(server: &Server) -> BotBooks {
-    let mut bots: Vec<&crate::state::Session> = server
-        .sessions
-        .values()
-        .filter(|s| s.meta.bot.is_some() && !s.meta.archived)
+fn bot_books(fixed: &crate::ownwatch::Fixed) -> BotBooks {
+    let chats = fixed.chats.all();
+    let mut bots: Vec<&crate::meta::SessionMeta> = chats
+        .iter()
+        .map(|chat| &**chat)
+        .filter(|chat| chat.bot.is_some() && !chat.archived)
         .collect();
-    bots.sort_by(|a, b| a.meta.created.total_cmp(&b.meta.created));
+    bots.sort_by(|a, b| a.created.total_cmp(&b.created));
     BotBooks {
         bots: bots
             .into_iter()
-            .map(|session| {
-                let name = session.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot");
+            .map(|chat| {
+                let name = chat.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot");
                 (
-                    format!("{BOT_BOOK}{}", session.session_id()),
+                    format!("{BOT_BOOK}{}", chat.id),
                     format!("{name} (Bot)"),
-                    crate::state::bot_dir(&server.dir, &session.meta),
+                    crate::state::bot_dir(&fixed.dir, chat),
                 )
             })
             .collect(),
-        shared: crate::shared::here(server).then(|| server.dir.clone()),
+        shared: fixed.shared.here(&fixed.id).then(|| fixed.dir.clone()),
     }
 }
 
@@ -599,13 +600,8 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
             Err(e) => return Ok(wire::NotesReply { error: Some(e), ..reply }),
         };
         if !bots.is_empty() {
-            // (each Bot's meta taken under the host's lock; its docs written, and kept in git, off it)
-            let (dir, metas) = {
-                let server = host.lock().unwrap();
-                let metas = bot_targets(bots, |sid| server.sessions.get(sid)
-                    .map(|session| crate::meta::SessionMeta::clone(&session.meta)));
-                (server.dir.clone(), metas)
-            };
+            let dir = host.fixed.dir.clone();
+            let metas = bot_targets(bots, |sid| host.fixed.chats.get(sid).map(|chat| crate::meta::SessionMeta::clone(&chat)));
             let (kept, me) = (host.fixed.shared.clone(), host.fixed.id.clone());
             let wrote = tokio::task::spawn_blocking(move || {
                 // (the Shared docs another host keeps aren't written here: the rest is)
@@ -639,7 +635,7 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
         Ok(listed) => listed,
         Err(e) => return Ok(wire::NotesReply { notebooks: Some(Vec::new()), error: Some(e), ..reply }),
     };
-    let wanted = bot_books(&host.lock().unwrap());
+    let wanted = bot_books(&host.fixed);
     let books = tokio::task::spawn_blocking(move || crate::docs::one_at_a_time(|| read_bot_notebooks(wanted)))
         .await
         .unwrap_or_default();

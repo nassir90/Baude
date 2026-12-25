@@ -989,6 +989,11 @@ pub(crate) fn claude(session: &str, msg: &Value) -> wire::Claude {
     }
 }
 
+/// A message of the host's own in a chat, as its watchers are sent it.
+pub(crate) fn own(session: &str, said: &crate::agentmsg::out::Out) -> wire::Claude {
+    claude(session, &said.line())
+}
+
 enum Dispatch {
     Continue,
     Join(wire::Join),
@@ -1602,6 +1607,8 @@ where
     let mut input = LineReader::new(BufReader::new(input));
     let (tx, mut outgoing) = crate::outbox::channel();
     let answerer = tx.answerer();
+    // (one of this machine's own apps', acting for no chat and no task: no access rule is asked of it)
+    let mut own = origin.is_none();
     let conn = {
         let mut server = host.lock().unwrap();
         let id = server.token();
@@ -1662,6 +1669,11 @@ where
                     crate::pictures::copied(&host, conn, &request).await;
                 }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
+                if own && crate::chats::read(&host, &answerer, &message) {
+                    crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
+                    continue;
+                }
+                own &= op != "hello" || message["as"].is_null() && message["task"].is_null();
                 let mut next = dispatch(&host, conn, message);
                 // (what was fetched or copied for it above let go of: only these requests have any)
                 if matches!(op.as_str(), "start" | "inbox_raise" | "inbox_revise" | "task_report") {

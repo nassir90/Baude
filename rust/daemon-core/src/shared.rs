@@ -361,6 +361,12 @@ impl Shared {
         (wait < REFRESH.as_secs()).then(|| Duration::from_secs(wait))
     }
 
+    /// Is this host's own (id's) the Shared notebook to show and write in: it keeps it, or it's sure none has pages.
+    pub(crate) fn here(&self, id: &str) -> bool {
+        let kept = self.kept.load();
+        kept.at.as_deref() == Some(id) || kept.at.is_none() && kept.none_anywhere
+    }
+
     /// Read again soon (the notebook here was written).
     pub fn poke(&self) {
         self.misses.store(0, SeqCst);
@@ -406,12 +412,6 @@ async fn written_out(exported: Exported) {
         export(&exported.skills, &targets(), &exported.manifest)
     })
     .await;
-}
-
-/// Is this host's own the Shared notebook to show and write in: it keeps it, or it's sure none has pages.
-pub(crate) fn here(server: &Server) -> bool {
-    let kept = server.shared.kept.load();
-    kept.at.as_deref() == Some(server.id()) || kept.at.is_none() && kept.none_anywhere
 }
 
 /// What every chat is told as it starts: that there are Shared docs, their pages, how to read them; None while there

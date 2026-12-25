@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::filelines::FileLines;
+use crate::agentmsg::out::RpcId;
 use crate::atomic;
 
 pub(crate) fn home() -> PathBuf {
@@ -398,15 +399,15 @@ pub(crate) struct Session {
     /// When the turn going on was interrupted, till it ends: one not ended INTERRUPT_GRACE after is stopped
     /// (sessions::interrupts_overdue).
     pub interrupted: Option<Instant>,
-    pub asks: BTreeMap<String, Value>,
+    pub asks: BTreeMap<String, crate::agentmsg::Held>,
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
     pub answerer_left: Option<Instant>,
     /// Live permission changes in submission order, independent of whether the
     /// requesting window remains connected to receive the answer.
     pub pending_modes: Vec<crate::sessions::PendingMode>,
-    pub routes: BTreeMap<String, (u64, Value)>,
-    pub init: Vec<(u64, Value)>,
+    pub routes: BTreeMap<String, (u64, Option<RpcId>)>,
+    pub init: Vec<(u64, Option<RpcId>)>,
     pub attached: bool,
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
@@ -495,16 +496,7 @@ impl Session {
 
     /// Where to look for its transcript, taken under the lock and looked for (find) off it.
     pub(crate) fn transcript_finder(&self, dir: &Path) -> TranscriptFinder {
-        if self.keeps_transcript() {
-            let path = dir
-                .join("transcripts")
-                .join(format!("{}.jsonl", self.session_id()));
-            return TranscriptFinder::Kept(path);
-        }
-        TranscriptFinder::Agent {
-            path: self.meta.path.as_ref().map(PathBuf::from),
-            cli_id: self.meta.agent_id().to_owned(),
-        }
+        TranscriptFinder::of(&self.meta, dir)
     }
 
     /// Its title as the listing gives it: its own, its transcript's, else its prompt's words.
@@ -590,7 +582,7 @@ impl Session {
     /// Bash and PowerShell calls running, oldest first; a call waiting on its own permission ask hasn't started.
     pub fn running_commands(&self) -> Vec<wire::Command> {
         let asked: Vec<&str> =
-            self.asks.values().filter_map(|ask| ask["request"]["tool_use_id"].as_str()).collect();
+            self.asks.values().filter_map(|ask| ask.asked.tool_use_id.as_deref()).collect();
         self.track.commands(&asked)
     }
 
@@ -637,10 +629,10 @@ impl Session {
         let asks = self
             .asks
             .iter()
-            .map(|(rid, msg)| wire::Ask {
+            .map(|(rid, ask)| wire::Ask {
                 request_id: rid.clone(),
-                tool: Some(msg["request"]["tool_name"].as_str().map(str::to_owned)),
-                input: Some(match shown(&msg["request"]["input"], 0) {
+                tool: Some(ask.asked.tool_name.clone()),
+                input: Some(match shown(&ask.input(), 0) {
                     Value::Object(map) => Some(map.into_iter().collect()),
                     _ => None,
                 }),
@@ -962,6 +954,14 @@ pub(crate) enum TranscriptFinder {
 }
 
 impl TranscriptFinder {
+    pub(crate) fn of(chat: &crate::meta::SessionMeta, dir: &Path) -> Self {
+        // (one that runs on another program than Claude's: kept by the host itself)
+        if chat.model.as_deref().is_some_and(|model| model.contains('/')) {
+            return Self::Kept(dir.join("transcripts").join(format!("{}.jsonl", chat.id)));
+        }
+        Self::Agent { path: chat.path.as_ref().map(PathBuf::from), cli_id: chat.agent_id().to_owned() }
+    }
+
     pub(crate) fn find(self) -> Option<PathBuf> {
         match self {
             TranscriptFinder::Kept(path) => path.is_file().then_some(path),

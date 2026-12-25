@@ -3663,7 +3663,7 @@ async fn tell(host: &Host, cid: &str) {
                             _ => wire::SenderOver::Finished,
                         }),
                     };
-                    let value = json!({"type": "user", "uuid": report.id, "message": {"role": "user", "content": report.text}});
+                    let value = crate::agentmsg::input::ToAgent::user(report.id.clone(), report.text.as_str()).line();
                     let sent = sessions::take_input(&mut server, &bot, value, Some(sender.clone()));
                     match sent {
                         Err(e) => {

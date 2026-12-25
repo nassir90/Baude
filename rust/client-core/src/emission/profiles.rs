@@ -10,20 +10,14 @@ use std::{
     sync::Mutex,
 };
 
-#[cfg(unix)]
-use serde::Deserialize;
-use serde::{Serialize, de::DeserializeOwned};
-use sha1::{Digest, Sha1};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 pub use super::protocol::Profile;
 use crate::lines::{Asked, Server};
-// (a profile's socket's replies: Unix's only)
-#[cfg(unix)]
-use super::protocol::{ErrorReply, OkReply, OpenRequest};
 use super::protocol::{
-    OpenPagesData, OpenPagesFile, ProfileEntry, ProfilesFileRead,
+    ErrorReply, OkReply, OpenPagesData, OpenPagesFile, OpenRequest, ProfileEntry, ProfilesFileRead,
     ProfilesFileWrite, TrackingFile,
 };
 
@@ -87,16 +81,14 @@ fn write_profiles(items: &[Profile]) -> std::io::Result<()> {
 /// profiles.json changed by one process at a time (a read, then a write).
 fn changing<T>(f: impl FnOnce() -> T) -> T {
     let _ = fs::create_dir_all(data_home());
-    #[cfg(unix)]
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(data_home().join("profiles.lock"));
-    #[cfg(unix)]
     if let Ok(file) = &lock {
-        let _ = rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive);
+        let _ = file.lock();
     }
     f()
 }
@@ -209,11 +201,15 @@ pub fn lock_profile(pid: &str) -> bool {
     true
 }
 
+/// The profiles this process has the locks of.
+pub fn held() -> Vec<String> {
+    HELD.lock().expect("locks").iter().flatten().map(|(pid, _)| pid.clone()).collect()
+}
+
 /// The file, locked for as long as it's open; None: it's locked already, or can't be made.
 fn locked(path: &Path) -> Option<fs::File> {
     let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
-    #[cfg(unix)]
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
+    file.try_lock().ok()?;
     Some(file)
 }
 
@@ -229,9 +225,13 @@ impl AtHome {
     /// Served at path, unless another live Baude has it (Ok(None)). One from before its place was held has no lock: its
     /// socket's answered to.
     fn take(path: &Path, asked: &UnboundedSender<Asked>) -> std::io::Result<Option<Self>> {
-        let Some(place) = locked(&path.with_extension("lock")) else { return Ok(None) };
+        // (nothing's beside a pipe: with the profiles)
+        #[cfg(windows)]
+        let beside = if path.starts_with(r"\\.\pipe") { data_home().join("home.lock") } else { path.with_extension("lock") };
         #[cfg(unix)]
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        let beside = path.with_extension("lock");
+        let Some(place) = locked(&beside) else { return Ok(None) };
+        if baude_pipe::answers(path) {
             return Ok(None);
         }
         let socket = Server::listen(path.to_owned(), "baude-home", asked.clone())?;
@@ -412,24 +412,20 @@ pub fn phone_note(pid: &str, note: &str) -> Option<String> {
 
 /// Where the Emission that has pid's profile takes requests.
 pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
-    let mut sha = Sha1::new();
-    sha.update(format!("{}\0{pid}", data_home().display()).as_bytes());
-    let hex: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let name = format!("{}.sock", &hex[..20]);
-    let runtime = crate::connection::runtime_dir()?;
-    let base = std::path::absolute(runtime.join("emission")).unwrap_or(runtime.join("emission"));
-    let base = if base.join(&name).as_os_str().len() > 100 {
-        #[cfg(unix)]
-        let uid = rustix::process::getuid().as_raw();
-        #[cfg(not(unix))]
-        let uid = 0;
-        PathBuf::from("/tmp").join(format!("emission-{uid}"))
-    } else {
-        base
-    };
-    fs::create_dir_all(&base)?;
+    let key = baude_pipe::profile_key(&data_home(), pid);
+    #[cfg(windows)]
+    return baude_pipe::profile_pipe(&key);
     #[cfg(unix)]
     {
+        let name = format!("{key}.sock");
+        let runtime = crate::connection::runtime_dir()?;
+        let base = std::path::absolute(runtime.join("emission")).unwrap_or(runtime.join("emission"));
+        let base = if base.join(&name).as_os_str().len() > 100 {
+            PathBuf::from("/tmp").join(format!("emission-{}", rustix::process::getuid().as_raw()))
+        } else {
+            base
+        };
+        fs::create_dir_all(&base)?;
         // (a folder in /tmp another user could have made first: this user's own and closed to others, or none)
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let meta = fs::symlink_metadata(&base)?;
@@ -440,8 +436,8 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
             ));
         }
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700))?;
+        Ok(base.join(name))
     }
-    Ok(base.join(name))
 }
 
 #[cfg(test)]
@@ -450,14 +446,12 @@ mod tests {
 
     /// Tried again till it's so, as a window tries for the home socket: a program another test is starting holds a place
     /// let go of here a moment longer.
-    #[cfg(unix)]
     fn in_time(mut ok: impl FnMut() -> bool) -> bool {
         (0..500).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
     }
 
     /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
     /// does till its input ends.
-    #[cfg(unix)]
     #[test]
     fn a_second_process_at_home() {
         let Some(at) = std::env::var_os("BAUDE_TEST_HOME") else { return };
@@ -467,7 +461,6 @@ mod tests {
         let _ = std::io::stdin().read_line(&mut String::new());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_live_processs_home_socket_isnt_taken_and_is_once_its_gone() {
         use std::{io::{BufRead, BufReader}, process::{Child, Command, Stdio}};
@@ -485,7 +478,7 @@ mod tests {
             drop(child.stdin.take());
             child.wait().unwrap();
         };
-        let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
+        let reached = || baude_pipe::answers(&path);
         let (mut first, has) = start();
         assert!(has && reached());
         let (second, has) = start();
@@ -503,6 +496,7 @@ mod tests {
         first.wait().unwrap();
         drop(input);
         assert!(!reached(), "it's gone");
+        #[cfg(unix)]
         assert!(path.exists(), "its socket file stays");
         AtHome::keep(&mut ours, &path, &tx).unwrap();
         assert!(ours.is_some() && reached(), "taken the next time it's looked");
@@ -510,7 +504,7 @@ mod tests {
         assert!(!has);
         end(third);
         drop(ours);
-        assert!(!path.exists());
+        assert!(!reached() && !path.exists());
         let mut fourth = None;
         assert!(in_time(|| {
             let (child, has) = start();
@@ -520,6 +514,7 @@ mod tests {
         end(fourth.unwrap());
     }
 
+    // (such a Baude never listened on Windows, nor can one take a pipe's name over)
     #[cfg(unix)]
     #[test]
     fn a_baude_from_before_the_place_was_held_is_left_its_socket_and_followed() {
@@ -527,7 +522,7 @@ mod tests {
         let path = temp.path().join("home.sock");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
-        let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
+        let reached = || baude_pipe::answers(&path);
         let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
         let taken = |ours: &mut Option<AtHome>| in_time(|| {
             keep(ours);
@@ -547,7 +542,7 @@ mod tests {
         assert!(taken(&mut ours) && reached());
     }
 
-    #[cfg(unix)]
+    #[cfg(unix)] // (what's in the way is a folder that isn't there: a pipe needs none)
     #[test]
     fn a_window_shows_a_bots_browser_with_or_without_the_home_socket() {
         let temp = tempfile::tempdir().unwrap();
@@ -564,7 +559,7 @@ mod tests {
         assert_eq!(hosts.eligible(|_| true), Some(&1));
         std::fs::create_dir(&folder).unwrap();
         AtHome::keep(&mut hosts.service().unwrap().1, &path, &tx).unwrap();
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        assert!(baude_pipe::answers(&path));
         assert!(hosts.close(|_| true));
         assert!(!path.exists() && hosts.service().is_none(), "the last window closed");
     }
@@ -727,7 +722,6 @@ pub fn clear_leftovers() {
     }
 }
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ProfileCallReply<Res> {
@@ -735,9 +729,13 @@ enum ProfileCallReply<Res> {
     Ok(Res),
 }
 
+/// Whether an Emission that has pid's profile takes requests here.
+pub fn listening(pid: &str) -> bool {
+    profile_socket(pid).is_ok_and(|path| baude_pipe::answers(&path))
+}
+
 /// msg to the Emission that has pid's profile: its answer, or why there's none (it said what went wrong, or none's
 /// there).
-#[cfg(unix)]
 pub fn call<Req: Serialize, Res: DeserializeOwned>(
     pid: &str,
     msg: &Req,
@@ -760,24 +758,7 @@ pub fn call<Req: Serialize, Res: DeserializeOwned>(
     }
 }
 
-/// (Off Unix, no profile has a socket (lines::Server listens on Unix sockets): none answers, as none's there.)
-#[cfg(not(unix))]
-pub fn call<Req: Serialize, Res: DeserializeOwned>(
-    _pid: &str,
-    _msg: &Req,
-    _timeout: std::time::Duration,
-) -> Result<Res, String> {
-    Err("no browser answers here: its socket is Unix's".to_string())
-}
-
-/// (Off Unix: never taken, as no Emission listens for it.)
-#[cfg(not(unix))]
-pub fn hand_over(_pid: &str, _urls: &[String]) -> bool {
-    false
-}
-
 /// urls opened in the Emission that has pid's profile: whether it took them.
-#[cfg(unix)]
 pub fn hand_over(pid: &str, urls: &[String]) -> bool {
     if crate::links::kept_in().is_some() {
         return false;

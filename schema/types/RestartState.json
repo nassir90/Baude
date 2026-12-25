@@ -20,7 +20,7 @@
       "items": {
         "$ref": "RestartBlocker.json"
       },
-      "description": "What it waits for, oldest session first."
+      "description": "What it waits for, oldest session first. One of a chat or terminal the access rules of the host don't let the one told see has its kind only, its name empty (as restart_status says it)."
     }
   },
   "required": ["by", "paused", "blockers"],

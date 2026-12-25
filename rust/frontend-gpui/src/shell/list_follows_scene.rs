@@ -80,18 +80,17 @@ impl Shell {
                 "folder" => {
                     let _ = owner.update_in(cx, |s, window, cx| s.ask_host_folder_for(desk.clone(), true, window, cx));
                     wait(cx, 1500).await;
-                    let press = |cx: &mut gpui::AsyncWindowContext, key: &str, typed: Option<char>| {
-                        let key = Keystroke { key_char: typed.map(String::from), ..Keystroke::parse(key).expect("a key") };
+                    let press = |cx: &mut gpui::AsyncWindowContext, key: Keystroke| {
                         let _ = cx.update(|window, cx| {
                             window.draw(cx).clear(cx);
                             window.dispatch_keystroke(key, cx);
                         });
                     };
-                    press(cx, "down", None);
+                    press(cx, Keystroke::parse("down").expect("a key"));
                     wait(cx, 300).await;
                     // (no wait between: the host's answer for what's typed isn't here yet as Return's pressed)
-                    for c in "beta".chars() { press(cx, &c.to_string(), Some(c)); }
-                    press(cx, "enter", None);
+                    for c in "beta".chars() { press(cx, Keystroke { key: c.into(), key_char: Some(c.into()), modifiers: Default::default() }); }
+                    press(cx, Keystroke::parse("enter").expect("a key"));
                 }
                 _ => done = false,
             }

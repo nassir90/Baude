@@ -1,0 +1,11 @@
+{
+ "id": "825-groups-and-deletes-are-read-back",
+ "rows": [
+  "P825-1"
+ ],
+ "feature": "The left bar follows a chat moved to a group, and a chat deleted while its host is away",
+ "check": "Given the group \"Review\" and a chat not in it, when the chat is moved there with Move to Group and \"Review\" is picked in the Groups filter, then the chat is the one listed. Given a chat on a host that's away, when it's deleted, then it leaves the list at once, stays off it after the app is started again, and is listed again once its host is back.",
+ "gtk": "",
+ "gpui": "rust/scenes/list-follows.sh group away",
+ "tests": "the_list_follows_the_groups_and_deleted_chats_the_settings_hold"
+}

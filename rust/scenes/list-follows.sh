@@ -14,8 +14,8 @@ try() (
     two_hosts
     mkdir -p "$box/desk/home/"{alpha,beta} "$box/studio/config/baude"
     echo '{"group_names":["Review"]}' >"$box/studio/config/baude/settings.json"
-    echo '{"folders": {"home": ""}, "chats": [{"key": "tea", "folder": "home", "title": "Tea history", "prompts": ["Where does tea come from?"]}, {"key": "bread", "folder": "home", "title": "Bread recipe", "prompts": ["How long does bread rise?"]}], "answers": {}}' >"$box/studio.json"
-    echo '{"folders": {"home": ""}, "chats": [{"key": "notes", "folder": "home", "title": "Desk notes", "prompts": ["What is on the desk?"]}], "answers": {}}' >"$box/desk.json"
+    echo '{"folders": {"home": ""}, "chats": [{"key": "tea", "folder": "home", "title": "Tea history", "prompts": ["Search the web for the history of tea"]}, {"key": "bread", "folder": "home", "title": "Bread recipe", "prompts": ["Search the web for a bread recipe"]}], "answers": {}}' >"$box/studio.json"
+    echo '{"folders": {"home": ""}, "chats": [{"key": "notes", "folder": "home", "title": "Desk notes", "prompts": ["Search the web for desk notes"]}], "answers": {}}' >"$box/desk.json"
     seed studio "$box/studio.json"
     seed desk "$box/desk.json"
     args=(--light --scene "list-follows:$case" --cwd "$box/studio/home")
@@ -34,8 +34,8 @@ try() (
     esac
 )
 
-wrong=0
-for case in "$@"; do
-    if try "$case"; then echo "$case: as it should be"; else echo "$case: wrong"; wrong=1; fi
-done
+one() { if try "$1"; then echo "$1: as it should be"; else echo "$1: wrong"; false; fi; }
+wrong=0 tries=()
+for case in "$@"; do one "$case" & tries+=("$!"); done
+for t in "${tries[@]}"; do wait "$t" || wrong=1; done
 exit $wrong

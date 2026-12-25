@@ -70,6 +70,8 @@ pub struct Theme {
     /// (Baude) Classic scrollbars, a theme's (its skin's "scrollbars": "classic"): always shown, a square raised thumb
     /// the bar's width on a trough, bevelled from the window's face (classic_scrollbar).
     pub scrollbar_classic: bool,
+    /// (Baude) What a Markdown table's drawn on, where that isn't what's behind it (a sheet of a theme's paper).
+    pub table_fill: Option<Hsla>,
     /// Markdown blockquote rule width and space before its text, in points.
     pub quote_width: f32,
     pub quote_rule_opacity: f32,
@@ -210,6 +212,7 @@ impl From<&ThemeColor> for Theme {
             shadow: true,
             scrollbar_show: ScrollbarShow::default(),
             scrollbar_classic: false,
+            table_fill: None,
             quote_width: 3.,
             quote_rule_opacity: 0.25,
             quote_padding: 10.,

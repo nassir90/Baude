@@ -1881,7 +1881,7 @@ impl Render for EmissionView {
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .child(crate::fields::search_field(Input::new(&self.address), cx)),
+                    .child(crate::fields::address_field(Input::new(&self.address), self.dress.address.as_ref(), cx)),
             )
             .end(new_tab)
             .end(who)
@@ -1928,12 +1928,9 @@ impl Render for EmissionView {
                         .items_center()
                         .justify_center()
                         .relative()
-                        .rounded(px(6.))
                         .px(px(28.))
                         .text_size(cx.theme().font_size)
-                        .text_color(ink)
-                        .when(picked, |el| el.bg(ink.opacity(0.1)))
-                        .hover(|el| el.bg(ink.opacity(0.07)))
+                        .map(|el| crate::art::tab(el, self.dress.tabs.as_ref(), picked, ink))
                         .when(glowing, |el| {
                             el.shadow(vec![
                                 gpui::BoxShadow {
@@ -1968,7 +1965,7 @@ impl Render for EmissionView {
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
                         .when(picked, |el| {
-                            el.child(crate::tab_strip::close_button(("close", i), ink, move |_| m2.close_tab(&id2)))
+                            el.child(crate::tab_strip::close_button(("close", i), crate::art::tab_ink(self.dress.tabs.as_ref(), true, ink), move |_| m2.close_tab(&id2)))
                         })
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
@@ -1983,7 +1980,7 @@ impl Render for EmissionView {
                         .flex_row()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(crate::fields::search_field(Input::new(&self.address), cx)))
+                        .child(div().flex_1().min_w_0().child(crate::fields::address_field(Input::new(&self.address), self.dress.address.as_ref(), cx)))
                         .child(div().flex_1().min_w_0().child(tabs)),
                 ),
                 None => bar,

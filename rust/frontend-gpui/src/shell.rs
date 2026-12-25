@@ -245,6 +245,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
+    // (before the window: a chat shown at once waits for as little of it as may be)
+    client_core::warm::ahead();
     // (text drawn as GTK's is: not thickened)
     frontend_gpui::fonts::plain_glyphs();
     let package = frontend_gpui::theme::load(launch.theme.as_deref())?;

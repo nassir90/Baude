@@ -563,7 +563,7 @@ pub fn note_frame(text: &str, of: Option<&str>, new: bool) -> Value {
 }
 
 impl LiveMessage {
-    fn starts_new(&self) -> bool {
+    pub(crate) fn starts_new(&self) -> bool {
         #[derive(Deserialize)]
         struct Noted {
             #[serde(default)]

@@ -597,18 +597,12 @@ impl Render for Shell {
             None => chat.into_any_element(),
         };
         let workspace = div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(main).children(panel);
-        Self::panel_frame_listeners(div(), cx)
+        // (someone using the window: an automatic update's restart waits a minute after)
+        super::app_update::counting_use(Self::panel_frame_listeners(div(), cx))
             // (the root tracked: what has the focus is under it, or it's given back (focus_drawn))
             .track_focus(&self.root_focus)
-            // (someone using the window: an automatic update's restart waits a minute after)
-            .capture_any_mouse_down(|_, window, _| {
-                super::app_update::used();
-                // (a click on GPUI's own: its keys back from a native page that had them)
-                frontend_gpui::keys_to_gpui(window);
-            })
-            .capture_key_down(|_, _, _| super::app_update::used())
-            .on_scroll_wheel(|_, _, _| super::app_update::used())
-            .on_mouse_move(|_, _, _| super::app_update::used())
+            // (a click on GPUI's own: its keys back from a native page that had them)
+            .capture_any_mouse_down(|_, window, _| frontend_gpui::keys_to_gpui(window))
             .relative()
             .size_full()
             .overflow_hidden()

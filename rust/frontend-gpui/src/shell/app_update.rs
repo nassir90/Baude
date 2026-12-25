@@ -61,6 +61,14 @@ pub(super) fn used() {
     USED.set(Some(Instant::now()));
 }
 
+/// A window's root, any use of it counted (used).
+pub(super) fn counting_use<E: InteractiveElement>(root: E) -> E {
+    root.capture_any_mouse_down(|_, _, _| used())
+        .capture_key_down(|_, _, _| used())
+        .on_scroll_wheel(|_, _, _| used())
+        .on_mouse_move(|_, _, _| used())
+}
+
 /// The program the Update restarts onto, if there's one.
 fn ready_program() -> Option<PathBuf> {
     FOUND.with_borrow(|f| {
@@ -355,6 +363,7 @@ impl Shell {
             || self.area.feedback.capturing
             || self.voice.call.is_some()
             || self.voice.dictation.is_some()
+            || self.side.tasks.dialog_open()
             || self.meta_asking()
             || self.signing_in()
             || super::side_panel::side_questions::unfinished(self)

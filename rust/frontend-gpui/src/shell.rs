@@ -374,6 +374,7 @@ fn snapshot_once_settled(
                 .await;
         }
         let _ = std::fs::remove_file(&ready);
+        eprintln!("baude: settled");
         // (wait:MS longer, drawn meanwhile, for what comes after the window's settled (another head's draft))
         let until = std::time::Instant::now() + Duration::from_millis(wait);
         while std::time::Instant::now() < until {

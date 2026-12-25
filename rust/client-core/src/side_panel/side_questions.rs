@@ -13,7 +13,7 @@ use super::rows::Mark;
 use crate::{
     connection::{Client, Error},
     copy::say,
-    state::{HostItem, LiveMessage, Transcript},
+    state::{HostItem, LiveKind, LiveMessage, Transcript},
 };
 
 /// What a side question's first message is put after: so it answers from what it knows.
@@ -229,10 +229,15 @@ pub struct ChatQuestions {
 
 impl ChatQuestions {
     /// Whether something here would be lost by the app going: words typed and not asked, or an answer still coming
-    /// (these are kept nowhere else). live: a question's session's messages.
+    /// (these are kept nowhere else). live: a question's session's messages, none left once its host's connection is
+    /// lost: that answer isn't coming any more.
     pub fn unfinished(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> bool {
         let typed = |text: &str| !text.trim().is_empty();
-        typed(&self.draft) || self.list.iter().any(|q| typed(&q.draft) || (q.session.is_some() && q.said(&live(q)).busy))
+        let answering = |q: &SideQuestion| {
+            let live = live(q);
+            live.iter().any(|f| f.kind != LiveKind::Said && !f.starts_new()) && q.said(&live).busy
+        };
+        typed(&self.draft) || self.list.iter().any(|q| typed(&q.draft) || answering(q))
     }
 
     /// A new one at the top, open under its line (add_side_question); its key.
@@ -383,7 +388,8 @@ mod tests {
 
     #[test]
     fn unfinished_while_typed_or_answering() {
-        let result = || vec![LiveMessage::from(&serde_json::json!({"type": "result", "result": "because"}))];
+        let echo = || LiveMessage::from(&serde_json::json!({"type": "user", "message": {"content": "why?"}}));
+        let result = || vec![echo(), LiveMessage::from(&serde_json::json!({"type": "result", "result": "because"}))];
         let mut list = ChatQuestions::default();
         assert!(!list.unfinished(|_| vec![]));
         list.draft = "wh".into();
@@ -393,8 +399,9 @@ mod tests {
         let q = list.get(key).unwrap();
         q.session = Some(HostItem { host: "h".into(), id: "s".into() });
         q.asks.push(("why?".into(), 0));
-        assert!(list.unfinished(|_| vec![]));
+        assert!(list.unfinished(|_| vec![echo()]));
         assert!(!list.unfinished(|_| result()));
+        assert!(!list.unfinished(|_| vec![]), "its host's connection lost");
         list.get(key).unwrap().draft = "and then?".into();
         assert!(list.unfinished(|_| result()));
     }

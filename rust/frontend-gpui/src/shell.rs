@@ -263,7 +263,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (wait:MS, as GTK's scene: the snapshot taken that much later than the window's settled)
             let wait = launch.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok()).unwrap_or(0);
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
-            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
+            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
+                || cycle_probe::rest(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
@@ -1176,7 +1177,7 @@ impl Shell {
                             Some("webp") => "image/webp",
                             _ => "image/png",
                         };
-                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::fs::read(p).ok()?.into() })
+                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::sync::Arc::new(std::fs::read(p).ok()?.into()) })
                     })
                     .collect();
                 (!sent.is_empty()).then(|| {
@@ -1728,7 +1729,7 @@ impl Shell {
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
-        if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
+        if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
         // (the site looked at for a newer Baude, every 5 minutes; update-bar: one shown as ready, nothing downloaded)
@@ -1828,6 +1829,14 @@ impl Shell {
                 }
             })
             .detach();
+        }
+        // (draft:TEXT: TEXT in the chat's box, not sent, the caret at its end)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("draft:")) {
+            let text = text.replace("\\n", "\n");
+            shell.composer.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+                input.set_cursor(text.len(), window, cx);
+            });
         }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {

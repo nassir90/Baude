@@ -5574,13 +5574,13 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
         Self::ask_first(heading, body, go, kind, window, cx, move |this, _, cx| frontend_gpui::fixes_ui::act(this, what, cx));
     }
 
-    fn fixes_open_picture(&mut self, data: std::sync::Arc<[u8]>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+    fn fixes_open_picture(&mut self, data: std::sync::Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
         // (a file here opened as it is; a round's, from the host, written to a temporary file first)
         let file = match path.filter(|p| std::path::Path::new(p).is_file()) {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
-                if std::fs::write(&file, &data).is_err() {
+                if std::fs::write(&file, &data[..]).is_err() {
                     return;
                 }
                 file

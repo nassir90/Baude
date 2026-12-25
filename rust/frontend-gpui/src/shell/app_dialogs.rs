@@ -815,7 +815,7 @@ impl Shell {
         });
         let typed = bot_settings::name_of(&name.read(cx).value());
         let face: AnyElement = match shown.clone() {
-            Some(png) => img(frontend_gpui::picture::source_in(&Arc::from(png), px(64.)))
+            Some(png) => img(frontend_gpui::picture::source_in(&std::sync::Arc::new(png.into()), px(64.)))
             .size(px(64.))
             .rounded_full()
             .into_any_element(),

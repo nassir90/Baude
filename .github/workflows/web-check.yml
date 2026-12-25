@@ -49,7 +49,8 @@ jobs:
         run: cargo check --locked -p baude-web --target wasm32-unknown-unknown
 
   # The apps, each command with the packages and features of one of rust-release.yml's Linux builds, so a crate that
-  # only compiles with another app's features on is found too. An app added there is added here.
+  # only compiles with another app's features on is found too. An app added there is added here. The desktop app's
+  # scenes are the exception: no release has them.
   apps:
     name: Every app
     runs-on: ubuntu-24.04
@@ -83,6 +84,11 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: rust
         run: cargo check --locked -p frontend-gpui --features gpui
+      # (only built by hand, to draw pictures: they had stopped compiling off macOS)
+      - name: The desktop app's scenes
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        run: cargo check --locked -p frontend-gpui --features snapshot
       - name: Emission, Multiplex and Record
         if: ${{ !cancelled() }}
         working-directory: rust

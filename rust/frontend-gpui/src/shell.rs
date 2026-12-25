@@ -780,6 +780,8 @@ struct Shell {
     drawing_well: client_core::wells::WellId,
     /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
     sidebar_width: f32,
+    /// What the window has room for of it, as last drawn (Shell::room_for_sidebar).
+    sidebar_room: f32,
     /// The left bar sliding open or shut: the width drawn meanwhile.
     sidebar_slide: Option<client_core::side_panel::slide::Slide>,
     /// Dragged shut: the width it opens at next, taken once it's out of sight.
@@ -857,6 +859,8 @@ struct Shell {
     scene_zoom: Option<f64>,
     /// The code blocks' height at most last drawn at (the list remeasured when it changes).
     applied_code_max: std::cell::Cell<Option<f32>>,
+    /// How wide the chat's room was when it was last drawn.
+    applied_room: std::cell::Cell<Option<f32>>,
     /// Text, icon and chat scales used for the last list measurements.
     #[cfg(target_os = "linux")]
     window_logo: frontend_gpui::accent::WindowLogo,
@@ -884,6 +888,8 @@ struct Shell {
     older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
+    /// The older-after:SECS scene: how long a page of what's before is held back (its spinner, to be pictured).
+    scene_older_after: Option<Duration>,
     /// Permission asks answered here, by their chat and request id, till they're gone from it (both buttons let go
     /// of). The chat too: Codex's ids are its JSON-RPC ids, 0, 1, 2… in each of its processes, so another chat's,
     /// or this one's after Codex started again, came already greyed (BaudeInternal#686).
@@ -1005,8 +1011,10 @@ struct Shell {
     overlay_focus: gpui::FocusHandle,
     /// The window's root, tracked: what has the focus must be drawn under it, or keys reach nothing (focus_drawn).
     root_focus: gpui::FocusHandle,
-    /// What had the focus, not drawn, at the last draw (focus_drawn waits a draw before calling it lost).
-    focus_unseen: Option<Option<gpui::FocusHandle>>,
+    /// Whether what has the focus is still drawn (focus_drawn).
+    drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
+    /// What an update's dialog took the keys from, given them back as it closes.
+    dialog_took: Option<gpui::FocusHandle>,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
@@ -1366,6 +1374,7 @@ impl Shell {
             pane_picker: None,
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
+            sidebar_room: f32::INFINITY,
             sidebar_slide: None,
             sidebar_after: None,
             sidebar_drag: None,
@@ -1419,6 +1428,7 @@ impl Shell {
             window_logo: Default::default(),
             applied_sizes: None,
             applied_code_max: std::cell::Cell::new(None),
+            applied_room: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
             draft_put: None,
@@ -1439,6 +1449,9 @@ impl Shell {
             older_failed: None,
             scene_to_top: launch.scene.iter().find_map(|s| {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
+            }),
+            scene_older_after: launch.scene.iter().find_map(|s| {
+                Some(Duration::from_secs(s.strip_prefix("older-after:")?.parse().ok()?))
             }),
             answered_asks: BTreeSet::new(),
             replying: None,
@@ -1532,7 +1545,8 @@ impl Shell {
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
-            focus_unseen: None,
+            drawn_focus: Default::default(),
+            dialog_took: None,
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
@@ -2930,6 +2944,17 @@ impl Shell {
         at.is_some()
     }
 
+    /// Whether what's before the open chat's top is on its way (asked of its host, or being read) with that top in sight.
+    fn reading_older(&self) -> bool {
+        let top = self.list.logical_scroll_top().item_ix == 0 && !self.shown.is_empty();
+        let Some(item) = self.view.selected_chat.as_ref().filter(|_| top) else { return false };
+        let first = self
+            .network
+            .read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
+            .map_or(0, |(first, _)| first);
+        first > 0 && (self.reading_pages.is_some() || self.fetching_older.contains(&(item.clone(), first)))
+    }
+
     /// The open chat's page before what's held of it, asked of its host (read_chat_before), once per place; a read that
     /// fails forgotten, so the next scroll up asks again. A page that shows nothing new (all inside one long line: an
     /// image a tool read) grows nothing, so it's looked at once drawn: the page before asked for while the chat still
@@ -2952,7 +2977,13 @@ impl Shell {
             return;
         }
         let id = item.id.clone();
-        let task = self.runtime.spawn(async move { client.read_chat_before(&id, first).await });
+        let held_back = self.scene_older_after;
+        let task = self.runtime.spawn(async move {
+            if let Some(time) = held_back {
+                tokio::time::sleep(time).await;
+            }
+            client.read_chat_before(&id, first).await
+        });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -2965,20 +2996,17 @@ impl Shell {
                 if let Some(why) = failed {
                     this.older_failed = Some(std::time::Instant::now());
                     let key = (item.clone(), first);
-                    let kept = this.with_chat_well(&item, |this| {
-                        this.fetching_older.remove(&key);
+                    // (let go of wherever it's held: the well that asked mayn't be the one that's told, the chat in two)
+                    this.fetching_older.remove(&key);
+                    for well in this.wells.iter_mut() {
+                        well.forget_older(&key);
+                    }
+                    this.with_chat_well(&item, |this| {
                         this.failure = Some(why);
                         if let Some(find) = this.find.clone() {
                             find.update(cx, |find, cx| find.not_read(cx));
                         }
                     });
-                    // (no well shows it any more: let go of wherever it's held)
-                    if kept.is_none() {
-                        this.fetching_older.remove(&key);
-                        for well in this.wells.iter_mut() {
-                            well.forget_older(&key);
-                        }
-                    }
                     return cx.notify();
                 }
                 this.older_failed = None;

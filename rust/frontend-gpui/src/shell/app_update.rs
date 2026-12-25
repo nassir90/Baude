@@ -93,7 +93,13 @@ fn quiet() -> bool {
 /// Whether the app may restart by itself now: nobody at it for a minute, and nothing in any window in the way
 /// (holds_restart). Turns going on aren't: their hosts run them.
 pub(super) fn may_restart(cx: &mut gpui::App) -> bool {
+    // (a dialog in a window moved out of one, too)
+    let dialog = |w: gpui::AnyWindowHandle, cx: &mut gpui::App| {
+        w.downcast::<gpui_kit::Root>()
+            .is_some_and(|w| w.update(cx, |root, _, _| root.dialog_open()).unwrap_or(false))
+    };
     quiet()
+        && !cx.windows().into_iter().any(|w| dialog(w, cx))
         && !super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).any(|shell| {
             let handle = shell.read(cx).window;
             handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.holds_restart(window, cx))).unwrap_or(true)

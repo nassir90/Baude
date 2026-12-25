@@ -238,11 +238,16 @@ fn write_atomic(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
 
 /// A file copied into place (atomically: a running one's never written over in place).
 pub(crate) fn put(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(copied(from, to)?, to)
+}
+
+/// A copy of a file beside where it goes, to be moved there (put, place).
+fn copied(from: &Path, to: &Path) -> io::Result<PathBuf> {
     let tmp = to.with_extension(format!("new{}", std::process::id()));
     fs::create_dir_all(to.parent().unwrap())?;
     fs::copy(from, &tmp)?;
     crate::platform::set_mode(&tmp, 0o755)?;
-    fs::rename(&tmp, to)
+    Ok(tmp)
 }
 
 /// A file that's been tried moved into place: the same file, so macOS has it checked already (baude_children::checked),
@@ -354,9 +359,10 @@ fn install_unix(args: &[String]) -> io::Result<String> {
     let exe = if follow == "site" {
         let to = dir.join("baude-daemon");
         if exe != to {
-            put(&exe, &to)?;
-            // (while the one it replaces still runs)
-            baude_children::checked(&to);
+            // (checked before it takes the place of the one there, which can be started meanwhile)
+            let copy = copied(&exe, &to)?;
+            baude_children::checked(&copy);
+            place(&copy, &to)?;
             said.push(format!("copied {} to {}", exe.display(), to.display()));
             // (local models' chats run in pi-claude, found beside the daemon (models::pi_exe): a link to the daemon,
             // which runs as pi-claude when started by that name, so updating the daemon updates it too)

@@ -35,6 +35,9 @@ struct Asked {
     /// In a new chat's box: what's written there only a restart keeps, its host has none of it.
     #[serde(default)]
     new_chat: bool,
+    /// Restarted onto a file the system hasn't checked, as before BaudeInternal#792.
+    #[serde(default)]
+    unchecked: bool,
     /// Its picture.
     shot: std::path::PathBuf,
     #[serde(default)]
@@ -94,6 +97,11 @@ impl Shell {
                 while !matches!(updates::found(), Found::Ready(_)) {
                     assert!(start.elapsed() < Duration::from_secs(120), "the update was never offered");
                     wait(cx, 100).await;
+                }
+                if asked.unchecked {
+                    let program = app_update::suite_restart("baude").expect("a newer version in place").program;
+                    let copy = program.with_extension("copy");
+                    std::fs::copy(&program, &copy).and_then(|_| std::fs::rename(&copy, &program)).expect("a copy of it");
                 }
                 // SAFETY: as above.
                 unsafe { std::env::set_var(AGAIN, now().to_string()) };

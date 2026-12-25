@@ -254,8 +254,14 @@ pub fn drop_face_arrow(
         })
 }
 
-/// A drop-down's list (open under its face): each option, the picked one ticked.
-pub fn drop_list(options: Vec<AnyElement>, look: Look, width: f32) -> Div {
+/// A drop-down's list (open under its face): each option, the picked one ticked; scrolled where it's a long one.
+pub fn drop_list(id: impl Into<ElementId>, options: Vec<AnyElement>, look: Look, width: f32) -> Stateful<Div> {
+    drop_panel(options, look, width).id(id).max_h(px(360.)).overflow_y_scroll()
+}
+
+/// What a drop-down opens, with something in it that scrolls by itself. What it's over has none of the presses on it
+/// (#720: a font picked over another row's drop-down opened that one).
+pub fn drop_panel(content: Vec<AnyElement>, look: Look, width: f32) -> Div {
     column()
         .w(px(width))
         .p(px(6.))
@@ -263,8 +269,9 @@ pub fn drop_list(options: Vec<AnyElement>, look: Look, width: f32) -> Div {
         .rounded(px(10.))
         .bg(look.card)
         .shadow_lg()
+        .occlude()
         .picks_on_release()
-        .children(options)
+        .children(content)
 }
 
 /// One option of a drop-down or menu: its prefix, label, and a tick where picked.

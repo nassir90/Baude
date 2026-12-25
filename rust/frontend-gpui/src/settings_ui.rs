@@ -168,11 +168,7 @@ pub fn drop_row_by<H: SettingsHost>(
             .collect();
         deferred(
             anchored().snap_to_window_with_margin(px(8.)).child(
-                div()
-                    .id(SharedString::from(format!("list-{id}")))
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(kit::drop_list(rows, look, 240.)),
+                kit::drop_list(SharedString::from(format!("list-{id}")), rows, look, 240.),
             ),
         )
         .with_priority(2)
@@ -301,7 +297,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
                 let _ = host.update(cx, |this, cx| model_list_closed(this, window, cx));
             }
         });
-        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body.into_any_element()], look, 300.)))
+        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_panel(vec![body.into_any_element()], look, 300.)))
             .with_priority(2)
     });
     rows.push(

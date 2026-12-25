@@ -129,6 +129,8 @@ class Chat(hostId: String, sid: String) {
     var era = 0 // (read again from nothing this many times (Mesh.restart): what was asked before it, let go of)
     val loaded = mutableStateOf(false) // (its transcript read to its end once: where it was left can be found)
     var again = false
+    /** A message's files still on their way to its host, before it: what's written meanwhile goes after it. */
+    val filing get() = sent.any { !it.accepted && it.files.any { f -> f.big != null && f.big.there?.first != "$hostId/$sid" } }
     val sent = mutableStateListOf<Outgoing>()     // (what you sent that its transcript doesn't show yet: drawn as sent)
     val queued = mutableStateListOf<Queued>() // (written while a turn ran: sent when it ends)
     var queueUpto: Queued? = null             // (↑ on a queued message: the queue is sent up to it at the turn's end)
@@ -1111,7 +1113,10 @@ object Mesh {
         val id = q.uuid ?: return
         if (!keepsQueue(chat)) return
         val c = conns[chat.hostId] ?: return
-        q.hosted = 1
+        // (one with files for its host isn't its host's till they're there: this phone's draft keeps it, and a turn that ends
+        // first sends it, by the same transfer)
+        val big = q.files.any { it.big != null }
+        if (!big) q.hosted = 1
         io.execute {
             val msg = try { build(id, q.text, q.files) } catch (e: Exception) { null }
             main.post {
@@ -1119,9 +1124,20 @@ object Mesh {
                     q.hosted = 0
                     return@post
                 }
-                filed(chat.hostId, chat.sid, id, q.text, q.files, msg, refused = { q.hosted = 0 }) added@{ whole ->
-                if (q !in chat.queued) return@added // (taken out as its files went)
-                val add = JSONObject().put("id", id).put("text", q.text).put("content", whole.getJSONObject("message").get("content"))
+                filed(chat.hostId, chat.sid, id, q.text, q.files, msg, refused = refused@{ r ->
+                    val e = Msg.Error.from(r)
+                    if (q !in chat.queued || e.error == BigFiles.STOPPED) return@refused
+                    if (e.error != Connection.NOT_CONNECTED && e.error != Connection.WENT)
+                        return@refused Queue.refused(chat.hostId, chat.sid, id, e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo)
+                    // (its link went: it goes once its host's back, or as the turn ends)
+                    chat.queued[chat.queued.indexOf(q)] = Queued(q.text, q.files, id, offline = true)
+                    Queue.save(chat)
+                }) added@{ whole ->
+                if (q !in chat.queued) return@added // (taken out as its files went, or sent as the turn ended)
+                q.hosted = 1
+                // (what's said of its files in its words too: a head that edits it has only those)
+                val text = listOf(q.text, BigFiles.said(q.files)).filter { it.isNotBlank() }.joinToString("\n\n")
+                val add = JSONObject().put("id", id).put("text", text).put("content", whole.getJSONObject("message").get("content"))
                 c.request(JSONObject().put("op", Op.QUEUE).put("session", chat.sid).put("add", JSONArray().put(add))) { r ->
                     main.post {
                         if (r.optString("op") != Op.QUEUE) { // (not taken: this phone's to send, as its turn ends)
@@ -1629,6 +1645,7 @@ object Mesh {
                             if (kept) Queue.taken(chat, id)
                             BigFiles.gone(files)
                             taken?.invoke()
+                            // (those written as its files went wait in the queue: the turn it began ends with them)
                         } else if (went && kept) { // (its link went before its host answered: it may have been taken,
                             chat.sent.remove(sent) // so it goes again by its uuid, taken once)
                             chat.unacked.remove(id)
@@ -1644,6 +1661,7 @@ object Mesh {
                                 Connection.NOT_CONNECTED, Connection.WENT -> Wording.HostStatus.connectionDropped
                                 else -> e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo
                             })
+                            if (keep && files.any { it.big != null } && !isWorking(chat)) Queue.flush(chat) // (what was written behind it as its files went)
                         }
                         if (isOpen(chat)) read(chat)
                 }

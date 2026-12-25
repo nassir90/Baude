@@ -68,18 +68,34 @@ object BigFiles {
         for (f in dir(filesDir).listFiles().orEmpty()) if (f.name !in names) f.delete()
     }
 
+    private class NoRoom : java.io.IOException()
+
+    private fun noRoom(free: Long, name: String, size: Long) = Wording.Attachments.noRoom(host = android.os.Build.MODEL.orEmpty(),
+        free = formatBytes(free), name = name, size = formatBytes(size), floor = formatBytes(FLOOR))
+
     /** What was picked, copied: it's never held whole. */
     fun keep(filesDir: File, name: String, size: Long, input: InputStream): BigFile {
         val into = dir(filesDir).apply { mkdirs() }
-        if (size > 0 && into.usableSpace < size + FLOOR) throw java.io.IOException(Wording.Attachments.noRoom(
-            host = android.os.Build.MODEL.orEmpty(), free = formatBytes(into.usableSpace), name = name, size = formatBytes(size), floor = formatBytes(FLOOR)))
+        if (size > 0 && into.usableSpace < size + FLOOR) throw java.io.IOException(noRoom(into.usableSpace, name, size))
         val id = java.util.UUID.randomUUID().toString()
         val at = File(into, id)
+        var copied = 0L
         try {
-            at.outputStream().use { input.copyTo(it, PIECE) }
+            at.outputStream().use { out ->
+                val part = ByteArray(PIECE)
+                while (true) {
+                    val n = input.read(part)
+                    if (n < 0) break
+                    // (its size may not have been told, or not be what it is: looked at as it comes)
+                    if (copied % (64L * PIECE) < PIECE && into.usableSpace < FLOOR + n) throw NoRoom()
+                    out.write(part, 0, n)
+                    copied += n
+                }
+            }
         } catch (e: java.io.IOException) {
             at.delete()
-            throw java.io.IOException(Wording.Attachments.unread(name = name, why = e.message.orEmpty()))
+            throw java.io.IOException(if (e is NoRoom) noRoom(into.usableSpace, name, maxOf(size, copied))
+                else Wording.Attachments.unread(name = name, why = e.message.orEmpty()))
         }
         return BigFile(id, at, at.length())
     }
@@ -104,6 +120,29 @@ object BigFiles {
         "Attached file: [${path.substringAfterLast('/').substringAfterLast('\\')}](<$path>) (${formatBytes(f.big.size)})"
     }.joinToString("\n")
 
+    /** Those on their way, by their ids: one asked for again meanwhile (its queued message sent as the turn ended, say)
+     * waits for the same transfer. */
+    private val flying = java.util.concurrent.ConcurrentHashMap<String, CompletableFuture<JSONObject?>>()
+
+    private fun give(c: Connection, host: String, sid: String, name: String, b: BigFile): JSONObject? {
+        val mine = CompletableFuture<JSONObject?>()
+        flying.putIfAbsent("$host/$sid/${b.id}", mine)?.let { return it.get() }
+        var why: JSONObject? = Msg.Error(error = Connection.WENT).json()
+        try {
+            why = try {
+                if (host == "phone") b.there = "$host/$sid" to PhoneHost.attached(sid, name, b).path.also { b.done = b.size }
+                else return send(c, sid, name, b) { b.there = "$host/$sid" to it }.also { why = it }
+                null
+            } catch (e: java.io.IOException) {
+                Msg.Error(error = Wording.Attachments.unread(name = name, why = e.message.orEmpty())).json()
+            }
+            return why
+        } finally {
+            flying.remove("$host/$sid/${b.id}")
+            mine.complete(why)
+        }
+    }
+
     /** A message's files given to its chat's host first, each from where that host has it to: then (on the main thread)
      * null once it has them all, or the error of the one it hasn't. */
     fun first(host: String, sid: String, files: List<Picked>, then: (JSONObject?) -> Unit) {
@@ -112,13 +151,7 @@ object BigFiles {
         left.forEach { it.big?.stopped = false }
         val c = Mesh.conn(host) ?: return then(Msg.Error(error = Connection.NOT_CONNECTED).json())
         io.execute {
-            val why = left.firstNotNullOfOrNull { f ->
-                try {
-                    send(c, sid, f.name, f.big!!) { f.big.there = "$host/$sid" to it }
-                } catch (e: java.io.IOException) {
-                    Msg.Error(error = Wording.Attachments.unread(name = f.name, why = e.message.orEmpty())).json()
-                }
-            }
+            val why = left.firstNotNullOfOrNull { f -> give(c, host, sid, f.name, f.big!!) }
             Mesh.post { then(why) }
         }
     }

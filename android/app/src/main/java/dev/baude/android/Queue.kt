@@ -61,6 +61,10 @@ object Queue {
         // (older ones kept while its host wasn't reached and not yet resent: this goes after them, as they do)
         val behind = chat.queued.any { it.offline && it.failed == null }
         val reached = Mesh.conn(chat.hostId)?.state == "up" && !behind
+        if (chat.sender == null && chat.filing && !working) { // (behind the message whose files are going: as its turn ends)
+            chat.queued.add(Queued(text.trim(), files, java.util.UUID.randomUUID().toString()))
+            return
+        }
         if (chat.sender == null && (working || !reached)) {
             val item = Queued(text.trim(), files, java.util.UUID.randomUUID().toString(), offline = !reached)
             chat.queued.add(item)
@@ -429,7 +433,11 @@ fun QueuedRow(chat: Chat, q: Queued) {
             q.failed?.let { Wording.HeldSend.notSent(why = it) } ?: Wording.Hosts.waitsFor(host = Mesh.label(chat.hostId)),
             tint = if (q.failed != null) c.warning else c.dim, modifier = Modifier.alignBy(level.buttons).padding(end = 6.dp).size(14.dp.icon))
         Revealed(shown, Modifier.alignBy(level.buttons)) {
-            TurnButton(Wording.ChatTurns.queuedDelete, { Queue.drop(chat, q) }) {
+            TurnButton(Wording.ChatTurns.queuedDelete, {
+                Queue.drop(chat, q)
+                q.files.forEach { it.big?.stopped = true }
+                BigFiles.gone(q.files)
+            }) {
                 Icon(Adwaita.WindowClose, null, tint = c.dim, modifier = Modifier.size(12.dp.icon))
             }
             if (!q.blank) TurnButton(Wording.ChatTurns.queuedSendNow, { Queue.sendNow(chat, q) }) { UpArrow() }

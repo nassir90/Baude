@@ -4,7 +4,7 @@
 //! comes back, to the box it was written in.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicU8, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -51,10 +51,30 @@ pub(super) struct Parts {
     home: Option<HostItem>,
     /// Its host's name as it was then.
     named: String,
-    /// Its host has its files, and is being given it.
-    files_there: bool,
+    /// Whether its host has its files, and is being given it.
+    files: FilesGoing,
     /// Its being sent, to stop if it's deleted, edited or cancelled first (stop_sending).
     sending: Option<tokio::task::AbortHandle>,
+}
+
+/// Where a message's files are, told between its window and its being sent: still going to its host; all there, and it's
+/// being given to its host itself; or cancelled first. Whichever comes first is what it is, so one cancelled as its
+/// files get there isn't sent as well.
+#[derive(Clone, Default)]
+struct FilesGoing(Arc<AtomicU8>);
+
+impl FilesGoing {
+    const THERE: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    fn going(&self) -> bool {
+        self.0.load(Ordering::Acquire) == 0
+    }
+
+    /// Said to be so. false: it's the other already.
+    fn settle(&self, now: u8) -> bool {
+        self.0.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire).map_or_else(|was| was == now, |_| true)
+    }
 }
 
 /// A message taken back (refused, its chat not started) before its last words were in: put back once they are.
@@ -146,8 +166,7 @@ fn unanswered_line(said: &Unconfirmed, shell: &gpui::WeakEntity<Shell>, cx: &App
 
 /// A message's files, while any of them is still going to its host.
 fn files_going(m: &Message<Parts>) -> Vec<(GivenFile, Progress)> {
-    let files = if m.with.files_there || m.arrived() { Vec::new() } else { apart(&m.with.attachments).1 };
-    files
+    if m.arrived() || !m.with.files.going() { Vec::new() } else { apart(&m.with.attachments).1 }
 }
 
 impl Shell {
@@ -567,6 +586,10 @@ impl Shell {
 
     /// Cancel, under a message its host hasn't confirmed it has: no longer sent, and back in its box.
     pub(super) fn cancel_unanswered(&mut self, id: &str, cx: &mut Context<Self>) {
+        // (its files got there as it was pressed, and it's its host's now)
+        let cancels = self.outbox.get(id).is_some_and(|m| self.unanswered(m).is_some_and(|u| u.cancel.is_some())
+            && (files_going(m).is_empty() || m.with.files.settle(FilesGoing::CANCELLED)));
+        if !cancels { return cx.notify(); }
         let Some(m) = self.stop_sending(id) else { return };
         let to = m.to.clone();
         if let (To::Chat(chat), true) = (&to, m.queued) { self.unqueue(chat.clone(), id.to_owned()); }
@@ -669,7 +692,7 @@ impl Shell {
         let task = self.runtime.spawn(async move {
             let sent = Sent { host: &item.host, id: &uuid, again, needs_once: false };
             let (said, sent) = files_first(&network, &item, sent, said, &files).await.map_err(|e| e.to_string())?;
-            let _ = there.send(());
+            if !there.settle(FilesGoing::THERE) { return std::future::pending().await; }
             let given = Arc::new((item.id.clone(), uuid.clone(), said.clone(), attachments.clone()));
             network.answered(sent, |client, _| {
                 let given = given.clone();
@@ -709,21 +732,18 @@ impl Shell {
 
     /// While a message's files go to its host (none: nothing to do), how much of them is there drawn as it changes; what's
     /// returned, told once all of it is.
-    fn files_going(&mut self, id: &str, any: bool, cx: &mut Context<Self>) -> tokio::sync::oneshot::Sender<()> {
-        let (there, mut all) = tokio::sync::oneshot::channel();
-        if !any { return there; }
-        if let Some(m) = self.outbox.get_mut(id) { m.with.files_there = false; }
-        let id = id.to_owned();
+    fn files_going(&mut self, id: &str, any: bool, cx: &mut Context<Self>) -> FilesGoing {
+        let there = FilesGoing::default();
+        let Some(m) = self.outbox.get_mut(id).filter(|_| any) else { return there };
+        m.with.files = there.clone();
+        let (id, all) = (id.to_owned(), there.clone());
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
-                // (dropped unsaid: refused, or cancelled)
-                let done = !matches!(all.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty));
                 let more = weak.update(cx, |this, cx| {
                     cx.notify();
-                    let Some(m) = this.outbox.get_mut(&id) else { return false };
-                    m.with.files_there = done;
-                    !done
+                    // (given up, or sent anew: that one's told of by its own)
+                    all.going() && this.outbox.get(&id).is_some_and(|m| Arc::ptr_eq(&m.with.files.0, &all.0))
                 });
                 if !more.unwrap_or(false) { break; }
             }
@@ -752,7 +772,7 @@ impl Shell {
         let task = self.runtime.spawn(async move {
             let sent = Sent { host: &item.host, id: &uuid, again, needs_once: true };
             let (text, sent) = files_first(&network, asked.as_ref().unwrap_or(&item), sent, text, &files).await.map_err(|e| e.to_string())?;
-            let _ = there.send(());
+            if !there.settle(FilesGoing::THERE) { return std::future::pending().await; }
             let given = Arc::new((item.id.clone(), uuid.clone(), text, attached));
             network.answered(sent, |client, once| {
                 let given = given.clone();
@@ -904,7 +924,8 @@ impl Shell {
                 _ => continue,
             };
             let seen = chat.as_ref().map(|c| self.draft_seen(c)).unwrap_or_default();
-            drafts.unsent(chat, &m.text, seen);
+            drafts.unsent(chat.clone(), &m.text, seen);
+            drafts.attached.extend(m.with.attachments.iter().map(|h| (chat.clone(), h.attached().into())));
         }
     }
 
@@ -997,67 +1018,71 @@ impl Shell {
             let mut sent = self.as_sent(&m, if matches!(m.to, To::Ask(_)) { SentTo::Ask(to.clone()) } else { SentTo::Chat(to.clone()) });
             // (one not given to it yet: in the chat's queue, sent at once if it's at no turn)
             if m.waiting() { sent.queued = sent.files.is_empty() && matches!(sent.to, SentTo::Chat(_)); }
-            let kept = client_core::unsent::keep(&sent).inspect_err(|e| eprintln!("baude: a message not kept as its window closed: {e}")).ok();
-            leaving.push((sent, apart(&m.with.attachments), m.going() || m.again || !there, kept));
+            leaving.push(Leaving { apart: apart(&m.with.attachments), again: m.going() || m.again || !there, kept: kept(&sent), sent });
         }
-        let network = self.network.clone();
-        self.runtime.spawn(async move {
-            for (sent, (attached, files), again, kept) in leaving {
-                let text = client_core::markdown_box::to_markdown(&sent.text).trim().to_owned();
-                let needs_once = sent.queued || matches!(sent.to, SentTo::Ask(_));
-                let going = Sent { host: &to.host, id: &sent.id, again, needs_once };
-                let chat = sent.chat.as_ref().unwrap_or(&to);
-                let answer = match files_first(&network, chat, going, text, &files).await {
-                    Err(e) => Err(e),
-                    Ok((text, going)) => network.answered(going, |client, once| {
-                        let (to, id, text, attached) = (to.id.clone(), sent.id.clone(), text.clone(), attached.clone());
-                        let (ask, queued) = (matches!(sent.to, SentTo::Ask(_)), sent.queued);
-                        async move {
-                            if ask {
-                                client.inbox_say_as(&to, once.then_some(&id), &text, &attached).await
-                            } else if queued {
-                                client.queue_add(&to, client_core::queue::message_as(id, &text)).await.map(|_| ())
-                            } else {
-                                client.send_chat_as(&to, &id, &text, &attached).await
-                            }
-                        }
-                    }).await,
-                };
-                // (refused: kept, for the app to put back in its box, and say why, as it next starts; its host removed: let go)
-                if (answer.is_ok() || network.removed(&to.host)) && let Some(kept) = kept { kept.let_go(); }
-            }
-        });
+        self.runtime.spawn(leave(self.network.clone(), to, leaving));
     }
 
     /// send_unsent, those for a chat not started yet: started with them.
     fn start_unsent(&self, line: Vec<Message<Parts>>) {
         let Some(host) = self.host_for_new() else { return };
-        let Some(client) = self.network.client(&host) else { return };
+        if self.network.client(&host).is_none() { return; }
         let (cwd, options, named) = (self.new_chat_cwd(&host, self.cwd.clone()), self.new_chat_options(), self.new_host_name(&host));
         let network = self.network.clone();
         self.runtime.spawn(async move {
-            let mut chat = None;
-            for m in line {
-                let text = client_core::markdown_box::to_markdown(&m.text).trim().to_owned();
-                let (attached, files) = apart(&m.with.attachments);
-                if chat.is_none() {
-                    // (its words with the request that starts it: one trip to its host, not two)
-                    let prompt = if attached.is_empty() && files.is_empty() { text.as_str() } else { "" };
-                    let request = client_core::chat::start_request(cwd.as_deref(), &options, prompt, None, None);
-                    let Ok(started) = network.start_session(&host, &named, request).await else { return };
-                    chat = Some(started.id);
-                    if !prompt.is_empty() { continue; }
-                }
-                let Some(chat) = &chat else { return };
-                let (item, sent) = (HostItem { host: host.clone(), id: chat.clone() }, Sent { host: &host, id: &m.id, again: false, needs_once: false });
-                let Ok((text, _)) = files_first(&network, &item, sent, text, &files).await else { return };
-                if attached.is_empty() {
-                    let _ = client.queue_add(chat, client_core::queue::message_as(m.id, &text)).await;
-                } else {
-                    let _ = client.send_chat_as(chat, &m.id, &text, &attached).await;
-                }
-            }
+            // (its words with the request that starts it: one trip to its host, not two)
+            let alone = line.first().filter(|m| m.with.attachments.is_empty()).map(|m| client_core::markdown_box::to_markdown(&m.text).trim().to_owned()).unwrap_or_default();
+            let request = client_core::chat::start_request(cwd.as_deref(), &options, &alone, None, None);
+            let Ok(started) = network.start_session(&host, &named, request).await else { return };
+            let to = HostItem { host, id: started.id };
+            // (the rest kept too, now there's a chat they're for: the app may be gone before their files are there)
+            let leaving = line.into_iter().skip(usize::from(!alone.is_empty())).map(|m| {
+                let files: Vec<client_core::restart::KeptFile> = m.with.attachments.iter().map(|h| h.attached().into()).collect();
+                let sent = Unanswered { id: m.id, to: SentTo::Chat(to.clone()), text: m.text, queued: files.is_empty(), chat: None, files, named: named.clone(), cancelled: false };
+                Leaving { apart: apart(&m.with.attachments), again: false, kept: kept(&sent), sent }
+            }).collect();
+            leave(network, to, leaving).await;
         });
+    }
+}
+
+/// A message left as its window closes: what's kept of it, what goes in it and before it, whether its host may have it.
+struct Leaving {
+    sent: Unanswered,
+    apart: Apart,
+    again: bool,
+    kept: Option<client_core::unsent::Kept>,
+}
+
+fn kept(sent: &Unanswered) -> Option<client_core::unsent::Kept> {
+    client_core::unsent::keep(sent).inspect_err(|e| eprintln!("baude: a message not kept as its window closed: {e}")).ok()
+}
+
+/// Those left for one chat, or one ask, sent in order, each let go of as its host answers.
+async fn leave(network: Network, to: HostItem, leaving: Vec<Leaving>) {
+    for Leaving { sent, apart: (attached, files), again, kept } in leaving {
+        let text = client_core::markdown_box::to_markdown(&sent.text).trim().to_owned();
+        let needs_once = sent.queued || matches!(sent.to, SentTo::Ask(_));
+        let going = Sent { host: &to.host, id: &sent.id, again, needs_once };
+        let chat = sent.chat.as_ref().unwrap_or(&to);
+        let answer = match files_first(&network, chat, going, text, &files).await {
+            Err(e) => Err(e),
+            Ok((text, going)) => network.answered(going, |client, once| {
+                let (to, id, text, attached) = (to.id.clone(), sent.id.clone(), text.clone(), attached.clone());
+                let (ask, queued) = (matches!(sent.to, SentTo::Ask(_)), sent.queued);
+                async move {
+                    if ask {
+                        client.inbox_say_as(&to, once.then_some(&id), &text, &attached).await
+                    } else if queued {
+                        client.queue_add(&to, client_core::queue::message_as(id, &text)).await.map(|_| ())
+                    } else {
+                        client.send_chat_as(&to, &id, &text, &attached).await
+                    }
+                }
+            }).await,
+        };
+        // (refused: kept, for the app to put back in its box, and say why, as it next starts; its host removed: let go)
+        if (answer.is_ok() || network.removed(&to.host)) && let Some(kept) = kept { kept.let_go(); }
     }
 }
 

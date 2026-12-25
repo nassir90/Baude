@@ -451,7 +451,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             // (its subscription out, disabled or exhausted: what's sent waits in its queue, sent once it's back by its
             // host, under the fuel banner, BaudeInternal#424)
             val paused = chat.sender == null && (exhausted(chat) || subscriptionOff(chat))
-            val ready = !chat.busy.value && chat.preparing.value == 0 && !gone && !chat.chrome.missing.value &&
+            val ready = (!chat.busy.value || chat.sender == null && chat.filing) && chat.preparing.value == 0 && !gone && !chat.chrome.missing.value &&
                 reverting?.asked != true
             val sendable = ready || (chat.sender == null && isLocal(text)) ||
                 Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)

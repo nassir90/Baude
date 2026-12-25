@@ -192,6 +192,8 @@ impl Outgoing {
             let (text, answer) = match this.files_first(&shell, &next, &attached, sent).await {
                 Err(why) => (String::new(), Err(why)),
                 Ok(text) => {
+                    // (its host's from here: no longer one that can be cancelled as if it had never been given it)
+                    this.files.update(|f| f.retain(|(id, ..)| *id != next.message.id));
                     let inline: Vec<Attachment> = attached.iter().filter_map(inline).collect();
                     let given = Arc::new((next.message.to.clone(), next.message.id.clone(), text.clone(), inline));
                     // (its files there: it waits for its host if the connection's gone since)

@@ -255,6 +255,12 @@ fn beside(top: &Path, own: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// What Claude Code may have in its own environment that its commands aren't given.
+const SECRET_VARS: [&str; 6] = [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET",
+];
+
 /// Claude Code's settings for a contained agent (--settings: a project's own can't undo them).
 ///
 /// Its sandbox holds the commands it runs; its own file tools go by its permissions, so what it may not read or change
@@ -290,6 +296,8 @@ pub(crate) fn claude_settings(dir: &Path, sandbox: Sandbox, cwd: &str, own: Opti
             "excludedCommands": [],
             "filesystem": {"denyRead": secrets, "denyWrite": no_write},
             "network": {"allowUnixSockets": [], "allowAllUnixSockets": false},
+            // (its own sign-in, and the way to other chats of Claude Code's)
+            "credentials": {"envVars": SECRET_VARS.map(|name| json!({"name": name, "mode": "deny"}))},
         },
         "permissions": {"deny": deny, "blockWritesOutsideWorkingDirectories": true},
     })

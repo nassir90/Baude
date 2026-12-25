@@ -225,19 +225,20 @@ impl Lab {
         out.set_read_timeout(Some(limit)).unwrap();
         let mut lines = BufReader::new(out.try_clone().unwrap());
         let mut say = |msg: &Value| writeln!(out, "{msg}").map_err(|e| e.to_string());
-        let mut answer = || loop {
+        // (its answer, by its number: what else the host says meanwhile isn't)
+        let mut answer = |req: &Value| loop {
             let mut line = String::new();
             if lines.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
                 return Err("the connection closed".to_owned());
             }
             let got: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-            if got["op"] != "ping" {
+            if got["op"] != "ping" && (req.is_null() || got["req"] == *req) {
                 return Ok(got);
             }
         };
         if let Some(member) = member {
             say(&json!({"op": "relay", "to": member, "req": 0}))?;
-            let got = answer()?;
+            let got = answer(&json!(0))?;
             if got["op"] != "relayed" {
                 return Err(got["error"].to_string());
             }
@@ -256,7 +257,7 @@ impl Lab {
                     }
                 }
             });
-            let got = answer();
+            let got = answer(&msg["req"]);
             done.store(true, Ordering::Relaxed);
             got
         })

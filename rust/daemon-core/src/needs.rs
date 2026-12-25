@@ -187,7 +187,7 @@ mod tests {
             json!({"op": "kube", "what": "apply"}),
             json!({"op": "docker", "what": "exec"}),
             json!({"op": "git", "what": "page", "fetch": true}),
-            json!({"op": "restart"}),
+            json!({"op": "restart", "do": "now"}),
         ] {
             assert_eq!(of(request.clone()), Need::Host(Level::HostWrite), "{request}");
         }

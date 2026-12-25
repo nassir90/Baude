@@ -530,7 +530,7 @@ mod tests {
     /// operators looks for it.
     #[test]
     fn drafts_and_whats_read_are_each_operators() {
-        let draft = |text: &str| -> ChatDraft { serde_json::from_value(serde_json::json!({"text": text})).unwrap() };
+        let draft = |text: &str| -> ChatDraft { serde_json::from_value(serde_json::json!({"rev": 1, "text": text})).unwrap() };
         let text = |m: &SessionMeta, who| m.draft_of(who, Some("ada")).map(|d| serde_json::json!(d)["text"].clone());
         let mut meta = SessionMeta::default();
         meta.set_draft(Some("ada"), Some("ada"), draft("mine"));

@@ -148,8 +148,8 @@ and **Read Only**.
 
 - An agent with no sandbox has Host Write on its machine whatever its level says: it can run a shell, and a shell can
   open the host's socket. The app shows that instead of the level.
-- **A contained agent** is started with only the user's settings and Baude's (not the project's, whose hooks and MCP
-  servers run outside the sandbox), an environment cut down to a short list, no way to the host's socket, and the folders
+- **A contained agent** is started with Baude's settings and nobody else's (not the project's or the user's: their hooks
+  and MCP servers run outside the sandbox, and their lists of exceptions would be added to it), an environment cut down to a short list, no way to the host's socket, and the folders
   of keys denied to its commands and its file tools. What it may do is worked out again at every launch, so a level
   taken away holds from then on.
 - **A permission answered** by somebody below Host Write is rebuilt from the prompt itself: they can say yes or no to what

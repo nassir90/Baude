@@ -189,10 +189,11 @@ impl Agent {
         if contained.is_none() && chrome_wanted(env::var("BAUDE_CHROME").ok().as_deref(), || has_flag(&exe, "--chrome")) {
             command.arg("--chrome");
         }
-        // Contained: its sandbox and what it's kept from (policy::claude_settings), said over whatever a project's own
-        // settings say; no MCP servers or hooks of a project's, which run outside it.
+        // Contained: its sandbox and what it's kept from (policy::claude_settings). No settings but those: a list in them
+        // is added to the same list in the user's or a project's, which could let commands out; nor their hooks and MCP
+        // servers, which run outside it.
         if let Some(settings) = &contained {
-            command.args(["--settings", settings, "--setting-sources", "user", "--strict-mcp-config", "--no-chrome"]);
+            command.args(["--settings", settings, "--setting-sources", "", "--strict-mcp-config", "--no-chrome"]);
         }
         // (a copy that only answers: no tools at all)
         if session.meta.asks {
@@ -253,9 +254,9 @@ impl Agent {
             command.env("ENABLE_TOOL_SEARCH", "false");
         }
         if contained.is_some() {
-            // (its commands see its environment: none of the host's keys, nor a way to its tools' socket, and Claude Code
-            // keeps its own sign-in from them)
-            command.env_clear().envs(plain_env(env::vars_os())).env("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1");
+            // (its commands see its environment: none of the host's keys, nor a way to its tools' socket. Claude Code's own
+            // way to clear its commands' environment isn't used: it also puts Plan and Accept Edits back to Manual)
+            command.env_clear().envs(plain_env(env::vars_os()));
         }
         let shell = tools.as_ref().filter(|_| contained.is_none()).map(|t| t.shell_env(&session.environment)).unwrap_or_default();
         command.current_dir(Some(session.meta.cwd.as_str()).unwrap_or(".")).envs(&session.environment).envs(shell);

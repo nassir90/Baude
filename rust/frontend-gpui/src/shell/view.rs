@@ -167,8 +167,7 @@ impl Shell {
     /// to Meta's box while its shell's open here, else to the chat's box, and said in the log.
     fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.drawing_inactive
-            || gpui_kit::WindowExt::has_active_dialog(window, cx)
-            || gpui_kit::WindowExt::has_active_sheet(window, cx)
+            || self.dialog_up(window, cx)
             || !window.is_window_active()
         {
             return;

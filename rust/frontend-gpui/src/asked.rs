@@ -58,6 +58,11 @@ fn looks(answers: &[PromptButton], i: usize) -> Response {
     }
 }
 
+/// Whether the answers fit side by side at the card's foot, each given the same width.
+fn fits(answers: &[PromptButton]) -> bool {
+    answers.iter().all(|a| a.label().chars().count() * answers.len() <= 44)
+}
+
 impl Asked {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let answer = match event.keystroke.key.as_str() {
@@ -79,20 +84,21 @@ impl Asked {
 }
 
 impl Render for Asked {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let button = |i: usize| {
             kit::response(("answer", i), self.answers[i].label().clone(), looks(&self.answers, i))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(i))))
         };
         let (cancel, others): (Vec<_>, Vec<_>) = (0..self.answers.len()).partition(|i| self.answers[*i].is_cancel());
-        // (Cancel, then the others, side by side; more than two of those, a list over it)
-        let (list, foot) = if others.len() > 2 { (others, cancel) } else { (vec![], [cancel, others].concat()) };
+        // (Cancel, then the others, side by side; where they don't fit so, a list over it)
+        let (list, foot) = if !cancel.is_empty() && !fits(&self.answers) { (others, cancel) } else { (vec![], [cancel, others].concat()) };
         let list = (!list.is_empty()).then(|| {
             kit::column().gap(gpui::px(8.)).children(list.into_iter().map(|i| button(i).w_full().flex_none())).into_any_element()
         });
         let foot: Vec<AnyElement> = foot.into_iter().map(|i| button(i).into_any_element()).collect();
-        // (drawn beside the window's Root, not in it: its font and colour said again)
+        // (drawn beside the window's Root, not in it: its font and colour said again, and kept off its shadow)
+        let edge = gpui_kit::window_paddings(window);
         div()
             .id("asked")
             .size_full()
@@ -102,7 +108,11 @@ impl Render for Asked {
             .on_key_down(cx.listener(Self::key))
             .font_family(cx.theme().font_family.clone())
             .text_color(cx.theme().foreground)
-            .child(kit::alert("asked-card", self.heading.clone(), self.body.clone(), list, foot, 420., look))
+            .pt(edge.top)
+            .pr(edge.right)
+            .pb(edge.bottom)
+            .pl(edge.left)
+            .child(div().relative().size_full().child(kit::alert("asked-card", self.heading.clone(), self.body.clone(), list, foot, 420., look)))
     }
 }
 
@@ -166,6 +176,7 @@ mod tests {
         let fill = ["Fill rowan", "Fill hazel", "Fill ash", "Cancel"];
         assert_eq!(answered(cx, &fill, "enter"), Some(0));
         assert_eq!(answered(cx, &fill, "escape"), Some(3));
+        assert!(fits(&clear.map(PromptButton::from)) && !fits(&["Fill rowan@garden.example", "Cancel"].map(PromptButton::from)));
         assert_eq!(heard.get(), 0);
         assert!(cx.update(|window, _| behind.is_focused(window)));
         assert_eq!(answered(cx, &clear, "x"), None);

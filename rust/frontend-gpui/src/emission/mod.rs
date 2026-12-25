@@ -2301,7 +2301,8 @@ fn typed(place: gpui::Div, model: &Rc<Model>, v: &Rc<wry::WebView>) -> gpui::Div
         .on_modifiers_changed(move |ev, _, _| typing::modifiers(&held, model.held.replace(ev.modifiers), ev.modifiers))
 }
 
-pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
+/// Whether a dialog, a sheet or a question is over the window.
+pub fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
     use gpui_kit::WindowExt;
     // (a question or a message gpui draws itself, where the system has none of its own: Linux)
     window.has_active_dialog(cx) || window.has_active_sheet(cx) || window.has_active_prompt()

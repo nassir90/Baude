@@ -138,15 +138,15 @@ fn pane_name(n: u32) -> String {
     format!("Browser pane {n}")
 }
 
-/// Where a pane's profile named by its window's number inside the program goes among them: "Frame 4294967297 · 1", or
-/// "Frame 4294967297 · 1 · 2" (a second Baude's). (Those numbers are all over 32 bits: a person's own "Frame 2 · 1"
+/// Where a pane's profile named by its window's number inside the program goes among them: "Frame 4294967297 · 1", and
+/// after all of those "Frame 4294967297 · 1 · 2" (a second Baude's, open beside the first). (Those numbers are all over 32 bits: a person's own "Frame 2 · 1"
 /// isn't one.)
-fn old_pane(name: &str) -> Option<(u64, u32, u32)> {
+fn old_pane(name: &str) -> Option<(u32, u64, u32)> {
     let mut parts = name.strip_prefix("Frame ")?.split(" · ");
     let window = parts.next()?.parse().ok().filter(|w| *w > u64::from(u32::MAX))?;
     let slot = parts.next()?.parse().ok()?;
     let more = parts.next().map_or(Some(1), |m| m.parse().ok())?;
-    parts.next().is_none().then_some((window, slot, more))
+    parts.next().is_none().then_some((more, window, slot))
 }
 
 /// The panes' profiles named by a window's number given names a person can read, in the same order; each keeps its id,
@@ -171,11 +171,22 @@ fn name_old_panes() {
 /// pane has, in this process or another, so a pane finds the sign-ins it had. None: none can be locked.
 pub fn pane_profile() -> Option<(String, String)> {
     name_old_panes();
-    (1..=64).map(pane_name).find_map(|name| {
-        let id = add_profile(&name);
+    let mut refused = 0;
+    for name in (1..).map(pane_name) {
+        let had = profile_id(&name);
+        let new = had.is_none();
+        let id = had.unwrap_or_else(|| add_profile(&name));
         let taken = HELD.lock().expect("locks").as_ref().is_some_and(|h| h.contains_key(&id));
-        (!taken && lock_profile(&id)).then_some((name, id))
-    })
+        if !taken && lock_profile(&id) {
+            return Some((name, id));
+        }
+        // (one just made: another Baude was that quick, or no lock can be made here at all)
+        refused += u32::from(new);
+        if refused == 3 {
+            break;
+        }
+    }
+    None
 }
 
 pub fn bot_profile_id(bot_id: &str) -> String {
@@ -518,8 +529,8 @@ mod tests {
         if std::env::var_os("BAUDE_TEST_PANES").is_none() {
             return;
         }
-        // (two windows' panes as they were called, out of order, and a person's own profile)
-        let ids: Vec<_> = ["Frame 4294967298 · 1", "Frame 4294967297 · 2", "Frame 2 · 1", "Frame 4294967297 · 1"].map(add_profile).into();
+        // (two panes' as they were called, a second Baude's, out of order, and a person's own profile)
+        let ids: Vec<_> = ["Frame 4294967297 · 1 · 2", "Frame 4294967297 · 2", "Frame 2 · 1", "Frame 4294967297 · 1"].map(add_profile).into();
         let first = pane_profile().unwrap();
         assert_eq!(first, ("Browser pane 1".into(), ids[3].clone()), "the first pane has the sign-ins it had");
         assert_eq!(pane_profile().unwrap(), ("Browser pane 2".into(), ids[1].clone()));

@@ -7,7 +7,7 @@
 # and again with linked-run or sent:PATH in linked's place; each log ends "voice:click-media passed".
 # With voice:click-media:frame, the same in a window of its own. voice:attached, by itself (#737):
 # dictation with a file attached, sent to the scene's own made-up agent.
-# Needs ffmpeg.
+# Needs ffmpeg; on Linux pipewire and wireplumber too, for a sound output of the scene's own, heard by no one.
 # (scenes.sh's own home, never yours: it writes over what's there)
 if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
     echo "media.sh is scenes.sh's SCENE_SETUP, not run by itself" >&2
@@ -43,5 +43,20 @@ xref=$(($(wc -c <"$pdf")))
 # (a document with a picture from the web, served from here: voice:web-picture)
 export BAUDE_SCENE_WEB=$garden/plans
 printf '# Planting notes\n\nSix beds, with the marigolds at the end nearest the path.\n\n![The beds](https://garden.invalid/bed-plan.png)\n\nCarrots get the deeper soil.\n' >"$garden/plans/notes.md"
+# (Linux: no sound output in the sandbox, so nothing would play: one there that plays in real time to nowhere, this
+# machine's own devices left alone)
+if [ "$(uname)" = Linux ]; then
+    mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d" "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
+    printf '%s\n' 'context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink' \
+        'node.name = silent media.class = Audio/Sink audio.position = "FL,FR" object.linger = true } } ]' \
+        >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/silent.conf"
+    printf '%s\n' 'wireplumber.profiles = { main = { hardware.audio = disabled, hardware.bluetooth = disabled,' \
+        'hardware.video-capture = disabled } }' >"$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/silent.conf"
+    for server in pipewire wireplumber; do
+        DBUS_SESSION_BUS_ADDRESS=unix:path=$sandbox/no-bus "$server" >"$sandbox/$server.log" 2>&1 </dev/null &
+        pids+=($!)
+        for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.1; done
+    done
+fi
 # (the linked-run scene reads its pictures by where the app's started)
 cd "$garden"

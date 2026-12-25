@@ -647,19 +647,38 @@ impl Shell {
             },
         };
         let composer = self.composer.clone();
-        self.voice.dictation = baude_voice::Dictation::scene("listening");
-        self.voice.dictation_owner = self.box_key();
-        self.watch_dictation(composer.clone(), window, cx);
+        // (words are typed out as they're heard, at the display's pace: 10 seconds at most)
+        let typed = {
+            let composer = composer.clone();
+            async move |words: &str, cx: &mut gpui::AsyncWindowContext| {
+                for _ in 0..200 {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    if matches!(composer.read_with(cx, |i, _| i.value().as_ref() == words), true) {
+                        break;
+                    }
+                }
+            }
+        };
         cx.spawn_in(window, async move |owner, cx| {
+            // (the chat's box first: dictation begun before it's open is handed over as it opens)
+            for _ in 0..200 {
+                if !matches!(owner.update(cx, |shell, _| shell.box_key().is_none()), Ok(true)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
             // Snapshot windows can be occluded. Draw between input events so
             // dispatch sees the new focus tree even without a display tick.
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
+                shell.voice.dictation = baude_voice::Dictation::scene("listening");
+                shell.voice.dictation_owner = shell.box_key();
+                shell.watch_dictation(composer.clone(), window, cx);
                 composer.update(cx, |input, cx| input.focus(window, cx));
                 shell.open_picture(&media, None, window, cx);
                 shell.voice.dictation.as_mut().unwrap().preview.partial("Still".into());
             });
-            cx.background_executor().timer(Duration::from_millis(500)).await;
+            typed("Still", cx).await;
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert_eq!(composer.read(cx).value().as_ref(), "Still");
@@ -685,7 +704,7 @@ impl Shell {
                 assert!(recording.listening());
                 recording.preview.partial("Still recording".into());
             });
-            cx.background_executor().timer(Duration::from_millis(600)).await;
+            typed("Still recording", cx).await;
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert!(shell.lightbox.is_none());
                 assert!(shell.dictation_focused(window, cx));

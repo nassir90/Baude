@@ -271,7 +271,7 @@ fn check(name: &str) -> Answer {
     };
     let talk = Generate { model: name, prompt: "Say OK.", stream: false, options: GenerateOptions { num_predict: 1 }, keep_alive };
     let embed = Embed { model: name, input: "OK", keep_alive };
-    let mut end = if caps.is_empty() || caps.iter().any(|c| c == "completion") {
+    let mut end = if caps.is_empty() || caps.iter().any(|c| *c == "completion") {
         answered(&format!("{url}/api/generate"), &talk)
     } else {
         Err(NO_TALK.into())

@@ -1506,7 +1506,7 @@ impl Shell {
                                 cx.notify();
                             }
                         }))
-                        .child(super::prefs_kit::drop_list(vec![div().text_size(px(13.)).child(list).into_any_element()], super::prefs_kit::Look::of(cx), 320.)),
+                        .child(frontend_gpui::host_list::dropdown("forward", div().text_size(px(13.)).child(list), super::prefs_kit::Look::of(cx), 320.)),
                 ),
             )
             .with_priority(2)

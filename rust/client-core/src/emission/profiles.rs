@@ -208,9 +208,7 @@ pub fn held() -> Vec<String> {
 
 /// The file, locked for as long as it's open; None: it's locked already, or can't be made.
 fn locked(path: &Path) -> Option<fs::File> {
-    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
-    file.try_lock().ok()?;
-    Some(file)
+    baude_pipe::lock(path).ok().flatten()
 }
 
 /// The home socket (what a host asks to show a Bot's browser in Baude), served by one live Baude of those it could be

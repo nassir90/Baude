@@ -62,22 +62,33 @@ impl Asked {
     }
 
     fn send<T: Serialize>(&mut self, reply: &T, urgent: bool) {
-        if let Some(mut stream) = self.stream.take() {
+        if let Some(stream) = self.stream.take() {
             let Ok(mut bytes) = serde_json::to_vec(reply) else {
                 return;
             };
             bytes.push(b'\n');
-            let sent = if urgent { stream.try_write(&bytes).unwrap_or(0) } else { 0 };
-            if sent == bytes.len() { return; }
-            runtime().spawn(async move {
-                use tokio::io::AsyncWriteExt;
-                let _ = tokio::time::timeout(Duration::from_secs(30), async {
-                    let _ = stream.write_all(&bytes[sent..]).await;
-                    let _ = stream.shutdown().await;
-                })
-                .await;
-            });
+            Self::write(stream, bytes, urgent);
         }
+    }
+
+    /// Answered with a line that isn't JSON (Record's "ok <pid>").
+    pub fn answer_line(mut self, line: &str) {
+        if let Some(stream) = self.stream.take() {
+            Self::write(stream, format!("{line}\n").into_bytes(), false);
+        }
+    }
+
+    fn write(mut stream: ServerStream, bytes: Vec<u8>, urgent: bool) {
+        let sent = if urgent { stream.try_write(&bytes).unwrap_or(0) } else { 0 };
+        if sent == bytes.len() { return; }
+        runtime().spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                let _ = stream.write_all(&bytes[sent..]).await;
+                let _ = stream.shutdown().await;
+            })
+            .await;
+        });
     }
 
     pub fn fail(self, why: impl Into<String>) {
@@ -127,8 +138,8 @@ impl Drop for Server {
     }
 }
 
-/// The longest request read (a page's cookies, a file's text): past it, the request's dropped.
-const MOST: u64 = 1 << 22;
+/// The longest request read (a page's cookies, a file's text, a notebook's pages): past it, the request's dropped.
+const MOST: u64 = 1 << 24;
 
 impl Server {
     pub fn path(&self) -> &Path {

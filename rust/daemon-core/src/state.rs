@@ -46,6 +46,12 @@ pub(crate) fn xdg(variable: &str, fallback: &str) -> PathBuf {
     home().join(fallback)
 }
 
+/// Where Baude's apps keep what's theirs (client_core::folders::data): on Windows too, where the daemon's own files are
+/// elsewhere (xdg).
+pub(crate) fn apps_data() -> PathBuf {
+    env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map_or_else(|| home().join(".local/share"), PathBuf::from)
+}
+
 #[cfg(unix)]
 pub(crate) fn uid() -> u32 {
     // getuid takes no arguments and has no failure mode.

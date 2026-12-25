@@ -7,12 +7,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-};
-#[cfg(unix)]
-use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use std::collections::BTreeMap;
@@ -61,24 +56,38 @@ impl Notes {
     }
 }
 
-fn own_data_dir(app: &str) -> PathBuf {
-    if cfg!(target_os = "macos") {
-        crate::state::home()
-            .join("Library/Application Support")
-            .join(app)
-    } else {
-        crate::state::xdg("XDG_DATA_HOME", ".local/share").join(app.to_lowercase())
-    }
-}
-
+/// Record's own folder (client_core::record::data_dir).
 fn records_dir() -> PathBuf {
-    std::env::var_os("RECORD_DATA").map_or_else(|| own_data_dir("Record"), PathBuf::from)
+    if let Some(dir) = std::env::var_os("RECORD_DATA").filter(|v| !v.is_empty()) {
+        return dir.into();
+    }
+    if cfg!(target_os = "macos") {
+        crate::state::home().join("Library/Application Support/Record")
+    } else {
+        crate::state::apps_data().join("record")
+    }
 }
 
 fn data_dir() -> PathBuf {
     let d = records_dir();
     let _ = fs::create_dir_all(&d);
+    #[cfg(windows)]
+    from_before(&crate::state::xdg("XDG_DATA_HOME", ".local/share").join("record"), &d);
     d
+}
+
+/// What the host kept in a folder of its own on Windows, where Record never looked, put in Record's: each file there's
+/// none of yet.
+#[cfg(any(windows, test))]
+fn from_before(was: &Path, folder: &Path) {
+    for name in ["records.json", "edits.json"] {
+        let (from, to) = (was.join(name), folder.join(name));
+        if was != folder && from.exists() && !to.exists()
+            && let Err(e) = fs::rename(&from, &to)
+        {
+            eprintln!("notes: {}: {e}", from.display());
+        }
+    }
 }
 
 fn records_path() -> PathBuf {
@@ -242,28 +251,23 @@ fn had(have: &BTreeMap<String, String>, book: &wire::Notebook) -> bool {
 type Moved = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The changes handed to the Record running here: Some(whether it took them), None if none's running.
-#[cfg(unix)]
 fn hand_over(changes: &[Change]) -> Option<bool> {
     #[derive(Serialize)]
     struct Handed<'a> {
         notes: &'a [Change],
     }
-    let mut c = UnixStream::connect(data_dir().join("record.sock")).ok()?;
-    let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = serde_json::to_vec(&Handed { notes: changes }).ok()?;
     line.push(b'\n');
-    c.write_all(&line).ok()?;
-    let mut said = [0u8; 64];
-    let n = c.read(&mut said).ok()?;
-    Some(str::trim(&String::from_utf8_lossy(&said[..n])) == "notes")
+    let socket = baude_pipe::record_socket(&data_dir());
+    match baude_pipe::ask_line(&socket, &line, Duration::from_secs(5)) {
+        Ok(said) => Some(said.trim_ascii() == b"notes"),
+        // (there's one, that didn't answer: it has its own copy of them, which it'd write over the file)
+        Err(_) => baude_pipe::answers(&socket).then_some(false),
+    }
 }
 
-#[cfg(not(unix))]
-fn hand_over(_changes: &[Change]) -> Option<bool> {
-    // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
-    None
-}
+/// How long a Record that's starting is waited for, to hand it changes.
+const STARTING: Duration = Duration::from_secs(5);
 
 /// records.json copied to backups/records-<time>.json first, as Record's Store does.
 fn backup(path: &Path) {
@@ -329,13 +333,24 @@ fn write_changes(changes: &[Change]) -> Result<(Vec<String>, Option<&'static str
     if changes.is_empty() {
         return Ok((Vec::new(), None));
     }
-    if let Some(took) = hand_over(changes) {
-        return if took {
-            Ok((changes.iter().map(|c| c.id.clone()).collect(), Some("record")))
-        } else {
-            Err(say("host_errors.changes_not_taken", &[]))
-        };
-    }
+    let end = Instant::now() + STARTING;
+    // (Record's own place held while the file's written: one that starts reads it after)
+    let _place = loop {
+        if let Some(took) = hand_over(changes) {
+            return if took {
+                Ok((changes.iter().map(|c| c.id.clone()).collect(), Some("record")))
+            } else {
+                Err(say("host_errors.changes_not_taken", &[]))
+            };
+        }
+        match baude_pipe::record_place(&data_dir()) {
+            Ok(None) if Instant::now() >= end => return Err(say("host_errors.changes_not_taken", &[])),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(place) => break place,
+            // (its folder can't be written to: so says the write)
+            Err(_) => break None,
+        }
+    };
     let path = records_path();
     let mut saved = read()?;
     let before = saved.records.clone();
@@ -687,6 +702,22 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
 #[cfg(test)]
 mod hosted_tests {
     use super::*;
+
+    #[test]
+    fn what_was_kept_elsewhere_comes_to_records_folder_and_nothing_there_is_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let (was, folder) = (temp.path().join("was"), temp.path().join("record"));
+        for dir in [&was, &folder] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("records.json"), dir.file_name().unwrap().as_encoded_bytes()).unwrap();
+        }
+        fs::write(was.join("edits.json"), "edits").unwrap();
+        from_before(&was, &folder);
+        assert_eq!(fs::read_to_string(folder.join("records.json")).unwrap(), "record");
+        assert_eq!(fs::read_to_string(was.join("records.json")).unwrap(), "was");
+        assert_eq!(fs::read_to_string(folder.join("edits.json")).unwrap(), "edits");
+        assert!(!was.join("edits.json").exists());
+    }
 
     #[test]
     fn stale_document_edits_merge_or_leave_the_whole_notebook_unchanged() {

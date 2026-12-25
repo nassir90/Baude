@@ -120,8 +120,13 @@ fn main() -> ExitCode {
         eprintln!("--snapshot: Record is open here: close it first, or give this run a home of its own.");
         return ExitCode::FAILURE;
     }
-    if client_core::record_launch::hand_over(open).is_some() {
-        return ExitCode::SUCCESS;
+    match client_core::record_launch::place_or_hand_over(open, std::time::Duration::from_secs(15)) {
+        client_core::record_launch::Start::Here => {}
+        client_core::record_launch::Start::Handed => return ExitCode::SUCCESS,
+        client_core::record_launch::Start::NoAnswer => {
+            eprintln!("Another Record is running here and didn't answer: close it first.");
+            return ExitCode::FAILURE;
+        }
     }
     // (GPUI is the one frontend; --frontend gpui still taken, as launchers that name it pass it)
     let frontend = launch.frontend.clone().unwrap_or_else(|| "gpui".into());

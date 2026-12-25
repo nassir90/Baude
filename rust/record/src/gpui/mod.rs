@@ -377,6 +377,8 @@ pub struct Record {
     pending_writer: pending::Writer,
     reviewed_draft: Option<(String, String, String, Option<String>)>,
     flushed: bool,
+    /// record.sock, as long as this is the Record running here.
+    listener: Option<client_core::lines::Server>,
     /// The writes come back: (host, notebook, what it now is there, taken), taken in by writes_back.
     wake_writer: tokio::sync::mpsc::UnboundedSender<()>,
     wrote_tx: std::sync::mpsc::Sender<hosted::Progress>,
@@ -599,6 +601,7 @@ impl Record {
             pending_writer,
             reviewed_draft: None,
             flushed: false,
+            listener: None,
             wake_writer,
             wrote_tx,
             wrote_rx,
@@ -941,25 +944,7 @@ impl Record {
             me.come_back(kept, window, cx);
         }
         me.remember_reading(cx);
-        // (the Record running here: later starts' requests, other hosts' changes: record.sock, client-core listen)
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        match client_core::record::listen::listen(tx) {
-            Ok(listener) => {
-                cx.spawn_in(window, async move |this, cx| {
-                    let _listener = listener; // (the socket kept as long as requests are taken)
-                    while let Some(req) = rx.recv().await {
-                        if this
-                            .update_in(cx, |this, window, cx| this.asked(req, window, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-            }
-            Err(e) => eprintln!("record: record.sock: {e}"),
-        }
+        me.listen(window, cx);
         // (RECORD_ACT: one of the window's actions (the gtk-rs window's names) done a moment after it's up, for the
         // screenshot drivers)
         if let Ok(act) = std::env::var("RECORD_ACT") {
@@ -1001,6 +986,7 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
+                    "restart" => this.restart_onto(None, window, cx),
                     // (as ☰ → Restart Daemon asks it, its toast up; the host reached and its terminal open first)
                     "restart-daemon" => {
                         cx.spawn_in(window, async move |this, cx| {
@@ -1523,6 +1509,21 @@ impl Record {
             self.open_first = true;
             self.read_host(cx);
         }
+    }
+
+    /// The Record running here, from now on: later starts' requests and other hosts' changes taken (record.sock,
+    /// client-core listen).
+    fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        self.listener = client_core::record::listen::listen(tx).inspect_err(|e| eprintln!("record: record.sock: {e}")).ok();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(req) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.asked(req, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// A request on record.sock: what a later start was for, or another host's changes taken in.
@@ -2629,12 +2630,25 @@ impl Record {
         if let Some(version) = client_core::app_update::running_build().restart_version() {
             command.env(crate::PREVIOUS_BUILD, version);
         }
+        // (done once)
+        command.env_remove("RECORD_ACT");
         if let Err(e) = self.flush_saves() {
             return self.toast(e.to_string(), window, cx);
         }
         // (one that couldn't be kept isn't lost for it: no restart then)
         let error = match client_core::restart::keep(&self.kept_window(window, cx)) {
-            Ok(()) => client_core::restart::exec_command(&mut command),
+            Ok(()) => {
+                // (on Windows this one waits while the next comes up, which is to be the Record here, not to hand what
+                // it's for to this)
+                self.listener = None;
+                client_core::record::listen::leave_place();
+                let error = client_core::restart::exec_command(&mut command);
+                if let Err(e) = client_core::record::listen::take_place() {
+                    eprintln!("record: record.lock: {e}");
+                }
+                self.listen(window, cx);
+                error
+            }
             Err(error) => error,
         };
         client_core::restart::forget();

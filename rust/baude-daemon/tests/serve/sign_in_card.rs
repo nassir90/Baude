@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 const SAID: &str = "Failed to authenticate: this login reached its time limit and cannot be renewed.";
 
 /// An account of its own beside the CLI's sign-in: its id.
-fn another(lab: &Lab) -> String {
+pub(super) fn another(lab: &Lab) -> String {
     let token = "sk-ant-oat01-made-up";
     let done = lab.head().ask(json!({"op":"accounts","what":"add","provider":"claude","name":"Work","token":token}));
     let made = done["accounts"].as_array().unwrap_or_else(|| panic!("{done}")).iter().find(|a| a["name"] == "Work");
     made.unwrap_or_else(|| panic!("{done}"))["id"].as_str().unwrap().to_owned()
 }
 
-fn put_on(lab: &Lab, sid: &str, account: &str) {
+pub(super) fn put_on(lab: &Lab, sid: &str, account: &str) {
     let done = lab.head().ask(json!({"op":"accounts","what":"use","session":sid,"provider":"claude","id":account}));
     assert!(done["error"].is_null(), "{done}");
 }

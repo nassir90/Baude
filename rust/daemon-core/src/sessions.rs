@@ -715,9 +715,13 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     } else {
         requested
     };
-    let profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
+    let mut profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
         ["claude", "codex", "antigravity"].into_iter().map(|p| (p.to_owned(), String::new())).collect()
     });
+    if let Some(next) = parent.and_then(|p| p.meta.account_next.clone()) {
+        // (picked for the chat that starts it, in the turn that does)
+        profiles.insert(next.program, next.id);
+    }
     let number = |n: &Option<serde_json::Number>| n.as_ref().and_then(serde_json::Number::as_f64);
     let mut meta = SessionMeta {
         id: sid.clone(),

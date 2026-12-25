@@ -1943,7 +1943,7 @@ fn picked_at_turn(server: &mut Server, sid: &str, program: &str, profile: &str) 
         let _ = s.save(&dir);
     }
     tell_login(server, sid);
-    server.dirty = true;
+    account_kept(server, program, profile);
 }
 
 /// The transcript claude itself keeps for a chat, which goes with it to another account.
@@ -1995,7 +1995,6 @@ pub(crate) fn settle(server: &mut Server, session: &mut crate::state::Session) {
     }
     let _ = session.save(&dir);
     tell(server, session);
-    account_kept(server, program, &session.meta.profiles.get(program).cloned().unwrap_or_default());
 }
 
 /// A chat's own record carried from the account it ran under to the one it goes on under:

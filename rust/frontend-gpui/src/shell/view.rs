@@ -1354,6 +1354,17 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let icon_button = |id: &'static str| Button::new(id).custom(clear.clone()).size(px(size));
         let label_button =
             |id: &'static str| Button::new(id).custom(clear.clone()).h(px(size)).px(px(10.)).flex_shrink(1.).min_w_0();
+        // (too narrow for all of it: the model by its mark alone, "Low" for "Low effort", and the title only what's left.
+        // Reckoned from the words, not from what's drawn: that would change it back)
+        let long = |text: &str| text.chars().count() as f32 * metrics.body * 0.55;
+        let effort_name = effort.as_deref().map(chat::effort_label).unwrap_or_else(|| say("meta_settings.effort", &[]));
+        let pickers = [provider.as_ref().map(|p| p.face()), account.as_ref().and_then(|p| p.choices.get(p.picked)).map(|c| c.label.clone()),
+            Some(model_name.clone()), Some(effort_name.clone()), Some(mode_label.clone())];
+        let wanted = pickers.iter().flatten().map(|words| long(words) + 46.).sum::<f32>() + 5. * 38. + long(&title).min(140.);
+        let room = self.header_width.get() - self.header_left.get();
+        let tight = room > 0. && room < wanted;
+        let effort_name = if tight { effort_name.trim_end_matches(" effort").to_owned() } else { effort_name };
+        let label_button = |id: &'static str| label_button(id).when(tight, |b| b.px(px(6.)));
         // (a picker's place: it gives way in a narrow bar, its words cut, never past its icons)
         let gives = |least: f32, el: gpui::Stateful<Div>, menu: Option<AnyElement>| {
             hang(el.flex_shrink(1.).min_w_0().w_full(), menu).flex_shrink(1.).min_w(px(least))
@@ -1471,7 +1482,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             ));
         let right = row()
             .min_w_0()
-            .gap(px(4.))
+            .gap(px(if tight { 2. } else { 4. }))
             .pr(px(4.))
             .when_some(provider, |el, picker| {
                 let enabled = picker.choices.len() > 1;
@@ -1529,7 +1540,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 )))
             })
             .child(gives(
-                64.,
+                if tight { 50. } else { 64. },
                 wear(
                     "model",
                     &model_look,
@@ -1544,7 +1555,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .when(!model_name.is_empty(), |el| {
                                     el.child(svg().path(model_icon).size(px(16.)).flex_shrink_0().text_color(ink_of(&model_look)))
                                 })
-                                .child(words(model_name))
+                                .when(!tight, |el| el.child(words(model_name)))
                                 .child(tinted(
                                     "adwaita/pan-down-symbolic.svg",
                                     ink_of(&model_look),
@@ -1571,10 +1582,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     dropdown(
                         "effort-button",
                         &effort_look,
-                        effort
-                            .as_deref()
-                            .map(chat::effort_label)
-                            .unwrap_or_else(|| say("meta_settings.effort", &[])),
+                        effort_name,
                         has_efforts,
                     )
                     .tooltip(say("chat_header.effort_tip", &[]))
@@ -1658,7 +1666,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(
+                                // (no room for a word of it: none, not a lone "…")
+                                .children((self.header_width.get() - title_left - title_right >= 40.).then(||
                                     div()
                                         .min_w_0()
                                         .truncate()
@@ -1666,8 +1675,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                         .when_some(title_font, |el, font| {
                                             el.font_family(font).text_size(px(metrics.body * 1.5))
                                         })
-                                        .child(title),
-                                ),
+                                        .child(title)
+                                )),
                         )
                         // (a sidebar the window's whole height (the skin's): the start drawn at its top, the bar's own
                         // start empty)
@@ -1678,7 +1687,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             measured(left, self.header_left.clone())
                         })
                         // (room kept for the title: the pickers after it give way first)
-                        .child(div().flex_shrink(1.).w(px(title_room)).min_w(px(title_room.min(56.))))
+                        .child(div().flex_shrink(if tight { 50. } else { 1. }).w(px(title_room)).min_w_0())
                         .child(measured(right, self.header_right.clone()).min_w_0().flex_shrink(1.)),
                 ),
         )
@@ -1751,7 +1760,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let own = words.color.filter(|c| !dressed && !(group.current && plain() == Some(*c))).map(hsla).map(|c| {
             if slab.is_some() { c } else { Hsla { a: c.a, ..frontend_gpui::theme::seen_on(c, theme.sidebar, theme.foreground) } }
         });
-        let folder_ink = folder_ink.or(own);
+        let folder_ink = folder_ink.or(own.filter(|_| slab.is_some()));
         let (colour, opacity) = if let Some(own) = own {
             (own, 1.)
         } else if group.current {

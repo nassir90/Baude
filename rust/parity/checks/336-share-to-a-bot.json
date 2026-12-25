@@ -1,0 +1,12 @@
+{
+  "id": "336-share-to-a-bot",
+  "rows": [
+    "P336-1",
+    "P336-3"
+  ],
+  "feature": "A Bot is a contact in the phone's share sheet, and what's shared to it waits in its chat to be sent",
+  "check": "Given two Bots on a reached host, when another app shares a picture, then the system's share sheet has both Bots by name beside Baude itself, each with its picture or its initials. When one is picked, then its chat opens with the picture attached and nothing sent. Given words already in that chat's box, when a link is shared to it, then the box has those words, then the link on a line of its own, and nothing's sent till Send. When several files are shared at once, then all are attached. When the Bot is deleted or archived, then it's gone from the share sheet.",
+  "gtk": "",
+  "gpui": "",
+  "android": "Share.kt Shares.publish, from, put; res/xml/shortcuts.xml"
+}

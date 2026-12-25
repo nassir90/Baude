@@ -1,0 +1,11 @@
+{
+  "id": "365-browser-fits-the-phone",
+  "rows": [
+    "P365-1"
+  ],
+  "feature": "A Bot's browser is laid out at the phone's picture each time the phone watches it",
+  "check": "Given a Bot's browser running out of sight on its host, when its chat's Browser page is opened on the phone, then the page's innerWidth and innerHeight are the picture's size in dp and there are no bars beside it. When another page is shown and Browser is opened again, or the link drops and comes back, then it's fitted again. When Read-only is turned on, then the Bot's own size is back. Asked for 200 by 600, the page is 200 by 600.",
+  "gtk": "",
+  "gpui": "emission::Emission::resize; client_core::emission::control resize",
+  "android": "BrowserPage.kt"
+}

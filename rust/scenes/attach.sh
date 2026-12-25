@@ -8,7 +8,8 @@
 #
 #   rust/scenes/attach.sh FILE [HOST] [RATE]     HOST: Desk (the far one) or Studio; SHOTS=DIR: the window drawn there at
 #   each step; DARK=1; CUT=SECONDS: the link goes quiet that long after 3 s; STATE=DIR: Desk's state kept there (a small
-#   disk's folder, say); CANCEL=1: Cancel pressed under it on its way, and it sent again; KEEP=DIR: the logs copied there; OLD=1: Desk answers as a host that takes no files does
+#   disk's folder, say); CANCEL=1: Cancel pressed under it on its way, and it sent again; KEEP=DIR: the logs copied there; OLD=1: Desk
+#   answers as a host that takes no files does; BOT=1: the chat's a Bot's
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
 # runtime-shaders), and python3. Make a file with ffmpeg; never one of a person's.
@@ -57,7 +58,7 @@ serve desk Desk false >"$box/desk.log" 2>&1 </dev/null & desk=$!; pids+=("$desk"
 serve studio Studio "$box/ssh" >"$box/studio.log" 2>&1 </dev/null & studio=$!; pids+=("$studio")
 for h in desk studio; do
     for _ in $(seq 100); do [ -S "$box/$h/run/host.sock" ] && break; sleep 0.1; done
-    echo '{"folders": {"f": ""}, "chats": [{"key": "tea", "folder": "f", "title": "Room plan", "prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/$h.json"
+    echo '{"folders": {"f": ""}, "chats": [{"key": "tea", "folder": "f", "title": "Room plan", '"${BOT:+\"bot\": \"Juniper\", }"'"prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/$h.json"
     (as "$h" "$target/seed-scenes" "$box/$h/run/host.sock" "$box/$h.json") >/dev/null 2>"$box/seed.log" || cat "$box/seed.log"
 done
 args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "attach:$to:$file")

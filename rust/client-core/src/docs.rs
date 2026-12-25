@@ -781,7 +781,7 @@ impl DocsView {
         self.copy_of.is_some()
     }
 
-    /// A copy: greyed and not to be written in, and the line saying so.
+    /// A copy: not to be written in, and the line saying so.
     fn read_only(&mut self) {
         let Some(host) = &self.copy_of else { return };
         self.offline = Some((say("bot_memory.shared_copy", &[("host", host.as_str().into())]), None));

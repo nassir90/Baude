@@ -1204,7 +1204,8 @@ impl Render for DocsPane {
                     .when_some(why, |el, why| el.tooltip(move |w, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(w, cx))),
             );
         }
-        let sensitive = self.core.sensitive;
+        // (a copy isn't faded, though it's only read: it may be all there is for days)
+        let faded = !self.core.sensitive && !self.core.is_copy();
         if let Some(status) = self.core.status.clone() {
             inside = inside.child(
                 column()
@@ -1236,7 +1237,7 @@ impl Render for DocsPane {
                     .min_h_0()
                     .min_w_0()
                     .flex()
-                    .when(!sensitive, |el| el.opacity(0.5))
+                    .when(faded, |el| el.opacity(0.5))
                     .child(page),
             );
         }

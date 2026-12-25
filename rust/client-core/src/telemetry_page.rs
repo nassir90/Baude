@@ -45,7 +45,7 @@ pub const SPARK_H: i32 = 26;
 pub const LOGO_PX: i32 = 16;
 pub const PROFILED: [&str; 3] = ["host", "baude", "record"];
 /// The page's groups, in order.
-pub const GROUPS: [&str; 14] = [
+pub const GROUPS: [&str; 15] = [
     "error",
     "tokens",
     "models",
@@ -57,6 +57,7 @@ pub const GROUPS: [&str; 14] = [
     "used",
     "slowest",
     "errors",
+    "freezes",
     "links",
     "profiling",
     "lines",
@@ -1209,6 +1210,16 @@ impl Telemetry {
         self.group("local", title, rows);
     }
 
+    /// The times Baude's window stood still on this machine (freezes), the newest first: for that machine's page.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn took_freezes(&mut self, freezes: &[crate::freezes::Freeze]) {
+        let mut rows: Vec<Row> = freezes.iter().take(ERRORS_SHOWN).map(freeze_row).collect();
+        if rows.is_empty() {
+            rows.push(dim(say("telemetry.no_freezes", &[])));
+        }
+        self.group("freezes", Some(say("telemetry.freezes", &[])), rows);
+    }
+
     fn took_errors(&mut self, reply: &TelemetryReadReply) {
         let title = Some(say("telemetry.errors", &[]));
         let errors = reply.errors.as_deref().unwrap_or(&[]);
@@ -1668,6 +1679,49 @@ fn count_row(c: &TelemetryCount, slow: bool) -> Row {
         *t = Some(tip);
         *fit = true;
     })
+}
+
+/// A freeze: how long it was and in what of Baude's, opening to how it spent that and the functions it was in.
+#[cfg(not(target_arch = "wasm32"))]
+fn freeze_row(f: &crate::freezes::Freeze) -> Row {
+    let percent = |share: f64| format!("{:.0}", share * 100.);
+    let mut children = vec![plain(
+        say("telemetry.freeze_time", &[]),
+        vec![say(
+            "telemetry.freeze_shares",
+            &[("worked", percent(f.worked).into()), ("waited", percent(f.waited).into()), ("held", percent((1. - f.worked - f.waited).max(0.)).into())],
+        )],
+    )];
+    if !f.ended {
+        children.push(plain(say("telemetry.freeze_quit", &[]), vec![]));
+    }
+    if let Some(build) = &f.build {
+        children.push(plain(say("telemetry.error_version", &[]), vec![build.clone()]));
+    }
+    // (each place: Baude's own function it was in, and under it all it was in there, the innermost first)
+    for p in &f.places {
+        let mut row = with(
+            plain(p.function().unwrap_or_default(), vec![say("subscriptions.usage_percent", &[("percent", percent(p.share).into())])]),
+            |mono, _, tip, _| {
+                *mono = true;
+                *tip = Some(p.functions.join("\n"));
+            },
+        );
+        if let Row::Plain { subtitle, .. } = &mut row {
+            *subtitle = Some(p.functions.join(" ← "));
+        }
+        children.push(row);
+    }
+    Row::Expander {
+        key: format!("freeze:{}", f.at),
+        title: say("telemetry.frozen_for", &[("seconds", format!("{:.1}", f.seconds).into())]),
+        subtitle: f.places.first().and_then(|p| p.function()).map(str::to_owned),
+        logo: Some(logo("baude")),
+        suffix: vec![when::time_ago(f.at)],
+        tip: None,
+        children,
+        expanded: false,
+    }
 }
 
 fn error_lines(e: &TelemetryError) -> Vec<Row> {

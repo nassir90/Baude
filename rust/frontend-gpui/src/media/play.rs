@@ -243,16 +243,40 @@ impl Playing {
             }
             State::Idle => self.open(cx),
             // (one that couldn't be opened: tried again, its file may be whole now)
-            State::Failed(_) => self.open(cx),
+            State::Failed(_) => {
+                if !self.go_on(cx) {
+                    self.open(cx);
+                }
+            }
             State::Opening => {}
         }
         cx.notify();
+    }
+
+    /// One whose host was lost gone on with, what's here of it kept: whether it is (no, if it's to be opened anew).
+    fn go_on(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(stream) = self.stream.as_ref().filter(|s| s.failure().is_none()) else { return false };
+        let Some(mut p) = self.was.take_if(|p| p.failed().is_none()) else { return false };
+        stream.again();
+        let left = std::mem::take(&mut self.left);
+        if left != p.at() {
+            p.seek(left);
+        }
+        p.play();
+        self.state = State::Open(p);
+        self.since = None;
+        self.follow(cx);
+        true
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
         enum Opened {
             Sound(sound::Opened),
             Video(video::Opened),
+        }
+        // (one lost before, if it can't be gone on with)
+        if let Some(stream) = self.stream.take() {
+            stream.close();
         }
         self.state = State::Opening;
         self.since = Some(Instant::now());
@@ -350,8 +374,25 @@ impl Playing {
     fn give_up(&mut self) -> bool {
         let long = self.since.is_some_and(|s| s.elapsed() > LONG);
         let Some(why) = self.stream.as_ref().filter(|_| long).and_then(|s| s.failure().or_else(|| s.lost())) else { return false };
-        self.fail(&why, Some(why.clone()));
+        if let State::Open(_) = self.state && self.stream.as_ref().is_some_and(|s| s.failure().is_none()) {
+            self.lose(&why);
+        } else {
+            self.fail(&why, Some(why.clone()));
+        }
         true
+    }
+
+    /// Stopped where it is as its host's lost: what plays it and what's here of it kept, to go on with (go_on).
+    fn lose(&mut self, why: &str) {
+        eprintln!("a linked file stopped: {why}");
+        (self.left, self.told) = (self.at(), self.length());
+        self.on = false;
+        self.since = None;
+        self.turn += 1;
+        if let State::Open(mut p) = std::mem::replace(&mut self.state, State::Failed(Some(why.to_owned()))) {
+            p.pause();
+            self.was = Some(p);
+        }
     }
 
     /// said: why, if it's not that it can't be played (or its host's file stopped coming).

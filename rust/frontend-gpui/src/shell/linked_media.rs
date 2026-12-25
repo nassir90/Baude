@@ -389,7 +389,7 @@ impl Shell {
         };
         let name = self.host_label(&host);
         let (network, path) = (self.network.clone(), file.path.clone());
-        let source = OnHost { client: move || network.client(&host), session, path: path.clone() };
+        let source = OnHost { client: move || network.wanted(&host), session, path: path.clone() };
         let opened = self.runtime.spawn(async move { Stream::open(source, &path, &name).await });
         let file = file.clone();
         cx.spawn(async move |weak, cx| match opened.await.map_err(|e| e.to_string())? {

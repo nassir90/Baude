@@ -2,7 +2,7 @@
 //! it reads fetched as they're needed (read_file's ranges), those after them fetched ahead of it (AHEAD), what's far
 //! behind let go of (MOST held at a time). A part a reader waits for goes before any fetched ahead, so moving about in
 //! it, or an MP4's index at its end, costs that part and not all before it. While its host's away the parts are asked
-//! for again and again, its readers waiting: when that's gone on too long is for what plays it to say (lost, close).
+//! for again and again, its host tried meanwhile, its readers waiting: when that's gone on too long is for what plays it to say (lost, close).
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -30,6 +30,8 @@ const MOST: u64 = 64 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(30);
 /// A part's asked for again this long after its host couldn't be reached.
 const AGAIN: Duration = Duration::from_millis(500);
+/// And this long after, once it's been taken for lost and nobody's asked for it since (Stream::again).
+const LATER: Duration = Duration::from_secs(5);
 
 /// Part of a file, and how big all of it is.
 pub struct Part {
@@ -110,6 +112,8 @@ struct Shared {
     came: Condvar,
     /// A reader waits, or has moved on.
     wanted: Notify,
+    /// It's asked for once more (Stream::again).
+    again: Notify,
 }
 
 impl Shared {
@@ -206,9 +210,14 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// source's file (path) opened: its first part fetched. host: its host's name, as it's said. On a tokio runtime.
+    /// source's file (path) opened: its first part fetched, a host that's away waited for (PATIENCE). host: its host's
+    /// name, as it's said. On a tokio runtime.
     pub async fn open(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        let first = source.part(0, PART).await?;
+        Self::open_within(PATIENCE, source, path, host).await
+    }
+
+    async fn open_within(patience: Duration, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+        let first = tokio::time::timeout(patience, come(&source, 0, || tokio::time::sleep(AGAIN))).await.unwrap_or(Err(Trouble::Away))?;
         let mut state = State {
             size: first.size,
             parts: BTreeMap::new(),
@@ -224,7 +233,7 @@ impl Stream {
             return Err(Trouble::Whole);
         }
         state.keep(0, first.bytes);
-        let shared = Arc::new(Shared { host: host.to_owned(), state: Mutex::new(state), came: Condvar::new(), wanted: Notify::new() });
+        let shared = Arc::new(Shared { host: host.to_owned(), state: Mutex::new(state), came: Condvar::new(), wanted: Notify::new(), again: Notify::new() });
         tokio::spawn(bring(Arc::clone(&shared), Arc::new(source)));
         Ok(Self { path: Arc::from(path), _open: Arc::new(Open(Arc::clone(&shared))), shared })
     }
@@ -258,6 +267,12 @@ impl Stream {
         (!state.coming.is_empty() && state.last.elapsed() > PATIENCE).then(|| self.shared.lost())
     }
 
+    /// Wanted once more after it was lost: its host tried now, and given as long as at first.
+    pub fn again(&self) {
+        self.shared.state().last = Instant::now();
+        self.shared.again.notify_waiters();
+    }
+
     /// No more of it wanted: its readers stop, whoever still has it.
     pub fn close(&self) {
         self.shared.close();
@@ -287,6 +302,16 @@ impl Stream {
     }
 }
 
+/// source's part n, asked for again (after again) for as long as its host's away.
+async fn come<W: Future<Output = ()>>(source: &dyn Source, n: u64, again: impl Fn() -> W) -> Result<Part, Trouble> {
+    loop {
+        match source.part(n * PART, PART).await {
+            Err(Trouble::Away) => again().await,
+            got => return got,
+        }
+    }
+}
+
 /// Its parts fetched, those waited for first, till it's closed.
 async fn bring(shared: Arc<Shared>, source: Arc<dyn Source>) {
     let mut coming = JoinSet::new();
@@ -306,14 +331,16 @@ async fn bring(shared: Arc<Shared>, source: Arc<dyn Source>) {
             };
             let Some(n) = next else { break };
             let source = Arc::clone(&source);
-            coming.spawn(async move {
-                loop {
-                    match source.part(n * PART, PART).await {
-                        Err(Trouble::Away) => tokio::time::sleep(AGAIN).await,
-                        got => return (n, got),
-                    }
+            let shared = Arc::clone(&shared);
+            let again = move || {
+                let shared = Arc::clone(&shared);
+                async move {
+                    let again = shared.again.notified();
+                    let wait = if shared.state().last.elapsed() > PATIENCE { LATER } else { AGAIN };
+                    let _ = tokio::time::timeout(wait, again).await;
                 }
-            });
+            };
+            coming.spawn(async move { (n, come(&*source, n, again).await) });
         }
         tokio::select! {
             Some(done) = coming.join_next() => {
@@ -503,6 +530,42 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn one_that_was_lost_is_gone_on_with_as_its_wanted_again() {
+        let made = Made::new(200 * PART);
+        let (away, asked) = (Arc::clone(&made.away), Arc::clone(&made.asked));
+        let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
+        away.store(true, Ordering::Relaxed);
+        let mut reader = stream.reader();
+        let far = tokio::task::spawn_blocking(move || read(&mut reader, 180 * PART, 5));
+        soon(|| asked.lock().unwrap().contains(&180)).await;
+        let here = stream.here();
+        stream.shared.state().last = Instant::now().checked_sub(2 * PATIENCE).unwrap();
+        assert!(stream.lost().is_some());
+        // (tried seldom now)
+        tokio::time::sleep(2 * AGAIN).await;
+        away.store(false, Ordering::Relaxed);
+        let since = Instant::now();
+        stream.again();
+        assert_eq!(stream.lost(), None);
+        assert_eq!(far.await.unwrap().unwrap(), told(180 * PART, 5));
+        assert!(since.elapsed() < LATER / 2);
+        assert!(here[0].end <= stream.here()[0].end, "what was here still is");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_whose_host_is_away_opens_once_its_back() {
+        let made = Made::new(10 * PART);
+        let (away, asked) = (Arc::clone(&made.away), Arc::clone(&made.asked));
+        away.store(true, Ordering::Relaxed);
+        let opening = tokio::spawn(async move { Stream::open(made, Path::new("/a/film.mp4"), "Desk").await });
+        soon(|| asked.lock().unwrap().len() > 1).await;
+        assert!(!opening.is_finished());
+        away.store(false, Ordering::Relaxed);
+        let stream = opening.await.unwrap().unwrap();
+        assert_eq!(read(&mut stream.reader(), 3, 10).unwrap(), told(3, 10));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn moved_to_what_isnt_here_that_is_fetched_first_and_nothing_between() {
         let mut made = Made::new(500 * 1024 * 1024);
         let let_go = Arc::new(tokio::sync::Semaphore::new(0));
@@ -632,10 +695,10 @@ mod tests {
         assert_eq!(asked_of(true).await, Err(Trouble::Whole));
     }
 
-    #[test]
-    fn a_host_that_is_gone_is_nothing_to_open() {
+    #[tokio::test]
+    async fn a_host_that_stays_gone_is_nothing_to_open() {
         let source = OnHost { client: || None, session: String::new(), path: "/a/film.mp4".into() };
-        let opened = tokio::runtime::Runtime::new().unwrap().block_on(Stream::open(source, Path::new("/a/film.mp4"), "Desk"));
+        let opened = Stream::open_within(AGAIN * 2, source, Path::new("/a/film.mp4"), "Desk").await;
         assert_eq!(opened.err(), Some(Trouble::Away));
     }
 }

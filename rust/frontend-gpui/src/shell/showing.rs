@@ -64,6 +64,13 @@ impl Showing {
         Self { chat, network: network.clone(), shown, asked: false, attaching: None, connection: 0, open_error: None, unlisted: None, asked_listed: false, was: None, retaken: false, not_taken: None }
     }
 
+    /// The same chat, its host known by another id: attached there anew, put back as it was if it's lost.
+    pub fn renamed(&self, new: HostItem) -> Self {
+        let mut showing = Self::new(new, &self.network);
+        (showing.was, showing.retaken) = (self.was.clone(), self.retaken);
+        showing
+    }
+
     /// Its host out of reach and none of it held (let go of since it was left, or not opened since the app started):
     /// its end shown from this machine's copy. Asked for once.
     pub fn from_copy(&mut self, runtime: &tokio::runtime::Handle) {

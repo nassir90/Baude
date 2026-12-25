@@ -32,7 +32,7 @@ use gpui_kit::{
     switch::Switch,
     tooltip::Tooltip,
 };
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::{
     side_pages::widgets,
@@ -641,6 +641,54 @@ fn reply_links(text: &str) -> Rc<Vec<Link>> {
     signal.with(|s| with(|w| w.found.links(s, text, &message)))
 }
 
+/// Blocks drawn one under another: a reply's, or those of a quote in it.
+struct Flow {
+    out: gpui::Div,
+    /// The last block's depth in a list (0: not in one); None: none yet.
+    last: Option<usize>,
+    lists: Vec<Option<u64>>,
+    /// The marker of a list's item that starts with a quote, code or a table, till that's drawn beside it.
+    marker: Option<AnyElement>,
+}
+
+impl Flow {
+    fn new() -> Self {
+        Self { out: column(), last: None, lists: Vec::new(), marker: None }
+    }
+
+    /// drawn put under what's here: an item of a list (depth), or a block of its own (0), under its item if it's in one.
+    fn add(&mut self, drawn: AnyElement, depth: usize) {
+        // (a list's items none apart, other blocks 0.35rem, as the chat's Markdown has them)
+        let gap = self.last.is_some_and(|last| last == 0 || depth == 0 && self.marker.is_none());
+        self.last = Some(depth);
+        let row = match self.marker.take() {
+            Some(marker) => row().items_start().child(marker).child(div().flex_1().min_w_0().child(drawn)),
+            None if depth == 0 => div().pl(px(match self.lists.len() {
+                0 => 0.,
+                deep => 6. + 18. * deep as f32,
+            })).child(drawn),
+            None => div().child(drawn),
+        };
+        self.out.extend([row.when(gap, |d| d.mt(gpui::rems(0.35))).into_any_element()]);
+    }
+}
+
+/// A block of code as Markdown of its own, whatever it was in: a quote's marks or a list's indent not in its lines.
+fn fenced(kind: &CodeBlockKind, code: &str) -> String {
+    let ticks = code.split(|c| c != '`').map(str::len).max().unwrap_or_default();
+    let fence = "`".repeat(3.max(ticks + 1));
+    let lang = match kind {
+        CodeBlockKind::Fenced(lang) => lang.split(['`', ' ']).next().unwrap_or_default(),
+        CodeBlockKind::Indented => "",
+    };
+    format!("{fence}{lang}\n{}\n{fence}", code.strip_suffix('\n').unwrap_or(code))
+}
+
+/// A table's lines without the marks of the quotes it's in, or its list's indent.
+fn unquoted(table: &str) -> String {
+    table.lines().map(|line| line.trim_start_matches([' ', '\t', '>'])).collect::<Vec<_>>().join("\n")
+}
+
 /// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
 /// paragraphs, headings, list items and quotes as interactive text, the rest (code, tables) by the markdown view.
 /// red_words: words of its prose drawn in red, as TextView::red_words has them.
@@ -662,10 +710,11 @@ pub fn reply<H: SignalHost>(
     let mut base = window.text_style();
     base.color = theme.foreground;
     base.font_size = px(metrics.body).into();
-    // (blocks as far apart as the chat's Markdown has them: a list's items none, other blocks 0.35rem; not a gap of
-    // their own that spread a reply out once its links were found)
-    let mut out = column();
-    let mut prev_depth: Option<usize> = None;
+    // (a quote's words in its own shade)
+    let quoted = gpui::TextStyle { color: base.color.opacity(theme.quote_opacity), ..base.clone() };
+    let mut flow = Flow::new();
+    // (what's round the quote it's in)
+    let mut around: Vec<Flow> = Vec::new();
     let mut block: Option<(
         String,
         Vec<(Range<usize>, Style)>,
@@ -674,8 +723,9 @@ pub fn reply<H: SignalHost>(
         usize,
     )> = None;
     let mut styles: Vec<Style> = Vec::new();
-    let mut lists: Vec<Option<u64>> = Vec::new();
-    let mut raw_from: Option<(usize, u32)> = None;
+    // (a code block, a table or a block of HTML, by the markdown view: where it starts, its kind if it's code, and what
+    // it says, once it's begun)
+    let mut raw: Option<(usize, Option<CodeBlockKind>, String)> = None;
     let mut n = 0usize;
     let events: Vec<_> = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
         .into_offset_iter()
@@ -690,9 +740,9 @@ pub fn reply<H: SignalHost>(
         u8,
         usize,
     )>,
-                 out: &mut gpui::Div,
+                 flow: &mut Flow,
+                 in_quote: bool,
                  n: &mut usize,
-                 prev_depth: &mut Option<usize>,
                  window: &mut Window,
                  cx: &mut App| {
         if let Some((plain, mut runs, linked, level, depth)) = block.take() {
@@ -709,49 +759,70 @@ pub fn reply<H: SignalHost>(
                 }
             }
             *n += 1;
-            let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
-            *prev_depth = Some(depth);
+            let base = if in_quote { &quoted } else { &base };
             let drawn = paragraph(
-                index, *n, plain, runs, linked, level, depth, &found, &addresses.borrow(), shell, metrics, &theme, &base, window, cx,
+                index, *n, plain, runs, linked, level, depth, &found, &addresses.borrow(), shell, metrics, &theme, base, window, cx,
             );
-            out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
+            flow.add(drawn, depth);
         }
     };
     let mut raws = 0usize;
     for (at_event, (event, range)) in events.into_iter().enumerate() {
-        if let Some((start, depth)) = raw_from {
-            // (a code block, a table or a block of HTML: by the markdown view, as written)
+        if let Some((start, _, said)) = &mut raw {
             match &event {
-                Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
-                    raw_from = Some((start, depth + 1))
-                }
-                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) if depth > 1 => {
-                    raw_from = Some((start, depth - 1))
-                }
-                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) => {
-                    raw_from = None;
-                    // (spaced from what's before it as any block)
-                    let gap = prev_depth.is_some();
-                    prev_depth = Some(0);
+                Event::Text(t) | Event::Html(t) => said.push_str(t),
+                Event::End(end @ (TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock)) => {
+                    let start = *start;
+                    let Some((_, code, said)) = raw.take() else { continue };
+                    let written = match (code, end) {
+                        (Some(kind), _) => fenced(&kind, &said),
+                        (None, TagEnd::Table) => unquoted(&text[start..range.end]),
+                        _ => said,
+                    };
                     // (each its own id: a table and a code block in one reply are two views, never one drawn over the
                     // other)
                     raws += 1;
                     let id = SharedString::from(format!("reply-raw-{raws}"));
-                    out = out.child(div().when(gap, |d| d.mt(gpui::rems(0.35))).child(markdown(id, &text[start..range.end], window, cx)));
+                    flow.add(markdown(id, &written, window, cx), 0);
                 }
                 _ => {}
             }
             continue;
         }
+        // (an item that starts with one of these: its marker beside it)
+        if matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::BlockQuote(_) | Tag::Heading { .. }))
+            && let Some((plain, .., depth)) = block.take_if(|(plain, .., depth)| *depth > 0 && plain.ends_with('\u{2003}'))
+        {
+            n += 1;
+            let base = if around.is_empty() { &base } else { &quoted };
+            flow.marker = Some(paragraph(
+                index, n, plain, Vec::new(), Vec::new(), 0, depth, &found, &[], shell, metrics, &theme, base, window, cx,
+            ));
+        }
         match event {
-            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                raw_from = Some((range.start, 1));
+            Event::Start(tag @ (Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock)) => {
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                let code = match tag {
+                    Tag::CodeBlock(kind) => Some(kind),
+                    _ => None,
+                };
+                raw = Some((range.start, code, String::new()));
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                around.push(std::mem::replace(&mut flow, Flow::new()));
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                if let Some(outer) = around.pop() {
+                    let quote = std::mem::replace(&mut flow, outer);
+                    flow.add(gpui_kit::text::quoted(quote.out, base.color, cx).into_any_element(), 0);
+                }
             }
             Event::Rule => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                prev_depth = Some(0);
-                out = out.child(div().h(px(1.)).my(px(6.)).bg(theme.border));
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                flow.last = Some(0);
+                flow.out.extend([div().h(px(1.)).my(px(6.)).bg(theme.border).into_any_element()]);
             }
             Event::Start(Tag::Paragraph) => {
                 if block.is_none() {
@@ -759,31 +830,32 @@ pub fn reply<H: SignalHost>(
                 }
             }
             Event::Start(Tag::Heading { level, .. }) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
                 block = Some((String::new(), Vec::new(), Vec::new(), level as u8, 0));
             }
             Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx)
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx)
             }
             Event::Start(Tag::List(first)) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                lists.push(first);
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                flow.lists.push(first);
             }
             Event::End(TagEnd::List(_)) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                lists.pop();
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                flow.lists.pop();
             }
             Event::Start(Tag::Item) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                let depth = lists.len().max(1);
-                let marker = match lists.last_mut() {
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                let depth = flow.lists.len().max(1);
+                let marker = match flow.lists.last_mut() {
                     Some(Some(k)) => {
                         let m = format!("{k}.");
                         *k += 1;
                         m
                     }
                     _ => {
-                        if depth % 2 == 1 {
+                        // (by every list it's in, those round its quote too)
+                        if (depth + around.iter().map(|flow| flow.lists.len()).sum::<usize>()) % 2 == 1 {
                             "•".into()
                         } else {
                             "◦".into()
@@ -798,7 +870,13 @@ pub fn reply<H: SignalHost>(
                     depth,
                 ));
             }
-            Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
+            Event::End(TagEnd::Item) => {
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                // (what it started with had nothing to draw: its marker alone)
+                if let Some(marker) = flow.marker.take() {
+                    flow.add(marker, flow.lists.len());
+                }
+            }
             // (a link as written, on the web: Signal's own are found by name, below)
             Event::Start(Tag::Link { dest_url, .. }) if web_address(&dest_url) => {
                 let mut urls = addresses.borrow_mut();
@@ -865,8 +943,8 @@ pub fn reply<H: SignalHost>(
             _ => {}
         }
     }
-    flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-    Some(out.into_any_element())
+    flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+    Some(flow.out.into_any_element())
 }
 
 /// The looks of the words at an event: Markdown's, and those of the tags round it.
@@ -943,6 +1021,16 @@ mod bracket_tests {
             _ => None,
         });
         words.collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn blocks_in_a_quote_are_markdown_of_their_own() {
+        use super::{CodeBlockKind, fenced, unquoted};
+        assert_eq!(fenced(&CodeBlockKind::Fenced("sh".into()), "ls\n\nls > a\n"), "```sh\nls\n\nls > a\n```");
+        assert_eq!(fenced(&CodeBlockKind::Indented, "a ``` b"), "````\na ``` b\n````");
+        assert_eq!(fenced(&CodeBlockKind::Fenced("md `x`".into()), "a"), "```md\na\n```");
+        assert_eq!(unquoted("| a |\n\t| - |"), "| a |\n| - |");
+        assert_eq!(unquoted("| a |\n> > | - |\n  > | b > c |"), "| a |\n| - |\n| b > c |");
     }
 
     #[test]
@@ -1501,6 +1589,12 @@ pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     with(|w| w.pop = None);
 }
 
+/// Said in passing at the window's foot, gone after a while.
+pub fn tell<H: SignalHost>(shell: &mut H, text: String, cx: &mut Context<H>) {
+    shell.signal_state().toast = Some((text, false, std::time::Instant::now()));
+    cx.notify();
+}
+
 /// A project name from either palette. A saved name does not require the reader to be on.
 pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     shell: &mut H, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<H>,
@@ -1836,48 +1930,15 @@ fn names_popover_of<H: SignalHost>(
     if !card.places.is_empty() {
         let mut table = column()
             .id("pop-places")
-            .max_h(px(12. * 28.))
+            .max_h(px(12. * crate::ref_list::ROW_H))
             .overflow_y_scroll();
         for (i, place) in card.places.iter().enumerate() {
             let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
             let saved = project.as_ref().and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
             table = table.child(
-                row()
+                crate::ref_list::ref_row(&crate::ref_list::Row { item: place.item(), face: None }, &[], false, cx)
                     .id(SharedString::from(format!("place:{i}")))
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .when(was, |el| el.opacity(0.6))
                     .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                    .child(
-                        svg()
-                            .path(link_icon(place.icon))
-                            .size(px(16.))
-                            .text_color(theme.foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(220.))
-                            .truncate()
-                            .child(place.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                [place.kind.as_str(), place.where_.as_str()]
-                                    .into_iter()
-                                    .filter(|s| !s.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            ),
-                    )
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
                         if let Some((root, loc)) = saved.clone().filter(|_| !was) {

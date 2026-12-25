@@ -1378,7 +1378,9 @@ object Mesh {
                     read(chat)
                     return@post
                 }
-                if (ok && (chat.offset < 0 || chat.offset == from)) {
+                // (a subagent's last line, longer than what was read, still being written: read once it's whole)
+                val cut = chat.offset < 0 && at > 0 && next == at && chat.agent?.status?.value == "running"
+                if (ok && !cut && (chat.offset < 0 || chat.offset == from)) {
                     val fresh = chat.start < 0
                     if (fresh) {
                         chat.start = first
@@ -1476,6 +1478,7 @@ object Mesh {
     fun readEarlier(chat: Chat, window: Long = TAIL, tries: Int = 0) {
         if (chat.readingEarlier || chat.start <= 0) return
         val c = conns[chat.hostId] ?: return
+        if (chat.agent != null && c.info?.agentPages != true) return // (an older one now)
         chat.readingEarlier = true
         val era = chat.era
         val until = chat.start

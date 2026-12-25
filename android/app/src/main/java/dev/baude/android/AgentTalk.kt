@@ -114,6 +114,11 @@ fun AgentTalk(page: Chat, shown: List<Line>, modifier: Modifier = Modifier, view
             if (earlierRows(page) > 0) item(key = "earlier") { EarlierRow(page) }
             drawn(shown, page.calls, view = view) { Said(it) }
         }
+        if (!placed) { // (being read: a spinner, if it takes a moment)
+            var long by remember(page) { mutableStateOf(false) }
+            LaunchedEffect(page) { delay(300); long = true }
+            if (long) Box(Modifier.align(Alignment.Center)) { Spinner() }
+        }
         if (placed && !follow) EndStrip(list, 12.dp, Modifier.align(Alignment.BottomCenter)) { follow = true }
     }
 }

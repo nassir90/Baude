@@ -26,7 +26,10 @@ class ChatReadTest {
 
     private val host = object : Connection(RuntimeEnvironment.getApplication(), Place.Direct(Host(id = "h", name = "shop", user = "dev", address = "shop.example")),
         identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = {}) {
-        init { state = "up" }
+        init {
+            state = "up"
+            info = Msg.Info(agentPages = true)
+        }
         override fun start() {}
         override fun stop() {}
         override fun send(msg: JSONObject) = true
@@ -302,6 +305,42 @@ class ChatReadTest {
         answer()
         assertTrue(page.came)
         assertEquals((0 until 20).toList(), shown(page))
+        Mesh.leaveAgentPage(page)
+    }
+
+    @Test fun aSubagentsLongLineStillBeingWrittenIsReadOnceItsWhole() {
+        val line = String(agentRows(3, 4)).replace("Line 3 ", "Line 3 " + "y".repeat(60_000))
+        transcript = agentRows(0, 3) + line.dropLast(10).toByteArray()
+        val page = Mesh.agentPage(Mesh.openChat("h", "s"), Subagent("toolu_1", "Look", "", "").apply { agentId.value = "a1" })
+        page.prepended = { _, _ -> }
+        Mesh.read(page)
+        answer()
+        transcript = agentRows(0, 3) + line.toByteArray()
+        Mesh.read(page)
+        answer()
+        while (page.earlier.value) {
+            Mesh.readEarlier(page)
+            answer()
+        }
+        assertEquals((0 until 4).toList(), shown(page))
+        Mesh.leaveAgentPage(page)
+    }
+
+    @Test fun aSubagentsPageIsReadAnewFromAHostThatsBackAsAnOlderOne() = kotlinx.coroutines.runBlocking {
+        transcript = agentRows(0, 200)
+        val a = Subagent("toolu_1", "Look", "", "").apply { agentId.value = "a1" }
+        val page = Mesh.agentPage(Mesh.openChat("h", "s"), a)
+        val feed = SubagentFeed(a, page)
+        Mesh.read(page)
+        answer()
+        assertTrue(page.earlier.value)
+        page.readingEarlier = true
+        assertFalse(feed.request("s").getJSONObject("have").has("agent-a1.jsonl"))
+        feed.take(Msg.SubagentsReply(session = "s", more = false, files = listOf(Msg.SubagentFile(name = "agent-a1.jsonl", size = transcript.size,
+            mtime = 1, offset = 0, next = transcript.size, data = Base64.getEncoder().encodeToString(transcript)))))
+        assertEquals((0 until 200).toList(), shown(page))
+        assertFalse(page.earlier.value || page.readingEarlier)
+        assertEquals(transcript.size, feed.request("s").getJSONObject("have").getJSONArray("agent-a1.jsonl").getInt(0))
         Mesh.leaveAgentPage(page)
     }
 }

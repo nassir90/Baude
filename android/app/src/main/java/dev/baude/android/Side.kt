@@ -224,6 +224,8 @@ internal class SubagentFeed(val agent: Subagent, val page: Chat = Chat("", "", a
     /** Next `subagents` request to send to the host. */
     fun request(session: String, limit: Int = SUBAGENT_CHUNK_LIMIT): JSONObject {
         val target = targetName()
+        if (target != null && page.offset >= 0 && page.offset != parsedUpTo[target]) parsedUpTo.remove(target) // (read as
+            // a chat's is since, its host an older one now: read anew)
         if (target != null && (parsedUpTo[target] ?: 0L) == 0L) held.remove(target)
         val have = JSONObject()
         for ((n, sm) in held) have.put(n, org.json.JSONArray(listOf(sm.first, sm.second)))
@@ -311,6 +313,8 @@ internal class SubagentFeed(val agent: Subagent, val page: Chat = Chat("", "", a
         if (offset == 0L) { // (read anew; else it's whole lines more of it, put after those read)
             page.empty()
             page.start = 0
+            page.earlier.value = false
+            page.readingEarlier = false
         }
         Mesh.take(page, parsed)
         for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
@@ -334,10 +338,14 @@ fun agentLines(page: Chat): List<Line> {
 private suspend fun follow(chat: Chat, page: Chat, a: Subagent) {
     val feed = SubagentFeed(a, page)
     while (true) { // (one request at a time)
-        page.hostId = chat.hostId // (its host can be reached another way since, its chat with it)
-        page.sid = chat.sid
+        val info = Mesh.conn(page.hostId)?.info
+        if (info == null) { // (its host not heard from yet: how it's read isn't known)
+            if (withTimeoutOrNull(1_000) { snapshotFlow { Mesh.tick.value; Mesh.conn(page.hostId)?.info }.first { it != null } } == null)
+                page.loaded.value = true
+            continue
+        }
         val over = a.status.value != "running" // (before it's read: what it wrote last is read then)
-        if (page.agentFile != null && Mesh.conn(page.hostId)?.info?.agentPages == true) {
+        if (page.agentFile != null && info.agentPages == true) {
             Mesh.read(page)
             snapshotFlow { page.reading }.first { !it }
             if (page.came && over) break
@@ -351,8 +359,9 @@ private suspend fun follow(chat: Chat, page: Chat, a: Subagent) {
             delay(5_000)
             continue
         }
-        if (feed.take(Msg.SubagentsReply.from(r)) { bytes -> withContext(Dispatchers.Default) { parse(bytes, sidechain = true) } }) continue
-        page.loaded.value = true
+        val again = feed.take(Msg.SubagentsReply.from(r)) { bytes -> withContext(Dispatchers.Default) { parse(bytes, sidechain = true) } }
+        if (!again || page.lines.isNotEmpty()) page.loaded.value = true // (shown as it comes)
+        if (again) continue
         if (over) break
         if (a.agentId.value == null) withTimeoutOrNull(2_000) { snapshotFlow { a.agentId.value }.first { it != null } }
         else delay(2_000)
@@ -365,6 +374,10 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
     androidx.activity.compose.BackHandler(onBack = back)
     val page = remember(a) { Mesh.agentPage(chat, a) }
     DisposableEffect(page) { onDispose { Mesh.leaveAgentPage(page) } }
+    LaunchedEffect(page, chat.hostId, chat.sid) { // (its host can be reached another way since, its chat with it)
+        page.hostId = chat.hostId
+        page.sid = chat.sid
+    }
     LaunchedEffect(page) { follow(chat, page, a) }
     Column(Modifier.fillMaxSize()) {
         // its row, as its header: its status, its title and under it what it's done, back at the end

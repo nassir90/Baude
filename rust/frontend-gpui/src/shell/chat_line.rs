@@ -20,6 +20,12 @@ thread_local! {
     static APART: RefCell<code_apart::Watch> = RefCell::default();
 }
 
+/// The button of a line over the message box or at the chat's end (Restart Daemon, Continue, Cancel): one size and one
+/// look, as the lines stand one under another.
+pub(super) fn line_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Button {
+    super::prefs_kit::text_button(id, label).outline().flex_shrink_0()
+}
+
 /// What the chat-line:KIND scenes say (the state itself, not only its words, is each render's where it can be made).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Scene {
@@ -128,11 +134,7 @@ impl Shell {
                     }),
             )
             .children(line.button.map(|(label, act)| {
-                Button::new("chat-line-act")
-                    .xsmall()
-                    .outline()
-                    .flex_shrink_0()
-                    .label(label)
+                line_button("chat-line-act", label)
                     .on_click(cx.listener(move |this, _, window, cx| this.chat_line_act(act, window, cx)))
             }))
     }

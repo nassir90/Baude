@@ -94,7 +94,7 @@ impl Shell {
             for n in 1..=windows {
                 let Ok(Some((opening, chat))) = weak.update(cx, |this, cx| {
                     let chat = this.listed_chats().into_iter().next()?;
-                    let launch = super::Launch { scene: vec![OTHER.into()], ..Default::default() };
+                    let launch = super::Launch { chat: Some(chat.id.clone()), scene: vec![OTHER.into()], ..Default::default() };
                     let bounds = gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1250.), px(760.))));
                     let package = frontend_gpui::theme::load(None).ok()?;
                     Some((super::open_shell(launch, package, this.runtime.clone(), this.network.clone(), bounds, cx), chat))
@@ -253,8 +253,17 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
         }
     }
     let (blocks, read) = weak.update(cx, |this, _| (this.shown.len(), held(this))).ok()?;
+    let of = weak
+        .update(cx, |this, _| {
+            this.network.read(|app| {
+                let t = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+                Some(format!("{:?} of {}, {} pages, unbroken to {}", t.held(), t.size, t.chunks.len(), t.contiguous_end()))
+            })
+        })
+        .ok()?
+        .unwrap_or_else(|| "let go of".into());
     eprintln!(
-        "cycle-chats: {} read to its start: {blocks} blocks, {read} KB, {} ms ({:.1} the longest frame), app {} MB",
+        "cycle-chats: {} read to its start: {blocks} blocks, {read} KB ({of}), {} ms ({:.1} the longest frame), app {} MB",
         chat.id,
         since.elapsed().as_millis(),
         longest.get().as_secs_f64() * 1000.,

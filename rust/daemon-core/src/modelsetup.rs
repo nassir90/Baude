@@ -37,18 +37,17 @@ type Answer = Result<wire::ModelSetupReply, Failure>;
 /// A model_setup request, answered (on a blocking thread: it asks servers).
 pub(crate) fn answer(asked: &wire::ModelSetup) -> Answer {
     use wire::ModelSetupWhat as What;
-    let go = asked.go.flatten().unwrap_or(false);
     match asked.what {
         What::Report => Ok(said(report())),
         What::List => list(&named(asked)),
         What::Check => check(&one(asked)?),
-        What::Remove => remove(&named(asked), go),
+        What::Remove => remove(asked),
         What::AddMlx => add_mlx(asked),
-        What::AddServer => add_server(asked, go),
+        What::AddServer => add_server(asked),
         What::TakeOut => take_out(&text(&asked.id)),
         What::Where => where_is(asked),
-        What::Copy => copy(asked, go),
-        What::BuildApple => build_apple(go),
+        What::Copy => copy(asked),
+        What::BuildApple => build_apple(asked),
         What::Job => job(&text(&asked.id)),
     }
 }
@@ -57,8 +56,17 @@ fn said(text: impl Into<String>) -> wire::ModelSetupReply {
     wire::ModelSetupReply { said: Some(Some(text.into())), ..Default::default() }
 }
 
-fn ask(question: String, button: &str) -> Answer {
-    Ok(wire::ModelSetupReply { ask: Some(Some(question)), button: Some(Some(say(button, &[]))), ..Default::default() })
+/// The question to put to the user first, unless it's the one they've said yes to: with all that it stands for (what
+/// the question itself doesn't say: a model's files, a server's whole URL), so a yes is only ever to what's then done.
+fn unagreed(asked: &wire::ModelSetup, question: String, button: &str, all: &impl Serialize) -> Option<wire::ModelSetupReply> {
+    let all = serde_json::to_string(&(&question, all)).unwrap_or_default();
+    let token = hex::encode(ring::digest::digest(&ring::digest::SHA256, all.as_bytes()).as_ref());
+    (text(&asked.agreed) != token).then(|| wire::ModelSetupReply {
+        ask: Some(Some(question)),
+        token: Some(Some(token)),
+        button: Some(Some(say(button, &[]))),
+        ..Default::default()
+    })
 }
 
 fn text(field: &Option<Option<String>>) -> String {
@@ -284,10 +292,16 @@ fn check(name: &str) -> Answer {
     }
     match end {
         Ok(()) => reply(Verdict::Works, None),
-        // (no memory for it now, or Ollama not there or still loading it: no fault of the model's)
-        Err(e) if ["memory", "insufficient", "timed out", "refused"].iter().any(|w| e.to_lowercase().contains(w)) => reply(Verdict::Unsure, Some(e)),
-        Err(e) => reply(Verdict::Unhealthy, Some(e)),
+        Err(e) if models_fault(&e) => reply(Verdict::Unhealthy, Some(e)),
+        Err(e) => reply(Verdict::Unsure, Some(e)),
     }
+}
+
+/// Whether Ollama itself said it can't run the model. Anything else (no memory for it now, Ollama busy, gone, or
+/// still loading it, a sign-in wanted) is no fault of the model's.
+fn models_fault(error: &str) -> bool {
+    let own = ["400: ", "404: ", "500: "].iter().any(|status| error.starts_with(status));
+    own && !["memory", "insufficient", "timed out", "refused", "reset"].iter().any(|w| error.to_lowercase().contains(w))
 }
 
 /// What Ollama says of a model that only embeds, asked to talk.
@@ -305,16 +319,18 @@ pub(crate) fn why(e: Fetch) -> String {
     }
 }
 
-fn remove(asked: &[String], go: bool) -> Answer {
-    if asked.is_empty() {
+fn remove(asked: &wire::ModelSetup) -> Answer {
+    let names = named(asked);
+    if names.is_empty() {
         return Err(Failure::value("Name the models to remove."));
     }
-    let picked = resolved(asked, ollama_models()?)?;
-    if !go {
-        let listed: Vec<String> =
-            picked.iter().map(|(n, bytes)| if *bytes == 0 { n.clone() } else { format!("{n} ({})", size(*bytes)) }).collect();
-        let n = picked.len() as i64;
-        return ask(say_with("meta_asks.remove_models", &[("n", n.into()), ("models", listed.join(", ").into())]), "common.remove");
+    let picked = resolved(&names, ollama_models()?)?;
+    let listed: Vec<String> =
+        picked.iter().map(|(n, bytes)| if *bytes == 0 { n.clone() } else { format!("{n} ({})", size(*bytes)) }).collect();
+    let n = picked.len() as i64;
+    let question = say_with("meta_asks.remove_models", &[("n", n.into()), ("models", listed.join(", ").into())]);
+    if let Some(ask) = unagreed(asked, question, "common.remove", &picked) {
+        return Ok(ask);
     }
     let url = providers::ollama_url(&models::settings());
     let (mut done, mut failed) = (Vec::new(), Vec::new());
@@ -351,13 +367,12 @@ fn add_mlx(asked: &wire::ModelSetup) -> Answer {
         return Err(Failure::value(format!("{repo} is one of MLX's models already.")));
     }
     // (listed as found already: its value kept, for the chats on it)
-    let value = was.map_or_else(
-        || free(&models::slug(&found.name), |v| listed.iter().any(|m| m.value == v)),
-        |m| m.value.clone(),
-    );
+    let again = Some(text(&asked.id)).filter(|id| !id.is_empty());
+    let value = again.clone().or_else(|| was.map(|m| m.value.clone())).unwrap_or_else(|| models::slug(&found.name));
+    let taken: Vec<String> = listed.iter().filter(|m| m.repo != repo).map(|m| m.value.clone()).collect();
     let name = Some(text(&asked.name)).filter(|n| !n.is_empty()).unwrap_or(found.name);
-    endpoints::put(Entry::Mlx {
-        value: value.clone(),
+    let value = endpoints::put(again.is_some(), &taken, Entry::Mlx {
+        value,
         repo,
         name: name.clone(),
         vision: found.vision,
@@ -370,15 +385,7 @@ fn add_mlx(asked: &wire::ModelSetup) -> Answer {
     })
 }
 
-/// base, or base-2, base-3… for the first that isn't taken.
-fn free(base: &str, taken: impl Fn(&str) -> bool) -> String {
-    std::iter::once(base.to_owned())
-        .chain((2..).map(|n| format!("{base}-{n}")))
-        .find(|v| !taken(v))
-        .expect("one that's free")
-}
-
-fn add_server(asked: &wire::ModelSetup, go: bool) -> Answer {
+fn add_server(asked: &wire::ModelSetup) -> Answer {
     let (name, given) = (text(&asked.name), text(&asked.url));
     let given = given.trim_end_matches('/');
     let key_env = text(&asked.key_env).trim_start_matches('$').to_owned();
@@ -396,7 +403,7 @@ fn add_server(asked: &wire::ModelSetup, go: bool) -> Answer {
         )));
     }
     // (a server elsewhere, or a key sent: the user's to say)
-    if !go && (!key_env.is_empty() || !providers::local_url(given)) {
+    if !key_env.is_empty() || !providers::local_url(given) {
         let place = url.port().map_or_else(|| host.to_owned(), |p| format!("{host}:{p}"));
         let mut with = vec![("name", name.as_str().into()), ("where", place.into())];
         let key = if key_env.is_empty() {
@@ -405,15 +412,17 @@ fn add_server(asked: &wire::ModelSetup, go: bool) -> Answer {
             with.push(("variable", key_env.as_str().into()));
             "meta_asks.add_server_key"
         };
-        return ask(say_with(key, &with), "common.add");
+        if let Some(ask) = unagreed(asked, say_with(key, &with), "common.add", &given) {
+            return Ok(ask);
+        }
     }
-    let kept = providers::endpoints(&models::settings());
+    let again = text(&asked.id).strip_prefix("openai/").map(str::to_owned);
     let words: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let words = words.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
     let short = words[..words.len().min(24)].trim_end_matches('-');
     let base = if short.is_empty() { "server" } else { short };
     let mut ep = EndpointConfig {
-        id: free(base, |v| kept.iter().any(|e| e.id == v)),
+        id: again.clone().unwrap_or_else(|| base.to_owned()),
         name: name.clone(),
         url: given.to_owned(),
         key: (!key_env.is_empty()).then(|| format!("${key_env}")),
@@ -427,9 +436,8 @@ fn add_server(asked: &wire::ModelSetup, go: bool) -> Answer {
     if let Some(error) = there.error {
         return Err(Failure::value(format!("{name} {error}: not added.")));
     }
-    let id = format!("openai/{}", ep.id);
     let text = format!("Added {name} at {}; its models: {}. It's a provider in the pickers now.", ep.url, models_said(&there.models, 12));
-    endpoints::put(Entry::Server(ep))?;
+    let id = format!("openai/{}", endpoints::put(again.is_some(), &[], Entry::Server(ep))?);
     Ok(wire::ModelSetupReply { id: Some(Some(id)), added: Some(Some(name)), ..said(text) })
 }
 
@@ -584,7 +592,7 @@ fn background(name: &str, id: String, work: impl FnOnce(&str) -> Result<String, 
     }
 }
 
-fn copy(asked: &wire::ModelSetup, go: bool) -> Answer {
+fn copy(asked: &wire::ModelSetup) -> Answer {
     let model = one(asked)?;
     let member = modelfiles::member_of(&text(&asked.host)).map_err(Failure::value)?;
     let found = modelfiles::there(&member, &model, kind_of(asked)).map_err(Failure::value)?;
@@ -597,22 +605,27 @@ fn copy(asked: &wire::ModelSetup, go: bool) -> Answer {
     if jobs().iter().any(|j| j.kind == kind && j.state == JobState::Going) {
         return already();
     }
-    let have = if let Where::Ollama(_) = found { ollama_models()? } else { vec![] };
-    if !go {
-        let gb = format!("{:.1}", total as f64 / 1e9);
-        let mut with = vec![("model", known.as_str().into()), ("size", gb.into()), ("host", member.name.as_str().into())];
-        let key = match &found {
-            Where::Mlx(_) => {
-                with.push(("hub", models::hf_hub().display().to_string().into()));
-                "meta_asks.copy_mlx"
-            }
-            Where::Ollama(m) if have.iter().any(|(n, _)| *n == m.name) => {
-                with.push(("name", m.name.as_str().into()));
-                "meta_asks.copy_ollama_replacing"
-            }
-            Where::Ollama(_) => "meta_asks.copy_ollama",
-        };
-        return ask(say_with(key, &with), "common.copy");
+    let have = if let Where::Ollama(m) = &found {
+        modelfiles::copies(&m.name).map_err(Failure::value)?;
+        ollama_models()?
+    } else {
+        vec![]
+    };
+    let gb = format!("{:.1}", total as f64 / 1e9);
+    let mut with = vec![("model", known.as_str().into()), ("size", gb.into()), ("host", member.name.as_str().into())];
+    let key = match &found {
+        Where::Mlx(_) => {
+            with.push(("hub", models::hf_hub().display().to_string().into()));
+            "meta_asks.copy_mlx"
+        }
+        Where::Ollama(m) if have.iter().any(|(n, _)| *n == m.name) => {
+            with.push(("name", m.name.as_str().into()));
+            "meta_asks.copy_ollama_replacing"
+        }
+        Where::Ollama(_) => "meta_asks.copy_ollama",
+    };
+    if let Some(ask) = unagreed(asked, say_with(key, &with), "common.copy", &(&member.id, &found)) {
+        return Ok(ask);
     }
     let Some(id) = Job::begin(kind, total) else {
         return already();
@@ -622,7 +635,7 @@ fn copy(asked: &wire::ModelSetup, go: bool) -> Answer {
         let progress = |done: u64| Job::change(id, |j| j.done = done.min(j.total));
         match found {
             Where::Ollama(m) => {
-                let here = modelfiles::ollama_fetch(&member.id, &m.name, &progress)?;
+                let here = modelfiles::ollama_fetch(&member.id, &m, &progress)?;
                 Ok(format!("Copied {name} from {host}: Ollama has it as {here}."))
             }
             Where::Mlx(m) => {
@@ -693,7 +706,7 @@ fn apple_lines() -> Vec<String> {
     lines
 }
 
-fn build_apple(go: bool) -> Answer {
+fn build_apple(asked: &wire::ModelSetup) -> Answer {
     if !cfg!(target_os = "macos") {
         return Err(Failure::value("apple-claude runs on macOS only."));
     }
@@ -712,8 +725,8 @@ fn build_apple(go: bool) -> Answer {
             "There's no swift here: the user installs Xcode, or its command line tools (xcode-select --install), first.",
         ));
     };
-    if !go {
-        return ask(say("meta_asks.build_apple", &[]), "meta_asks.build");
+    if let Some(ask) = unagreed(asked, say("meta_asks.build_apple", &[]), "meta_asks.build", &()) {
+        return Ok(ask);
     }
     let Some(id) = Job::begin(JobKind::BuildApple, 0) else {
         return Ok(said("It's building already: local_models says how it's going."));
@@ -771,9 +784,16 @@ mod tests {
     }
 
     #[test]
-    fn a_name_thats_taken_is_numbered() {
-        assert_eq!(free("lab", |_| false), "lab");
-        assert_eq!(free("lab", |v| ["lab", "lab-2"].contains(&v)), "lab-3");
+    fn only_what_ollama_says_of_the_model_is_its_fault() {
+        for own in ["500: read GGUF metadata: too long", "400: does not support embeddings", "404: model 'x' not found"] {
+            assert!(models_fault(own), "{own}");
+        }
+        for not in [
+            "503: server busy", "401: sign in first", "500: model requires more system memory", "Connection reset by peer",
+            "timed out", "its answer couldn't be read",
+        ] {
+            assert!(!models_fault(not), "{not}");
+        }
     }
 
     #[test]
@@ -813,7 +833,7 @@ mod tests {
             host: None,
             kind: None,
             id: None,
-            go: None,
+            agreed: None,
         };
         for bad in ["lab.example/v1", "ftp://lab.example", "http://me:pass@lab.example/v1", "http://lab.example/v1?key=1"] {
             assert!(answer(&asked(bad, None)).is_err(), "{bad}");
@@ -821,6 +841,9 @@ mod tests {
         assert!(answer(&asked("http://127.0.0.1:1/v1", Some("NO_SUCH_VARIABLE_HERE"))).is_err());
         let far = answer(&asked("https://lab.example/v1", None)).unwrap();
         assert!(far.ask.flatten().unwrap().contains("lab.example"));
+        // (yes to one address isn't yes to another, though the question reads the same)
+        let other = wire::ModelSetup { agreed: Some(far.token.flatten()), ..asked("https://lab.example/elsewhere", None) };
+        assert!(answer(&other).unwrap().ask.flatten().is_some());
         let key = answer(&asked("http://127.0.0.1:1/v1", Some("$PATH"))).unwrap();
         assert!(key.ask.flatten().unwrap().contains("$PATH"));
         // (this machine's, no key: tried at once, and nothing's there)

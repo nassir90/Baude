@@ -21,7 +21,7 @@ pub const TOOLS: [&str; 8] = [
 
 /// The most the host has to answer: a model may take minutes to load, checked.
 const WAIT: Duration = Duration::from_secs(330);
-/// How long a question waits for the user: then it's a no.
+/// How long a question waits for the user.
 const ASK_WAIT: Duration = Duration::from_secs(600);
 /// How often a copy or a build is looked at.
 const LOOK: Duration = Duration::from_secs(3);
@@ -72,7 +72,7 @@ fn request(what: wire::ModelSetupWhat) -> wire::ModelSetup {
         host: None,
         kind: None,
         id: None,
-        go: None,
+        agreed: None,
     }
 }
 
@@ -141,14 +141,17 @@ pub(crate) async fn call(journal: &Journal, env: &dyn Env, network: &Network, ke
 
 async fn run(journal: &Journal, env: &dyn Env, network: &Network, key: Option<String>, host: &str, mut ask: wire::ModelSetup) -> Result<ToolResult, String> {
     let mut reply = send(network, host, &ask).await?;
-    if let Some(question) = reply.ask.flatten() {
+    // (asked again if what it'd do has changed since: the yes was to something else)
+    while let Some(question) = reply.ask.flatten() {
         let button = reply.button.flatten().unwrap_or_else(|| say("common.ok", &[]));
-        // (a no, and nothing said, and Meta stopped or a new conversation begun: all a no)
-        if !rt::timeout(ASK_WAIT, env.confirm(&question, &button)).await.unwrap_or(false) {
-            env.unasked();
-            return Ok(text("The user said no: nothing was done."));
+        let answer = rt::timeout(ASK_WAIT, env.confirm(&question, &button)).await.ok().flatten();
+        env.unasked();
+        match answer {
+            Some(true) => {}
+            Some(false) => return Ok(text("The user said no: nothing was done.")),
+            None => return Ok(text("The user hasn't answered: nothing was done.")),
         }
-        ask.go = Some(Some(true));
+        ask.agreed = Some(reply.token.flatten());
         reply = send(network, host, &ask).await?;
     }
     let said = reply.said.flatten().unwrap_or_default();
@@ -161,8 +164,8 @@ async fn run(journal: &Journal, env: &dyn Env, network: &Network, key: Option<St
         wire::ModelSetupWhat::AddMlx => say("meta_actions.added_mlx", &[("model", name.into())]),
         _ => say("meta_actions.added_server", &[("name", name.into())]),
     };
-    // (yes was said to it: done again without asking)
-    ask.go = Some(Some(true));
+    // (done again under the same id, the yes said to it standing)
+    ask.id = Some(Some(id.clone()));
     let action = journal.added_model(key, label, Added { host: host.to_owned(), id, ask });
     Ok(text(format!("{action}: {said}")))
 }
@@ -225,7 +228,9 @@ pub(crate) struct Added {
 
 pub(crate) async fn put_back(network: &Network, added: &Added, undo: bool) -> Result<(), String> {
     let out = wire::ModelSetup { id: Some(Some(added.id.clone())), ..request(wire::ModelSetupWhat::TakeOut) };
-    send(network, &added.host, if undo { &out } else { &added.ask }).await.map(|_| ())
+    let reply = send(network, &added.host, if undo { &out } else { &added.ask }).await?;
+    // (never taken as done while there's something to ask)
+    reply.ask.flatten().map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -237,7 +242,7 @@ mod tests {
         let listed: Vec<String> = crate::meta::tools().into_iter().map(|t| t.name).collect();
         for tool in TOOLS {
             assert!(listed.iter().any(|n| n == tool), "{tool}");
-            assert!(asked(tool, &Args::default()).is_some_and(|a| a.go.is_none()), "{tool}");
+            assert!(asked(tool, &Args::default()).is_some_and(|a| a.agreed.is_none()), "{tool}");
         }
         let args: Args = serde_json::from_value(serde_json::json!({"model": "tiny:1b", "host": " Desk ", "kind": "ollama"})).unwrap();
         let copy = serde_json::to_value(asked("fetch_model", &args).unwrap()).unwrap();

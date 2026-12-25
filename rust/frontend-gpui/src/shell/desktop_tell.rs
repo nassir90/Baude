@@ -52,6 +52,16 @@ impl Shell {
         }
     }
 
+    /// Meta's asking something, said if its page isn't being looked at.
+    pub(super) fn meta_asks_told(&mut self, question: &str, cx: &mut Context<Self>) {
+        if !self.area.settings.notify() {
+            return;
+        }
+        if let Some(item) = self.meta.chat().filter(|_| !(self.window_active && self.aside == Some(super::Aside::Meta))) {
+            self.post_notification("Meta".to_owned(), notify::one_line(question), item, cx);
+        }
+    }
+
     fn post_notification(&mut self, title: String, body: String, item: HostItem, cx: &mut Context<Self>) {
         // (a scene's: said on stderr, never posted, so a render doesn't announce on the desktop)
         if self.scene_still {

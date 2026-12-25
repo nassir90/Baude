@@ -522,6 +522,7 @@ pub(crate) enum Kind {
 }
 
 /// Where a model's files are, on this host or another.
+#[derive(Serialize)]
 pub(crate) enum Where {
     Ollama(OllamaWhere),
     Mlx(MlxWhere),
@@ -596,8 +597,13 @@ pub(crate) fn here(model: &str, kind: Option<Kind>) -> Result<Where, String> {
 pub(crate) fn there(member: &Member, model: &str, kind: Option<Kind>) -> Result<Where, String> {
     let id = &member.id;
     first(kind, |k| match k {
-        Kind::Ollama if parse_name(model).is_some() => ask(id, &format!("/where/ollama/{model}")).map(Where::Ollama),
-        Kind::Mlx if repo_re().is_match(model) => ask(id, &format!("/where/mlx/{model}")).map(Where::Mlx),
+        Kind::Ollama if parse_name(model).is_some() => ask(id, &format!("/where/ollama/{model}")).and_then(|m: OllamaWhere| {
+            if parse_name(&m.name) == parse_name(model) { Ok(Where::Ollama(m)) } else { Err(format!("asked for {model}, it answered with {}", m.name)) }
+        }),
+        Kind::Mlx if repo_re().is_match(model) => ask(id, &format!("/where/mlx/{model}")).and_then(|mut m: MlxWhere| {
+            m.size = m.files.iter().map(|f| f.size).sum();
+            if m.repo == model { Ok(Where::Mlx(m)) } else { Err(format!("asked for {model}, it answered with {}", m.repo)) }
+        }),
         Kind::Ollama => Err(format!("{model} isn't an Ollama model's name")),
         Kind::Mlx => Err(format!("{model} isn't a Hugging Face repo (org/name)")),
     })
@@ -632,6 +638,7 @@ fn client(global: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(global)
         .timeout_recv_response(Some(QUIET))
+        .timeout_per_read(Some(QUIET))
         .http_status_as_error(false)
         .proxy(None)
         .build()
@@ -676,9 +683,20 @@ fn ask<T: DeserializeOwned>(member: &str, path: &str) -> Result<T, String> {
     serde_json::from_slice(&body).map_err(|e| e.to_string())
 }
 
+/// The model and tag of an Ollama model that can be copied through the mesh: one of its library's.
+pub(crate) fn copies(name: &str) -> Result<(String, String), String> {
+    let (ns, model, tag) = parse_name(name).ok_or_else(|| format!("{name:?} isn't an Ollama model's name"))?;
+    if ns == "library" {
+        return Ok((model, tag));
+    }
+    Err(format!(
+        "{name} isn't one of Ollama's library models: only those come through the mesh as yet (model_files says where its files are, to copy by hand)"
+    ))
+}
+
 /// Another host's Ollama model pulled into this one's Ollama, by that Ollama (from the proxy, as a registry: each
 /// blob checked as in any pull), then named as it's named there. Its name here. progress: its bytes so far.
-pub(crate) fn ollama_fetch(member: &str, name: &str, progress: &dyn Fn(u64)) -> Result<String, String> {
+pub(crate) fn ollama_fetch(member: &str, found: &OllamaWhere, progress: &dyn Fn(u64)) -> Result<String, String> {
     #[derive(Serialize)]
     struct Pull<'a> {
         model: &'a str,
@@ -690,12 +708,7 @@ pub(crate) fn ollama_fetch(member: &str, name: &str, progress: &dyn Fn(u64)) -> 
         source: &'a str,
         destination: &'a str,
     }
-    let (ns, model, tag) = parse_name(name).ok_or_else(|| format!("{name:?} isn't an Ollama model's name"))?;
-    if ns != "library" {
-        return Err(format!(
-            "{name} isn't one of Ollama's library models: only those come through the mesh as yet (model_files says where its files are, to copy by hand)"
-        ));
-    }
+    let (model, tag) = copies(&found.name)?;
     let (proxy, key) = proxy()?;
     let url = crate::providers::ollama_url(&crate::models::settings());
     let here = format!("{model}:{tag}");
@@ -705,7 +718,7 @@ pub(crate) fn ollama_fetch(member: &str, name: &str, progress: &dyn Fn(u64)) -> 
         .post(format!("{url}/api/pull"))
         .send_json(Pull { model: &pulled, insecure: true, stream: true })
         .map_err(|e| format!("Ollama {}", crate::providers::unreachable(&url, &crate::providers::Fetch::Os(crate::providers::reason(&e)))))?;
-    let ended = follow_pull(io::BufReader::new(res.body_mut().as_reader()), progress);
+    let ended = follow_pull(io::BufReader::new(res.body_mut().as_reader()), found.size, progress);
     let named = ended.and_then(|()| {
         let copy = Copy { source: &pulled, destination: &here };
         crate::providers::fetch::<crate::providers::Nothing>(&format!("{url}/api/copy"), Some(&copy), ASK_WAIT, None, None)
@@ -716,8 +729,8 @@ pub(crate) fn ollama_fetch(member: &str, name: &str, progress: &dyn Fn(u64)) -> 
     named.map(|_| here)
 }
 
-/// Ollama's pull followed to its end, its blobs' bytes so far said as they come.
-fn follow_pull(lines: impl io::BufRead, progress: &dyn Fn(u64)) -> Result<(), String> {
+/// Ollama's pull followed to its end, its blobs' bytes so far said as they come; given up if it's of more than agreed.
+fn follow_pull(lines: impl io::BufRead, agreed: u64, progress: &dyn Fn(u64)) -> Result<(), String> {
     let mut blobs: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut last = String::new();
     for line in lines.lines() {
@@ -735,6 +748,9 @@ fn follow_pull(lines: impl io::BufRead, progress: &dyn Fn(u64)) -> Result<(), St
             }
             let kept = blobs.entry(digest).or_default();
             *kept = (kept.0.max(said.completed.unwrap_or(0)), total);
+            if blobs.values().fold(0u64, |n, (_, whole)| n.saturating_add(*whole)) > agreed {
+                return Err("the other host sends more than it said: stopped".into());
+            }
             progress(blobs.values().map(|(done, _)| done).sum());
         }
         last = said.status.unwrap_or(last);
@@ -765,7 +781,9 @@ fn mlx_put(hub: &Path, found: &MlxWhere, from: From, progress: &dyn Fn(u64)) -> 
     let root = hub.join(format!("models--{}", found.repo.replace('/', "--")));
     let snap = root.join("snapshots").join(&found.revision);
     let mut done = 0;
-    for file in &found.files {
+    // (config.json last: without it a folder isn't a model's, so one that's half there is never listed)
+    let (last, first): (Vec<_>, Vec<_>) = found.files.iter().partition(|f| f.name == "config.json");
+    for file in first.into_iter().chain(last) {
         if !file_re().is_match(&file.name) || file.name.split('/').any(|p| p == ".." || p == ".") {
             return Err(format!("{:?} isn't a file to write here", file.name));
         }
@@ -780,8 +798,10 @@ fn mlx_put(hub: &Path, found: &MlxWhere, from: From, progress: &dyn Fn(u64)) -> 
         let aside = PathBuf::from(format!("{}.part", to.display()));
         let had = fs::metadata(&aside).map_or(0, |m| m.len());
         let had = if had < file.size { had } else { 0 };
-        let (whole, mut bytes) = from(&file.name, had)?;
+        let (whole, bytes) = from(&file.name, had)?;
         let mut at = if whole { 0 } else { had };
+        // (no more of it than it's said to be, but for the byte that tells)
+        let mut bytes = bytes.take(file.size - at + 1);
         let mut out = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&aside).map_err(said(&aside))?;
         out.set_len(at).and_then(|()| out.seek(SeekFrom::Start(at))).map_err(said(&aside))?;
         let mut buf = vec![0; CHUNK];
@@ -790,8 +810,11 @@ fn mlx_put(hub: &Path, found: &MlxWhere, from: From, progress: &dyn Fn(u64)) -> 
             if n == 0 {
                 break;
             }
-            out.write_all(&buf[..n]).map_err(said(&aside))?;
             at += n as u64;
+            if at > file.size {
+                return Err(format!("{} is more than the {} bytes it was said to be", file.name, file.size));
+            }
+            out.write_all(&buf[..n]).map_err(said(&aside))?;
             progress(done + at);
         }
         out.sync_all().map_err(said(&aside))?;
@@ -845,10 +868,12 @@ mod copy_tests {
         let progress = |n: u64| at.set(n);
         let short = mlx_put(hub.path(), &model, &host(&asked, true, 5), &progress).unwrap_err();
         assert!(short.contains("came short (5 of 20 bytes)"), "{short}");
+        // (config.json last: what's half there isn't taken for a model)
+        assert_eq!(asked.borrow()[..], [("part/model.safetensors".to_owned(), 0)]);
         let root = hub.path().join("models--org--Tiny");
         assert!(!root.join("refs/main").exists() && hub_snapshot(&root).is_none_or(|s| !s.join("config.json").exists()));
         let folder = mlx_put(hub.path(), &model, &host(&asked, true, 99), &progress).unwrap();
-        assert_eq!(asked.borrow()[1..], [("config.json".to_owned(), 5), ("part/model.safetensors".to_owned(), 0)]);
+        assert_eq!(asked.borrow()[1..], [("part/model.safetensors".to_owned(), 5), ("config.json".to_owned(), 0)]);
         assert_eq!((fs::read(folder.join("config.json")).unwrap(), at.get()), (TINY.to_vec(), all * 2));
         assert_eq!(fs::read(folder.join("part/model.safetensors")).unwrap(), TINY);
         assert_eq!(hub_snapshot(&root).unwrap(), folder);
@@ -866,6 +891,18 @@ mod copy_tests {
         mlx_put(hub.path(), &model, &host(&asked, false, 7), &|_| ()).unwrap_err();
         let folder = mlx_put(hub.path(), &model, &host(&asked, false, 99), &|_| ()).unwrap();
         assert_eq!(fs::read(folder.join("config.json")).unwrap(), TINY);
+    }
+
+    #[test]
+    fn a_file_longer_than_it_was_said_to_be_is_given_up() {
+        let hub = tempfile::tempdir().unwrap();
+        let model = tiny(&[("model.safetensors", 8)]);
+        let asked = RefCell::new(vec![]);
+        let long = mlx_put(hub.path(), &model, &host(&asked, true, 99), &|_| ()).unwrap_err();
+        assert!(long.contains("more than the 8 bytes"), "{long}");
+        let folder = hub.path().join("models--org--Tiny/snapshots/abc123");
+        assert!(!folder.join("model.safetensors").exists());
+        assert!(fs::metadata(folder.join("model.safetensors.part")).unwrap().len() <= 8);
     }
 
     #[test]
@@ -905,7 +942,7 @@ mod copy_tests {
     #[test]
     fn a_pull_is_followed_to_its_end() {
         let said = RefCell::new(vec![]);
-        let follow = |lines: &str| follow_pull(lines.as_bytes(), &|n| said.borrow_mut().push(n));
+        let follow = |lines: &str| follow_pull(lines.as_bytes(), 1000, &|n| said.borrow_mut().push(n));
         let pull = [
             r#"{"status":"pulling manifest"}"#,
             r#"{"status":"pulling a","digest":"sha256:a","total":100,"completed":40}"#,
@@ -916,6 +953,7 @@ mod copy_tests {
         assert_eq!(follow(&format!("{pull}\n{}", r#"{"status":"success"}"#)), Ok(()));
         assert_eq!(*said.borrow(), [40, 100, 110]);
         assert!(follow(&pull).unwrap_err().contains("ended at"));
+        assert!(follow_pull(pull.as_bytes(), 109, &|_| ()).unwrap_err().contains("more than it said"));
         assert_eq!(follow(r#"{"error":"no space left"}"#), Err("Ollama: no space left".into()));
     }
 

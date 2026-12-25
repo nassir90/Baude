@@ -26,7 +26,14 @@
         "string",
         "null"
       ],
-      "description": "What the user's to be asked: nothing's done till it's sent again with go."
+      "description": "What the user's to be asked: nothing's done till it's sent again with agreed."
+    },
+    "token": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What stands for all that's asked: sent back as agreed once they've said yes."
     },
     "button": {
       "type": [

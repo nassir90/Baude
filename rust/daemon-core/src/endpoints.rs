@@ -58,13 +58,16 @@ fn listed(settings: &Map<String, Value>) -> Vec<wire::EndpointListed> {
 }
 
 /// One of settings.json's lists changed by how, and written: the settings as they are now.
-fn change(path: &std::path::Path, key: &str, how: impl FnOnce(&mut Vec<Value>)) -> Result<Map<String, Value>, Failure> {
+fn change(path: &std::path::Path, key: &str, how: impl FnOnce(&mut Vec<Value>) -> Result<(), Failure>) -> Result<Map<String, Value>, Failure> {
+    // (one at a time: two calls at once would each write over the other's)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut settings = read_settings(path)?;
     let mut list = match settings.remove(key) {
         Some(Value::Array(list)) => list,
         _ => Vec::new(),
     };
-    how(&mut list);
+    how(&mut list)?;
     settings.insert(key.into(), Value::Array(list));
     write_settings(path, &settings)?;
     Ok(settings)
@@ -80,18 +83,19 @@ pub(crate) enum Entry {
     Mlx { value: String, repo: String, name: String, vision: bool, thinking: bool },
 }
 
-/// An entry added, or the one of its id or value replaced.
-pub(crate) fn put(entry: Entry) -> Result<(), Failure> {
-    put_at(&crate::models::settings_path(), entry)?;
+/// An entry added, by its id or value if that's free (nor one of taken), else by the first of it-2, it-3… that is; as
+/// it was: by that one or not at all. What it's in by.
+pub(crate) fn put(as_it_was: bool, taken: &[String], entry: Entry) -> Result<String, Failure> {
+    let id = put_at(&crate::models::settings_path(), as_it_was, taken, entry)?;
     look_again();
-    Ok(())
+    Ok(id)
 }
 
-fn put_at(path: &std::path::Path, entry: Entry) -> Result<(), Failure> {
+fn put_at(path: &std::path::Path, as_it_was: bool, taken: &[String], entry: Entry) -> Result<String, Failure> {
     let mut out = Map::new();
-    let (key, by) = match entry {
+    let (key, by, base) = match entry {
         Entry::Server(ep) => {
-            out.insert("id".into(), ep.id.into());
+            out.insert("id".into(), ep.id.clone().into());
             out.insert("url".into(), ep.url.into());
             out.insert("name".into(), ep.name.into());
             if let Some(key) = ep.key {
@@ -100,20 +104,31 @@ fn put_at(path: &std::path::Path, entry: Entry) -> Result<(), Failure> {
             if let Some(window) = ep.window {
                 out.insert("window".into(), window.into());
             }
-            ("endpoints", "id")
+            ("endpoints", "id", ep.id)
         }
         Entry::Mlx { value, repo, name, vision, thinking } => {
-            out.insert("value".into(), value.into());
+            out.insert("value".into(), value.clone().into());
             out.insert("repo".into(), repo.into());
             out.insert("displayName".into(), name.into());
             out.insert("input".into(), if vision { vec!["text", "image"] } else { vec!["text"] }.into());
             if thinking {
                 out.insert("thinking".into(), true.into());
             }
-            ("mlx_models", "value")
+            ("mlx_models", "value", value)
         }
     };
-    change(path, key, |list| replace(list, by, out)).map(|_| ())
+    let mut id = base.clone();
+    change(path, key, |list| {
+        let free = |v: &str| !taken.iter().any(|t| t == v) && !list.iter().any(|e| e[by] == v);
+        if as_it_was && !free(&base) {
+            return Err(Failure::value(format!("there's another {base} here now")));
+        }
+        id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(|v| free(v)).expect("one that's free");
+        out.insert(by.into(), id.clone().into());
+        list.push(Value::Object(out));
+        Ok(())
+    })?;
+    Ok(id)
 }
 
 fn replace(list: &mut Vec<Value>, by: &str, entry: Map<String, Value>) {
@@ -140,7 +155,10 @@ fn take_out_at(path: &std::path::Path, id: &str) -> Result<Map<String, Value>, F
     if !there {
         return Err(Failure::value(format!("no {} called {of} here", if by == "id" { "endpoint" } else { "MLX model" })));
     }
-    change(path, key, |list| list.retain(|e| e[by] != of))
+    change(path, key, |list| {
+        list.retain(|e| e[by] != of);
+        Ok(())
+    })
 }
 
 /// endpoint_add: one added, or the one of its id replaced.
@@ -176,7 +194,11 @@ fn add_at(path: &std::path::Path, asked: &wire::EndpointAdd) -> Result<wire::End
     if let Some(window) = asked.window.clone().flatten().and_then(|w| w.as_i64()).filter(|w| *w > 0) {
         entry.insert("window".into(), window.into());
     }
-    change(path, "endpoints", |list| replace(list, "id", entry)).map(|s| now(&s))
+    change(path, "endpoints", |list| {
+        replace(list, "id", entry);
+        Ok(())
+    })
+    .map(|s| now(&s))
 }
 
 /// endpoint_remove: the one of its id taken out (none of that id: an error).
@@ -224,6 +246,25 @@ mod tests {
     }
 
     #[test]
+    fn many_added_at_once_are_all_kept_each_by_its_own_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut ids: Vec<String> = std::thread::scope(|threads| {
+            let one = || {
+                let ep = crate::providers::EndpointConfig {
+                    id: "lab".into(), name: "Lab".into(), url: "http://lab/v1".into(), key: None, window: None,
+                };
+                super::put_at(&path, false, &[], super::Entry::Server(ep)).unwrap()
+            };
+            (0..8).map(|_| threads.spawn(one)).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        ids.sort();
+        assert_eq!(ids, ["lab", "lab-2", "lab-3", "lab-4", "lab-5", "lab-6", "lab-7", "lab-8"]);
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["endpoints"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
     fn an_mlx_model_is_named_and_taken_out_beside_the_endpoints() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -232,12 +273,17 @@ mod tests {
         let entry = |name: &str| super::Entry::Mlx {
             value: "mlx-tiny".into(), repo: "org/Tiny".into(), name: name.into(), vision: false, thinking: true,
         };
-        super::put_at(&path, entry("Tiny")).unwrap();
-        super::put_at(&path, entry("Tiny 1")).unwrap();
-        let named = serde_json::json!([{"value": "mlx-tiny", "repo": "org/Tiny", "displayName": "Tiny 1", "input": ["text"], "thinking": true}]);
+        assert_eq!(super::put_at(&path, false, &[], entry("Tiny")).unwrap(), "mlx-tiny");
+        // (another by the same value: beside it, never in its place; one put back as it was: there or not at all)
+        assert_eq!(super::put_at(&path, false, &["mlx-tiny-2".into()], entry("Other")).unwrap(), "mlx-tiny-3");
+        assert!(super::put_at(&path, true, &[], entry("Again")).is_err());
+        super::take_out_at(&path, "mlx-tiny-3").unwrap();
+        let named = serde_json::json!([{"value": "mlx-tiny", "repo": "org/Tiny", "displayName": "Tiny", "input": ["text"], "thinking": true}]);
         assert_eq!((&read()["mlx_models"], &read()["theme"]), (&named, &"dark".into()));
         super::take_out_at(&path, "mlx-tiny").unwrap();
         assert!(super::take_out_at(&path, "mlx-tiny").is_err());
+        assert_eq!(super::put_at(&path, true, &[], entry("Tiny")).unwrap(), "mlx-tiny");
+        super::take_out_at(&path, "mlx-tiny").unwrap();
         super::take_out_at(&path, "openai/lab").unwrap();
         assert_eq!((&read()["mlx_models"], &read()["endpoints"]), (&serde_json::json!([]), &serde_json::json!([])));
     }

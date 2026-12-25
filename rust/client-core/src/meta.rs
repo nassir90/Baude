@@ -112,12 +112,12 @@ pub trait Env {
     fn fill_form(&self, _id: &str, _values: &crate::meta_forms::Values) -> Result<(String, crate::meta_forms::Values), String> {
         Err("This frontend has no forms yet".into())
     }
-    /// A question put to the user under Meta's reply, before what can't be undone: whether they pressed button. Never
-    /// answered where the head can't ask, or once Meta's stopped: a no.
-    fn confirm<'a>(&'a self, _question: &str, _button: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + 'a>> {
-        Box::pin(std::future::ready(false))
+    /// A question put to the user under Meta's reply, before what can't be undone: whether they pressed button. None
+    /// where the head can't ask, or Meta's stopped before they've answered.
+    fn confirm<'a>(&'a self, _question: &str, _button: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + 'a>> {
+        Box::pin(std::future::ready(None))
     }
-    /// The question taken away: it's been waited for long enough.
+    /// A question's no longer waited for: any such are taken away.
     fn unasked(&self) {}
     /// Whether the user stopped Meta since it was last asked something.
     fn stopped(&self) -> bool {

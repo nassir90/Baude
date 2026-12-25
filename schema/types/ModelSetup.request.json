@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "What runs models on this host, looked at and set up (Meta's tools for it): what's there, Ollama's models checked and removed, an MLX model or an OpenAI-compatible server added, a model's files found or copied from another host in the mesh, Apple's adapter built. What can't be undone, or sends a key, is answered with what the user's to be asked first (ModelSetupReply's ask) and nothing is done, till it's sent again with go. Needs the shell rule.",
+  "description": "What runs models on this host, looked at and set up (Meta's tools for it): what's there, Ollama's models checked and removed, an MLX model or an OpenAI-compatible server added, a model's files found or copied from another host in the mesh, Apple's adapter built. What can't be undone, or sends a key, is answered with what the user's to be asked first (ModelSetupReply's ask) and nothing is done, till it's sent again with agreed. Needs the shell rule.",
   "properties": {
     "op": {
       "const": "model_setup",
@@ -108,12 +108,12 @@
       ],
       "description": "take_out, job: what's meant (ModelSetupReply's id)."
     },
-    "go": {
+    "agreed": {
       "type": [
-        "boolean",
+        "string",
         "null"
       ],
-      "description": "The user said yes to what was asked: do it."
+      "description": "The user said yes: the token of what they were asked (ModelSetupReply's). Anything else by now than what they were asked is asked again."
     }
   },
   "required": [

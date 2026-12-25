@@ -43,6 +43,10 @@ impl Chats {
         all.binary_search_by(|chat| chat.id.as_str().cmp(sid)).ok().map(|at| all[at].clone())
     }
 
+    pub(crate) fn all(&self) -> Arc<Vec<Arc<SessionMeta>>> {
+        self.0.load_full()
+    }
+
     /// The chats as they are, for who reads from now on: called with the host's lock held, as it's let go of. Looked
     /// through only if one was written, or there are more or fewer.
     pub(crate) fn publish(&self, sessions: &BTreeMap<String, Session>) {

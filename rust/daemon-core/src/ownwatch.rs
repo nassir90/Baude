@@ -394,6 +394,7 @@ pub(crate) struct Fixed {
     pub id: String,
     pub name: String,
     pub dir: PathBuf,
+    pub checkout: PathBuf,
     pub deciders: Arc<crate::deciders::Deciders>,
     /// (its own state in it, kept apart from the lock's)
     pub shared: Arc<crate::shared::Shared>,
@@ -450,6 +451,7 @@ impl ServerLock {
             id: server.id().to_owned(),
             name: server.name().to_owned(),
             dir: server.dir.clone(),
+            checkout: server.checkout.clone(),
             deciders: server.deciders.clone(),
             shared: server.shared.clone(),
             chats: Default::default(),

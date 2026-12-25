@@ -678,7 +678,7 @@ fn waits_on_subscription(server: &Server, session: &Session, depth: usize) -> bo
     let m = &session.meta;
     let kept = m.queue.as_ref().is_some_and(|q| !q.turns.is_empty())
         || !m.reports.is_empty()
-        || m.autofix.as_ref().is_some_and(|a| !a.waiting.is_empty())
+        || m.autofix.as_ref().is_some_and(|a| a.owes())
         || server.inbox.owes(session.session_id());
     kept && crate::sessions::queue_paused(&server.dir, session)
         || depth < 4

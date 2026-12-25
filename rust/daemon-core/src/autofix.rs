@@ -259,6 +259,13 @@ fn github_repo(top: &Path) -> Option<String> {
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
+impl Kept {
+    /// Whether it has something still to send its chat.
+    pub(crate) fn owes(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+}
+
 /// What Auto-fix keeps in a chat's file: the pull request it follows, and what it's seen and is to send of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {

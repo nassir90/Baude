@@ -5,7 +5,6 @@
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-use serde_json::json;
 
 use crate::{
     server::{Host, Server},
@@ -460,6 +459,7 @@ pub(crate) fn watch(host: &Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn resets_said_as_python_reads_them() {

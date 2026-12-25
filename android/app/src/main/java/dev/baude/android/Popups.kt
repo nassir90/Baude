@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -178,7 +179,8 @@ fun MenuChoice(label: String, on: Boolean, enabled: Boolean = true, textColor: C
         if (ticks == Ticks.START) Tick(on, enabled)
         dot?.let { Box(Modifier.size(14.dp).clip(CircleShape).background(it)) }
         Text(label, style = Type.body, color = textColor ?: if (enabled) c.fg else c.dim, maxLines = 1,
-            overflow = if (mine) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            overflow = if (mine) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).semantics { selected = on })
         if (mine) Text("✦", style = Type.body, color = Tokens.Git.chat, modifier = Modifier.semantics { contentDescription = Wording.Git.thisChat })
         if (ticks == Ticks.END || ticks == Ticks.NONE && on) Tick(on, enabled)
     }

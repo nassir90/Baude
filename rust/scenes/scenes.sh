@@ -206,7 +206,7 @@ if [ "${SCENES:-}" = subagent-panes ]; then
     for mode in ${MODES:-light dark}; do
         shot subagent-panes default "$mode" --session "$(id login)" --scene 'meta-tool:app_index:{"section": "subagents"}' \
             --scene "meta-tool:set_layout:$grid" --scene "wait:${WAIT:-6000}"
-        shot subagent-page default "$mode" --session "$tidy" --panel --scene open:agent1_0
+        shot subagent-page default "$mode" --session "$tidy" --page agents --scene open:agent1_0
     done
     exit 0
 fi

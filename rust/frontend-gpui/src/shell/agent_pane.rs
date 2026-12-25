@@ -15,7 +15,7 @@ use client_core::{
 };
 use frontend_gpui::chat_find::{ChatFind, Scroller};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Styled, Window,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Styled, Window,
     list, px,
 };
 
@@ -81,7 +81,11 @@ impl Shell {
     /// A subagent's pane made, not laid out yet: its id.
     pub(super) fn agent_pane_open(&mut self, chat: HostItem, call: String, cx: &mut Context<Self>) -> Result<PaneId, String> {
         let n = self.next_pane();
-        let pane = AgentPane::new(chat, call, cx);
+        let listing = self.agent_listing(&chat);
+        let mut pane = AgentPane::new(chat, call, cx);
+        pane.what = listing
+            .and_then(|l| l.running_subagents.into_iter().flatten().find(|a| a.id == pane.call))
+            .and_then(|a| a.what);
         self.quad.as_mut().ok_or("No panes here")?.agents.insert(n, pane);
         // (asked for once it's laid out: a pane whose layout fails asks for nothing)
         let weak = cx.entity().downgrade();

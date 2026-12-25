@@ -260,6 +260,65 @@ pub fn over() -> Over {
     expect_context::<Over>()
 }
 
+/// A finger held on something, a phone's right-click: its act, where the finger is; the tap it ends in isn't one.
+#[derive(Clone, Copy)]
+pub struct Hold {
+    act: StoredValue<Arc<dyn Fn(f64, f64)>, LocalStorage>,
+    /// Which press this is: one let go of, or moved, before it's held is over.
+    press: StoredValue<u32>,
+    at: StoredValue<(i32, i32)>,
+    took: StoredValue<bool>,
+}
+
+impl Hold {
+    pub fn new(act: impl Fn(f64, f64) + 'static) -> Self {
+        Self {
+            act: StoredValue::new_local(Arc::new(act)),
+            press: StoredValue::new(0),
+            at: StoredValue::new((0, 0)),
+            took: StoredValue::new(false),
+        }
+    }
+
+    pub fn down(&self, e: &PointerEvent) {
+        let hold = *self;
+        self.took.set_value(false);
+        self.up();
+        if e.pointer_type() == "mouse" {
+            return;
+        }
+        let (mine, at) = (self.press.get_value(), (e.client_x(), e.client_y()));
+        self.at.set_value(at);
+        set_timeout(
+            move || {
+                if hold.press.try_get_value() == Some(mine) {
+                    hold.took.set_value(true);
+                    let act = hold.act.get_value();
+                    act(at.0 as f64, at.1 as f64);
+                }
+            },
+            std::time::Duration::from_millis(500),
+        );
+    }
+
+    /// The finger's moved: a scroll, not a hold.
+    pub fn moved(&self, e: &PointerEvent) {
+        let (x, y) = self.at.get_value();
+        if (e.client_x() - x).abs() > 8 || (e.client_y() - y).abs() > 8 {
+            self.up();
+        }
+    }
+
+    pub fn up(&self) {
+        self.press.update_value(|p| *p += 1);
+    }
+
+    /// Whether this press was a hold: the click or right-click the browser ends it in is no other.
+    pub fn took(&self) -> bool {
+        self.took.get_value()
+    }
+}
+
 /// Where the page's menu and question are drawn: once, in the window.
 #[component]
 pub fn Overlays() -> impl IntoView {

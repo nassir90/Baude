@@ -126,6 +126,70 @@ button.circular { border-radius: 9999px; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .status-dot.working { animation: none; } }
 
+/* the left bar (sidebar.rs, bartop.rs, barfilters.rs, bardialogs.rs) */
+.new-session { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; }
+.new-session > .sidebar-action { flex: 1 1 auto; min-width: 0; width: auto; margin-bottom: 0; }
+.new-session .menu-anchor { flex: 0 1 auto; min-width: 0; }
+.new-host > button, .bar-filters .filter-button { display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0;
+    font-weight: normal; font-size: var(--font-caption); padding: 4px 6px; opacity: 0.8; }
+.new-host > button { max-width: 130px; }
+.new-host-name, .bar-filters .filter-label { min-width: 0; overflow: hidden; white-space: nowrap; }
+.new-host-name, .bar-filters .filter-label, .session-sidebar .chat-row .row-title, .sidebar-folder {
+    text-overflow: clip; mask-image: linear-gradient(to left, transparent, black 14px); }
+.bar-filters { display: flex; gap: 4px; margin: 4px 0; }
+.bar-filters .menu-anchor { flex: 0 1 auto; min-width: 0; }
+.group-by .menu-item[aria-checked=true] { font-weight: normal; }
+.host-note { margin: 4px 6px; font-size: var(--font-caption); overflow-wrap: anywhere; }
+.sidebar-gap { flex: 1; }
+.folder-plus { opacity: 0; min-width: 24px; min-height: 24px; padding: 4px; flex: none; }
+.sidebar-header:hover .folder-plus, .folder-plus:focus-visible { opacity: 0.7; }
+.session-sidebar .chat-row { position: relative; border-radius: 6px; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.session-sidebar .row-button { padding-left: 0; padding-right: calc(var(--rows-pad-h) + var(--rows-end)); touch-action: pan-y; }
+.row-line-in { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--rows-gap); }
+.bot-row .row-line-in { gap: var(--gap-avatar-gap); }
+.tree-line { position: absolute; background: var(--baude-rule); pointer-events: none; }
+.chat-row.picked .row-button { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 22%, transparent); }
+.chat-row.cut .row-line-in, .row-line-in.asleep .row-title { opacity: 0.5; }
+.chat-row.pending .row-button { cursor: default; opacity: 0.55; background: none; }
+.drop-here { box-shadow: inset 0 0 0 2px var(--libadwaita-accent_color); }
+.row-mark { display: inline-flex; flex: none; }
+.row-mark .icon { width: 14px; height: 14px; }
+.held-tag { flex: none; font-size: 0.75em; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 12%, transparent); }
+.group-drops { list-style: none; margin: 0; padding: 6px var(--rows-margin); max-height: 40%; overflow: auto; border-top: 1px solid var(--baude-rule); }
+.group-drop { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 6px; }
+.folder-rows { list-style: none; margin: 8px 0 0; padding: 4px; height: 240px; overflow: auto; border: 1px solid var(--baude-rule); border-radius: 8px; }
+.folder-rows li { padding: 6px 10px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.folder-rows li:hover, .access-offers li:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.folder-rows li.picked, .access-offers li.picked { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 22%, transparent); }
+.bot-settings form { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.bot-settings p, .chat-access > p { text-align: center; margin: 0 0 12px; }
+.bot-face { width: 64px; height: 64px; }
+.picture-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.chat-access h3 { margin: 0 0 6px; font-size: 1em; }
+.access-line { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.access-side { width: 48px; flex: none; }
+.access-field { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 32px; padding: 3px 4px;
+    border-radius: 6px; background: color-mix(in srgb, currentColor 10%, transparent); cursor: text; }
+.access-field:focus-within { box-shadow: 0 0 0 2px var(--libadwaita-accent_color); }
+.access-field.locked { opacity: 0.55; cursor: default; }
+.access-field input { flex: 1; min-width: 80px; border: none; background: none; outline: none; padding: 2px 4px; }
+.access-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-height: 24px; padding: 1px 4px 1px 3px; border-radius: 999px;
+    background: color-mix(in srgb, currentColor 10%, transparent); }
+.access-pill.access-all { padding-left: 8px; background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 22%, transparent); color: var(--libadwaita-accent_color); }
+.access-pill .image-button { min-width: 20px; min-height: 20px; padding: 3px; }
+.access-offers { list-style: none; margin: 4px 0 4px 56px; padding: 4px; max-height: 200px; overflow: auto; border-radius: 8px; border: 1px solid var(--baude-rule); }
+.access-offers li { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
+/* (no pointer to show them by: a finger has them always, and room to press) */
+@media (hover: none) { .folder-arrow, .folder-plus { opacity: 0.7; } }
+@media (max-width: 700px) {
+    .new-session > .sidebar-action, .session-sidebar .sidebar-action, .new-host > button, .bar-filters .filter-button,
+    .sidebar-header, .group-drop, .folder-rows li, .access-offers li { min-height: 44px; }
+    .folder-arrow, .folder-plus { min-width: 40px; min-height: 40px; }
+    .new-host > button { max-width: 45vw; }
+    .access-pill .image-button { min-width: 28px; min-height: 28px; }
+    .dialog-field, .access-field input { font-size: 16px; }
+}
+
 /* the chat: one column, at most gap.chat-max wide, what you said in a bubble on the right */
 .chat-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .chat-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column-reverse; }
